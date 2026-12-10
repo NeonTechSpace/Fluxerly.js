@@ -3,13 +3,18 @@
  * Invariant: Reaction events never change cached message snapshots.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import type { ReactionEmoji, ReactionEmojiInput, ReactionTarget, ReactionUser, ReactionUsersPage } from "#sdk/reactions"
+import {
+    reactions,
+    type ReactionEmoji,
+    type ReactionEmojiInput,
+    type ReactionTarget,
+    type ReactionUser,
+    type ReactionUsersPage,
+} from "#sdk/reactions"
 import { inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
-import { format } from "#sdk/helpers"
 import { identifier, inputId, record } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
 import { decodeDispatchMember } from "./guilds.js"
-import { normalizeText } from "./field-text.js"
 import { decodeMessageUser } from "./message.js"
 
 export function encodeReactionUsersQuery(query: unknown) {
@@ -77,72 +82,25 @@ const name = (value: unknown): value is string =>
     // oxlint-disable-next-line no-control-regex -- rejects control characters and spaces in emoji names
     !/[\x00-\x20\x7f]/.test(value)
 
-// A reaction route reads the emoji path segment as createStringType(1, 64), which removes U+000C and U+202E and trims
-// the emoji before its value must hold 1 through 64 UTF-16 code units (packages/schema/src/domains/common/
-// CommonParamSchemas.ts:147-149 and packages/schema/src/primitives/SchemaPrimitives.ts:15-22 and 176-182 at 0098958f,
-// applied by fluxer_api/src/api/channel/controllers/MessageInteractionController.ts:202-364). Fluxer then stores that
-// normalized value as the emoji name (fluxer_api/src/api/channel/services/interaction/MessageReactionService.ts:397-431),
-// so the normalized emoji is the request identity and the collector match. Received emoji keep the wider bound
-const unicodeName = (value: unknown): string | undefined => {
-    if (typeof value !== "string") return undefined
-    const normalized = normalizeText(value)
-    return name(normalized) && normalized.length <= 64 && !/[%/:<>]/.test(normalized) ? normalized : undefined
-}
-
-/** Normalized reaction emoji identity: A Unicode string or a custom emoji name and decimal ID */
+/** Normalized reaction emoji identity: A Unicode string without U+FE0F or a custom emoji name and decimal ID */
 export type ResolvedReactionEmoji = string | { readonly name: string; readonly id: string }
 
 export function resolveReactionEmoji(value: ReactionEmojiInput): ResolvedReactionEmoji | undefined {
-    if (typeof value === "string") {
-        if (!value.startsWith("<")) return unicodeName(value)
-        const parsed = format.tryParseCustomEmoji(value)
-        if (parsed.isErr()) return undefined
-        value = parsed.value
-    }
-    if (!record(value)) return undefined
-    const hasGuildId = "guildId" in value
-    const hasAnimated = "animated" in value
-    const guildId = hasGuildId ? value.guildId : undefined
-    const animated = hasAnimated ? value.animated : undefined
-    const snapshot = hasGuildId && hasAnimated && inputId(guildId) !== undefined && typeof animated === "boolean"
-    const allowCloning = snapshot ? value.allowCloning : undefined
-    const metadata = snapshot && typeof allowCloning === "boolean"
-    if (
-        Object.keys(value).some(
-            (key) =>
-                ![
-                    "name",
-                    "id",
-                    "animated",
-                    ...(snapshot ? ["guildId", "creatorId", "nsfw"] : []),
-                    ...(metadata ? ["allowCloning"] : []),
-                ].includes(key),
-        )
-    )
-        return undefined
-    if (snapshot && value.nsfw !== undefined && typeof value.nsfw !== "boolean") return undefined
-    const rawId = value.id
-    if (animated !== undefined && (typeof animated !== "boolean" || rawId === undefined)) return undefined
-    const nameValue = value.name
-    if (rawId === undefined) return unicodeName(nameValue)
-    // The ID is trimmed as every caller ID is, so the name:id path segment holds the form Fluxer stores
-    const id = inputId(rawId)
-    return typeof nameValue === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(nameValue) && id !== undefined
-        ? { name: nameValue, id }
-        : undefined
+    const parsed = reactions.parse(value)
+    if (parsed === undefined) return undefined
+    return parsed.kind === "unicode" ? parsed.name : { name: parsed.name, id: parsed.id }
 }
 
 export function encodeReactionEmoji(value: ReactionEmojiInput): string | undefined {
-    const emoji = resolveReactionEmoji(value)
-    return emoji === undefined
-        ? undefined
-        : encodeURIComponent(typeof emoji === "string" ? emoji : `${emoji.name}:${emoji.id}`)
+    const parsed = reactions.parse(value)
+    if (parsed === undefined) return undefined
+    return encodeURIComponent(parsed.kind === "unicode" ? parsed.name : `${parsed.name}:${parsed.id}`)
 }
 
-/** True when a received reaction emoji matches a resolved selector (Unicode by exact text, custom by ID) */
+/** True when a received reaction emoji matches a resolved selector (Unicode by normalized text without U+FE0F, custom by ID) */
 export function matchesResolvedEmoji(received: ReactionEmoji, target: ResolvedReactionEmoji): boolean {
     return typeof target === "string"
-        ? received.id === undefined && received.name === target
+        ? received.id === undefined && reactions.normalizeUnicode(received.name) === target
         : received.id === target.id
 }
 

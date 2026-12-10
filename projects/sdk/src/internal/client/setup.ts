@@ -430,9 +430,11 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         onNewSession: (shardId) => identity.clearShardReadyInfo(shardId),
         readyUser: (body, shardId, sessionEpoch) => {
             const ready = identity.observeReady(body, shardId, sessionEpoch)
-            for (const channel of ready.privateChannels) {
-                const guard = userCache.begin("directMessages", { id: channel.id })
-                userCache.complete(guard, [channel])
+            if (configuration.userCache.directMessages !== undefined) {
+                for (const channel of ready.privateChannels) {
+                    const guard = userCache.begin("directMessages", { id: channel.id })
+                    userCache.complete(guard, [channel])
+                }
             }
             return ready
         },

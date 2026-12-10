@@ -988,6 +988,8 @@ export interface PreviousSnapshots<out M extends MessageCore = Message> {
     readonly guildUpdate: Guild
     /** The community from the community cache before it was removed or became unavailable */
     readonly guildDelete: Guild
+    /** The voice connection from the voice-state cache before the update or disconnect */
+    readonly voiceStateUpdate: VoiceState
 }
 
 /**

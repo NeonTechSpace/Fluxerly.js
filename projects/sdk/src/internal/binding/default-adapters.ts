@@ -10,7 +10,12 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { err, ok, type Result } from "neverthrow"
 import { AttachmentDownloadError, type Attachment, type AttachmentDownloadFailure } from "#sdk/attachments"
-import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
+import type {
+    CacheSnapshot,
+    CacheSnapshotExportOptions,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+} from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CachedResources, CacheKind, OperationOptions } from "#sdk/client"
 import type { CollectorFailure, CollectorResult, ReactionCollectorResult } from "#sdk/collectors"
 import { ApplicationError, CancelledError, ConfigurationError, SdkDefect } from "#sdk/errors"
@@ -24,6 +29,7 @@ import type {
     CollectorOptions,
     ReactionCollectorOptions,
 } from "#sdk/api/default/collectors"
+import { defaultCacheOnChange } from "#sdk/internal/cache-changes"
 import { collect } from "#sdk/internal/collector"
 import { defectReason, readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
 import { memberChunkIterationOptions } from "#sdk/internal/member-chunks"
@@ -34,7 +40,8 @@ import { usedAttachmentStream, type AttachmentDownloadSource } from "#sdk/intern
 import type { RestCallInput as DefaultRestCallInput, RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import type { RestCallArguments, RestRoute, RestRouteResponse } from "#sdk/rest"
 import { throwIfErr } from "#sdk/internal/failures"
-import { executeOperation, fromExit, localValue, type DefaultContext } from "./execute.js"
+import { executeOperation, fromExit, type DefaultContext } from "./execute.js"
+import { localValue } from "./shared.js"
 import type { RequestOptions, AttachmentStreamOptions, MemberChunkOptions } from "#sdk/api/default/options"
 
 /**
@@ -146,7 +153,7 @@ function defaultTypingTask<A>(task: (signal: AbortSignal) => PromiseLike<A>) {
     })
 }
 
-export const defaultMemberChunks =
+const defaultMemberChunks =
     <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
     (
         guildId: string,
@@ -196,7 +203,7 @@ export const defaultMemberChunks =
                 }
             },
         })
-export const defaultAttachmentStream =
+const defaultAttachmentStream =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (
         attachment: Attachment,
@@ -369,47 +376,47 @@ export const defaultAttachmentStream =
             },
         })
     }
-export const defaultInstanceResolve =
+const defaultInstanceResolve =
     <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
     (options?: RequestOptions) =>
         execute(owner.instance.resolveInfo(options), "instance.resolve", options)
 
-export const defaultRestRequest =
+const defaultRestRequest =
     <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
     <T = unknown>(input: DefaultRestRequest) =>
         execute(owner.request<T>(input), "rest.request", input)
 
-export const defaultRestCall =
+const defaultRestCall =
     <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
     <R extends RestRoute>(route: R, ...input: RestCallArguments<R, DefaultRestCallInput<R>>) =>
         execute(owner.call<RestRouteResponse<R>>(route, input[0]), "rest.request", input[0])
 
-export const defaultCacheEntries =
+const defaultCacheEntries =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     <K extends CacheKind>(kind: K, options?: CacheEntriesOptions): readonly CachedResources<M>[K][] =>
         localValue(owner.cacheEntries(kind, options), "cache.entries")
 
-export const defaultCacheClear =
+const defaultCacheClear =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (kind?: CacheKind) =>
         owner.clearCache(kind)
 
-export const defaultCacheDelete =
+const defaultCacheDelete =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (kind: CacheKind, key: string) =>
         owner.deleteCacheEntry(kind, key)
 
-export const defaultCacheExportSnapshot =
+const defaultCacheExportSnapshot =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
-    (): CacheSnapshot<M> =>
-        owner.exportCacheSnapshot()
+    (options?: CacheSnapshotExportOptions): CacheSnapshot<M> =>
+        owner.exportCacheSnapshot(options)
 
-export const defaultCacheImportSnapshot =
+const defaultCacheImportSnapshot =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport =>
         owner.importCacheSnapshot(snapshot, options)
 
-export const defaultCollect =
+const defaultCollect =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (channelId: string, options?: CollectorOptions<M>): Collector<M> =>
         openCollector(
@@ -431,7 +438,7 @@ export const defaultCollect =
             (failure) => failedCollector<CollectorResult<M>>(failure, "collector.result"),
         )
 
-export const defaultCollectReactions =
+const defaultCollectReactions =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (target: MessageReference, options?: ReactionCollectorOptions): ReactionCollector => {
         let callback: ReactionCollectorOptions["onReaction"]
@@ -457,7 +464,7 @@ export const defaultCollectReactions =
         )
     }
 
-export const defaultKeepTyping =
+const defaultKeepTyping =
     <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
     <A>(channelId: string, task: (signal: AbortSignal) => PromiseLike<A>, options?: RequestOptions) =>
         execute(
@@ -478,3 +485,23 @@ export const defaultKeepTyping =
             "keepTyping",
             options,
         )
+
+/** Default custom adapter table indexed by CustomAdapterKey, keeping operations.ts free of neverthrow */
+export function defaultCustomAdapterMap<M extends MessageCore>() {
+    return {
+        "instance.resolve": defaultInstanceResolve<M>,
+        "cache.entries": defaultCacheEntries<M>,
+        "cache.clear": defaultCacheClear<M>,
+        "cache.delete": defaultCacheDelete<M>,
+        "cache.onChange": defaultCacheOnChange<M>,
+        "cache.exportSnapshot": defaultCacheExportSnapshot<M>,
+        "cache.importSnapshot": defaultCacheImportSnapshot<M>,
+        "rest.request": defaultRestRequest<M>,
+        "rest.call": defaultRestCall<M>,
+        "members.iterateChunks": defaultMemberChunks<M>,
+        "attachments.stream": defaultAttachmentStream<M>,
+        "messages.collect": defaultCollect<M>,
+        "messages.collectReactions": defaultCollectReactions<M>,
+        "messages.keepTyping": defaultKeepTyping<M>,
+    }
+}

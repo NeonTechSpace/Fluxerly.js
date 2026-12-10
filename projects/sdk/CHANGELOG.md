@@ -6,7 +6,7 @@
 
 - 35e46ca: Complete Fluxer parity alignment at commit `303b2e973f`, adding private-call voice signaling, decoded opcode 14 subscription events, atomic member edits, gift lookups, experiment fetches, group DM creation, expanded constants and media-proxy transforms, and updating `ws` from `8.23.0` to `8.23.1`
 
-    ### Breaking changes
+    ### Breaking Changes
     - `VoiceState.guildId` widens from `string` to `string | null` and `VoiceState.member` widens to `GuildMember | null | undefined` so one voice-state shape covers both community channels and private calls, while `GuildVoiceState` (`guildId: string`) and `CallVoiceState` (`guildId: null`) narrow each case
       Affected: Code that reads `voiceState.guildId` as a non-null `string` on `voiceStateUpdate` or `voice.getState` / `getChannelStates` / `getUserStates`, or assumes `voiceState.member` cannot be `null`
       Migration: Narrow on `state.guildId !== null` for community states, or use `GuildVoiceState` returned by `voice.getGuildStates`, `fetchSelfState`, `fetchUserState`, `stageVoiceStatesSync` and `voiceStateSnapshot`
@@ -29,7 +29,7 @@
       Affected: Custom interface fakes, test fixtures constructing `BotApplication` or `ThreadMembersUpdate` without the new required fields, and exhaustive switches over `Operation`, `VoiceOperation` or `EventName`
       Migration: Add the new methods to custom fakes (or use `createTestClient`), supply the new required fields in fixtures and handle the new union members
 
-    ### New features and parity improvements
+    ### New Features and Parity Improvements
     - **Permissions and stage channels:** Add `Permissions.ModerateStage` (`1n << 55n`) with its `"Moderate stage"` label and non-stage channel masking in `permissions.calculate`, update stage and voice moderation permission hints, and scope channel webhook permission hints to channel level
     - **Voice signaling and private calls:** Support private-call voice signaling (`guildId: null` on shard 0), `voice.leaveCall`, `voice.disconnectAll`, opcode 4 fields (`viewerStreamKeys`, paired `latitude`/`longitude`, `isMobile`, `p2p`), `gateway.e2eeCapable` for receiving `VoiceServerUpdate.e2eeKey` and private-call entries (`dm:connectionId`) in `cache.voiceStates` (signaling and state only, with no LiveKit audio transport)
     - **Gateway subscriptions, readiness and rate limits:** Decode all four opcode 14 subscription reply events (`guildSync` with cache refresh and invalidation, `guildMemberListUpdate`, `threadMemberListUpdate`, `stageAudienceListUpdate`) across all 12 subscription fields (`syncNonce`, `memberListOps`), expose `GUILD_CREATE` snapshot collections (`channels`, `roles`, `emojis`, `stickers`, `threads`, `members`) and `THREAD_MEMBERS_UPDATE` member presence, add `shardReady` (with `READY.private_channels` DM cache seeding), synchronous `gateway.getReadyInfo` / `getSessionId` and `rateLimited` (including waiting `retry_after` on sequence-less pre-`READY` `RATE_LIMITED` dispatches before close `4008`), export `GatewayOpcode`, `GatewayCloseCode`, `IdentifyFlags` and `MemberListOps`, and add `PresenceInput` `afk`/`mobile` plus `GatewayOptions` Identify properties (`e2eeCapable`, `mobile`, `latitude`/`longitude`)

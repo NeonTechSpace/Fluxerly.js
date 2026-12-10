@@ -72,6 +72,8 @@ describe("parseWebhookUrl", () => {
             "https://fluxer.com/api/v0/webhooks/100/tok",
             `https://fluxer.com/webhooks/100/${secretToken}`,
             `https://fluxer.com/api/webhooks/100/${"a".repeat(257)}`,
+            `https://fluxer.com\\api\\webhooks\\100\\${secretToken}`,
+            `https://fluxer.com\\api\\v1\\..\\webhooks\\100\\${secretToken}`,
         ]
         for (const raw of invalidUrls) {
             let caught: unknown

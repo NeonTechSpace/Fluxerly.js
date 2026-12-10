@@ -6,7 +6,19 @@ import { join } from "node:path"
 import test from "node:test"
 import { entryPoints, importProgram, smokeRegistryInstall } from "../smoke.js"
 
-const exports = { ".": {}, "./effect": {}, "./testing": {}, "./effect/testing": {} }
+const exports = {
+    ".": {},
+    "./effect": {},
+    "./testing": {},
+    "./effect/testing": {},
+    "./core": {},
+    "./edge": {},
+    "./preflight": {},
+    "./panels": {},
+    "./bulk": {},
+    "./health": {},
+    "./otel": {},
+}
 
 function fakeNpm({ failures = 0, installedVersion } = {}) {
     const calls = []

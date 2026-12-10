@@ -2,8 +2,17 @@
  * Typo suggestions shared by command names, event names and option keys.
  * Invariant: Suggestions only name known candidates and never echo rejected values beyond the misspelled name itself
  */
-import { ConfigurationError } from "#sdk/errors"
-import { readCaller } from "./defects.js"
+import { ApplicationError, ConfigurationError } from "#sdk/errors"
+
+/** Run one synchronous read of caller-supplied candidates, reporting an application throw through ApplicationError */
+function readCandidates<A>(read: () => A): A {
+    try {
+        return read()
+    } catch (error) {
+        if (error instanceof ConfigurationError || error instanceof ApplicationError) throw error
+        throw new ApplicationError("commands.suggest", error)
+    }
+}
 
 /** Edit distance with adjacent transpositions counted as one edit (optimal string alignment), so swapping two
  * adjacent characters is one edit. Comparison is case-sensitive. Stops early and returns limit + 1 once every
@@ -56,7 +65,7 @@ export function closestMatch<T>(
 export function suggestName(name: unknown, candidates: unknown): string | undefined {
     if (typeof name !== "string") throw new ConfigurationError("commands", "The name to suggest for must be a string")
     // Reading the iterator method can run an application getter or proxy trap
-    const iterable = readCaller(
+    const iterable = readCandidates(
         () =>
             typeof candidates === "object" &&
             candidates !== null &&
@@ -65,7 +74,7 @@ export function suggestName(name: unknown, candidates: unknown): string | undefi
     if (!iterable)
         throw new ConfigurationError("commands", "The candidates must be an iterable of strings, such as an array")
     const names: (readonly [string, string])[] = []
-    for (const candidate of readCaller(() => [...(candidates as Iterable<unknown>)])) {
+    for (const candidate of readCandidates(() => [...(candidates as Iterable<unknown>)])) {
         if (typeof candidate !== "string") throw new ConfigurationError("commands", "Every candidate must be a string")
         names.push([candidate.toLowerCase(), candidate])
     }
@@ -75,6 +84,12 @@ export function suggestName(name: unknown, candidates: unknown): string | undefi
 
 /** A hint for an unsupported option key: The closest supported key when one is near, then the full supported list */
 export function unsupportedKeyHint(key: string, supported: readonly string[], noun = "options"): string {
-    const suggestion = key.length > 64 ? undefined : suggestName(key, supported)
+    const suggestion =
+        key === "" || key.length > 64
+            ? undefined
+            : closestMatch(
+                  key.toLowerCase(),
+                  supported.map((candidate) => [candidate.toLowerCase(), candidate] as const),
+              )
     return `${suggestion === undefined ? "" : `Did you mean ${JSON.stringify(suggestion)}? `}Supported ${noun} are ${supported.join(", ")}`
 }

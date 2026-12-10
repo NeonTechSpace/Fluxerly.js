@@ -3,6 +3,7 @@ import { mkdir, open, readFile, rename, rm } from "node:fs/promises"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { GuildChannel } from "./channels.js"
+import type { CacheKind } from "./client.js"
 import { ConfigurationError } from "./errors.js"
 import type { VoiceState } from "./events.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
@@ -140,6 +141,19 @@ export interface CacheSnapshot<M extends MessageCore = Message> {
 }
 
 /**
+ * Options controlling which cache categories are included in an exported {@link CacheSnapshot}
+ *
+ * @category Caching
+ */
+export interface CacheSnapshotExportOptions {
+    /**
+     * Cache categories to include in the exported snapshot, for example `["guilds", "channels", "roles"]` to keep
+     * message content and account profiles out of persisted snapshots. Omission exports every enabled category
+     */
+    readonly kinds?: readonly CacheKind[]
+}
+
+/**
  * Options controlling how {@link CacheSnapshot} entries are hydrated into a client's local caches
  *
  * @category Caching
@@ -212,6 +226,81 @@ export interface CacheSnapshotSyncOptions {
     readonly intervalMs?: number
     /** Maximum snapshot age in milliseconds accepted during automatic hydration and resume refill skipping */
     readonly maxSnapshotAgeMs?: number
+    /**
+     * Restrict persisted and hydrated snapshot categories to this allowlist, for example `["guilds", "channels", "roles"]`
+     * so messages, members and user profiles are never written to disk. Omission includes every enabled category
+     */
+    readonly kinds?: readonly CacheKind[]
+}
+
+const validCacheKinds: readonly CacheKind[] = [
+    "messages",
+    "guilds",
+    "members",
+    "roles",
+    "channels",
+    "users",
+    "directMessages",
+    "emojis",
+    "stickers",
+    "voiceStates",
+]
+const validCacheKindSet: ReadonlySet<string> = new Set(validCacheKinds)
+
+function validateFileStoreOptions(options: unknown): ReadonlySet<CacheKind> | undefined {
+    if (options === undefined) return undefined
+    if (typeof options !== "object" || options === null || Array.isArray(options))
+        throw new ConfigurationError("snapshotStore", "The cache snapshot store options must be an object")
+    const unsupported = Object.keys(options).find((key) => key !== "kinds")
+    if (unsupported !== undefined)
+        throw new ConfigurationError(
+            "snapshotStore",
+            `Unsupported cache snapshot store option ${JSON.stringify(unsupported)}`,
+        )
+    const rawKinds = (options as { readonly kinds?: unknown }).kinds
+    if (rawKinds === undefined) return undefined
+    if (!Array.isArray(rawKinds))
+        throw new ConfigurationError("snapshotStore", 'The option "kinds" must be an array of cache kind names')
+    const allowed = new Set<CacheKind>()
+    for (let index = 0; index < rawKinds.length; index += 1) {
+        if (!Object.hasOwn(rawKinds, index))
+            throw new ConfigurationError("snapshotStore", 'The option "kinds" must not be sparse')
+        const kind: unknown = rawKinds[index]
+        if (typeof kind !== "string" || !validCacheKindSet.has(kind))
+            throw new ConfigurationError(
+                "snapshotStore",
+                `The option "kinds" must contain only supported cache kinds: ${validCacheKinds.join(", ")}`,
+            )
+        allowed.add(kind as CacheKind)
+    }
+    return allowed
+}
+
+function filterSnapshotByKinds<M extends MessageCore>(
+    snapshot: CacheSnapshot<M>,
+    allowed: ReadonlySet<CacheKind>,
+): CacheSnapshot<M> {
+    if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return snapshot
+    const rawEntries = snapshot.entries as unknown
+    if (typeof rawEntries !== "object" || rawEntries === null || Array.isArray(rawEntries)) return snapshot
+    const sourceEntries = rawEntries as Record<string, unknown>
+    const filteredEntries: Record<string, unknown> = {}
+    for (const kind of validCacheKinds) {
+        if (allowed.has(kind) && Object.hasOwn(sourceEntries, kind) && sourceEntries[kind] !== undefined)
+            filteredEntries[kind] = sourceEntries[kind]
+    }
+    return Object.freeze({
+        ...snapshot,
+        completeRoleGuildIds: allowed.has("roles") ? snapshot.completeRoleGuildIds : Object.freeze([]),
+        ...(snapshot.completeChannelGuildIds === undefined
+            ? {}
+            : {
+                  completeChannelGuildIds: allowed.has("channels")
+                      ? snapshot.completeChannelGuildIds
+                      : Object.freeze([]),
+              }),
+        entries: Object.freeze(filteredEntries) as CacheSnapshotEntries<M>,
+    })
 }
 
 const fingerprintPattern = /^[0-9a-f]{16,64}$/
@@ -290,7 +379,9 @@ function snapshotFilename(scope: CacheSnapshotScope): string {
 /**
  * Create a {@link CacheSnapshotStore} that persists each shard scope's cache snapshot as one JSON file inside a directory.
  * Writes use an atomic temporary file with mode 0600, fsync and rename inside a 0700 directory so crashes never leave a
- * partial snapshot, and preserve BigInt permission fields across round-trips
+ * partial snapshot, and preserve BigInt permission fields across round-trips.
+ * Pass `options.kinds` to restrict which cache categories are written to and read from disk, for example
+ * `["guilds", "channels", "roles"]` so message content and user profiles never touch storage
  *
  * @remarks
  * A relative path resolves against the current working directory when the store is created, and a URL must use the
@@ -301,12 +392,22 @@ function snapshotFilename(scope: CacheSnapshotScope): string {
  *
  * @category Caching
  */
-export function createFileCacheSnapshotStore(directory: string | URL): CacheSnapshotStore {
+export function createFileCacheSnapshotStore(
+    directory: string | URL,
+    options?: {
+        /**
+         * Restrict saved and loaded snapshots to these cache categories so excluded categories never hit disk, for
+         * example `["guilds", "channels", "roles"]`. Omission persists every category present in the snapshot
+         */
+        readonly kinds?: readonly CacheKind[]
+    },
+): CacheSnapshotStore {
     if (directory instanceof URL ? directory.protocol !== "file:" : typeof directory !== "string" || directory === "")
         throw new ConfigurationError(
             "snapshotStore",
             "The cache snapshot directory must be a non-empty path or a file: URL",
         )
+    const allowedKinds = validateFileStoreOptions(options)
     const root = resolve(directory instanceof URL ? fileURLToPath(directory) : directory)
     const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`
     const fileFor = (scope: CacheSnapshotScope): string => {
@@ -342,7 +443,8 @@ export function createFileCacheSnapshotStore(directory: string | URL): CacheSnap
                 throw error
             }
             try {
-                return deserializeCacheSnapshot<MessageCore>(text)
+                const loaded = deserializeCacheSnapshot<MessageCore>(text)
+                return allowedKinds === undefined ? loaded : filterSnapshotByKinds(loaded, allowedKinds)
             } catch {
                 // allow-silent: The SyntaxError may quote cached payload text, so only the file path is named
                 throw new Error(`The cache snapshot file ${target} is not valid JSON`)
@@ -350,6 +452,7 @@ export function createFileCacheSnapshotStore(directory: string | URL): CacheSnap
         },
         async save(scope: CacheSnapshotScope, snapshot: CacheSnapshot<MessageCore>): Promise<void> {
             const target = fileFor(scope)
+            const persisted = allowedKinds === undefined ? snapshot : filterSnapshotByKinds(snapshot, allowedKinds)
             const sequence = (nextSequence.get(target) ?? 0) + 1
             nextSequence.set(target, sequence)
             const previous = writeQueues.get(target) ?? Promise.resolve()
@@ -364,7 +467,7 @@ export function createFileCacheSnapshotStore(directory: string | URL): CacheSnap
                     try {
                         const handle = await open(temporary, "wx", 0o600)
                         try {
-                            await handle.writeFile(serializeCacheSnapshot(snapshot))
+                            await handle.writeFile(serializeCacheSnapshot(persisted))
                             await handle.sync()
                         } finally {
                             await handle.close()

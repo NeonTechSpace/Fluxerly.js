@@ -14,6 +14,7 @@ import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
 import { echoedEmbed } from "./world.js"
 import type {
+    TestHold,
     TestRequest,
     TestRequestFile,
     TestRequestMatcher,
@@ -93,6 +94,16 @@ function cloneStaticResponse(response: Response): Response {
 /** A registered route with the abort signal the native entry point passes to next for interruption */
 export interface InternalTestRoute extends TestRoute {
     next(options?: TestWaitOptions, signal?: AbortSignal): Promise<TestRequest>
+}
+
+/** A held request gate with an abortable wait used by the native Effect testing entry point */
+export interface InternalTestHold extends TestHold {
+    waitRequest(signal?: AbortSignal): Promise<TestRequest>
+}
+
+/** Internal wrapper marking an intentional TestHold.reject failure so transport logging does not treat it as a broken responder */
+class HeldRequestRejection {
+    constructor(readonly reason: unknown) {}
 }
 
 const apiBase = `${hostedDiscoveryDocument.endpoints.api_public}/v1`
@@ -302,6 +313,10 @@ export class TestHttp implements TestRest {
     readonly #waits = new Set<(error: unknown) => void>()
     /** Messages described by recorded sends, built once when the automatic reply or sentMessages first needs them */
     readonly #sent = new WeakMap<TestRequest, WireMessage>()
+    /** Messages described by recorded edits, built once when the automatic edit reply or turn summary needs them */
+    readonly #edited = new WeakMap<TestRequest, WireMessage>()
+    /** Final HTTP status returned for each recorded request, when answered with a Response */
+    readonly #status = new WeakMap<TestRequest, number>()
     #inFlight = 0
     #closed = false
 
@@ -321,6 +336,105 @@ export class TestHttp implements TestRest {
 
     respondOnce(matcher: TestRequestMatcher, response: TestResponse | TestResponder): InternalTestRoute {
         return this.#addRoute(matcher, response, true)
+    }
+
+    hold(matcher: TestRequestMatcher): InternalTestHold {
+        const matches = compileMatcher(matcher)
+        let resolveRequest!: (request: TestRequest) => void
+        let rejectRequest!: (error: unknown) => void
+        let requestSettled = false
+        const request = new Promise<TestRequest>((resolve, reject) => {
+            resolveRequest = (value) => {
+                if (requestSettled) return
+                requestSettled = true
+                resolve(value)
+            }
+            rejectRequest = (error) => {
+                if (requestSettled) return
+                requestSettled = true
+                reject(error)
+            }
+        })
+        request.catch(() => {
+            // allow-silent: A held gate that is closed or removed before being awaited must not leak an unhandled rejection
+        })
+        let resolveResponse!: (response: TestResponse) => void
+        let rejectResponse!: (error: unknown) => void
+        let responseSettled = false
+        const responsePromise = new Promise<TestResponse>((resolve, reject) => {
+            resolveResponse = (value) => {
+                if (responseSettled) return
+                responseSettled = true
+                resolve(value)
+            }
+            rejectResponse = (error) => {
+                if (responseSettled) return
+                responseSettled = true
+                reject(error)
+            }
+        })
+        responsePromise.catch(() => {
+            // allow-silent: Rejecting a gate before a request matches or on shutdown must not leak an unhandled rejection
+        })
+        if (this.#closed) {
+            rejectRequest(new ClientClosedError())
+            rejectResponse(new HeldRequestRejection(new ClientClosedError()))
+        }
+        const failOnClose = (error: unknown) => {
+            rejectRequest(error)
+            rejectResponse(new HeldRequestRejection(error))
+            this.#waits.delete(failOnClose)
+        }
+        if (!this.#closed) this.#waits.add(failOnClose)
+        const route: Route = {
+            matches,
+            response: (recorded: TestRequest) => {
+                resolveRequest(recorded)
+                return responsePromise
+            },
+            answered: [],
+            taken: 0,
+            waiters: new Set(),
+            once: true,
+            active: !this.#closed,
+        }
+        this.#routes.push(route)
+        return Object.freeze({
+            request,
+            waitRequest: (signal?: AbortSignal) => {
+                const cancelled = aborted(signal)
+                if (!cancelled) return request
+                cancelled.catch(() => {
+                    // allow-silent: Cancellation is observed through the race below when it wins
+                })
+                return Promise.race([request, cancelled])
+            },
+            release: (response?: TestResponse) => {
+                if (response !== undefined) {
+                    if (typeof response === "function")
+                        throw new ConfigurationError(
+                            "configuration",
+                            "Test hold release response must be an object or a Response",
+                        )
+                    validateResponse(response)
+                }
+                this.#waits.delete(failOnClose)
+                resolveResponse(response ?? { status: 204 })
+            },
+            reject: (error?: unknown) => {
+                this.#waits.delete(failOnClose)
+                rejectResponse(new HeldRequestRejection(error ?? new Error("Held test request rejected")))
+            },
+            remove: () => {
+                route.active = false
+                if (!requestSettled) {
+                    this.#waits.delete(failOnClose)
+                    const removed = new Error("Held test request removed")
+                    rejectRequest(removed)
+                    rejectResponse(new HeldRequestRejection(removed))
+                }
+            },
+        })
     }
 
     #addRoute(matcher: TestRequestMatcher, response: TestResponse | TestResponder, once: boolean): InternalTestRoute {
@@ -359,6 +473,23 @@ export class TestHttp implements TestRest {
     /** The messages described by the message sends among these requests, in order */
     sentMessages(requests: readonly TestRequest[]): readonly WireMessage[] {
         return Object.freeze(requests.filter(isMessageSend).map((request) => this.#sentMessage(request)))
+    }
+
+    /** The wire message recorded for one message send request */
+    sentMessage(request: TestRequest): WireMessage {
+        return this.#sentMessage(request)
+    }
+
+    /** The wire message recorded for one message edit request */
+    editedMessage(request: TestRequest): WireMessage {
+        let message = this.#edited.get(request)
+        if (!message) this.#edited.set(request, (message = echoedMessage(this.replies, request, true)))
+        return message
+    }
+
+    /** The HTTP status returned for a recorded request, when answered with a Response */
+    responseStatus(request: TestRequest): number | undefined {
+        return this.#status.get(request)
     }
 
     #sentMessage(request: TestRequest): WireMessage {
@@ -418,8 +549,16 @@ export class TestHttp implements TestRest {
         }
         const recorded: TestRequest = Object.freeze({ ...base, matched: route !== undefined })
         this.#requests.push(recorded)
-        if (!route && isMessageSend(recorded)) return Response.json(this.#sentMessage(recorded))
-        if (!route && isMessageEdit(recorded)) return Response.json(echoedMessage(this.replies, recorded, true))
+        if (!route && isMessageSend(recorded)) {
+            this.#status.set(recorded, 200)
+            return Response.json(this.#sentMessage(recorded))
+        }
+        if (!route && isMessageEdit(recorded)) {
+            const edited = echoedMessage(this.replies, recorded, true)
+            this.#edited.set(recorded, edited)
+            this.#status.set(recorded, 200)
+            return Response.json(edited)
+        }
         if (!route) {
             this.record({
                 level: "warn",
@@ -429,6 +568,7 @@ export class TestHttp implements TestRest {
                 status: 404,
                 fields: { method: recorded.method, path: recorded.path },
             })
+            this.#status.set(recorded, 404)
             return Response.json(
                 { code: "NOT_FOUND", message: `No test response matches ${recorded.method} ${recorded.path}` },
                 { status: 404 },
@@ -445,26 +585,53 @@ export class TestHttp implements TestRest {
         const { response } = route
         // A registered Response answers every match lazily without stalling unread cancellation on its tee
         if (typeof response !== "function") {
-            const messageId = isMessageSend(recorded) ? responseMessageId(response) : undefined
-            if (messageId !== undefined)
-                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
-            return response instanceof Response ? cloneStaticResponse(response) : toResponse(response)
+            const httpResponse = response instanceof Response ? cloneStaticResponse(response) : toResponse(response)
+            this.#status.set(recorded, httpResponse.status)
+            this.#recordMessageResponse(recorded, response)
+            return httpResponse
         }
         try {
             const resolved = await settle(Promise.resolve(response(recorded)))
             const httpResponse = toResponse(resolved)
-            const messageId = isMessageSend(recorded) ? responseMessageId(resolved) : undefined
-            if (messageId !== undefined)
-                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
+            this.#status.set(recorded, httpResponse.status)
+            this.#recordMessageResponse(recorded, resolved)
             return httpResponse
         } catch (error) {
+            if (error instanceof HeldRequestRejection) throw error.reason
             if (init.signal?.aborted && error === init.signal.reason) throw error
+            if (this.#closed && error instanceof ClientClosedError) throw error
             this.#recordFailure(
                 error,
                 recorded,
                 `The test response handler for ${recorded.method} ${recorded.path} failed`,
             )
             throw error
+        }
+    }
+
+    #recordMessageResponse(recorded: TestRequest, response: TestResponse) {
+        if (isMessageSend(recorded)) {
+            const messageId = responseMessageId(response)
+            if (messageId !== undefined)
+                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
+            return
+        }
+        if (isMessageEdit(recorded)) {
+            const messageId = responseMessageId(response)
+            if (messageId !== undefined) {
+                const body =
+                    !(response instanceof Response) && typeof response === "object" && response !== null
+                        ? response.body
+                        : undefined
+                if (
+                    typeof body === "object" &&
+                    body !== null &&
+                    typeof (body as { channel_id?: unknown }).channel_id === "string" &&
+                    typeof (body as { content?: unknown }).content === "string"
+                )
+                    this.#edited.set(recorded, Object.freeze({ ...(body as WireMessage) }))
+                else this.#edited.set(recorded, echoedMessage(this.replies, recorded, true, messageId))
+            }
         }
     }
 

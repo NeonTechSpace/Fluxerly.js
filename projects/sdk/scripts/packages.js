@@ -26,7 +26,23 @@ export function packageManifest(version) {
             import: "./dist/effect-testing.js",
             require: "./esm-only.cjs",
         },
+        "./core": { types: "./dist/core.d.ts", import: "./dist/core.js", require: "./esm-only.cjs" },
+        "./edge": { types: "./dist/edge.d.ts", import: "./dist/edge.js", require: "./esm-only.cjs" },
+        "./preflight": { types: "./dist/preflight.d.ts", import: "./dist/preflight.js", require: "./esm-only.cjs" },
+        "./panels": { types: "./dist/panels.d.ts", import: "./dist/panels.js", require: "./esm-only.cjs" },
+        "./bulk": { types: "./dist/bulk.d.ts", import: "./dist/bulk.js", require: "./esm-only.cjs" },
+        "./health": { types: "./dist/health.d.ts", import: "./dist/health.js", require: "./esm-only.cjs" },
+        "./otel": { types: "./dist/otel.d.ts", import: "./dist/otel.js", require: "./esm-only.cjs" },
     })
+    assert.deepEqual(manifest.sideEffects, [
+        "./dist/internal/node-version.js",
+        "./dist/internal/effect-error-yield.js",
+        "./dist/errors.js",
+        "./dist/index.js",
+        "./dist/effect.js",
+        "./dist/testing.js",
+        "./dist/effect-testing.js",
+    ])
     assert.deepEqual(Object.keys(manifest.imports), ["#sdk/*"])
     assert.equal(manifest.imports["#sdk/*"].default, "./dist/*.js")
     const { private: _, scripts: __, devDependencies: ___, ...published } = manifest
@@ -60,6 +76,7 @@ export function commonFiles() {
         ...globSync("examples/*/*.{js,ts}", { cwd: sdk }).map((path) => path.replaceAll("\\", "/")),
         "README.md",
         "agents/AGENTS.md",
+        "agents/SKILL.md",
         "agents/TRIAGE.md",
         "esm-only.cjs",
         "LICENSE",

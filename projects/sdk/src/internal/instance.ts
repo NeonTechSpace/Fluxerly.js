@@ -30,7 +30,7 @@ import { parseRetryAfterHeader } from "#sdk/internal/rest/classify"
 import { defaultRequestOptionKeys, isValidTimeoutMs } from "#sdk/internal/request-options"
 import { readBoundedJson, releaseReader, type ReaderState } from "#sdk/internal/response-json"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
-import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/index"
+import { defaultHttpTransport, type HttpTransport } from "#sdk/internal/transport/http"
 import { createInstanceLinks } from "#sdk/helpers"
 import { parseOptionalDiscoveryFields } from "./instance-discovery.js"
 import type {

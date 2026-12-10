@@ -6,7 +6,6 @@
  * any network error, timeout, non-2xx response or malformed grant.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import { createHash, timingSafeEqual } from "node:crypto"
 import { ConfigurationError } from "#sdk/errors"
 import type {
     HttpRateLimitCoordinatorOptions,
@@ -21,12 +20,7 @@ import { record } from "../decode/primitives.js"
 import { RateLimits, type RateBucketKey, type RateRoute, type RateRouteKey } from "../rate-limits.js"
 import { readBoundedText, type BoundedTextResult } from "../response-json.js"
 import { unsupportedKeyHint } from "../suggest.js"
-import {
-    createServer,
-    type IncomingMessage,
-    type Server,
-    type ServerResponse,
-} from "../transport/coordinator-server.js"
+import type { IncomingMessage, Server, ServerResponse } from "../transport/coordinator-server.js"
 import { platformHttpTransport } from "../transport/http.js"
 
 const defaultHost = "127.0.0.1"
@@ -93,15 +87,25 @@ function notifyUnavailable(coordinator: RateLimitCoordinator, error: unknown): v
     }
 }
 
-function tokenDigest(value: string): Buffer {
-    return createHash("sha256").update(value, "utf8").digest()
+interface CoordinatorCrypto {
+    readonly createHash: typeof import("node:crypto").createHash
+    readonly timingSafeEqual: typeof import("node:crypto").timingSafeEqual
 }
 
-function validBearerToken(header: string | undefined, expected: string, expectedDigest: Buffer): boolean {
+function tokenDigest(cryptoModule: CoordinatorCrypto, value: string): Buffer {
+    return cryptoModule.createHash("sha256").update(value, "utf8").digest()
+}
+
+function validBearerToken(
+    cryptoModule: CoordinatorCrypto,
+    header: string | undefined,
+    expected: string,
+    expectedDigest: Buffer,
+): boolean {
     if (header === undefined || !header.startsWith("Bearer ")) return false
     const presented = header.slice("Bearer ".length)
-    const presentedDigest = tokenDigest(presented)
-    const digestMatches = timingSafeEqual(presentedDigest, expectedDigest)
+    const presentedDigest = tokenDigest(cryptoModule, presented)
+    const digestMatches = cryptoModule.timingSafeEqual(presentedDigest, expectedDigest)
     const lengthMatches = Buffer.byteLength(presented, "utf8") === Buffer.byteLength(expected, "utf8")
     return digestMatches && lengthMatches
 }
@@ -364,7 +368,8 @@ export function createRateLimitCoordinatorServer(
     if (typeof getNow !== "function")
         throw new ConfigurationError("rateLimitCoordinator", "The coordinator server now option must be a function")
 
-    const expectedDigest = authToken === undefined ? undefined : tokenDigest(authToken)
+    let expectedDigest: Buffer | undefined
+    let cryptoModule: CoordinatorCrypto | undefined
     const rates = new RateLimits()
     let globalUntil = 0
     let server: Server | undefined
@@ -373,6 +378,12 @@ export function createRateLimitCoordinatorServer(
     let closed = false
     let startPromise: Promise<string> | undefined
     let closePromise: Promise<void> | undefined
+
+    const isAuthorized = (header: string | undefined): boolean =>
+        authToken === undefined ||
+        (cryptoModule !== undefined &&
+            expectedDigest !== undefined &&
+            validBearerToken(cryptoModule, header, authToken, expectedDigest))
 
     const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
         const method = request.method ?? ""
@@ -384,11 +395,7 @@ export function createRateLimitCoordinatorServer(
             return
         }
         if (method === "POST" && (pathname === "/v1/acquire" || pathname === "/v1/report")) {
-            if (
-                authToken !== undefined &&
-                expectedDigest !== undefined &&
-                !validBearerToken(request.headers.authorization, authToken, expectedDigest)
-            ) {
+            if (!isAuthorized(request.headers.authorization)) {
                 request.resume()
                 sendJson(response, 401, { error: "unauthorized" })
                 return
@@ -469,52 +476,74 @@ export function createRateLimitCoordinatorServer(
             if (boundUrl !== null) return Promise.resolve(boundUrl)
             if (startPromise !== undefined) return startPromise
             let settled = false
-            const pending = new Promise<string>((resolve, reject) => {
-                const httpServer = createServer((req, res) => {
-                    void handleRequest(req, res).catch(() => {
-                        // allow-silent: Unexpected per-request faults answer 500 without crashing the sidecar process
-                        if (!res.headersSent) sendJson(res, 500, { error: "internal_error" })
-                        else res.end()
-                    })
-                })
-                const failStart = (error: unknown) => {
+            let pending: Promise<string> | undefined
+            pending = (async (): Promise<string> => {
+                // Load Node HTTP server and crypto modules lazily so Fetch-only clients never pull node:http or node:crypto
+                const [serverTransport, nodeCrypto] = await Promise.all([
+                    import("../transport/coordinator-server.js"),
+                    authToken === undefined ? Promise.resolve(undefined) : import("node:crypto"),
+                ])
+                if (closed) {
                     settled = true
-                    httpServer.off("error", failStart)
                     if (startPromise === pending) startPromise = undefined
-                    reject(error)
+                    throw new Error("The rate-limit coordinator server closed while starting")
                 }
-                httpServer.once("error", failStart)
-                try {
-                    httpServer.listen({ host, port }, () => {
-                        httpServer.off("error", failStart)
-                        if (closed) {
-                            settled = true
-                            if (startPromise === pending) startPromise = undefined
-                            void closeHttpServer(httpServer).then(() => {
-                                reject(new Error("The rate-limit coordinator server closed while starting"))
-                            })
-                            return
-                        }
-                        const info = httpServer.address()
-                        if (info === null || typeof info === "string") {
-                            settled = true
-                            if (startPromise === pending) startPromise = undefined
-                            void closeHttpServer(httpServer).then(() => {
-                                reject(new Error("The rate-limit coordinator server did not bind to a TCP address"))
-                            })
-                            return
-                        }
-                        server = httpServer
-                        boundAddress = Object.freeze({ host: info.address, port: info.port })
-                        boundUrl = `http://${formatHostForUrl(info.address)}:${info.port}`
-                        settled = true
-                        if (startPromise === pending) startPromise = undefined
-                        resolve(boundUrl)
+                if (authToken !== undefined && nodeCrypto !== undefined) {
+                    cryptoModule = nodeCrypto
+                    expectedDigest = tokenDigest(nodeCrypto, authToken)
+                }
+                return await new Promise<string>((resolve, reject) => {
+                    const httpServer = serverTransport.createServer((req, res) => {
+                        void handleRequest(req, res).catch(() => {
+                            // allow-silent: Unexpected per-request faults answer 500 without crashing the sidecar process
+                            if (!res.headersSent) sendJson(res, 500, { error: "internal_error" })
+                            else res.end()
+                        })
                     })
-                } catch (error) {
-                    failStart(error)
-                }
-            })
+                    const ignoreRuntimeError = () => {
+                        // allow-silent: Post-listen socket and accept errors must not crash the process with an uncaught error event
+                    }
+                    const failStart = (error: unknown) => {
+                        settled = true
+                        httpServer.off("error", failStart)
+                        httpServer.on("error", ignoreRuntimeError)
+                        if (startPromise === pending) startPromise = undefined
+                        reject(error)
+                    }
+                    httpServer.once("error", failStart)
+                    try {
+                        httpServer.listen({ host, port }, () => {
+                            httpServer.off("error", failStart)
+                            httpServer.on("error", ignoreRuntimeError)
+                            if (closed) {
+                                settled = true
+                                if (startPromise === pending) startPromise = undefined
+                                void closeHttpServer(httpServer).then(() => {
+                                    reject(new Error("The rate-limit coordinator server closed while starting"))
+                                })
+                                return
+                            }
+                            const info = httpServer.address()
+                            if (info === null || typeof info === "string") {
+                                settled = true
+                                if (startPromise === pending) startPromise = undefined
+                                void closeHttpServer(httpServer).then(() => {
+                                    reject(new Error("The rate-limit coordinator server did not bind to a TCP address"))
+                                })
+                                return
+                            }
+                            server = httpServer
+                            boundAddress = Object.freeze({ host: info.address, port: info.port })
+                            boundUrl = `http://${formatHostForUrl(info.address)}:${info.port}`
+                            settled = true
+                            if (startPromise === pending) startPromise = undefined
+                            resolve(boundUrl)
+                        })
+                    } catch (error) {
+                        failStart(error)
+                    }
+                })
+            })()
             if (!settled) startPromise = pending
             return pending
         },

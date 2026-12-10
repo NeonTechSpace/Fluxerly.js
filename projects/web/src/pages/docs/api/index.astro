@@ -1,7 +1,7 @@
 ---
 import { ArrowRightIcon } from "../../../lib/icons-ssr"
 import { iconSrc, type IconName } from "../../../lib/art"
-// The reference landing: the four entry points, then the task index and the code catalogue. An entry point's import
+// The reference landing: the public entry points, then the task index and the code catalogue. An entry point's import
 // path shows once, in its summary when the summary names it
 import "../../../styles/reference.css"
 import Docs from "../../../layouts/Docs.astro"
@@ -17,7 +17,19 @@ const toc: TocItem[] = [
     { depth: 2, text: "Error and Log Codes", id: "codes" },
 ]
 
-const entryIcons: Record<string, IconName> = { "js-ts": "sdk-package", effect: "effect-plug", testing: "testing-flask", "effect-testing": "testing-flask" }
+const entryIcons: Record<string, IconName> = {
+    "js-ts": "sdk-package",
+    effect: "effect-plug",
+    testing: "testing-flask",
+    "effect-testing": "testing-flask",
+    core: "toolbox",
+    edge: "deploy-balloon",
+    preflight: "guard-shield",
+    panels: "messages-plane",
+    bulk: "data-database",
+    health: "support-lifebuoy",
+    otel: "logs-scroll",
+}
 ---
 
 <Docs title="API Reference" description="Every method and type of the SDK, by entry point" section="reference" current={referenceUrl} toc={toc}>

@@ -50,7 +50,14 @@
  */
 // Checked first, so an unsupported Node.js version fails with a clear message before any other SDK code runs
 import "./internal/node-version.js"
+import "./internal/effect-error-yield.js"
+import { clearTimeout as realClearTimeout, setTimeout as realSetTimeout } from "node:timers"
+import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
+import * as Config from "effect/Config"
 import * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
@@ -58,9 +65,9 @@ import type * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import { FluxerClient } from "./api/effect/service.js"
 import type { ClientCounters, LogRecord } from "./logging.js"
-import { ApplicationError, ConfigurationError, type ConnectError } from "./errors.js"
+import { ApplicationError, ClientClosedError, ConfigurationError, type ConnectError } from "./errors.js"
 import { keepConvertedFailures, mapFailureCause } from "./internal/effect-failures.js"
-import type { EventName } from "./events.js"
+import type { EventMap, EventName } from "./events.js"
 import type { GatewayErrorData } from "./gateway-payloads.js"
 import type { CommandArgumentSchema } from "./command-arguments.js"
 import type { BatchRequirements, PrefixCommand } from "./native-commands.js"
@@ -75,51 +82,76 @@ import {
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "./messages.js"
 import { createClient, type Client, type ClientOptions } from "./api/effect/client.js"
 import { checkTestOptionKeys, clientWork, TestHarness } from "./internal/testing/harness.js"
-import { botOptionKeys } from "./internal/bot-runner.js"
+import { nativeBotOptionKeys } from "./internal/bot-runner.js"
 import { clientServices } from "./internal/client-registry.js"
 import { TestTimeoutError, type UnhandledTestFailuresError } from "./internal/testing/errors.js"
+import { waitTimeout } from "./internal/testing/wait.js"
 import type {
     TestDisconnectOptions,
     TestEmitOptions,
     TestGatewayCommand,
+    TestGatewayCommandControls,
     TestGatewayCommandHandler,
     TestGatewayCommandMatcher,
     TestReactOptions,
     TestReactionTarget,
+    TestReplayEvent,
+    TestReplayOptions,
     TestRequest,
     TestRequestMatcher,
     TestResponder,
     TestResponse,
     TestSayOptions,
     TestSettings,
+    TestTurnResult,
+    TestWaitForHandledOptions,
     TestWaitOptions,
     TestWorld,
 } from "./internal/testing/types.js"
 import type { Fixtures, WireMessage } from "./internal/testing/fixtures.js"
-import type { InternalTestRoute } from "./internal/testing/http.js"
+import type { InternalTestHold, InternalTestRoute } from "./internal/testing/http.js"
 
 export { createTestWorld } from "./internal/testing/world.js"
+export { createDryRunTransport } from "./internal/testing/dry-run.js"
 export {
     createFixtures,
+    createModelFixtures,
     fixtures,
     fixtureToken,
     type Fixtures,
+    type ModelFixtureIds,
+    type ModelFixtures,
+    type WireAttachment,
+    type WireAuditLogChange,
+    type WireAuditLogEntry,
     type WireChannel,
+    type WireDmChannel,
     type WireForumChannel,
     type WireGuild,
     type WireGuildCreate,
     type WireGuildCreateOverrides,
+    type WireInvite,
+    type WireInviteChannel,
+    type WireInviteGuild,
     type WireMember,
+    type WireMemberChunk,
     type WireMessage,
     type WireOverrides,
+    type WirePermissionOverwrite,
+    type WireReactionAdd,
+    type WireReactionEmoji,
     type WireRole,
+    type WireStageInstance,
     type WireThread,
     type WireUser,
     type WireVoiceIceServer,
     type WireVoiceServerUpdate,
     type WireVoiceSignal,
+    type WireVoiceState,
 } from "./internal/testing/fixtures.js"
 export type {
+    DryRunTransport,
+    DryRunTransportOptions,
     TestGatewayCommand,
     TestGatewayCommandControls,
     TestGatewayCommandHandler,
@@ -128,19 +160,37 @@ export type {
     TestPersonaName,
     TestReactOptions,
     TestReactionTarget,
+    TestReplayEvent,
+    TestReplayOptions,
     TestRequest,
     TestRequestFile,
     TestRequestMatcher,
     TestResponder,
     TestResponse,
+    TestTurnBan,
+    TestTurnChannelEdit,
+    TestTurnDeletion,
+    TestTurnKick,
+    TestTurnReaction,
+    TestTurnResult,
+    TestTurnRoleChange,
+    TestWaitForHandledOptions,
     TestWorld,
     TestWorldApplication,
+    TestWorldBan,
+    TestWorldCapabilitiesOptions,
+    TestWorldCapabilityViolation,
+    TestWorldChannelOverwrite,
     TestWorldDmChannel,
+    TestWorldGuild,
+    TestWorldGuildOptions,
     TestWorldHandledEvent,
     TestWorldInstallOptions,
     TestWorldOptions,
+    TestWorldPersonaConfig,
     TestWorldReactionState,
     TestWorldRestTarget,
+    TestWorldSnapshot,
 } from "./internal/testing/types.js"
 export type {
     TestDisconnectOptions,
@@ -150,6 +200,44 @@ export type {
     TestWaitOptions,
 } from "./internal/testing/types.js"
 export { TestTimeoutError, UnhandledTestFailuresError } from "./internal/testing/errors.js"
+
+/**
+ * Response handler for a native test client's rest.respond and rest.respondOnce: Accepts a plain response, a promise
+ * or an Effect returning a TestResponse
+ *
+ * @category Testing
+ */
+export type EffectTestResponder = (
+    request: TestRequest,
+) => TestResponse | Promise<TestResponse> | Effect.Effect<TestResponse, unknown, unknown>
+
+/**
+ * Gateway command handler for a native test client's gateway.onCommand: Accepts a synchronous callback, a promise or
+ * an Effect
+ *
+ * @category Testing
+ */
+export type EffectTestGatewayCommandHandler = (
+    command: TestGatewayCommand,
+    controls: TestGatewayCommandControls,
+) => void | Promise<void> | Effect.Effect<unknown, unknown>
+
+/**
+ * A one-shot request gate returned by TestRest.hold on a native test client, suspending one matching HTTP request
+ * until release() or reject() is called
+ *
+ * @category Testing
+ */
+export interface EffectTestHold {
+    /** Effect succeeding with the intercepted request once it arrives, or dying with ClientClosedError on shutdown */
+    readonly request: Effect.Effect<TestRequest>
+    /** Answer the held request with a response description or Response, defaulting to HTTP 204 */
+    release(response?: TestResponse): void
+    /** Fail the held request with a network error */
+    reject(error?: unknown): void
+    /** Stop waiting for a request before one matches. Does nothing after a request has been held */
+    remove(): void
+}
 
 /**
  * One registered response of a native test client. Registrations are searched newest first, so a later registration
@@ -207,14 +295,22 @@ export interface TestRest {
      * })
      * ```
      */
-    respond(matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute
+    respond(matcher: TestRequestMatcher, response: TestResponse | EffectTestResponder): TestRoute
     /**
      * Answer the next single matching request with a fixed response or a handler's response, then disarm synchronously
      * before invoking any response handler so concurrent matching requests cannot double-match.
      * The newest matching registration wins, including over earlier routes and automatic message replies.
      * Invalid matchers or responses throw ConfigurationError
+     *
+     * @remarks
+     * The handler may return a TestResponse, a Promise or an Effect
      */
-    respondOnce(matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute
+    respondOnce(matcher: TestRequestMatcher, response: TestResponse | EffectTestResponder): TestRoute
+    /**
+     * Intercept and suspend the next single matching request until release() or reject() is called on the returned
+     * handle. The route disarms synchronously on its first match. Invalid matchers throw ConfigurationError
+     */
+    hold(matcher: TestRequestMatcher): EffectTestHold
 }
 
 /**
@@ -252,7 +348,7 @@ export interface TestGateway {
      * Passing no handler records matched commands for commands() and next() without replying.
      * Invalid matchers or handlers throw ConfigurationError
      */
-    onCommand(matcher: TestGatewayCommandMatcher, handler?: TestGatewayCommandHandler): TestGatewayRoute
+    onCommand(matcher: TestGatewayCommandMatcher, handler?: EffectTestGatewayCommandHandler): TestGatewayRoute
 }
 
 /** Run a test wait as an Effect. A timeout is the typed failure, and misuse or shutdown is a defect */
@@ -261,6 +357,28 @@ function testWait<A>(start: (signal: AbortSignal) => Promise<A>): Effect.Effect<
     return Effect.tryPromise({ try: start, catch: (error) => error }).pipe(
         Effect.catch((error) => (error instanceof TestTimeoutError ? Effect.fail(error) : Effect.die(error))),
     )
+}
+
+/** Bound an Effect wait by a real-time timer independent of Effect TestClock or fake global timers */
+function withRealTimeout<A, E, R>(
+    wait: "waitForHandled",
+    timeoutMs: number | undefined,
+    effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | TestTimeoutError, R> {
+    if (timeoutMs === undefined) return effect
+    const timerEffect = Effect.callback<never, TestTimeoutError>((resume) => {
+        const timer = realSetTimeout(() => resume(Effect.fail(new TestTimeoutError(wait, timeoutMs))), timeoutMs)
+        return Effect.sync(() => realClearTimeout(timer))
+    })
+    return Effect.raceFirst(effect, timerEffect)
+}
+
+interface AdjustableTestClock extends Clock.Clock {
+    readonly adjust: (duration: Duration.Input) => Effect.Effect<void>
+}
+
+function isAdjustableTestClock(clock: Clock.Clock): clock is AdjustableTestClock {
+    return typeof (clock as { adjust?: unknown }).adjust === "function"
 }
 
 /**
@@ -398,6 +516,32 @@ export interface TestClient<M extends MessageCore = Message> {
      */
     idle(options?: TestWaitOptions): Effect.Effect<void, TestTimeoutError>
     /**
+     * Wait for the next matching occurrence of event and settle once all subscribed handlers finish processing it.
+     * Without timeoutMs the wait has no SDK deadline. With timeoutMs, a real-time timer bounds both waiting for the
+     * event and waiting for handlers to finish
+     *
+     * @remarks
+     * Registration happens immediately when this Effect runs. Fails with TestTimeoutError when options.timeoutMs
+     * elapses independent of TestClock, dies with ClientClosedError on shutdown and dies with ConfigurationError for
+     * invalid event names or options
+     */
+    waitForHandled<K extends EventName>(
+        event: K,
+        options?: TestWaitForHandledOptions<EventMap<M>[K]>,
+    ): Effect.Effect<EventMap<M>[K], TestTimeoutError>
+    /**
+     * Replay a recorded or scrubbed sequence of gateway dispatches deterministically.
+     * Each entry accepts Fluxerly's capture shape (`{ event, payload }`), `{ type, payload }` or raw gateway frames
+     * (`{ t, d }`), with optional delayMs, atMs or intervalMs spacing.
+     * When running under a controllable test clock, delays advance the clock deterministically. On real time, delays use
+     * real timers. By default the client settles after each event before moving to the next
+     *
+     * @remarks
+     * Invalid tapes or options die with ConfigurationError before delivering any dispatch. Dies with ClientClosedError
+     * after shutdown and fails with TestTimeoutError when options.timeoutMs elapses
+     */
+    replay(events: Iterable<TestReplayEvent>, options?: TestReplayOptions): Effect.Effect<void, TestTimeoutError>
+    /**
      * Shut the client down, then close the test transport. Reports UnhandledTestFailuresError when application code
      * failed without a handler and failures() did not return that failure, so a broken handler fails the test.
      * Each failure is reported once, so repeating it succeeds
@@ -479,7 +623,13 @@ function openTestClient<
     Scope.Scope | R | ShardingIdentifyServices | ShardingLoadServices | ShardingSaveServices
 > {
     return Effect.gen(function* () {
-        const harness = yield* Effect.sync(() => new TestHarness(options))
+        const clock = yield* Clock.clockWith(Effect.succeed)
+        const adjustableClock = isAdjustableTestClock(clock) ? clock : undefined
+        const capturedContext = yield* Effect.context<never>()
+        const responderContext = Context.omit(Scope.Scope)(capturedContext as Context.Context<Scope.Scope>)
+        const harness = yield* Effect.sync(
+            () => new TestHarness(options, undefined, { fakeClock: adjustableClock !== undefined }),
+        )
         // Added before the client, so the scope closes the transport only after the client's own shutdown finalizer.
         // A failure no application code handled then fails the scope, so a broken handler fails the test
         yield* Effect.addFinalizer(() =>
@@ -512,21 +662,105 @@ function openTestClient<
                 next: (waitOptions?: TestWaitOptions) => testWait((signal) => route.next(waitOptions, signal)),
                 remove: () => route.remove(),
             })
+        const wrapResponder = (response: TestResponse | EffectTestResponder): TestResponse | TestResponder => {
+            if (typeof response !== "function") return response
+            return (request: TestRequest) => {
+                const outcome: unknown = response(request)
+                if (!Effect.isEffect(outcome)) return outcome as TestResponse | Promise<TestResponse>
+                return Effect.runPromiseExit(
+                    (outcome as Effect.Effect<TestResponse, unknown>).pipe(Effect.provideContext(responderContext)),
+                ).then((exit) => {
+                    if (Exit.isSuccess(exit)) return exit.value
+                    throw Cause.squash(exit.cause)
+                })
+            }
+        }
+        const wrapCommandHandler = (
+            handler: EffectTestGatewayCommandHandler | undefined,
+        ): TestGatewayCommandHandler | undefined => {
+            if (typeof handler !== "function") return handler as TestGatewayCommandHandler | undefined
+            return (command: TestGatewayCommand, controls: TestGatewayCommandControls) => {
+                const outcome: unknown = handler(command, controls)
+                if (!Effect.isEffect(outcome)) return outcome as void | Promise<void>
+                return Effect.runPromiseExit(
+                    (outcome as Effect.Effect<unknown, unknown>).pipe(Effect.provideContext(responderContext)),
+                ).then((exit) => {
+                    if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+                })
+            }
+        }
+        const wrapHold = (hold: InternalTestHold): EffectTestHold =>
+            Object.freeze({
+                request: Effect.promise((signal) => hold.waitRequest(signal)),
+                release: (response?: TestResponse) => hold.release(response),
+                reject: (error?: unknown) => hold.reject(error),
+                remove: () => hold.remove(),
+            })
+        const waitForHandled = <K extends EventName>(
+            event: K,
+            waitOptions?: TestWaitForHandledOptions<EventMap<SelectedMessage<F>>[K]>,
+        ): Effect.Effect<EventMap<SelectedMessage<F>>[K], TestTimeoutError> =>
+            Effect.suspend(() => {
+                const timeoutMs = waitTimeout(waitOptions, ["timeoutMs", "filter"])
+                const filter = waitOptions?.filter
+                if (filter !== undefined && typeof filter !== "function")
+                    return Effect.die(
+                        new ConfigurationError("configuration", "Test waitForHandled filter must be a function"),
+                    )
+                if (harness.isClosed) return Effect.die(new ClientClosedError())
+                const awaitMatched: Effect.Effect<EventMap<SelectedMessage<F>>[K]> = Effect.scoped(
+                    Effect.gen(function* () {
+                        const matched = yield* Deferred.make<EventMap<SelectedMessage<F>>[K], unknown>()
+                        const subscription = yield* client.on(event, (payload) =>
+                            Effect.sync(() => {
+                                try {
+                                    if (filter === undefined || filter(payload))
+                                        Deferred.doneUnsafe(matched, Exit.succeed(payload))
+                                } catch (error) {
+                                    Deferred.doneUnsafe(matched, Exit.fail(error))
+                                }
+                            }),
+                        )
+                        return yield* Effect.raceFirst(
+                            Deferred.await(matched).pipe(Effect.orDie),
+                            subscription
+                                .waitForClose()
+                                .pipe(Effect.orDie, Effect.andThen(Effect.die(new ClientClosedError()))),
+                        )
+                    }),
+                )
+                const settled = awaitMatched.pipe(
+                    Effect.flatMap((matched) =>
+                        testWait((signal) => harness.idle(clientWork(client), undefined, signal)).pipe(
+                            Effect.as(matched),
+                        ),
+                    ),
+                )
+                return withRealTimeout("waitForHandled", timeoutMs, settled)
+            })
+        const advanceClock =
+            adjustableClock === undefined
+                ? undefined
+                : (ms: number) =>
+                      Effect.runPromise(
+                          adjustableClock.adjust(Duration.millis(ms)).pipe(Effect.provideContext(responderContext)),
+                      )
         const test: TestClient<SelectedMessage<F>> = Object.freeze({
             client,
             fixtures: harness.fixtures,
             rest: Object.freeze({
-                respond: (matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute =>
-                    wrapRoute(harness.http.respond(matcher, response)),
-                respondOnce: (matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute =>
-                    wrapRoute(harness.http.respondOnce(matcher, response)),
+                respond: (matcher: TestRequestMatcher, response: TestResponse | EffectTestResponder): TestRoute =>
+                    wrapRoute(harness.http.respond(matcher, wrapResponder(response))),
+                respondOnce: (matcher: TestRequestMatcher, response: TestResponse | EffectTestResponder): TestRoute =>
+                    wrapRoute(harness.http.respondOnce(matcher, wrapResponder(response))),
+                hold: (matcher: TestRequestMatcher): EffectTestHold => wrapHold(harness.http.hold(matcher)),
             }),
             gateway: Object.freeze({
                 onCommand: (
                     matcher: TestGatewayCommandMatcher,
-                    handler?: TestGatewayCommandHandler,
+                    handler?: EffectTestGatewayCommandHandler,
                 ): TestGatewayRoute => {
-                    const route = harness.gateway.onCommand(matcher, handler)
+                    const route = harness.gateway.onCommand(matcher, wrapCommandHandler(handler))
                     return Object.freeze({
                         commands: () => route.commands(),
                         next: (waitOptions?: TestWaitOptions) => testWait((signal) => route.next(waitOptions, signal)),
@@ -535,7 +769,12 @@ function openTestClient<
                 },
             }),
             world: harness.world,
-            ready: () => client.connect(),
+            ready: () =>
+                client
+                    .connect()
+                    .pipe(
+                        Effect.andThen(Effect.promise((signal) => harness.syncReadyGuilds(clientWork(client), signal))),
+                    ),
             emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
                 Effect.sync(() => harness.gateway.emit(type, payload, options)),
             emitGatewayError: (data: GatewayErrorData, options?: TestEmitOptions) =>
@@ -547,6 +786,11 @@ function openTestClient<
             failures: () => harness.failures(),
             idle: (options?: TestWaitOptions) =>
                 testWait((signal) => harness.idle(clientWork(client), options, signal)),
+            waitForHandled,
+            replay: (events: Iterable<TestReplayEvent>, replayOptions?: TestReplayOptions) =>
+                testWait((signal) =>
+                    harness.replay(clientWork(client), events, replayOptions, { signal, advanceClock }),
+                ),
             counters: () => client.diagnostics().counters,
             shutdown: () =>
                 client.shutdown().pipe(
@@ -658,6 +902,10 @@ export type TestBotOptions<
     ShardingIdentifyServices = OptionsServices,
     ShardingLoadServices = ShardingIdentifyServices,
     ShardingSaveServices = ShardingLoadServices,
+    State = void,
+    LayerOut = never,
+    LayerError = never,
+    LayerIn = never,
 > = Omit<
     TestClientOptions<
         OptionsError,
@@ -670,21 +918,36 @@ export type TestBotOptions<
     "token"
 > & {
     /** Event handlers, as in runBot */
-    readonly events?: BotEvents<EventError, EventServices, SelectedMessage<F>>
+    readonly events?: BotEvents<EventError, EventServices, SelectedMessage<F>, State>
     /** Skip bot-authored messageCreate and messageUpdate events in the handlers, as in runBot. Defaults to true */
     readonly ignoreBots?: boolean
     /** Prefix commands, as in runBot */
-    readonly commands?: BotCommandsOptions<SelectedMessage<F>>
-    /** Startup work that ready runs before connecting, as in runBot */
+    readonly commands?: BotCommandsOptions<
+        SelectedMessage<F>,
+        Readonly<Record<string, unknown>>,
+        BotCommandEntries<Readonly<Record<string, unknown>>>,
+        never,
+        never,
+        never,
+        {},
+        State
+    >
+    /** Startup work that ready runs before connecting, as in runBot. A non-undefined produced value becomes `state` in event handlers, commands and teardown */
     readonly setup?: (
         client: Client<SelectedMessage<F>>,
-    ) => Effect.Effect<unknown, unknown, SetupServices | Scope.Scope>
+    ) => Effect.Effect<[State] extends [void] ? unknown : State, unknown, SetupServices | Scope.Scope>
     /** Cleanup work run once after client shutdown finishes, as in runBot */
-    readonly teardown?: (
-        client: Client<SelectedMessage<F>>,
-    ) => Effect.Effect<unknown, unknown, TeardownServices | Scope.Scope>
-    /** Token passed to the client, never sent anywhere. Accepts a plain string or an Effect Redacted string. Omit it or pass undefined to use the fixture token */
-    readonly token?: string | Redacted.Redacted<string> | undefined
+    readonly teardown?: [State] extends [void]
+        ? (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices | Scope.Scope>
+        : (
+              client: Client<SelectedMessage<F>>,
+              state?: State,
+          ) => Effect.Effect<unknown, unknown, TeardownServices | Scope.Scope>
+    /** Token passed to the client, never sent anywhere. Accepts a plain string, Redacted string or Effect Config. Omit it, pass undefined or pass a Config to use the fixture token */
+    readonly token?:
+        string | Redacted.Redacted<string> | Config.Config<Redacted.Redacted<string> | string | undefined> | undefined
+    /** Optional Effect Layer built in the test bot's Scope to provide services to setup, events, commands and teardown */
+    readonly layer?: Layer.Layer<LayerOut, LayerError, LayerIn>
     /** Ignored in tests. The creating Scope owns the client's lifetime */
     readonly signal?: unknown
     /** Ignored in tests, which never handle process signals */
@@ -697,7 +960,7 @@ export type TestBotOptions<
 
 /**
  * A native test client running a bot written for runBot. It is a TestClient whose ready first runs the bot's setup,
- * with say and react to send user messages and reactions to the bot
+ * with say, turn and react to send user messages and reactions to the bot and inspect high-level outcomes
  *
  * @category Testing
  */
@@ -751,6 +1014,16 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      * ```
      */
     say(content: string, options?: TestSayOptions): Effect.Effect<readonly WireMessage[], TestTimeoutError>
+    /**
+     * Deliver a message with this content from a human user like say, wait until the bot settles, and return a
+     * structured summary of the incoming message and every successful bot reply, edit, deletion, reaction, role change,
+     * channel edit, ban and kick recorded during the turn. Run ready first
+     *
+     * @remarks
+     * Fails with TestTimeoutError when options.timeoutMs elapses while the bot is still busy, and dies with
+     * ClientClosedError after shutdown. Invalid content or options die with ConfigurationError
+     */
+    turn(content: string, options?: TestSayOptions): Effect.Effect<TestTurnResult, TestTimeoutError>
     /**
      * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
      * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
@@ -829,6 +1102,10 @@ export function createTestBot<
     ShardingIdentifyServices = never,
     ShardingLoadServices = never,
     ShardingSaveServices = never,
+    SetupState = void,
+    LayerOut = never,
+    LayerError = never,
+    LayerIn = never,
 >(
     options: Omit<
         TestClientOptions<
@@ -842,7 +1119,7 @@ export function createTestBot<
         "token"
     > & {
         /** Event handlers, as in runBot */
-        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>, NoInfer<SetupState>>
         /** Skip bot-authored messageCreate and messageUpdate events in the handlers, as in runBot. Defaults to true */
         readonly ignoreBots?: boolean
         /** Prefix commands, as in runBot */
@@ -853,14 +1130,24 @@ export function createTestBot<
             [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
-            G
+            G,
+            NoInfer<SetupState>
         >
-        /** Startup work that ready runs before connecting, as in runBot */
-        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
+        /** Startup work that ready runs before connecting, as in runBot. A non-undefined produced value becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<SetupState, unknown, SetupServices>
         /** Cleanup work run once after client shutdown finishes, as in runBot */
-        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
-        /** Token passed to the client, never sent anywhere. Accepts a plain string or an Effect Redacted string. Omit it or pass undefined to use the fixture token */
-        readonly token?: string | Redacted.Redacted<string> | undefined
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [NoInfer<SetupState>] extends [void] ? undefined : NoInfer<SetupState>,
+        ) => Effect.Effect<unknown, unknown, TeardownServices>
+        /** Token passed to the client, never sent anywhere. Accepts a plain string, Redacted string or Effect Config. Omit it, pass undefined or pass a Config to use the fixture token */
+        readonly token?:
+            | string
+            | Redacted.Redacted<string>
+            | Config.Config<Redacted.Redacted<string> | string | undefined>
+            | undefined
+        /** Optional Effect Layer built in the test bot's Scope to provide services to setup, events, commands and teardown */
+        readonly layer?: Layer.Layer<LayerOut, LayerError, LayerIn>
         /** Ignored in tests. The creating Scope owns the client's lifetime */
         readonly signal?: unknown
         /** Ignored in tests, which never handle process signals */
@@ -1001,7 +1288,7 @@ export function createTestBot<
               }),
 ): Effect.Effect<
     TestBot<SelectedMessage<F>>,
-    ApplicationError,
+    ApplicationError | LayerError,
     | Scope.Scope
     | Exclude<
           | BotEventServices<Events>
@@ -1015,13 +1302,14 @@ export function createTestBot<
           | ReadyServices
           | BotCommandCallbackServices<Callbacks>
           | TeardownServices,
-          Scope.Scope
+          Scope.Scope | LayerOut
       >
+    | Exclude<LayerIn, Scope.Scope>
 > {
     return Effect.gen(function* () {
         if (typeof options !== "object" || options === null || Array.isArray(options))
             return yield* Effect.die(new ConfigurationError("configuration", "Bot options must be an object"))
-        yield* Effect.sync(() => checkTestOptionKeys(options, botOptionKeys))
+        yield* Effect.sync(() => checkTestOptionKeys(options, nativeBotOptionKeys))
         const {
             events,
             ignoreBots,
@@ -1029,6 +1317,7 @@ export function createTestBot<
             setup,
             teardown,
             token,
+            layer,
             signal: _signal,
             processSignals: _processSignals,
             reportFailure: _reportFailure,
@@ -1037,21 +1326,35 @@ export function createTestBot<
         } = options
         if (teardown !== undefined && typeof teardown !== "function")
             return yield* Effect.die(new ConfigurationError("teardown", 'The option "teardown" must be a function'))
-        // Capture services and Scope up front for setup, and omit the outer Scope for teardown so teardown runs in its own Scope
-        const context = yield* Effect.context<Scope.Scope>()
+        if (layer !== undefined && !Layer.isLayer(layer))
+            return yield* Effect.die(
+                new ConfigurationError("configuration", 'The option "layer" must be an Effect Layer'),
+            )
+        const effectiveToken = Config.isConfig(token) ? undefined : token
+        // Capture services and Scope up front, build optional bot.layer first so its finalizers run after client shutdown and teardown
+        const outerContext = yield* Effect.context<Scope.Scope>()
+        const providedContext =
+            layer !== undefined ? yield* Layer.build(layer as Layer.Layer<unknown, unknown, unknown>) : undefined
+        const context = providedContext !== undefined ? Context.merge(outerContext, providedContext) : outerContext
         const teardownContext = Context.omit(Scope.Scope)(context)
         let installed = false
         let createdClient: Client<SelectedMessage<F>> | undefined
         let teardownReported = false
+        let setupStateReady = false
+        let setupStateValue: unknown
         const runTeardownOnce =
             teardown === undefined
                 ? undefined
                 : yield* Effect.cached(
                       Effect.scoped(
                           Effect.suspend(() => {
-                              const result: unknown = (teardown as (client: Client<SelectedMessage<F>>) => unknown)(
-                                  createdClient!,
-                              )
+                              const result: unknown =
+                                  setupStateReady && setupStateValue !== undefined
+                                      ? (teardown as (client: Client<SelectedMessage<F>>, state?: unknown) => unknown)(
+                                            createdClient!,
+                                            setupStateValue,
+                                        )
+                                      : (teardown as (client: Client<SelectedMessage<F>>) => unknown)(createdClient!)
                               return Effect.isEffect(result)
                                   ? result
                                   : Effect.die(
@@ -1086,7 +1389,7 @@ export function createTestBot<
         }
         const { test, harness } = yield* openTestClient({
             ...clientOptions,
-            ...(token === undefined ? {} : { token }),
+            ...(effectiveToken === undefined ? {} : { token: effectiveToken }),
         } as TestClientOptions<
             OptionsError,
             OptionsServices,
@@ -1094,14 +1397,29 @@ export function createTestBot<
             ShardingIdentifyServices,
             ShardingLoadServices,
             ShardingSaveServices
-        >)
+        >).pipe(Effect.provideContext(context))
         createdClient = test.client
+        const trackedSetup =
+            typeof setup === "function"
+                ? (client: Client<SelectedMessage<F>>) => {
+                      const result: unknown = (setup as (client: Client<SelectedMessage<F>>) => unknown)(client)
+                      if (!Effect.isEffect(result)) return result
+                      return result.pipe(
+                          Effect.tap((value) =>
+                              Effect.sync(() => {
+                                  setupStateValue = value
+                                  setupStateReady = true
+                              }),
+                          ),
+                      )
+                  }
+                : setup
         const runSetup = yield* installNativeTestBot(test.client as unknown as Client, {
             events,
             ignoreBots,
             commands,
-            setup,
-        })
+            setup: trackedSetup,
+        }).pipe(Effect.provideContext(context))
         installed = true
         const setupOnce = yield* Effect.cached(runSetup.pipe(Effect.provideContext(context)))
         const shutdown =
@@ -1123,6 +1441,8 @@ export function createTestBot<
             ready: () => setupOnce.pipe(Effect.andThen(test.ready())),
             say: (content: string, sayOptions?: TestSayOptions) =>
                 testWait((signal) => harness.say(clientWork(test.client), content, sayOptions, signal)),
+            turn: (content: string, turnOptions?: TestSayOptions) =>
+                testWait((signal) => harness.turn(clientWork(test.client), content, turnOptions, signal)),
             react: (target: TestReactionTarget, emoji: string, reactOptions?: TestReactOptions) =>
                 testWait((signal) =>
                     harness.react(clientWork(test.client), { target, emoji, options: reactOptions, signal }),
@@ -1130,4 +1450,215 @@ export function createTestBot<
             shutdown,
         })
     }) as never
+}
+
+const runTestBotOptionKeys = ["layer", "ready", "world", "user", "heartbeatIntervalMs"]
+
+/**
+ * Options for {@link runTestBot}: Optional Effect Layer, automatic ready() toggle and per-test world overrides
+ *
+ * @category Testing
+ */
+export interface RunTestBotOptions<LayerOut = never, LayerError = never, LayerIn = never> {
+    /** Optional Effect Layer built for the duration of the test and provided to the bot and test body */
+    readonly layer?: Layer.Layer<LayerOut, LayerError, LayerIn>
+    /** Whether to connect with test.ready() before invoking the test callback, default true */
+    readonly ready?: boolean
+    /** Override the bot's TestWorld configuration for this test run */
+    readonly world?: TestSettings["world"]
+    /** Override the bot account returned in READY for this test run */
+    readonly user?: TestSettings["user"]
+    /** Override the fake gateway heartbeat interval in milliseconds for this test run */
+    readonly heartbeatIntervalMs?: TestSettings["heartbeatIntervalMs"]
+}
+
+/**
+ * Run a native Effect test bot inside a managed Scope and Promise: Creates the test bot from bot options (such as a
+ * defineBot export), optionally provides an Effect Layer, connects with ready() by default, executes the Effect test
+ * callback and closes the Scope cleanly on completion. Any failure or unhandled test failure rejects the returned
+ * Promise with the unwrapped error
+ *
+ * @example
+ * ```ts
+ * import assert from "node:assert/strict"
+ * import { Effect } from "effect"
+ * import { defineBot } from "@neontechspace/fluxerly/effect"
+ * import { runTestBot } from "@neontechspace/fluxerly/effect/testing"
+ *
+ * const bot = defineBot({
+ *     commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } },
+ * })
+ *
+ * export async function pingCheck() {
+ *     const replies = await runTestBot(bot, (test) => test.say("!ping"))
+ *     assert.equal(replies[0]?.content, "Pong!")
+ * }
+ * ```
+ *
+ * @category Testing
+ */
+export async function runTestBot<
+    const F extends MessageFields | undefined = undefined,
+    const Events = unknown,
+    const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
+    const C extends BotCommandEntries<S> = BotCommandEntries<S>,
+    RouterServices = never,
+    OptionsError = never,
+    OptionsServices = never,
+    SetupServices = never,
+    ReadyServices = never,
+    Callbacks = unknown,
+    const G extends Readonly<Record<string, unknown>> = {},
+    TeardownServices = never,
+    ShardingIdentifyServices = never,
+    ShardingLoadServices = never,
+    ShardingSaveServices = never,
+    SetupState = void,
+    BotLayerOut = never,
+    BotLayerError = never,
+    BotLayerIn = never,
+    A = void,
+    E = unknown,
+    LayerOut = never,
+    LayerError = never,
+>(
+    bot: Omit<
+        TestClientOptions<
+            OptionsError,
+            OptionsServices,
+            F,
+            ShardingIdentifyServices,
+            ShardingLoadServices,
+            ShardingSaveServices
+        >,
+        "token"
+    > & {
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>, NoInfer<SetupState>>
+        readonly ignoreBots?: boolean
+        readonly commands?: BotCommandsOptions<
+            SelectedMessage<F>,
+            S,
+            C,
+            [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
+            [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
+            unknown,
+            G,
+            NoInfer<SetupState>
+        >
+        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<SetupState, unknown, SetupServices>
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [NoInfer<SetupState>] extends [void] ? undefined : NoInfer<SetupState>,
+        ) => Effect.Effect<unknown, unknown, TeardownServices>
+        readonly token?:
+            | string
+            | Redacted.Redacted<string>
+            | Config.Config<Redacted.Redacted<string> | string | undefined>
+            | undefined
+        readonly layer?: Layer.Layer<BotLayerOut, BotLayerError, BotLayerIn>
+        readonly signal?: unknown
+        readonly processSignals?: boolean
+        readonly reportFailure?: boolean
+        readonly drainMs?: number
+    } & {
+        readonly events?: Events
+        readonly commands?: Callbacks
+    },
+    run: (test: TestBot<SelectedMessage<F>>) => Effect.Effect<A, E, LayerOut | Scope.Scope>,
+    ...args: [
+        | Exclude<
+              | BotEventServices<Events>
+              | BatchRequirements<C>
+              | RouterServices
+              | OptionsServices
+              | ShardingIdentifyServices
+              | ShardingLoadServices
+              | ShardingSaveServices
+              | SetupServices
+              | ReadyServices
+              | BotCommandCallbackServices<Callbacks>
+              | TeardownServices,
+              Scope.Scope | BotLayerOut
+          >
+        | Exclude<BotLayerIn, Scope.Scope>
+        | Exclude<LayerOut, Scope.Scope>,
+    ] extends [never]
+        ? [options?: RunTestBotOptions<NoInfer<LayerOut>, LayerError, never>]
+        : [
+              options: Omit<RunTestBotOptions<NoInfer<LayerOut>, LayerError, never>, "layer"> & {
+                  /** Effect Layer providing every service required by the bot and test run Effect */
+                  readonly layer: Layer.Layer<
+                      NoInfer<
+                          | Exclude<
+                                | BotEventServices<Events>
+                                | BatchRequirements<C>
+                                | RouterServices
+                                | OptionsServices
+                                | ShardingIdentifyServices
+                                | ShardingLoadServices
+                                | ShardingSaveServices
+                                | SetupServices
+                                | ReadyServices
+                                | BotCommandCallbackServices<Callbacks>
+                                | TeardownServices,
+                                Scope.Scope | BotLayerOut
+                            >
+                          | Exclude<BotLayerIn, Scope.Scope>
+                          | Exclude<LayerOut, Scope.Scope>
+                      >,
+                      LayerError,
+                      never
+                  >
+              },
+          ]
+): Promise<A> {
+    const options = args[0]
+    if (typeof bot !== "object" || bot === null || Array.isArray(bot))
+        throw new ConfigurationError("configuration", "Bot options must be an object")
+    if (typeof run !== "function")
+        throw new ConfigurationError("configuration", "The runTestBot callback must be a function")
+    if (options !== undefined) {
+        if (typeof options !== "object" || options === null || Array.isArray(options))
+            throw new ConfigurationError("configuration", "The runTestBot options must be an object")
+        const unsupported = Object.keys(options).find((key) => !runTestBotOptionKeys.includes(key))
+        if (unsupported !== undefined)
+            throw new ConfigurationError(
+                "configuration",
+                `Unsupported runTestBot option ${JSON.stringify(unsupported)}`,
+            )
+        if (options.ready !== undefined && typeof options.ready !== "boolean")
+            throw new ConfigurationError("configuration", 'The runTestBot option "ready" must be a boolean')
+        if (options.layer !== undefined && !Layer.isLayer(options.layer))
+            throw new ConfigurationError("configuration", 'The runTestBot option "layer" must be an Effect Layer')
+    }
+    const merged =
+        options === undefined
+            ? bot
+            : {
+                  ...bot,
+                  ...(options.world !== undefined ? { world: options.world } : {}),
+                  ...(options.user !== undefined ? { user: options.user } : {}),
+                  ...(options.heartbeatIntervalMs !== undefined
+                      ? { heartbeatIntervalMs: options.heartbeatIntervalMs }
+                      : {}),
+              }
+    const program = Effect.scoped(
+        Effect.gen(function* () {
+            const test = yield* createTestBot(merged as never)
+            if (options?.ready !== false) yield* test.ready()
+            const body: unknown = run(test as unknown as TestBot<SelectedMessage<F>>)
+            if (!Effect.isEffect(body))
+                return yield* Effect.die(
+                    new ConfigurationError("configuration", "The runTestBot callback must return an Effect"),
+                )
+            return yield* body as Effect.Effect<A, unknown, Scope.Scope>
+        }),
+    )
+    const provided =
+        options?.layer !== undefined
+            ? program.pipe(Effect.provide(options.layer as Layer.Layer<never, unknown, never>))
+            : program
+    const exit = await Effect.runPromiseExit(provided as Effect.Effect<A, unknown, never>)
+    if (Exit.isSuccess(exit)) return exit.value
+    throw Cause.squash(exit.cause)
 }

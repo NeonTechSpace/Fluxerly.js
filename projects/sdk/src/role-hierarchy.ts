@@ -1,11 +1,15 @@
 import { GuildOperationError } from "./guilds.js"
 import type { Guild, GuildMember, GuildRole } from "./guilds.js"
 import {
+    compareRoleDisplay,
     compareRoleHierarchy,
     evaluateHighestRole,
     evaluateMemberHierarchy,
     evaluateRoleManagement,
+    isEveryoneRoleSnapshot,
     isRoleAboveInHierarchy,
+    partitionRolesByManageability,
+    sortRolesByHierarchy,
 } from "#sdk/internal/role-hierarchy"
 import { inputValidationFailure } from "./input-validation.js"
 
@@ -43,12 +47,47 @@ export interface RoleManagementInput {
     readonly roles: readonly GuildRole[]
 }
 
+/**
+ * Partition target role IDs by whether an actor's hierarchy rank allows managing them,
+ * using guild, actor and role snapshots already held by the caller
+ *
+ * @category Roles and permissions
+ */
+export interface RolePartitionInput {
+    /** Community that owns the actor and supplied role observations */
+    readonly guild: Guild
+    /** Member whose hierarchy rank is being evaluated */
+    readonly actor: GuildMember
+    /** Decimal role IDs to classify as manageable, unmanageable or missing */
+    readonly roleIds: readonly string[]
+    /** Role observations covering every explicit role assigned to the actor and any roles to inspect */
+    readonly roles: readonly GuildRole[]
+}
+
+/**
+ * Frozen result of hierarchy.partitionManageableRoles, grouping target role IDs by manageability and presence
+ *
+ * @category Roles and permissions
+ */
+export interface RolePartitionResult {
+    /** Roles from roleIds found in roles that the actor's hierarchy rank allows managing, deduplicated in first-seen order */
+    readonly manageable: readonly GuildRole[]
+    /** Roles from roleIds found in roles that the actor cannot manage, deduplicated in first-seen order */
+    readonly unmanageable: readonly GuildRole[]
+    /** Valid decimal role IDs from roleIds absent from roles, deduplicated in first-seen order */
+    readonly missing: readonly string[]
+}
+
 type HierarchyOperation =
     | "hierarchy.compare"
+    | "hierarchy.compareDisplay"
     | "hierarchy.isAbove"
     | "hierarchy.canManage"
     | "hierarchy.highestRole"
     | "hierarchy.canManageRole"
+    | "hierarchy.sort"
+    | "hierarchy.isEveryoneRole"
+    | "hierarchy.partitionManageableRoles"
 
 const inputFailure = (operation: HierarchyOperation, path: string, explanation: string) =>
     new GuildOperationError({
@@ -74,6 +113,32 @@ export type HierarchyHelpers = Readonly<{
      * It does not evaluate permissions, multi-factor authentication (MFA), membership visibility or whether a provider endpoint accepts an action
      */
     compare(left: GuildRole, right: GuildRole): -1 | 0 | 1
+    /**
+     * Compare two roles by their display order in Fluxer's member list, using `hoistPosition ?? position` (larger is
+     * higher) and breaking ties with `hierarchy.compare`.
+     * Returns `1` when left displays higher, `-1` when right displays higher and `0` for the same role.
+     * Malformed or cross-community snapshots throw GuildOperationError hierarchy.compareDisplay/input
+     */
+    compareDisplay(left: GuildRole, right: GuildRole): -1 | 0 | 1
+    /**
+     * Return a new frozen array of roles sorted highest-first by `hierarchy.compare` without mutating the input array.
+     * Malformed, duplicate or cross-community snapshots throw GuildOperationError hierarchy.sort/input
+     */
+    sort(roles: readonly GuildRole[]): readonly GuildRole[]
+    /**
+     * Return whether a role snapshot is the community's implicit everyone role (`role.id === guildId` in the same
+     * community).
+     * Malformed role objects or invalid decimal IDs throw GuildOperationError hierarchy.isEveryoneRole/input
+     */
+    isEveryoneRole(role: Pick<GuildRole, "id"> & { readonly guildId?: string }, guildId: string): boolean
+    /**
+     * Partition a list of target role IDs into frozen `manageable`, `unmanageable` and `missing` arrays using the same
+     * rank rules as `hierarchy.canManageRole`.
+     * Duplicate target IDs are deduplicated in first-seen order.
+     * Malformed, incomplete, duplicate or cross-community snapshots throw GuildOperationError
+     * hierarchy.partitionManageableRoles/input
+     */
+    partitionManageableRoles(input: RolePartitionInput): RolePartitionResult
     /**
      * Check whether a supplied role outranks another role, without fetching either one.
      * Equal positions are ordered by numeric ID, with the smaller ID higher. Comparing a role with itself returns false.
@@ -157,6 +222,46 @@ export const hierarchy: HierarchyHelpers = Object.freeze({
                 "Role snapshots must contain same-community decimal IDs and nonnegative 32-bit integer positions",
             )
         return comparison
+    },
+    compareDisplay(left: GuildRole, right: GuildRole): -1 | 0 | 1 {
+        const comparison = compareRoleDisplay(left, right)
+        if (comparison === undefined)
+            throw inputFailure(
+                "hierarchy.compareDisplay",
+                "roles",
+                "Role snapshots must contain same-community decimal IDs, nonnegative 32-bit positions and optional signed 32-bit hoistPosition values",
+            )
+        return comparison
+    },
+    sort(roles: readonly GuildRole[]): readonly GuildRole[] {
+        const sorted = sortRolesByHierarchy(roles)
+        if (sorted === undefined)
+            throw inputFailure(
+                "hierarchy.sort",
+                "roles",
+                "Roles must be an array of unique same-community role snapshots with valid decimal IDs and positions",
+            )
+        return sorted
+    },
+    isEveryoneRole(role: Pick<GuildRole, "id"> & { readonly guildId?: string }, guildId: string): boolean {
+        const result = isEveryoneRoleSnapshot(role, guildId)
+        if (result === undefined)
+            throw inputFailure(
+                "hierarchy.isEveryoneRole",
+                "role",
+                "Role snapshot and guildId must contain valid decimal IDs",
+            )
+        return result
+    },
+    partitionManageableRoles(input: RolePartitionInput): RolePartitionResult {
+        const result = partitionRolesByManageability(input)
+        if (result === undefined)
+            throw inputFailure(
+                "hierarchy.partitionManageableRoles",
+                "input",
+                "Hierarchy partition input must contain consistent guild, actor, decimal roleIds and unique role snapshots covering the actor",
+            )
+        return result
     },
     isAbove(left: GuildRole, right: GuildRole): boolean {
         const above = isRoleAboveInHierarchy(left, right)

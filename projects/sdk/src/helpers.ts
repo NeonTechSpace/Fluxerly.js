@@ -1,13 +1,11 @@
 import { FluxerlyError, operationDetails } from "./errors.js"
 import { operationErrorMessage } from "./api-errors.js"
-import { err, ok, type Result } from "neverthrow"
 import { Permissions } from "./guilds.js"
 import type { GuildMember } from "./guilds.js"
 import type { PermissionOverwrite } from "./channels.js"
 import type { User } from "./users.js"
 import type { MessageReference } from "./messages.js"
 import { permissionLabel } from "./internal/permission-labels.js"
-import { guildShardId, maximumShardCount } from "./internal/sharding.js"
 import { inputId } from "./internal/decode/primitives.js"
 
 const snowflakeEpochMs = 1_420_070_400_000n
@@ -15,7 +13,34 @@ const snowflakeTimestampShift = 22n
 const largestSnowflake = (1n << 63n) - 1n
 const largestPermissionBits = (1n << 64n) - 1n
 const largestTimestampSeconds = 8_640_000_000_000
+const maximumShardCount = 16_384
 const markdownEscapable = /[[\]()\\*_~`@#\-|:<>]/gu
+const mentionTokenPattern = /<@!?[0-9]+>|<@&[0-9]+>|@(?:everyone|here)/gu
+
+/**
+ * Zero-dependency result union used internally by pure helper cores and converted to Result or Effect at API boundaries
+ *
+ * @internal
+ */
+export type PureResult<A, E> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: E }
+
+/**
+ * Construct a successful PureResult
+ *
+ * @internal
+ */
+export function pureOk<A>(value: A): PureResult<A, never> {
+    return { ok: true, value }
+}
+
+/**
+ * Construct a failed PureResult
+ *
+ * @internal
+ */
+export function pureErr<E>(error: E): PureResult<never, E> {
+    return { ok: false, error }
+}
 
 /**
  * Choose how Fluxer displays a timestamp in a message. The viewer's locale and timezone control its rendered text
@@ -149,6 +174,10 @@ export class HelperError extends FluxerlyError {
         /** Helper that rejected the input */
         readonly operation:
             | "format.escapeMarkdown"
+            | "format.codeBlock"
+            | "format.inlineCode"
+            | "format.duration"
+            | "format.stripMentions"
             | "format.userMention"
             | "format.roleMention"
             | "format.channelMention"
@@ -173,6 +202,8 @@ export class HelperError extends FluxerlyError {
             | "permissionBits.patchOverwrite"
             | "permissionBits.refusedGrants"
             | "permissionBits.sameOverwrites"
+            | "permissionBits.isEmptyOverwrite"
+            | "permissionBits.overwriteSatisfies"
             | "colors.parse"
             | "colors.toHex"
             | "colors.toRgb"
@@ -184,6 +215,7 @@ export class HelperError extends FluxerlyError {
             | "links.installation"
             | "embed.color"
             | "embed.timestamp"
+            | "reactions.normalizeUnicode"
             | "voiceWaveform",
         /** Invalid input category, without retaining the rejected value */
         readonly reason:
@@ -220,124 +252,128 @@ export class HelperError extends FluxerlyError {
     }
 }
 
+const helperHintByOperation: Readonly<Partial<Record<`${HelperError["reason"]}:${HelperError["operation"]}`, string>>> =
+    {
+        "markup:format.parseMention":
+            "Use format.tryParseMention for untrusted user text, or check that the text is a single user, role or channel mention",
+        "markup:format.parseTimestamp":
+            "Use format.tryParseTimestamp for untrusted user text, or check that the text is valid timestamp markup such as <t:1700000000:R>",
+        "markup:format.parseCustomEmoji":
+            "Use format.tryParseCustomEmoji for untrusted user text, or check that the text is custom emoji markup such as <:name:123>",
+        "markup:format.timestamp":
+            "Pass a style from TimestampStyles, such as TimestampStyles.RelativeTime, or omit style to use the default",
+        "time:format.duration": "Pass a finite nonnegative duration in milliseconds, such as 1500 or 60_000",
+        "time:format.parseTimestamp":
+            "Use format.tryParseTimestamp for untrusted user text, because timestamp values outside the supported Date range cannot be converted",
+        "time:snowflakes.boundary":
+            "Pass a valid Date on or after 2015-01-01T00:00:00Z and within the Fluxer snowflake time range",
+        "time:embed.timestamp": "Pass a valid Date or finite Unix epoch milliseconds within the Date range",
+        "permissionBits:permissionBits.overwrite":
+            'Pass { id, type, allow?, deny? } with a decimal ID, type set to "role" or "member", and optional bigint bitfields or Permissions name arrays',
+        "permissionBits:permissionBits.patchOverwrite":
+            "Pass undefined or an overwrite with bigint allow and deny, and put each permission name from Permissions in at most one of allow, deny or inherit",
+        "permissionBits:permissionBits.refusedGrants":
+            "Pass overwrites with bigint allow and deny and a bigint held-permissions bitfield, such as Permissions.ManageRoles",
+        "permissionBits:permissionBits.sameOverwrites":
+            "Pass arrays of overwrites with unique decimal IDs, type set to role or member, and bigint allow and deny",
+        "permissionBits:permissionBits.isEmptyOverwrite":
+            "Pass an overwrite object with unsigned 64-bit bigint allow and deny fields",
+        "permissionBits:permissionBits.overwriteSatisfies":
+            "Pass undefined or an overwrite with bigint allow and deny as current, and an overwrite with bigint allow and deny as required",
+        "permissionBits:permissionBits.label": 'Pass a key of Permissions, such as "ManageMessages" or "SendMessages"',
+        "link:links.installation":
+            "Omit options, or pass { permissions } with an unsigned 64-bit bigint bitfield from Permissions",
+        "link:links.message":
+            "Pass the message and the matching channel it belongs to, with a decimal guildId for community channels and no guildId for direct messages",
+        "color:colors.parse":
+            'Pass an integer from 0 through 16,777,215, a 6-digit hex string such as "#ff8800", or an [r, g, b] array of 0 through 255 integers',
+        "color:embed.color":
+            'Pass an integer from 0 through 16,777,215, a 6-digit hex string such as "#ff8800", or an [r, g, b] array of 0 through 255 integers',
+        "text:format.codeBlock":
+            "Pass a string for the code block body, and an optional language string containing no backticks or line breaks",
+        "limit:voiceWaveform": "Omit options, or pass { maxPoints } with an integer from 1 through 256",
+        "limit:text.truncate":
+            "Pass { maxLength } with a positive safe integer, and keep any suffix at most maxLength code units long",
+    }
+
+const defaultHelperHint: Readonly<Record<HelperError["reason"], string>> = {
+    id: 'Keep Fluxer IDs as decimal strings, such as "123456789012345678", rather than converting them to numbers',
+    markup: "Pass an object with a valid emoji name, a decimal string id and an optional boolean animated",
+    time: "Pass a valid Date on or after 1970-01-01T00:00:00Z",
+    permissionBits:
+        "Use Permissions flags such as Permissions.SendMessages, permissionBits.from([...]), or a bigint bitfield",
+    link: "Pass a channel object with a decimal id, including guildId for community channels and omitting guildId for direct messages",
+    color: "Convert hex strings or RGB tuples with colors.parse first, or pass an integer from 0 through 16,777,215",
+    text: "Pass a string value, converting numbers or other values explicitly before calling this helper",
+    limit: "Pass { maxLength } with a positive safe integer, using at least 2 when the text contains emoji or other surrogate pairs",
+    shardCount: "Pass the positive integer total shard count, from 1 through 16,384",
+    resource:
+        "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook",
+    audio: "Pass a Float32Array or number array of finite audio samples and a positive finite sampleRate in hertz, such as 48000",
+}
+
 /** Suggested next step for a HelperError, without including the rejected value */
 function helperHint(operation: HelperError["operation"], reason: HelperError["reason"]): string {
-    switch (reason) {
-        case "id":
-            return 'Keep Fluxer IDs as decimal strings, such as "123456789012345678", rather than converting them to numbers'
-        case "markup":
-            if (operation === "format.parseMention")
-                return "Use format.tryParseMention for untrusted user text, or check that the text is a single user, role or channel mention"
-            if (operation === "format.parseTimestamp")
-                return "Use format.tryParseTimestamp for untrusted user text, or check that the text is valid timestamp markup such as <t:1700000000:R>"
-            if (operation === "format.parseCustomEmoji")
-                return "Use format.tryParseCustomEmoji for untrusted user text, or check that the text is custom emoji markup such as <:name:123>"
-            if (operation === "format.timestamp")
-                return "Pass a style from TimestampStyles, such as TimestampStyles.RelativeTime, or omit style to use the default"
-            return "Pass an object with a valid emoji name, a decimal string id and an optional boolean animated"
-        case "time":
-            if (operation === "format.parseTimestamp")
-                return "Use format.tryParseTimestamp for untrusted user text, because timestamp values outside the supported Date range cannot be converted"
-            if (operation === "snowflakes.boundary")
-                return "Pass a valid Date on or after 2015-01-01T00:00:00Z and within the Fluxer snowflake time range"
-            if (operation === "embed.timestamp")
-                return "Pass a valid Date or finite Unix epoch milliseconds within the Date range"
-            return "Pass a valid Date on or after 1970-01-01T00:00:00Z"
-        case "permissionBits":
-            if (operation === "permissionBits.overwrite")
-                return 'Pass { id, type, allow?, deny? } with a decimal ID, type set to "role" or "member", and optional bigint bitfields or Permissions name arrays'
-            if (operation === "permissionBits.patchOverwrite")
-                return "Pass undefined or an overwrite with bigint allow and deny, and put each permission name from Permissions in at most one of allow, deny or inherit"
-            if (operation === "permissionBits.refusedGrants")
-                return "Pass overwrites with bigint allow and deny and a bigint held-permissions bitfield, such as Permissions.ManageRoles"
-            if (operation === "permissionBits.sameOverwrites")
-                return "Pass arrays of overwrites with unique decimal IDs, type set to role or member, and bigint allow and deny"
-            if (operation === "permissionBits.label")
-                return 'Pass a key of Permissions, such as "ManageMessages" or "SendMessages"'
-            return "Use Permissions flags such as Permissions.SendMessages, permissionBits.from([...]), or a bigint bitfield"
-        case "link":
-            if (operation === "links.installation")
-                return "Omit options, or pass { permissions } with an unsigned 64-bit bigint bitfield from Permissions"
-            if (operation === "links.message")
-                return "Pass the message and the matching channel it belongs to, with a decimal guildId for community channels and no guildId for direct messages"
-            return "Pass a channel object with a decimal id, including guildId for community channels and omitting guildId for direct messages"
-        case "color":
-            return operation === "colors.parse" || operation === "embed.color"
-                ? 'Pass an integer from 0 through 16,777,215, a 6-digit hex string such as "#ff8800", or an [r, g, b] array of 0 through 255 integers'
-                : "Convert hex strings or RGB tuples with colors.parse first, or pass an integer from 0 through 16,777,215"
-        case "text":
-            return "Pass a string value, converting numbers or other values explicitly before calling this helper"
-        case "limit":
-            if (operation === "voiceWaveform")
-                return "Omit options, or pass { maxPoints } with an integer from 1 through 256"
-            if (operation === "text.truncate")
-                return "Pass { maxLength } with a positive safe integer, and keep any suffix at most maxLength code units long"
-            return "Pass { maxLength } with a positive safe integer, using at least 2 when the text contains emoji or other surrogate pairs"
-        case "shardCount":
-            return "Pass the positive integer total shard count, from 1 through 16,384"
-        case "resource":
-            return "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook"
-        case "audio":
-            return "Pass a Float32Array or number array of finite audio samples and a positive finite sampleRate in hertz, such as 48000"
-    }
+    return helperHintByOperation[`${reason}:${operation}`] ?? defaultHelperHint[reason]
+}
+
+const helperExplanationByOperation: Readonly<
+    Partial<Record<`${HelperError["reason"]}:${HelperError["operation"]}`, string>>
+> = {
+    "markup:format.parseMention": "Text must be a user, role, or channel mention such as <@123>",
+    "markup:format.parseTimestamp": "Text must be timestamp markup such as <t:1700000000:R>",
+    "markup:format.parseCustomEmoji": "Text must be custom emoji markup such as <:name:123>",
+    "markup:format.timestamp": "Timestamp style must be one of the TimestampStyles values",
+    "time:format.duration": "Duration must be a finite nonnegative number of milliseconds",
+    "time:format.parseTimestamp": "Timestamp markup must hold a time after the Unix epoch that a Date can represent",
+    "time:snowflakes.boundary":
+        "The Date must be valid, from 2015-01-01T00:00:00Z (the Fluxer ID epoch) through the largest ID time",
+    "time:embed.timestamp": "Timestamp must be a valid Date, or Unix epoch milliseconds within the Date range",
+    "time:format.timestamp": "The Date must be valid and after the Unix epoch",
+    "permissionBits:permissionBits.overwrite":
+        "The overwrite input must be an object with a decimal ID, type of role or member, and optional allow and deny as bigints from 0 through 18,446,744,073,709,551,615 or arrays of Permissions keys",
+    "permissionBits:permissionBits.patchOverwrite":
+        "The current overwrite must be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the change may hold only allow, deny and inherit lists of Permissions keys, with each permission in at most one list",
+    "permissionBits:permissionBits.refusedGrants":
+        "The current and next overwrites must each be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the held permissions must be a bigint in that range",
+    "permissionBits:permissionBits.sameOverwrites":
+        "Each list must be an array of overwrites, each with a decimal ID that appears once in the list, a type of role or member, and allow and deny as bigints from 0 through 18,446,744,073,709,551,615",
+    "permissionBits:permissionBits.isEmptyOverwrite":
+        "The overwrite must be an object with allow and deny as bigints from 0 through 18,446,744,073,709,551,615",
+    "permissionBits:permissionBits.overwriteSatisfies":
+        "The current overwrite must be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the required overwrite must hold allow and deny in that range",
+    "link:links.installation": "Installation link options must be an object that may contain only permissions",
+    "link:links.message":
+        "The message must have a decimal id and belong to the given channel, and the channel must have a decimal id and, for a community channel, a decimal guildId",
+    "color:colors.parse":
+        "Colors must be integers from 0 through 16,777,215, 6-digit hex strings such as #ff8800, or [red, green, blue] arrays of integers from 0 through 255",
+    "color:embed.color":
+        "Colors must be integers from 0 through 16,777,215, 6-digit hex strings such as #ff8800, or [red, green, blue] arrays of integers from 0 through 255",
+    "text:format.codeBlock":
+        "Code block text must be a string, and any language tag must be a string without backticks or line breaks",
+    "limit:voiceWaveform": "Waveform options must be an object with only maxPoints, an integer from 1 through 256",
+    "limit:text.truncate":
+        "Truncate options must be an object with only maxLength, a positive safe integer, and an optional suffix, a well-formed string of at most maxLength units",
+}
+
+const defaultHelperExplanation: Readonly<Record<HelperError["reason"], string>> = {
+    id: "IDs must be decimal strings from 0 through 9,223,372,036,854,775,807, because JavaScript numbers cannot hold Fluxer IDs exactly",
+    markup: "Custom emoji must have a name of letters, digits, underscores, or hyphens, a decimal id, and an optional boolean animated",
+    time: "The Date must be valid",
+    permissionBits:
+        "Permission bits must be a bigint from 0 through 18,446,744,073,709,551,615, and permission names must be keys of Permissions",
+    link: "The channel must be an object with a decimal id and, for a community channel, a decimal guildId",
+    color: "Colors must be integers from 0 through 16,777,215",
+    text: "Text must be a string",
+    limit: "Split options must be an object with only maxLength, a positive safe integer of at least 2 when the text contains surrogate pairs",
+    shardCount: "The total shard count must be an integer from 1 through 16,384",
+    resource: 'The resource must be one of the NotFoundResource names, such as "channel" or "message"',
+    audio: "Samples must be an array, typed array or other array-like object of finite numbers, and the sample rate a positive finite number of hertz",
 }
 
 /** What the helper accepts, for the HelperError message. It never includes the rejected value */
 function helperExplanation(operation: HelperError["operation"], reason: HelperError["reason"]): string {
-    switch (reason) {
-        case "id":
-            return "IDs must be decimal strings from 0 through 9,223,372,036,854,775,807, because JavaScript numbers cannot hold Fluxer IDs exactly"
-        case "markup":
-            if (operation === "format.parseMention")
-                return "Text must be a user, role, or channel mention such as <@123>"
-            if (operation === "format.parseTimestamp") return "Text must be timestamp markup such as <t:1700000000:R>"
-            if (operation === "format.parseCustomEmoji") return "Text must be custom emoji markup such as <:name:123>"
-            if (operation === "format.timestamp") return "Timestamp style must be one of the TimestampStyles values"
-            return "Custom emoji must have a name of letters, digits, underscores, or hyphens, a decimal id, and an optional boolean animated"
-        case "time":
-            if (operation === "format.parseTimestamp")
-                return "Timestamp markup must hold a time after the Unix epoch that a Date can represent"
-            if (operation === "snowflakes.boundary")
-                return "The Date must be valid, from 2015-01-01T00:00:00Z (the Fluxer ID epoch) through the largest ID time"
-            if (operation === "embed.timestamp")
-                return "Timestamp must be a valid Date, or Unix epoch milliseconds within the Date range"
-            if (operation === "format.timestamp") return "The Date must be valid and after the Unix epoch"
-            return "The Date must be valid"
-        case "permissionBits":
-            if (operation === "permissionBits.overwrite")
-                return "The overwrite input must be an object with a decimal ID, type of role or member, and optional allow and deny as bigints from 0 through 18,446,744,073,709,551,615 or arrays of Permissions keys"
-            if (operation === "permissionBits.patchOverwrite")
-                return "The current overwrite must be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the change may hold only allow, deny and inherit lists of Permissions keys, with each permission in at most one list"
-            if (operation === "permissionBits.refusedGrants")
-                return "The current and next overwrites must each be undefined or hold allow and deny as bigints from 0 through 18,446,744,073,709,551,615, and the held permissions must be a bigint in that range"
-            if (operation === "permissionBits.sameOverwrites")
-                return "Each list must be an array of overwrites, each with a decimal ID that appears once in the list, a type of role or member, and allow and deny as bigints from 0 through 18,446,744,073,709,551,615"
-            return "Permission bits must be a bigint from 0 through 18,446,744,073,709,551,615, and permission names must be keys of Permissions"
-        case "link":
-            if (operation === "links.installation")
-                return "Installation link options must be an object that may contain only permissions"
-            if (operation === "links.message")
-                return "The message must have a decimal id and belong to the given channel, and the channel must have a decimal id and, for a community channel, a decimal guildId"
-            return "The channel must be an object with a decimal id and, for a community channel, a decimal guildId"
-        case "color":
-            return operation === "colors.parse" || operation === "embed.color"
-                ? "Colors must be integers from 0 through 16,777,215, 6-digit hex strings such as #ff8800, or [red, green, blue] arrays of integers from 0 through 255"
-                : "Colors must be integers from 0 through 16,777,215"
-        case "text":
-            return "Text must be a string"
-        case "limit":
-            if (operation === "voiceWaveform")
-                return "Waveform options must be an object with only maxPoints, an integer from 1 through 256"
-            if (operation === "text.truncate")
-                return "Truncate options must be an object with only maxLength, a positive safe integer, and an optional suffix, a well-formed string of at most maxLength units"
-            return "Split options must be an object with only maxLength, a positive safe integer of at least 2 when the text contains surrogate pairs"
-        case "shardCount":
-            return "The total shard count must be an integer from 1 through 16,384"
-        case "resource":
-            return 'The resource must be one of the NotFoundResource names, such as "channel" or "message"'
-        case "audio":
-            return "Samples must be an array, typed array or other array-like object of finite numbers, and the sample rate a positive finite number of hertz"
-    }
+    return helperExplanationByOperation[`${reason}:${operation}`] ?? defaultHelperExplanation[reason]
 }
 
 /**
@@ -409,71 +445,71 @@ function validPermissionBits(bits: unknown): bits is bigint {
 function namedPermissions(
     names: readonly PermissionName[],
     operation: HelperError["operation"],
-): Result<bigint, HelperError> {
-    if (!Array.isArray(names)) return err(helperError(operation, "permissionBits"))
+): PureResult<bigint, HelperError> {
+    if (!Array.isArray(names)) return pureErr(helperError(operation, "permissionBits"))
     let bits = 0n
     for (const name of names) {
         if (typeof name !== "string" || !Object.hasOwn(Permissions, name))
-            return err(helperError(operation, "permissionBits"))
+            return pureErr(helperError(operation, "permissionBits"))
         bits |= Permissions[name as PermissionName]
     }
-    return ok(bits)
+    return pureOk(bits)
 }
 
 const overwriteKeys = ["id", "type", "allow", "deny"] as const
 const patchKeys = ["allow", "deny", "inherit"] as const
 
-function overwriteMask(value: unknown, operation: HelperError["operation"]): Result<bigint, HelperError> {
-    if (value === undefined) return ok(0n)
+function overwriteMask(value: unknown, operation: HelperError["operation"]): PureResult<bigint, HelperError> {
+    if (value === undefined) return pureOk(0n)
     if (typeof value === "bigint")
-        return validPermissionBits(value) ? ok(value) : err(helperError(operation, "permissionBits"))
+        return validPermissionBits(value) ? pureOk(value) : pureErr(helperError(operation, "permissionBits"))
     return namedPermissions(value as readonly PermissionName[], operation)
 }
 
-function buildOverwrite(value: unknown): Result<PermissionOverwrite, HelperError> {
+function buildOverwrite(value: unknown): PureResult<PermissionOverwrite, HelperError> {
     const operation = "permissionBits.overwrite"
     if (typeof value !== "object" || value === null || Array.isArray(value))
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     if (Object.keys(value).some((key) => !overwriteKeys.includes(key as (typeof overwriteKeys)[number])))
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     // Read each caller field once, so the validated fields are the ones returned
     const { id: rawId, type, allow: rawAllow, deny: rawDeny } = value as Record<string, unknown>
     const id = inputId(rawId)
-    if (id === undefined) return err(helperError(operation, "id"))
-    if (type !== "role" && type !== "member") return err(helperError(operation, "permissionBits"))
+    if (id === undefined) return pureErr(helperError(operation, "id"))
+    if (type !== "role" && type !== "member") return pureErr(helperError(operation, "permissionBits"))
     const allow = overwriteMask(rawAllow, operation)
-    if (allow.isErr()) return err(allow.error)
+    if (!allow.ok) return allow
     const deny = overwriteMask(rawDeny, operation)
-    if (deny.isErr()) return err(deny.error)
-    return ok(Object.freeze({ id, type, allow: allow.value, deny: deny.value }))
+    if (!deny.ok) return deny
+    return pureOk(Object.freeze({ id, type, allow: allow.value, deny: deny.value }))
 }
 
 function patchedOverwrite(
     current: Pick<PermissionOverwrite, "allow" | "deny"> | undefined,
     change: OverwritePatch,
-): Result<Readonly<Pick<PermissionOverwrite, "allow" | "deny">>, HelperError> {
+): PureResult<Readonly<Pick<PermissionOverwrite, "allow" | "deny">>, HelperError> {
     const operation = "permissionBits.patchOverwrite"
     if (typeof change !== "object" || change === null || Array.isArray(change))
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     if (Object.keys(change).some((key) => !patchKeys.includes(key as (typeof patchKeys)[number])))
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     // Read each caller field once, so the validated lists are the ones applied
     const lists = [change.allow, change.deny, change.inherit]
     const [allowed, denied, inherited] = lists.map((names) =>
-        names === undefined ? ok(0n) : namedPermissions(names, operation),
+        names === undefined ? pureOk(0n) : namedPermissions(names, operation),
     )
-    if (allowed!.isErr()) return err(allowed!.error)
-    if (denied!.isErr()) return err(denied!.error)
-    if (inherited!.isErr()) return err(inherited!.error)
+    if (!allowed!.ok) return allowed!
+    if (!denied!.ok) return denied!
+    if (!inherited!.ok) return inherited!
     const [allow, deny, inherit] = [allowed!.value, denied!.value, inherited!.value]
     if ((allow & deny) !== 0n || (allow & inherit) !== 0n || (deny & inherit) !== 0n)
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     if (current !== undefined && (typeof current !== "object" || current === null))
-        return err(helperError(operation, "permissionBits"))
+        return pureErr(helperError(operation, "permissionBits"))
     const before = current === undefined ? { allow: 0n, deny: 0n } : { allow: current.allow, deny: current.deny }
     if (!validPermissionBits(before.allow) || !validPermissionBits(before.deny))
-        return err(helperError(operation, "permissionBits"))
-    return ok(
+        return pureErr(helperError(operation, "permissionBits"))
+    return pureOk(
         Object.freeze({
             allow: (before.allow | allow) & ~(deny | inherit),
             deny: (before.deny | deny) & ~(allow | inherit),
@@ -492,16 +528,16 @@ function overwriteBits(value: unknown): OverwriteBits | null {
     return validPermissionBits(allow) && validPermissionBits(deny) ? { allow, deny } : null
 }
 
-function refusedGrantBits(current: unknown, next: unknown, held: unknown): Result<bigint, HelperError> {
+function refusedGrantBits(current: unknown, next: unknown, held: unknown): PureResult<bigint, HelperError> {
     const operation = "permissionBits.refusedGrants"
     const before = overwriteBits(current)
     const after = overwriteBits(next)
     if (before === null || after === null || !validPermissionBits(held))
-        return err(helperError(operation, "permissionBits"))
-    if ((held & Permissions.Administrator) === Permissions.Administrator) return ok(0n)
+        return pureErr(helperError(operation, "permissionBits"))
+    if ((held & Permissions.Administrator) === Permissions.Administrator) return pureOk(0n)
     // Fluxer's overwriteGrantedBits: Bits the change newly allows, and bits it stops denying
     const granted = (after.allow & ~before.allow) | (before.deny & ~after.deny)
-    return ok(granted & ~held)
+    return pureOk(granted & ~held)
 }
 
 /** The overwrites of a list by target ID, or null when the list is invalid or names a target twice */
@@ -526,17 +562,17 @@ function overwritesById(value: unknown): ReadonlyMap<string, PermissionOverwrite
     return byId
 }
 
-function sameOverwriteLists(first: unknown, second: unknown): Result<boolean, HelperError> {
+function sameOverwriteLists(first: unknown, second: unknown): PureResult<boolean, HelperError> {
     const a = overwritesById(first)
     const b = overwritesById(second)
-    if (a === null || b === null) return err(helperError("permissionBits.sameOverwrites", "permissionBits"))
-    if (a.size !== b.size) return ok(false)
+    if (a === null || b === null) return pureErr(helperError("permissionBits.sameOverwrites", "permissionBits"))
+    if (a.size !== b.size) return pureOk(false)
     for (const [id, left] of a) {
         const right = b.get(id)
         if (right === undefined || right.type !== left.type || right.allow !== left.allow || right.deny !== left.deny)
-            return ok(false)
+            return pureOk(false)
     }
-    return ok(true)
+    return pureOk(true)
 }
 
 const timestampStyleValues = new Set<string>(Object.values(TimestampStyles))
@@ -545,131 +581,206 @@ function helperError(operation: HelperError["operation"], reason: HelperError["r
     return new HelperError(operation, reason)
 }
 
-function snowflake(value: unknown, operation: HelperError["operation"]): Result<bigint, HelperError> {
+function snowflake(value: unknown, operation: HelperError["operation"]): PureResult<bigint, HelperError> {
     const id = inputId(value)
-    return id === undefined ? err(helperError(operation, "id")) : ok(BigInt(id))
+    return id === undefined ? pureErr(helperError(operation, "id")) : pureOk(BigInt(id))
 }
 
-function markupId(value: unknown, operation: HelperError["operation"]): Result<string, HelperError> {
+function markupId(value: unknown, operation: HelperError["operation"]): PureResult<string, HelperError> {
     const id = inputId(value)
-    return id === undefined ? err(helperError(operation, "id")) : ok(id)
+    return id === undefined ? pureErr(helperError(operation, "id")) : pureOk(id)
 }
 
-function timestampDate(value: unknown, operation: HelperError["operation"]): Result<Date, HelperError> {
-    if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return err(helperError(operation, "time"))
-    return ok(value)
+function timestampDate(value: unknown, operation: HelperError["operation"]): PureResult<Date, HelperError> {
+    if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return pureErr(helperError(operation, "time"))
+    return pureOk(value)
 }
 
-function timestampStyle(value: unknown, operation: HelperError["operation"]): Result<TimestampStyle, HelperError> {
+function timestampStyle(value: unknown, operation: HelperError["operation"]): PureResult<TimestampStyle, HelperError> {
     return typeof value === "string" && timestampStyleValues.has(value)
-        ? ok(value as TimestampStyle)
-        : err(helperError(operation, "markup"))
+        ? pureOk(value as TimestampStyle)
+        : pureErr(helperError(operation, "markup"))
 }
 
-function customEmoji(value: unknown, operation: HelperError["operation"]): Result<CustomEmojiMarkup, HelperError> {
+function customEmoji(value: unknown, operation: HelperError["operation"]): PureResult<CustomEmojiMarkup, HelperError> {
     if (typeof value !== "object" || value === null || Array.isArray(value))
-        return err(helperError(operation, "markup"))
+        return pureErr(helperError(operation, "markup"))
     const input = value as Record<string, unknown>
     if (typeof input.name !== "string" || !/^[A-Za-z0-9_-]+$/u.test(input.name))
-        return err(helperError(operation, "markup"))
+        return pureErr(helperError(operation, "markup"))
     const id = inputId(input.id)
-    if (id === undefined) return err(helperError(operation, "id"))
+    if (id === undefined) return pureErr(helperError(operation, "id"))
     if (input.animated !== undefined && typeof input.animated !== "boolean")
-        return err(helperError(operation, "markup"))
-    return ok(Object.freeze({ name: input.name, id, ...(input.animated === true ? { animated: true } : {}) }))
+        return pureErr(helperError(operation, "markup"))
+    return pureOk(Object.freeze({ name: input.name, id, ...(input.animated === true ? { animated: true } : {}) }))
 }
 
 function channelLink(
     value: unknown,
     operation: "links.channel" | "links.message",
-): Result<{ readonly id: string; readonly guildId: string | null }, HelperError> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return err(helperError(operation, "link"))
+): PureResult<{ readonly id: string; readonly guildId: string | null }, HelperError> {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return pureErr(helperError(operation, "link"))
     const input = value as Record<string, unknown>
     const id = inputId(input.id)
-    if (id === undefined) return err(helperError(operation, "id"))
-    if (!("guildId" in input) || input.guildId === undefined) return ok({ id, guildId: null })
+    if (id === undefined) return pureErr(helperError(operation, "id"))
+    if (!("guildId" in input) || input.guildId === undefined) return pureOk({ id, guildId: null })
     const guildId = inputId(input.guildId)
-    return guildId === undefined ? err(helperError(operation, "link")) : ok({ id, guildId })
+    return guildId === undefined ? pureErr(helperError(operation, "link")) : pureOk({ id, guildId })
 }
 
-function installationPermissions(value: unknown): Result<string | undefined, HelperError> {
-    if (value === undefined) return ok(undefined)
+function installationPermissions(value: unknown): PureResult<string | undefined, HelperError> {
+    if (value === undefined) return pureOk(undefined)
     if (typeof value !== "object" || value === null || Array.isArray(value))
-        return err(helperError("links.installation", "link"))
+        return pureErr(helperError("links.installation", "link"))
     const input = value as Record<string, unknown>
-    if (Object.keys(input).some((key) => key !== "permissions")) return err(helperError("links.installation", "link"))
-    if (input.permissions === undefined) return ok(undefined)
-    if (typeof input.permissions !== "bigint") return err(helperError("links.installation", "permissionBits"))
+    if (Object.keys(input).some((key) => key !== "permissions"))
+        return pureErr(helperError("links.installation", "link"))
+    if (input.permissions === undefined) return pureOk(undefined)
+    if (typeof input.permissions !== "bigint") return pureErr(helperError("links.installation", "permissionBits"))
     return validPermissionBits(input.permissions)
-        ? ok(input.permissions.toString())
-        : err(helperError("links.installation", "permissionBits"))
+        ? pureOk(input.permissions.toString())
+        : pureErr(helperError("links.installation", "permissionBits"))
 }
 
 /**
  * Return a successful helper value, or throw the helper's expected error for invalid input.
- * Plain public helpers use this over their Result-returning cores, so both keep identical validation
+ * Plain public helpers use this over their PureResult-returning cores, so both keep identical validation
+ *
+ * @internal
  */
-export function valueOrThrow<A, E>(result: Result<A, E>): A {
-    if (result.isErr()) throw result.error
+export function valueOrThrow<A, E>(result: PureResult<A, E>): A {
+    if (!result.ok) throw result.error
     return result.value
 }
 
-function userMention(id: string): Result<string, HelperError> {
-    return markupId(id, "format.userMention").map((value) => `<@${value}>`)
+/** Longest run of consecutive backticks inside text */
+function longestBacktickRun(value: string): number {
+    let maxRun = 0
+    let run = 0
+    for (let index = 0; index < value.length; index++) {
+        if (value[index] === "`") {
+            run++
+            if (run > maxRun) maxRun = run
+        } else run = 0
+    }
+    return maxRun
 }
 
-function roleMention(id: string): Result<string, HelperError> {
-    return markupId(id, "format.roleMention").map((value) => `<@&${value}>`)
+function formatCodeBlock(value: string, language?: string): string {
+    if (typeof value !== "string") throw helperError("format.codeBlock", "text")
+    if (language !== undefined && (typeof language !== "string" || /[\r\n`]/u.test(language)))
+        throw helperError("format.codeBlock", "text")
+    const fence = "`".repeat(Math.max(3, longestBacktickRun(value) + 1))
+    const info = language ?? ""
+    return value.length === 0 ? `${fence}${info}\n${fence}` : `${fence}${info}\n${value}\n${fence}`
 }
 
-function channelMention(id: string): Result<string, HelperError> {
-    return markupId(id, "format.channelMention").map((value) => `<#${value}>`)
+function formatInlineCode(value: string): string {
+    if (typeof value !== "string") throw helperError("format.inlineCode", "text")
+    if (value.length === 0) return "``"
+    const fence = "`".repeat(longestBacktickRun(value) + 1)
+    const needsPad =
+        value.startsWith("`") ||
+        value.endsWith("`") ||
+        (value.startsWith(" ") && value.endsWith(" ") && /[^ ]/u.test(value))
+    return needsPad ? `${fence} ${value} ${fence}` : `${fence}${value}${fence}`
 }
 
-function parseMention(value: string): Result<Mention, HelperError> {
-    if (typeof value !== "string") return err(helperError("format.parseMention", "markup"))
+function formatDurationMs(milliseconds: number): string {
+    if (typeof milliseconds !== "number" || !Number.isFinite(milliseconds) || milliseconds < 0)
+        throw helperError("format.duration", "time")
+    const roundedMs = Math.round(milliseconds)
+    if (roundedMs < 1_000) return `${roundedMs}ms`
+    const tenths = Math.round(milliseconds / 100)
+    if (tenths < 600) return tenths % 10 === 0 ? `${tenths / 10}s` : `${(tenths / 10).toFixed(1)}s`
+    const totalSeconds = Math.round(milliseconds / 1_000)
+    const days = Math.floor(totalSeconds / 86_400)
+    const hours = Math.floor((totalSeconds % 86_400) / 3_600)
+    const minutes = Math.floor((totalSeconds % 3_600) / 60)
+    const seconds = totalSeconds % 60
+    const parts: string[] = []
+    if (days > 0) parts.push(`${days}d`)
+    if (hours > 0) parts.push(`${hours}h`)
+    if (minutes > 0) parts.push(`${minutes}m`)
+    if (seconds > 0) parts.push(`${seconds}s`)
+    return parts.join(" ")
+}
+
+function stripMentionsText(value: string): string {
+    if (typeof value !== "string") throw helperError("format.stripMentions", "text")
+    let current = value
+    let next = current.replace(mentionTokenPattern, "")
+    while (next !== current) {
+        current = next
+        next = current.replace(mentionTokenPattern, "")
+    }
+    return current
+}
+
+function userMention(id: string): PureResult<string, HelperError> {
+    const resolved = markupId(id, "format.userMention")
+    return resolved.ok ? pureOk(`<@${resolved.value}>`) : resolved
+}
+
+function roleMention(id: string): PureResult<string, HelperError> {
+    const resolved = markupId(id, "format.roleMention")
+    return resolved.ok ? pureOk(`<@&${resolved.value}>`) : resolved
+}
+
+function channelMention(id: string): PureResult<string, HelperError> {
+    const resolved = markupId(id, "format.channelMention")
+    return resolved.ok ? pureOk(`<#${resolved.value}>`) : resolved
+}
+
+function parseMention(value: string): PureResult<Mention, HelperError> {
+    if (typeof value !== "string") return pureErr(helperError("format.parseMention", "markup"))
     const user = /^<@!?([0-9]+)>$/u.exec(value)
     const role = /^<@&([0-9]+)>$/u.exec(value)
     const channel = /^<#([0-9]+)>$/u.exec(value)
     // The captured digits come from markup text, so only the range and leading zeros are checked
-    if (user && inputId(user[1]) !== undefined) return ok(Object.freeze({ kind: "user" as const, id: user[1]! }))
-    if (role && inputId(role[1]) !== undefined) return ok(Object.freeze({ kind: "role" as const, id: role[1]! }))
+    if (user && inputId(user[1]) !== undefined) return pureOk(Object.freeze({ kind: "user" as const, id: user[1]! }))
+    if (role && inputId(role[1]) !== undefined) return pureOk(Object.freeze({ kind: "role" as const, id: role[1]! }))
     if (channel && inputId(channel[1]) !== undefined)
-        return ok(Object.freeze({ kind: "channel" as const, id: channel[1]! }))
-    return err(helperError("format.parseMention", "markup"))
+        return pureOk(Object.freeze({ kind: "channel" as const, id: channel[1]! }))
+    return pureErr(helperError("format.parseMention", "markup"))
 }
 
-function timestamp(value: Date, style: TimestampStyle = TimestampStyles.ShortDateTime): Result<string, HelperError> {
+function timestamp(
+    value: Date,
+    style: TimestampStyle = TimestampStyles.ShortDateTime,
+): PureResult<string, HelperError> {
     const date = timestampDate(value, "format.timestamp")
-    if (date.isErr()) return err(date.error)
+    if (!date.ok) return date
     const resolvedStyle = timestampStyle(style, "format.timestamp")
-    if (resolvedStyle.isErr()) return err(resolvedStyle.error)
+    if (!resolvedStyle.ok) return resolvedStyle
     const seconds = Math.floor(date.value.getTime() / 1_000)
-    if (seconds <= 0 || seconds > largestTimestampSeconds) return err(helperError("format.timestamp", "time"))
-    return ok(`<t:${seconds}:${resolvedStyle.value}>`)
+    if (seconds <= 0 || seconds > largestTimestampSeconds) return pureErr(helperError("format.timestamp", "time"))
+    return pureOk(`<t:${seconds}:${resolvedStyle.value}>`)
 }
 
-function parseTimestamp(value: string): Result<TimestampMarkup, HelperError> {
-    if (typeof value !== "string") return err(helperError("format.parseTimestamp", "markup"))
+function parseTimestamp(value: string): PureResult<TimestampMarkup, HelperError> {
+    if (typeof value !== "string") return pureErr(helperError("format.parseTimestamp", "markup"))
     const match = /^<t:([0-9]+)(?::([tTdDfFsSR]))?>$/u.exec(value)
-    if (!match) return err(helperError("format.parseTimestamp", "markup"))
+    if (!match) return pureErr(helperError("format.parseTimestamp", "markup"))
     const seconds = Number(match[1])
     if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > largestTimestampSeconds)
-        return err(helperError("format.parseTimestamp", "time"))
+        return pureErr(helperError("format.parseTimestamp", "time"))
     const style = (match[2] ?? TimestampStyles.ShortDateTime) as TimestampStyle
-    return ok(Object.freeze({ date: new Date(seconds * 1_000), style }))
+    return pureOk(Object.freeze({ date: new Date(seconds * 1_000), style }))
 }
 
-function customEmojiMarkup(input: CustomEmojiMarkup): Result<string, HelperError> {
-    return customEmoji(input, "format.customEmoji").map(
-        (value) => `<${value.animated === true ? "a" : ""}:${value.name}:${value.id}>`,
-    )
+function customEmojiMarkup(input: CustomEmojiMarkup): PureResult<string, HelperError> {
+    const resolved = customEmoji(input, "format.customEmoji")
+    return resolved.ok
+        ? pureOk(`<${resolved.value.animated === true ? "a" : ""}:${resolved.value.name}:${resolved.value.id}>`)
+        : resolved
 }
 
-function parseCustomEmoji(value: string): Result<CustomEmojiMarkup, HelperError> {
-    if (typeof value !== "string") return err(helperError("format.parseCustomEmoji", "markup"))
+function parseCustomEmoji(value: string): PureResult<CustomEmojiMarkup, HelperError> {
+    if (typeof value !== "string") return pureErr(helperError("format.parseCustomEmoji", "markup"))
     const match = /^<(a?):([A-Za-z0-9_-]+):([0-9]+)>$/u.exec(value)
-    if (!match) return err(helperError("format.parseCustomEmoji", "markup"))
+    if (!match) return pureErr(helperError("format.parseCustomEmoji", "markup"))
     return customEmoji(
         { name: match[2]!, id: match[3]!, ...(match[1] === "a" ? { animated: true } : {}) },
         "format.parseCustomEmoji",
@@ -677,122 +788,43 @@ function parseCustomEmoji(value: string): Result<CustomEmojiMarkup, HelperError>
 }
 
 /**
- * Methods of the format helper, which creates and reads mention, timestamp and custom-emoji markup and escapes Markdown.
- * Most methods return plain values and throw HelperError for invalid input.
- * The try-prefixed parsers accept untrusted text and return a Result instead of throwing
+ * Pure zero-dependency format helpers whose try-prefixed parsers return PureResult
  *
- * @category Builders and formatting
+ * @internal
  */
-export type FormatHelpers = Readonly<{
-    /**
-     * Add backslashes so text is treated literally by Fluxer's markup parser, for example escaping `**bold**`.
-     * Returns the escaped string immediately and throws HelperError for non-string input.
-     * It does not change a message's `allowedMentions` or enable notifications
-     */
+export type PureFormatHelpers = Readonly<{
     escapeMarkdown(value: string): string
-    /**
-     * Create `<@id>` text for a decimal user ID, such as `<@123>`, and return it directly.
-     * Throws HelperError when the ID is not a valid decimal-string snowflake.
-     * This does not look up the user, and allowedMentions must be set separately to request a notification
-     */
+    codeBlock(value: string, language?: string): string
+    inlineCode(value: string): string
+    duration(ms: number): string
+    stripMentions(value: string): string
     userMention(id: string): string
-    /**
-     * Create `<@&id>` text for a decimal role ID, such as `<@&123>`, and return it directly.
-     * Throws HelperError for an invalid ID.
-     * Role members are not notified merely because this text appears in a message, and allowedMentions must be set separately
-     */
     roleMention(id: string): string
-    /**
-     * Create `<#id>` text linking to a channel, such as `<#123>`, and return it directly.
-     * Throws HelperError for an invalid decimal-string ID, and no channel lookup occurs
-     */
     channelMention(id: string): string
-    /**
-     * Read a string containing exactly one user, role or channel mention into a frozen `{ kind, id }` object.
-     * Both `<@id>` and `<@!id>` produce kind `"user"`.
-     * Throws HelperError for surrounding text, malformed markup or an invalid decimal ID.
-     * For text received from users, use tryParseMention, which reports the same HelperError without throwing
-     */
     parseMention(value: string): Mention
-    /**
-     * Read a mention with the same rules as parseMention, but report invalid text without throwing.
-     * The default API returns a Result holding the frozen `{ kind, id }` object or HelperError.
-     * The native API returns an Effect that reads the text when run and fails with HelperError.
-     * Use it for text received from users or other untrusted sources
-     */
-    tryParseMention(value: string): Result<Mention, HelperError>
-    /**
-     * Create `<t:seconds:style>` message text from a Date, which Fluxer displays in the reader's local time.
-     * The style defaults to ShortDateTime, and milliseconds are dropped.
-     * The whole Unix second must be from 1 through 8_640_000_000_000.
-     * Throws HelperError for an invalid Date, a time outside that range or an unsupported style.
-     * The input Date is not changed
-     */
+    tryParseMention(value: string): PureResult<Mention, HelperError>
     timestamp(value: Date, style?: TimestampStyle): string
-    /**
-     * Read exactly one `<t:seconds:style>` or `<t:seconds>` string into a frozen object with a new Date and style.
-     * A missing style becomes ShortDateTime.
-     * The Date has whole-second precision.
-     * Throws HelperError for malformed markup, nonpositive seconds or dates outside JavaScript's range.
-     * For text received from users, use tryParseTimestamp, which reports the same HelperError without throwing
-     */
     parseTimestamp(value: string): TimestampMarkup
-    /**
-     * Read timestamp markup with the same rules as parseTimestamp, but report invalid text without throwing.
-     * The default API returns a Result holding the frozen date and style or HelperError.
-     * The native API returns an Effect that reads the text when run and fails with HelperError.
-     * Use it for text received from users or other untrusted sources
-     */
-    tryParseTimestamp(value: string): Result<TimestampMarkup, HelperError>
-    /**
-     * Create `<:name:id>` text, or `<a:name:id>` when animated is true.
-     * A GuildEmoji can be passed directly.
-     * Throws HelperError for invalid names, IDs or animation values.
-     * This does not upload or look up an emoji
-     */
+    tryParseTimestamp(value: string): PureResult<TimestampMarkup, HelperError>
     customEmoji(input: CustomEmojiMarkup): string
-    /**
-     * Read exactly one `<:name:id>` or `<a:name:id>` string into frozen name, ID and animated fields.
-     * Throws HelperError for malformed markup.
-     * This does not resolve shortcodes such as `:smile:` or parse Unicode emoji.
-     * For text received from users, use tryParseCustomEmoji, which reports the same HelperError without throwing
-     */
     parseCustomEmoji(value: string): CustomEmojiMarkup
-    /**
-     * Read custom-emoji markup with the same rules as parseCustomEmoji, but report invalid text without throwing.
-     * The default API returns a Result holding the frozen name, ID and animated fields or HelperError.
-     * The native API returns an Effect that reads the text when run and fails with HelperError.
-     * Use it for text received from users or other untrusted sources
-     */
-    tryParseCustomEmoji(value: string): Result<CustomEmojiMarkup, HelperError>
+    tryParseCustomEmoji(value: string): PureResult<CustomEmojiMarkup, HelperError>
 }>
 
 /**
- * Create or read Fluxer's special message text, such as mentions, timestamps and custom emoji.
- * Most methods return plain values and throw HelperError for invalid input, which indicates a programming mistake.
- * For text received from users, the try-prefixed parsers return a Result instead.
- * Use `isOk()` before reading `value`, or `isErr()` before reading `error`.
- * Formatting a mention only creates text, it cannot enable notifications.
- * Keep message notification intent explicit with `allowedMentions` when sending that text
+ * Pure zero-dependency format helper core shared by the default and native API surfaces
  *
- * @example
- * ```ts
- * import { format, links, type GuildChannel } from "@neontechspace/fluxerly"
- *
- * export function helpersExample(userId: string, messageId: string, channel: GuildChannel) {
- *     return {
- *         escaped: format.escapeMarkdown("@everyone: **literal**"),
- *         mention: format.userMention(userId),
- *         message: links.message({ id: messageId, channelId: channel.id }, channel),
- *     }
- * }
- * ```
+ * @internal
  */
-export const format: FormatHelpers = Object.freeze({
+export const format: PureFormatHelpers = Object.freeze({
     escapeMarkdown(value: string): string {
         if (typeof value !== "string") throw helperError("format.escapeMarkdown", "text")
         return value.replace(markdownEscapable, "\\$&")
     },
+    codeBlock: formatCodeBlock,
+    inlineCode: formatInlineCode,
+    duration: formatDurationMs,
+    stripMentions: stripMentionsText,
     userMention: (id: string): string => valueOrThrow(userMention(id)),
     roleMention: (id: string): string => valueOrThrow(roleMention(id)),
     channelMention: (id: string): string => valueOrThrow(channelMention(id)),
@@ -807,83 +839,53 @@ export const format: FormatHelpers = Object.freeze({
 })
 
 /**
- * Methods of the snowflakes helper, which reads and converts decimal Fluxer IDs without losing precision
+ * Pure zero-dependency snowflake helpers whose try-prefixed parsers return PureResult
  *
- * @category Builders and formatting
+ * @internal
  */
-export type SnowflakeHelpers = Readonly<{
-    /**
-     * Return true for a decimal string from `"0"` through `"9223372036854775807"`, with no extra leading zeroes.
-     * Surrounding whitespace is allowed, as Fluxer trims IDs, and every helper that takes an ID uses the trimmed ID.
-     * Returns false immediately for numbers, inner whitespace and invalid strings, without converting through Number or failing
-     */
+export type PureSnowflakeHelpers = Readonly<{
     isValid(value: unknown): value is string
-    /**
-     * Convert a valid decimal-string ID to bigint without losing precision.
-     * Throws HelperError for an invalid ID.
-     * For IDs received from users, use tryParse, which reports the same HelperError without throwing
-     */
     parse(value: string): bigint
-    /**
-     * Convert a decimal-string ID with the same rules as parse, but report an invalid ID without throwing.
-     * The default API returns a Result holding the bigint or HelperError.
-     * The native API returns an Effect that reads the ID when run and fails with HelperError.
-     * Use it for IDs received from users or other untrusted sources
-     */
-    tryParse(value: string): Result<bigint, HelperError>
-    /**
-     * Return a new UTC Date for the creation time encoded in an ID.
-     * Throws HelperError for an invalid ID.
-     * This decodes the ID's high 41 timestamp bits relative to 2015-01-01 UTC, and does not fetch the resource or prove it is visible
-     */
+    tryParse(value: string): PureResult<bigint, HelperError>
     createdAt(value: string): Date
-    /**
-     * Make the smallest ID for a Date's exact UTC millisecond, useful as a time-based pagination boundary.
-     * Throws HelperError for an invalid Date, a date before 2015-01-01 UTC or a result outside the ID range.
-     * This does not create a resource.
-     * Whether the boundary is included depends on the endpoint using it
-     */
+    tryCreatedAt(value: string): PureResult<Date, HelperError>
     boundary(value: Date): string
-    /**
-     * Return the shard that receives a community's gateway events when the bot runs totalShards shards.
-     * Fluxer calls a community a guild, so the first argument is a guild ID.
-     * Fluxer routes each community with (guildId >> 22) % totalShards, and this helper applies the same formula.
-     * Use it to find which process owns a community when shards run in several processes.
-     * Throws HelperError for an invalid ID or a totalShards outside 1 through 16,384.
-     * It does not check whether the bot belongs to that community
-     */
     shardFor(guildId: string, totalShards: number): number
 }>
 
-function parseSnowflake(value: string): Result<bigint, HelperError> {
+function parseSnowflake(value: string): PureResult<bigint, HelperError> {
     return snowflake(value, "snowflakes.parse")
 }
 
-function snowflakeBoundary(value: Date): Result<string, HelperError> {
-    const date = timestampDate(value, "snowflakes.boundary")
-    if (date.isErr()) return err(date.error)
-    const unixMs = BigInt(date.value.getTime())
-    if (unixMs < snowflakeEpochMs) return err(helperError("snowflakes.boundary", "time"))
-    const boundary = (unixMs - snowflakeEpochMs) << snowflakeTimestampShift
-    return boundary <= largestSnowflake ? ok(boundary.toString()) : err(helperError("snowflakes.boundary", "time"))
+function snowflakeCreatedAt(value: string): PureResult<Date, HelperError> {
+    const id = snowflake(value, "snowflakes.createdAt")
+    return id.ok ? pureOk(new Date(Number((id.value >> snowflakeTimestampShift) + snowflakeEpochMs))) : id
 }
 
-/** Inspect Fluxer IDs, called snowflakes, or make time-based pagination boundaries.
- * IDs stay decimal strings or bigint because JavaScript numbers cannot represent every 64-bit ID exactly.
- * Conversions return plain values and throw HelperError for invalid input, while tryParse returns a Result
+function snowflakeBoundary(value: Date): PureResult<string, HelperError> {
+    const date = timestampDate(value, "snowflakes.boundary")
+    if (!date.ok) return date
+    const unixMs = BigInt(date.value.getTime())
+    if (unixMs < snowflakeEpochMs) return pureErr(helperError("snowflakes.boundary", "time"))
+    const boundary = (unixMs - snowflakeEpochMs) << snowflakeTimestampShift
+    return boundary <= largestSnowflake
+        ? pureOk(boundary.toString())
+        : pureErr(helperError("snowflakes.boundary", "time"))
+}
+
+/**
+ * Pure zero-dependency snowflake helper core shared by the default and native API surfaces
+ *
+ * @internal
  */
-export const snowflakes: SnowflakeHelpers = Object.freeze({
+export const snowflakes: PureSnowflakeHelpers = Object.freeze({
     isValid(value: unknown): value is string {
         return inputId(value) !== undefined
     },
     parse: (value: string): bigint => valueOrThrow(parseSnowflake(value)),
     tryParse: parseSnowflake,
-    createdAt: (value: string): Date =>
-        valueOrThrow(
-            snowflake(value, "snowflakes.createdAt").map(
-                (id) => new Date(Number((id >> snowflakeTimestampShift) + snowflakeEpochMs)),
-            ),
-        ),
+    createdAt: (value: string): Date => valueOrThrow(snowflakeCreatedAt(value)),
+    tryCreatedAt: snowflakeCreatedAt,
     boundary: (value: Date): string => valueOrThrow(snowflakeBoundary(value)),
     shardFor: (guildId: string, totalShards: number): number => {
         const id = valueOrThrow(snowflake(guildId, "snowflakes.shardFor"))
@@ -894,7 +896,7 @@ export const snowflakes: SnowflakeHelpers = Object.freeze({
             totalShards > maximumShardCount
         )
             throw helperError("snowflakes.shardFor", "shardCount")
-        return guildShardId(id.toString(), totalShards)
+        return Number((id >> snowflakeTimestampShift) % BigInt(totalShards))
     },
 })
 
@@ -913,7 +915,11 @@ export type DisplayHelpers = Readonly<{
     ): string
 }>
 
-/** Choose a name to show from user and optional community member information already held by the application */
+/**
+ * Choose a name to show from user and optional community member information already held by the application
+ *
+ * @category Builders and formatting
+ */
 export const display: DisplayHelpers = Object.freeze({
     name(
         user: Pick<User, "username"> & { readonly displayName?: string | null },
@@ -1088,11 +1094,35 @@ export type PermissionBitHelpers = Readonly<{
      * the same ID twice. Fluxer rejects duplicate IDs on write, so a list read from Fluxer never has one
      */
     sameOverwrites(first: readonly PermissionOverwrite[], second: readonly PermissionOverwrite[]): boolean
+    /**
+     * Return whether a value is one of the known Permissions keys, narrowing it to PermissionName.
+     * Returns false for non-strings and unknown names without throwing
+     */
+    isName(value: unknown): value is PermissionName
+    /**
+     * Return whether an overwrite neither allows nor denies any permission, meaning both allow and deny are 0n.
+     * An empty overwrite has no effect in Fluxer and can be removed with channels.removePermissionOverwrite.
+     * Throws HelperError when overwrite is not an object with unsigned 64-bit bigint allow and deny fields
+     */
+    isEmptyOverwrite(overwrite: Pick<PermissionOverwrite, "allow" | "deny">): boolean
+    /**
+     * Return whether `current` grants every allow bit and denies every deny bit listed in `required`.
+     * Passing undefined for `current` counts as an empty overwrite (`allow: 0n`, `deny: 0n`).
+     * Throws HelperError when `current` is neither undefined nor an overwrite with unsigned 64-bit bigint allow and deny,
+     * or when `required` is not an overwrite with unsigned 64-bit bigint allow and deny
+     */
+    overwriteSatisfies(
+        current: Pick<PermissionOverwrite, "allow" | "deny"> | undefined,
+        required: Pick<PermissionOverwrite, "allow" | "deny">,
+    ): boolean
 }>
 
-/** Work with sets of named permissions stored in a bigint bitfield, without writing bitwise expressions by hand.
+/**
+ * Work with sets of named permissions stored in a bigint bitfield, without writing bitwise expressions by hand.
  * Each method returns a plain value. Invalid names or values outside unsigned 64-bit bigint range throw HelperError.
  * These inspect stored flags only, they do not expand Administrator, apply channel overrides or decide whether an action is allowed
+ *
+ * @category Roles and permissions
  */
 export const permissionBits: PermissionBitHelpers = Object.freeze({
     from: (names: readonly PermissionName[]): bigint => valueOrThrow(namedPermissions(names, "permissionBits.from")),
@@ -1146,6 +1176,24 @@ export const permissionBits: PermissionBitHelpers = Object.freeze({
     ): bigint => valueOrThrow(refusedGrantBits(current, next, held)),
     sameOverwrites: (first: readonly PermissionOverwrite[], second: readonly PermissionOverwrite[]): boolean =>
         valueOrThrow(sameOverwriteLists(first, second)),
+    isName(value: unknown): value is PermissionName {
+        return typeof value === "string" && Object.hasOwn(Permissions, value)
+    },
+    isEmptyOverwrite(overwrite: Pick<PermissionOverwrite, "allow" | "deny">): boolean {
+        if (overwrite === undefined) throw helperError("permissionBits.isEmptyOverwrite", "permissionBits")
+        const bits = overwriteBits(overwrite)
+        if (bits === null) throw helperError("permissionBits.isEmptyOverwrite", "permissionBits")
+        return bits.allow === 0n && bits.deny === 0n
+    },
+    overwriteSatisfies(
+        current: Pick<PermissionOverwrite, "allow" | "deny"> | undefined,
+        required: Pick<PermissionOverwrite, "allow" | "deny">,
+    ): boolean {
+        const actual = overwriteBits(current)
+        const needed = required === undefined ? null : overwriteBits(required)
+        if (actual === null || needed === null) throw helperError("permissionBits.overwriteSatisfies", "permissionBits")
+        return (actual.allow & needed.allow) === needed.allow && (actual.deny & needed.deny) === needed.deny
+    },
 })
 
 /**
@@ -1180,8 +1228,25 @@ export type LinkHelpers = Readonly<{
 // Hosted Fluxer's web app. Instance links swap this base for the instance's own web app
 const hostedWebapp = "https://fluxer.com"
 
-/** Make URLs for opening channels, messages or bot installation in the hosted Fluxer app at fluxer.com.
- * Each method returns the URL directly and throws HelperError for invalid input. No browser is opened and no access or existence check is made
+/**
+ * Make URLs for opening channels, messages or bot installation in the hosted Fluxer app at fluxer.com.
+ * Each method returns the URL directly and throws HelperError for invalid input. No browser is opened and no access or
+ * existence check is made
+ *
+ * @example
+ * ```ts
+ * import { format, links, type GuildChannel } from "@neontechspace/fluxerly"
+ *
+ * export function helpersExample(userId: string, messageId: string, channel: GuildChannel) {
+ *     return {
+ *         escaped: format.escapeMarkdown("@everyone: **literal**"),
+ *         mention: format.userMention(userId),
+ *         message: links.message({ id: messageId, channelId: channel.id }, channel),
+ *     }
+ * }
+ * ```
+ *
+ * @category Builders and formatting
  */
 export const links: LinkHelpers = Object.freeze({
     channel(target: ChannelLinkTarget): string {
@@ -1191,7 +1256,7 @@ export const links: LinkHelpers = Object.freeze({
     message(message: MessageReference, channel: ChannelLinkTarget): string {
         const resolvedChannel = valueOrThrow(channelLink(channel, "links.message"))
         const id = markupId(message?.id, "links.message")
-        if (id.isErr() || inputId(message?.channelId) !== resolvedChannel.id) throw helperError("links.message", "link")
+        if (!id.ok || inputId(message?.channelId) !== resolvedChannel.id) throw helperError("links.message", "link")
         return resolvedChannel.guildId === null
             ? `${hostedWebapp}/channels/@me/${resolvedChannel.id}/${id.value}`
             : `${hostedWebapp}/channels/${resolvedChannel.guildId}/${resolvedChannel.id}/${id.value}`
@@ -1216,6 +1281,8 @@ function installationQuery(applicationId: string, options: InstallationLinkOptio
  * This factory keeps its local input checks, including thrown HelperError. Channel and message URLs replace only the
  * hosted application base, and installation URLs open the instance web app's installation page directly.
  * No network request occurs
+ *
+ * @category Builders and formatting
  */
 export function createInstanceLinks(webapp: string): LinkHelpers {
     const project = (url: string): string => `${webapp}${url.slice(hostedWebapp.length)}`

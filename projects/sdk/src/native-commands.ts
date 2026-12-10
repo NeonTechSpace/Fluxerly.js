@@ -4,6 +4,7 @@ import type {
     CommandCooldownRequest,
     MemoryCooldownOptions,
     NarrowedCommandContext,
+    ParseQuotedOptions,
     PrefixCommandDefinition,
     PrefixCommandGroupDefinition,
     PrefixCommandGroupMetadata,
@@ -27,7 +28,7 @@ import type {
     CommandArgumentValues,
 } from "#sdk/command-arguments"
 import type { CommandContextHelpOptions, CommandHelpOptions } from "#sdk/command-help"
-import { commandHelp, contextHelpOptions } from "#sdk/internal/command-help"
+import { asyncContextHelpOptions, commandHelp, commandHelpEffect, contextHelpOptions } from "#sdk/internal/command-help"
 import { parseQuotedPrefixCommand } from "#sdk/commands"
 import { ConfigurationError } from "#sdk/errors"
 import { readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
@@ -39,20 +40,24 @@ import {
     snapshotClaimInput,
     dispatchCommand,
     type LocalMemoryCooldownStore,
-    type MatchedCommandGroup,
     PrefixCommandRegistry,
     rejectionReply,
+    resolveCooldownStore,
+    resolveFeedbackMode,
     routerAdapterKeys,
     routerSubscriptionOptions,
     sameCommandPath,
-    snapshotCommandDefinition,
-    snapshotCommandCooldown,
-    validateCommandShape,
-    validateCooldownStore,
+    settleAroundCommand,
+    type SharedRouterAdapterSettings,
+    snapshotRouterAdapterSettings,
+    snapshotStoredCommand,
+    snapshotStoredCommandBatch,
+    snapshotStoredGroup,
+    validateDispatchTarget,
     checkBotCommandKeys,
     localSetup,
+    markQuotedParser,
     registerCallback,
-    snapshotFunctions,
 } from "#sdk/internal/commands"
 import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
@@ -77,6 +82,34 @@ import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { recordCommandFailure } from "#sdk/internal/events"
 import type { Client, EventHandlerOptions, Subscription } from "./effect.js"
 import type { RequestOptions } from "./client.js"
+
+/**
+ * Choose the text prefix, page length and visible entries for native `router.filterHelp`, accepting a boolean or an
+ * Effect `include` predicate.
+ * Help reads registered metadata only, without connecting a client, executing commands or sending messages
+ *
+ * @category Commands
+ */
+export interface EffectCommandHelpOptions<E = never, R = never> extends Omit<CommandHelpOptions, "include"> {
+    /**
+     * Return true to show an entry or false to exclude it, directly or through an Effect.
+     * Entries registered with `hidden: true`, and everything inside a hidden group, are left out before this callback runs
+     */
+    readonly include?: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>
+}
+
+/**
+ * Choose help pages for native `context.sendHelp`, accepting a boolean or an Effect `include` predicate
+ *
+ * @category Commands
+ */
+export interface EffectCommandContextHelpOptions<E = never, R = never> extends Omit<
+    CommandContextHelpOptions,
+    "include"
+> {
+    /** Return false to leave an entry out, directly or through an Effect. Hidden entries never appear */
+    readonly include?: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>
+}
 
 /**
  * Message and parsed arguments for a native command's guard and rejection callback. These values cannot be changed.
@@ -141,11 +174,13 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
     ) => Effect.Effect<ConfirmResult<M>, ConfirmFailure>
     /**
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
-     * Takes the same optional settings as `help`. One page is sent as a plain message, and several pages use `paginate`
-     * with its defaults, so only the command's author can flip them.
+     * Takes the same optional settings as `help`, and `include` may also return an Effect. One page is sent as a plain
+     * message, and several pages use `paginate` with its defaults, so only the command's author can flip them.
      * Invalid settings, and help with no visible entries, fail with ConfigurationError without sending anything
      */
-    readonly sendHelp: (options?: CommandContextHelpOptions) => Effect.Effect<PaginateResult<M>, PaginateFailure>
+    readonly sendHelp: <E = never, R = never>(
+        options?: EffectCommandContextHelpOptions<E, R>,
+    ) => Effect.Effect<PaginateResult<M>, PaginateFailure | E, R>
 }
 
 /**
@@ -622,6 +657,11 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
     /** Frozen plain group metadata in registration order, including empty groups, without group guard callbacks or cooldown stores */
     readonly groups: readonly PrefixCommandGroupMetadata[]
     /**
+     * Return all registered commands and groups in registration order as structured frozen metadata, including hidden
+     * entries, with `kind: "group"` distinguishing groups from executable commands
+     */
+    entries(): readonly PrefixCommandMetadata[]
+    /**
      * Build frozen help pages locally and synchronously, without sending messages or executing commands.
      * It needs no scope or registered callback services
      *
@@ -644,6 +684,12 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
      * A throwing option getter throws SdkDefect for `commands` with code `application.defect` and the thrown value as its cause, while another unexpected fault uses `sdk.defect`
      */
     help(options: CommandHelpOptions): readonly string[]
+    /**
+     * Build frozen help pages in an Effect, allowing `options.include` to return an Effect (for example to check
+     * permissions or per-guild settings before showing commands).
+     * Follows the same selection, formatting, hidden-entry filtering and pagination rules as `router.help`
+     */
+    filterHelp<E = never, R2 = never>(options: EffectCommandHelpOptions<E, R2>): Effect.Effect<readonly string[], E, R2>
     /**
      * Validate and add a command to a new router, at root or an existing canonical `options.group` path.
      * Copies metadata and arguments, retaining callbacks and the cooldown store without invoking them.
@@ -867,6 +913,15 @@ export interface PrefixCommandRouter<out R = never, in M extends MessageCore = M
         client: Client<M>,
         options?: EventHandlerOptions<E, R2, M, E2, R3>,
     ): Effect.Effect<Subscription, never, Scope.Scope | R | R2 | R3>
+    /**
+     * Dispatch one message directly through this router's prefix matching, middleware, guards, argument conversion,
+     * cooldowns and execution without creating a `messageCreate` subscription.
+     * Succeeds with true when a registered command matched and ran through dispatch, and false when the message was
+     * ignored, had no matching prefix or did not match a registered command.
+     * Command, guard, parser, prefix-resolver, cooldown-store and `onUnmatched` failures surface in the Effect error
+     * channel or Cause so the caller's own pipeline can handle them
+     */
+    dispatch(client: Client<M>, message: M): Effect.Effect<boolean, unknown, R>
 }
 
 /**
@@ -928,6 +983,7 @@ export interface Commands {
      */
     parseQuoted<M extends MessageCore = Message>(
         input: PrefixCommandParseInput<M>,
+        options?: ParseQuotedOptions,
     ): PrefixCommandParse | PrefixCommandParseRejection | undefined
     /**
      * Name the candidate closest to a misspelled name, such as `commands.suggest("pnig", ["ping", "help"])`, which returns `"ping"`.
@@ -983,7 +1039,10 @@ export const nativeCommands: Commands = Object.freeze({
                 ),
             ),
         )) as Commands["create"],
-    parseQuoted: parseQuotedPrefixCommand,
+    parseQuoted: markQuotedParser(
+        <M extends MessageCore = Message>(input: PrefixCommandParseInput<M>, options?: ParseQuotedOptions) =>
+            localSetup(() => parseQuotedPrefixCommand(input, options)),
+    ),
     suggest: (name: string, candidates: Iterable<string>) => localSetup(() => suggestName(name, candidates)),
     parseArgument: <const D extends Exclude<CommandArgumentDescriptor, CommandArgumentCustom>>(
         token: string | undefined,
@@ -1042,8 +1101,18 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
         return this.#registry.groups
     }
 
+    entries(): readonly PrefixCommandMetadata[] {
+        return this.#registry.entries
+    }
+
     help(options: CommandHelpOptions): readonly string[] {
         return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
+    }
+
+    filterHelp<E = never, R2 = never>(
+        options: EffectCommandHelpOptions<E, R2>,
+    ): Effect.Effect<readonly string[], E, R2> {
+        return commandHelpEffect(this.#registry.visibleEntries, options, this.#registry.caseSensitive)
     }
 
     register(command: unknown, options?: PrefixCommandRegistrationOptions): PrefixCommandRouter<never, M> {
@@ -1176,7 +1245,12 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     }))
             const subscription = yield* client.on(
                 "messageCreate",
-                (message) => router.dispatch(client, message, services?.logging, report) as Effect.Effect<void, E, R>,
+                (message) =>
+                    router.#dispatch(client, message, services?.logging, report).pipe(Effect.asVoid) as Effect.Effect<
+                        void,
+                        E,
+                        R
+                    >,
                 // Reports of the subscription itself, such as a failing partitionReady hook, join the router's queue
                 routerSubscriptionOptions(options, hooks) as EventHandlerOptions<never, never, M, E2, R3>,
             )
@@ -1185,13 +1259,25 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
         })
     }
 
-    private dispatch<R2>(
+    dispatch(client: Client<M>, message: M): Effect.Effect<boolean, unknown, R> {
+        return Effect.suspend(() => {
+            try {
+                validateDispatchTarget(client, message)
+            } catch (error) {
+                if (error instanceof ConfigurationError) return Effect.die(error)
+                throw error
+            }
+            return this.#dispatch(client, message, clientServices(client)?.logging, undefined)
+        })
+    }
+
+    #dispatch<R2>(
         client: Client<M>,
         message: M,
         logger: ClientLogger | undefined,
         report:
             ((message: M, name: string | undefined, cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined,
-    ): Effect.Effect<void, ConfigurationError, R | R2> {
+    ): Effect.Effect<boolean, unknown, R | R2> {
         const registry = this.#registry
         const settings = this.#settings
         const services = clientServices(client)
@@ -1244,17 +1330,22 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundNativePaginate(client, message),
                     confirm: boundNativeConfirm(client, message),
-                    sendHelp: (options?: CommandContextHelpOptions) =>
+                    sendHelp: <E = never, R2 = never>(options?: EffectCommandContextHelpOptions<E, R2>) =>
                         Effect.suspend(() => {
-                            let pages: readonly string[]
+                            let helpOptionsValue: EffectCommandHelpOptions<E, R2>
                             try {
-                                pages = this.help(contextHelpOptions(options, match.prefix))
+                                helpOptionsValue = asyncContextHelpOptions(options, match.prefix)
                             } catch (error) {
                                 if (error instanceof ConfigurationError) return Effect.fail(error)
                                 throw error
                             }
-                            return boundNativePaginate(client, message)(pages)
-                        }),
+                            return commandHelpEffect(
+                                this.#registry.visibleEntries,
+                                helpOptionsValue,
+                                this.#registry.caseSensitive,
+                                true,
+                            )
+                        }).pipe(Effect.flatMap((pages) => boundNativePaginate(client, message)(pages))),
                 }) as PrefixCommandContext<M>,
             convert: (definition, context) =>
                 convertCommandArguments(definition.arguments, context.args, { guildId: context.message.guildId }),
@@ -1315,14 +1406,7 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     }
                     return true
                 }),
-            feedback: (definition) => {
-                const feedback = definition.onReject ?? settings.onReject
-                return feedback === undefined || feedback === "silent"
-                    ? undefined
-                    : feedback === "reply"
-                      ? "reply"
-                      : "callback"
-            },
+            feedback: (definition) => resolveFeedbackMode(definition.onReject, settings.onReject),
             reject: (definition, context, rejection, now) => {
                 const feedback = definition.onReject ?? settings.onReject
                 if (feedback === undefined || feedback === "silent") return Effect.void
@@ -1346,7 +1430,7 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     group.path,
                     context,
                     routerStore,
-                    resolveNativeStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
+                    resolveCooldownStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
                 ),
             cooldown: (definition, context, routerStore, groups) =>
                 nativeCooldownClaim(
@@ -1354,78 +1438,45 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     context.path ?? definition.name,
                     context,
                     routerStore,
-                    resolveNativeStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
+                    resolveCooldownStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
                 ),
             execute: (definition, context) =>
                 nativeCallback(
                     () => definition.execute(context),
                     "A native command execute callback must return an Effect",
                 ),
-        }) as Effect.Effect<void, ConfigurationError, R>
+        }) as Effect.Effect<boolean, unknown, R>
     }
 }
 
-interface NativeRouterSettings<M extends MessageCore> {
-    readonly onUnmatched?: (
+type NativeRouterSettings<M extends MessageCore> = SharedRouterAdapterSettings<
+    (
         context: PrefixCommandUnmatchedContext<M>,
         unmatched: PrefixCommandUnmatched,
-    ) => Effect.Effect<unknown, unknown, unknown>
-    readonly onReject?: PrefixCommandRejectionFeedback<unknown, unknown, M>
-    readonly use: readonly PrefixCommandMiddleware<unknown, unknown, M>[]
-    readonly cooldownStore?: CooldownStore<unknown, unknown>
-}
+    ) => Effect.Effect<unknown, unknown, unknown>,
+    PrefixCommandRejectionFeedback<unknown, unknown, M>,
+    PrefixCommandMiddleware<unknown, unknown, M>,
+    CooldownStore<unknown, unknown>
+>
 
 function snapshotNativeSettings<E, R, M extends MessageCore>(
     options: PrefixCommandsOptions<E, R, M>,
 ): NativeRouterSettings<M> {
-    const { onUnmatched, onReject, use, cooldownStore } = options
-    if (onUnmatched !== undefined && typeof onUnmatched !== "function")
-        throw new ConfigurationError("commands", 'The option "onUnmatched" must be a function')
-    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
-        throw new ConfigurationError("commands", 'The option "onReject" must be "reply", "silent" or a function')
-    validateCooldownStore(cooldownStore)
-    return Object.freeze({
-        ...(onUnmatched === undefined ? {} : { onUnmatched: onUnmatched as NativeRouterSettings<M>["onUnmatched"] }),
-        ...(onReject === undefined ? {} : { onReject: onReject as NativeRouterSettings<M>["onReject"] }),
-        ...(cooldownStore === undefined ? {} : { cooldownStore: cooldownStore as CooldownStore<unknown, unknown> }),
-        use: snapshotFunctions<PrefixCommandMiddleware<unknown, unknown, M>>(
-            use,
-            'The option "use" must be an array of middleware functions',
-        ),
-    }) as NativeRouterSettings<M>
+    return snapshotRouterAdapterSettings<
+        NonNullable<NativeRouterSettings<M>["onUnmatched"]>,
+        PrefixCommandRejectionFeedback<unknown, unknown, M>,
+        PrefixCommandMiddleware<unknown, unknown, M>,
+        CooldownStore<unknown, unknown>
+    >(options)
 }
 
 function snapshotNativeGroup<M extends MessageCore>(
     group: unknown,
 ): { readonly definition: PrefixCommandGroupDefinition; readonly hooks?: StoredNativeGroupHooks<M> } {
-    validateCommandShape(group, ["name", "aliases", "description", "hidden", "guard", "cooldown"])
-    const { name, aliases, description, hidden, guard, cooldown: sourceCooldown } = group as Record<string, unknown>
-    const guards =
-        guard === undefined
-            ? Object.freeze([])
-            : typeof guard === "function"
-              ? Object.freeze([guard as PrefixCommandGuard<unknown, unknown, M>])
-              : snapshotFunctions<PrefixCommandGuard<unknown, unknown, M>>(
-                    guard,
-                    'The option "guard" must be a function or an array of functions',
-                )
-    const cooldown = snapshotCommandCooldown(sourceCooldown)
-    const definition: PrefixCommandGroupDefinition = {
-        name: name as string,
-        ...(aliases === undefined ? {} : { aliases: aliases as readonly string[] }),
-        ...(description === undefined ? {} : { description: description as string }),
-        ...(hidden === undefined ? {} : { hidden: hidden as boolean }),
-    }
-    if (guards.length === 0 && cooldown === undefined) return { definition }
-    return {
-        definition,
-        hooks: Object.freeze({
-            guards,
-            ...(cooldown === undefined
-                ? {}
-                : { cooldown: cooldown as NonNullable<StoredNativeGroupHooks<M>["cooldown"]> }),
-        }),
-    }
+    return snapshotStoredGroup<
+        PrefixCommandGuard<unknown, unknown, M>,
+        NonNullable<StoredNativeGroupHooks<M>["cooldown"]>
+    >(group)
 }
 
 /**
@@ -1472,7 +1523,12 @@ function nativeAround<M extends MessageCore>(
                 ),
             last,
         )
-        const settle = settleNativeAround(() => outcome, report)
+        const settle = settleAroundCommand(
+            () => outcome,
+            (middlewareCause, commandCause) =>
+                middlewareCause === commandCause || primaryError(middlewareCause) === primaryError(commandCause),
+            report,
+        )
         return chain.pipe(
             Effect.exit,
             Effect.flatMap((exit) => settle.finish(Exit.isSuccess(exit) ? undefined : exit.cause)),
@@ -1481,128 +1537,25 @@ function nativeAround<M extends MessageCore>(
     })
 }
 
-/**
- * Settle a native command wrapped by middleware. The command's own failure is reported once, with its command name,
- * whether middleware succeeded, threw it again or failed differently. A different middleware failure is reported after it.
- * The `saved` argument reports a command failure that nothing else settled, such as after interruption
- */
-function settleNativeAround(
-    restExit: () => Exit.Exit<void, unknown> | undefined,
-    report: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined,
-) {
-    let settled = false
-    const commandFailure = () => {
-        const exit = restExit()
-        return exit !== undefined && Exit.isFailure(exit) ? exit.cause : undefined
-    }
-    const saved = Effect.suspend(() => {
-        const failure = commandFailure()
-        if (settled || failure === undefined || report === undefined || Cause.hasInterrupts(failure)) return Effect.void
-        settled = true
-        return report(failure)
-    })
-    const finish = (middlewareFailure: Cause.Cause<unknown> | undefined): Effect.Effect<void, unknown> =>
-        Effect.suspend(() => {
-            const failure = commandFailure()
-            if (failure === undefined)
-                return middlewareFailure === undefined ? Effect.void : Effect.failCause(middlewareFailure)
-            // Recovered or rethrown, the command's failure reaches the dispatcher's report once
-            if (
-                middlewareFailure === undefined ||
-                middlewareFailure === failure ||
-                (!Cause.hasInterrupts(middlewareFailure) && primaryError(middlewareFailure) === primaryError(failure))
-            ) {
-                settled = true
-                return Effect.failCause(failure)
-            }
-            // Without a separate report, one combined failure still carries both errors
-            if (report === undefined) {
-                settled = true
-                return Effect.failCause(Cause.combine(failure, middlewareFailure))
-            }
-            return saved.pipe(Effect.andThen(Effect.failCause(middlewareFailure)))
-        })
-    return { finish, saved }
-}
-
 function snapshotNativeCommand<E, R, S extends CommandArgumentSchema, M extends MessageCore, G>(
     command: PrefixCommand<E, R, S, M, unknown, unknown, unknown, unknown, unknown, unknown, G, unknown, unknown>,
     keyedName?: string,
 ): StoredNativeCommand<M> {
-    validateCommandShape(command, [
-        "name",
-        "aliases",
-        "description",
-        "usage",
-        "hidden",
-        "arguments",
-        "guard",
-        "afterParse",
-        "onReject",
-        "cooldown",
-        "execute",
-    ])
-    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command
-    if (typeof execute !== "function")
-        throw new ConfigurationError("command", 'The command option "execute" must be a function')
-    const guards =
-        guard === undefined
-            ? Object.freeze([])
-            : typeof guard === "function"
-              ? Object.freeze([guard])
-              : snapshotFunctions<PrefixCommandGuard<E, unknown, M>>(
-                    guard,
-                    'The option "guard" must be a function or an array of functions',
-                )
-    const afterParseGuards =
-        afterParse === undefined
-            ? Object.freeze([])
-            : typeof afterParse === "function"
-              ? Object.freeze([afterParse])
-              : snapshotFunctions<PrefixCommandAfterParseGuard<unknown, unknown, CommandArgumentSchema, M>>(
-                    afterParse,
-                    'The option "afterParse" must be a function or an array of functions',
-                )
-    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
-        throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
-    const cooldown = snapshotCommandCooldown(sourceCooldown)
-    const definition = snapshotCommandDefinition(command, keyedName)
-    return Object.freeze({
-        ...definition,
-        execute: execute as StoredNativeCommand<M>["execute"],
-        guards: guards as StoredNativeCommand<M>["guards"],
-        afterParse: afterParseGuards as StoredNativeCommand<M>["afterParse"],
-        ...(onReject === undefined ? {} : { onReject: onReject as StoredNativeCommand<M>["onReject"] }),
-        ...(cooldown === undefined ? {} : { cooldown: cooldown as NonNullable<StoredNativeCommand<M>["cooldown"]> }),
-    }) as StoredNativeCommand<M>
+    return snapshotStoredCommand<
+        StoredNativeCommand<M>["execute"],
+        PrefixCommandGuard<unknown, unknown, M>,
+        PrefixCommandAfterParseGuard<unknown, unknown, CommandArgumentSchema, M>,
+        PrefixCommandRejectionFeedback<unknown, unknown, M>,
+        NonNullable<StoredNativeCommand<M>["cooldown"]>
+    >(command, keyedName)
 }
 
 function snapshotNativeCommandBatch<M extends MessageCore>(
     commands: Readonly<Record<string, unknown>>,
 ): readonly StoredNativeCommand<M>[] {
-    if (typeof commands !== "object" || commands === null || Array.isArray(commands))
-        throw new ConfigurationError("command", "A command batch must be an object")
-    for (const key of Reflect.ownKeys(commands))
-        if (typeof key === "symbol" && Object.prototype.propertyIsEnumerable.call(commands, key))
-            throw new ConfigurationError("command", "Command batch keys must be strings")
-    const names = Object.keys(commands)
-    if (names.length === 0) throw new ConfigurationError("command", "A command batch must not be empty")
-    const stored: StoredNativeCommand<M>[] = []
-    for (const name of names) {
-        const value = commands[name]
-        if (typeof value !== "object" || value === null || Array.isArray(value))
-            throw new ConfigurationError("command", `The command batch entry ${JSON.stringify(name)} must be an object`)
-        if (Object.prototype.hasOwnProperty.call(value, "name"))
-            throw new ConfigurationError(
-                "command",
-                `The command batch entry ${JSON.stringify(name)} must not set "name", because its object key is the name`,
-                {
-                    hint: "Remove the name property from the command object, or register it with router.register instead",
-                },
-            )
-        stored.push(snapshotNativeCommand(value as PrefixCommand<unknown, unknown, CommandArgumentSchema, M>, name))
-    }
-    return Object.freeze(stored)
+    return snapshotStoredCommandBatch(commands, (value, name) =>
+        snapshotNativeCommand(value as PrefixCommand<unknown, unknown, CommandArgumentSchema, M>, name),
+    )
 }
 
 function boundNativeReply<M extends MessageCore>(client: Client<M>, message: M): PrefixCommandContext<M>["reply"] {
@@ -1620,20 +1573,6 @@ function boundNativePaginate<M extends MessageCore>(
 function boundNativeConfirm<M extends MessageCore>(client: Client<M>, message: M): PrefixCommandContext<M>["confirm"] {
     return (input, options) =>
         client.messages.confirm(message.channelId, input, askerPageOptions(options, message.author.id))
-}
-
-function resolveNativeStore<M extends MessageCore>(
-    ownStore: CooldownStore<unknown, unknown> | undefined,
-    groups: readonly MatchedCommandGroup<StoredNativeGroupHooks<M>>[],
-    endExclusive: number,
-    routerDefaultStore: CooldownStore<unknown, unknown> | undefined,
-): CooldownStore<unknown, unknown> | undefined {
-    if (ownStore !== undefined) return ownStore
-    for (let index = endExclusive - 1; index >= 0; index -= 1) {
-        const groupStore = groups[index]!.hook.cooldown?.store
-        if (groupStore !== undefined) return groupStore
-    }
-    return routerDefaultStore
 }
 
 function nativeCooldownClaim<M extends MessageCore>(

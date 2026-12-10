@@ -91,6 +91,12 @@ export function commandArgumentMetadata(
             ...(descriptor.type === "duration" && descriptor.wholeSeconds === true
                 ? { wholeSeconds: true as const }
                 : {}),
+            ...(descriptor.type === "boolean" && descriptor.aliases !== undefined
+                ? { aliases: descriptor.aliases }
+                : {}),
+            ...(descriptor.type === "text" && descriptor.allowUnmatchedQuotes === true
+                ? { allowUnmatchedQuotes: true as const }
+                : {}),
             ...(descriptor.type === "custom" && descriptor.expected !== undefined
                 ? { expected: descriptor.expected }
                 : {}),
@@ -220,10 +226,13 @@ function snapshotDescriptor(value: unknown): CommandArgumentDescriptor {
         case "duration":
             return durationDescriptor(value)
         case "boolean": {
-            validateShape(value, ["type", "optional", "default"])
+            validateShape(value, ["type", "optional", "default", "aliases"])
             const fallback = value.default
+            const aliases = value.aliases
             if (fallback !== undefined && typeof fallback !== "boolean")
                 throw new ConfigurationError("command", 'The option "default" must be a boolean')
+            if (aliases !== undefined && aliases !== "toggle")
+                throw new ConfigurationError("command", 'The option "aliases" must be "toggle" when supplied')
             if (fallback !== undefined && value.optional !== undefined)
                 throw new ConfigurationError(
                     "command",
@@ -233,6 +242,7 @@ function snapshotDescriptor(value: unknown): CommandArgumentDescriptor {
                 type,
                 ...optional(value),
                 ...(fallback === undefined ? {} : { default: fallback }),
+                ...(aliases === undefined ? {} : { aliases }),
             })
         }
         case "member":
@@ -339,10 +349,11 @@ function argumentTypeHint(type: string): string {
 }
 
 function textDescriptor(value: Record<string, unknown>): CommandArgumentDescriptor {
-    validateShape(value, ["type", "optional", "minLength", "maxLength", "default", "rest"])
+    validateShape(value, ["type", "optional", "minLength", "maxLength", "default", "rest", "allowUnmatchedQuotes"])
     const minLength = value.minLength
     const maxLength = value.maxLength
     const fallback = value.default
+    const allowUnmatchedQuotes = value.allowUnmatchedQuotes
     const isLength = (entry: unknown): entry is number =>
         typeof entry === "number" && Number.isSafeInteger(entry) && entry >= 0
     if (minLength !== undefined && !isLength(minLength))
@@ -353,6 +364,8 @@ function textDescriptor(value: Record<string, unknown>): CommandArgumentDescript
         throw new ConfigurationError("command", 'The option "minLength" must not be greater than "maxLength"')
     if (fallback !== undefined && typeof fallback !== "string")
         throw new ConfigurationError("command", 'The option "default" must be a string')
+    if (allowUnmatchedQuotes !== undefined && typeof allowUnmatchedQuotes !== "boolean")
+        throw new ConfigurationError("command", 'The option "allowUnmatchedQuotes" must be a boolean when supplied')
     if (
         fallback !== undefined &&
         ((minLength !== undefined && fallback.length < minLength) ||
@@ -362,13 +375,17 @@ function textDescriptor(value: Record<string, unknown>): CommandArgumentDescript
     const optionalSetting = optional(value)
     if (fallback !== undefined && optionalSetting.optional !== undefined)
         throw new ConfigurationError("command", 'An argument with a default is already optional, so omit "optional"')
+    const restSetting = rest(value)
+    if (allowUnmatchedQuotes === true && restSetting.rest !== true)
+        throw new ConfigurationError("command", 'The option "allowUnmatchedQuotes" requires "rest: true"')
     return Object.freeze({
         type: "text",
         ...optionalSetting,
         ...(minLength === undefined ? {} : { minLength }),
         ...(maxLength === undefined ? {} : { maxLength }),
         ...(fallback === undefined ? {} : { default: fallback }),
-        ...rest(value),
+        ...restSetting,
+        ...(allowUnmatchedQuotes === true ? { allowUnmatchedQuotes: true } : {}),
     })
 }
 
@@ -596,8 +613,15 @@ function convertDescriptor(
         }
         case "custom":
             return customValue(descriptor.parse(raw))
-        case "boolean":
+        case "boolean": {
+            if (descriptor.aliases === "toggle") {
+                const folded = raw.toLowerCase()
+                if (folded === "true" || folded === "on" || folded === "yes") return converted(true)
+                if (folded === "false" || folded === "off" || folded === "no") return converted(false)
+                return invalid()
+            }
             return raw === "true" ? converted(true) : raw === "false" ? converted(false) : invalid()
+        }
         case "id": {
             const id = argumentId(raw)
             return id !== undefined ? converted(id) : selectIdMention(raw, descriptor.mention)

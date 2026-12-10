@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
 import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"

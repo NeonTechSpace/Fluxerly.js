@@ -4,14 +4,26 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Effect from "effect/Effect"
-import { ChannelOperationError, ChannelType, isThreadChannel } from "#sdk/channels"
-import type { ChannelOperationFailure, GuildChannel, PermissionOverwrite } from "#sdk/channels"
+import { ChannelOperationError, isThreadChannel } from "#sdk/channels"
+import type { ChannelOperationFailure, GuildChannel } from "#sdk/channels"
 import type { GuildOperationFailure, GuildRole, MemberReference } from "#sdk/guilds"
 import { ClientClosedError } from "#sdk/errors"
-import { GuildOperationError, Permissions } from "#sdk/guilds"
+import { GuildOperationError } from "#sdk/guilds"
 import { closedBeforeSend } from "#sdk/internal/rest/closed"
 import { composedStepFacts } from "#sdk/api-errors"
-import type { ChannelPermissions, PermissionFetchOptions, PermissionInput, PermissionTarget } from "#sdk/permissions"
+import {
+    computePermissionBits,
+    validatePermissionChannels,
+    validatePermissionRolesList,
+    validateRolePermissionInput,
+    type ChannelPermissions,
+    type PermissionFetchOptions,
+    type PermissionInput,
+    type PermissionTarget,
+    type RolePermissionInput,
+    type ValidatedPermissionChannel,
+    type ValidatedPermissionRole,
+} from "#sdk/permissions"
 import { channelFetch, channelList } from "./channels.js"
 import type { ClientOwner } from "./client.js"
 import { guildFetch, memberFetch, roleList } from "./guilds.js"
@@ -22,18 +34,8 @@ import { validateRequestOptions } from "./request-options.js"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import type { RequestOptions } from "#sdk/client"
 
-const allPermissions = (1n << 64n) - 1n
-const administrator = 1n << 3n
-/** Bits cleared on stage channels for non-administrators (fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f) */
-const stageInapplicable =
-    Permissions.Speak | Permissions.UseVad | Permissions.PrioritySpeaker | Permissions.DeafenMembers
-/** Bits kept only on stage channels and categories for non-administrators (fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f) */
-const stageOnly = Permissions.RequestToSpeak | Permissions.ModerateStage
-
-const unsigned64 = (value: unknown): value is bigint =>
-    typeof value === "bigint" && value >= 0n && value <= allPermissions
-
-type PermissionOperation = "permissions.calculate" | "permissions.fetch" | "permissions.fetchChannels"
+type PermissionOperation =
+    "permissions.calculate" | "permissions.calculateForRoles" | "permissions.fetch" | "permissions.fetchChannels"
 
 const inputFailure = (operation: PermissionOperation, failure: InputValidationFailure) =>
     new GuildOperationError({ operation, reason: "input", outcome: "notDispatched", inputValidation: failure.detail })
@@ -44,9 +46,9 @@ const timeoutFailure = (operation: PermissionOperation) =>
 interface ValidatedInput {
     readonly guild: PermissionGuild
     readonly member: PermissionMember
-    readonly roles: ReadonlyMap<string, PermissionRole>
+    readonly roles: ReadonlyMap<string, ValidatedPermissionRole>
     /** The target channel, or a thread's parent channel when inThread is set */
-    readonly channel: PermissionChannel | undefined
+    readonly channel: ValidatedPermissionChannel | undefined
     readonly inThread: boolean
 }
 
@@ -59,19 +61,6 @@ interface PermissionMember {
     readonly guildId: string
     readonly userId: string
     readonly roleIds: readonly string[]
-}
-
-interface PermissionRole {
-    readonly id: string
-    readonly guildId: string
-    readonly permissions: bigint
-}
-
-interface PermissionChannel {
-    readonly id: string
-    readonly guildId: string
-    readonly type?: number | "unknown"
-    readonly permissionOverwrites: readonly PermissionOverwrite[]
 }
 
 interface ValidatedTarget {
@@ -96,118 +85,6 @@ function validateMember(value: unknown, guildId: string): PermissionMember | und
         roleIds.push(roleId)
     }
     return { guildId, userId, roleIds }
-}
-
-function validateRoles(
-    value: unknown,
-    guildId: string,
-    member: PermissionMember,
-): ReadonlyMap<string, PermissionRole> | undefined {
-    if (!Array.isArray(value)) return undefined
-    const roles = new Map<string, PermissionRole>()
-    for (const role of value) {
-        if (!record(role) || inputId(role.guildId) !== guildId) return undefined
-        const id = inputId(role.id)
-        const permissions = role.permissions
-        if (id === undefined || !unsigned64(permissions) || roles.has(id)) return undefined
-        roles.set(id, { id, guildId, permissions })
-    }
-    if (!roles.has(guildId) || member.roleIds.some((roleId) => !roles.has(roleId))) return undefined
-    return roles
-}
-
-function decodeOverwrite(value: unknown, seen: Set<string>): PermissionOverwrite | undefined {
-    if (!record(value)) return undefined
-    const id = inputId(value.id)
-    const type = value.type
-    const allow = value.allow
-    const deny = value.deny
-    if (id === undefined || (type !== "role" && type !== "member") || !unsigned64(allow) || !unsigned64(deny))
-        return undefined
-    const key = `${type}:${id}`
-    if (seen.has(key)) return undefined
-    seen.add(key)
-    return { id, type, allow, deny }
-}
-
-function validateChannel(value: unknown, guildId: string): PermissionChannel | undefined {
-    if (!record(value) || inputId(value.guildId) !== guildId) return undefined
-    const id = inputId(value.id)
-    if (id === undefined || !("permissionOverwrites" in value)) return undefined
-    const overwrites = value.permissionOverwrites
-    if (!Array.isArray(overwrites)) return undefined
-    const seen = new Set<string>()
-    const decoded: PermissionOverwrite[] = []
-    for (const overwrite of overwrites) {
-        const valid = decodeOverwrite(overwrite, seen)
-        if (!valid) return undefined
-        decoded.push(valid)
-    }
-    const type = value.type
-    return {
-        id,
-        guildId,
-        ...(typeof type === "number" || type === "unknown" ? { type } : {}),
-        permissionOverwrites: decoded,
-    }
-}
-
-/** The parent channel ID of a thread in the guild, or undefined when the thread's guild or IDs are invalid */
-function threadParentId(value: unknown, guildId: string): string | undefined {
-    if (!record(value) || inputId(value.guildId) !== guildId || inputId(value.id) === undefined) return undefined
-    return inputId(value.parentId)
-}
-
-function validateChannels(
-    channelInput: unknown,
-    parentInput: unknown,
-    guildId: string,
-): Pick<ValidatedInput, "channel" | "inThread"> | InputValidationFailure {
-    if (channelInput === undefined || !isThreadChannel(channelInput as GuildChannel)) {
-        if (parentInput !== undefined)
-            return inputValidationFailure(
-                "input.parentChannel",
-                "relationship",
-                "Permission parentChannel is supported only when channel is a thread",
-            )
-        if (channelInput === undefined) return { channel: undefined, inThread: false }
-        const channel = validateChannel(channelInput, guildId)
-        if (!channel)
-            return inputValidationFailure(
-                "input.channel",
-                "format",
-                "Permission channel must match the guild and contain unique valid role or member overwrites",
-            )
-        return { channel, inThread: false }
-    }
-    // A thread has no overwrites of its own, so Fluxer calculates its permissions in the parent channel
-    const parentId = threadParentId(channelInput, guildId)
-    if (parentId === undefined)
-        return inputValidationFailure(
-            "input.channel",
-            "format",
-            "Permission thread must match the guild and contain decimal thread and parent channel IDs",
-        )
-    if (parentInput === undefined)
-        return inputValidationFailure(
-            "input.parentChannel",
-            "required",
-            "Permission parentChannel is required when channel is a thread, because a thread takes its parent's permissions",
-        )
-    const parent = validateChannel(parentInput, guildId)
-    if (!parent)
-        return inputValidationFailure(
-            "input.parentChannel",
-            "format",
-            "Permission parentChannel must match the guild and contain unique valid role or member overwrites",
-        )
-    if (parent.id !== parentId)
-        return inputValidationFailure(
-            "input.parentChannel",
-            "relationship",
-            "Permission parentChannel must be the channel that the thread's parentId names",
-        )
-    return { channel: parent, inThread: true }
 }
 
 function validateInput(value: unknown): ValidatedInput | InputValidationFailure {
@@ -236,69 +113,28 @@ function validateInput(value: unknown): ValidatedInput | InputValidationFailure 
             "format",
             "Permission member must match the guild and contain a decimal user ID and unique non-default role IDs",
         )
-    const roles = validateRoles(value.roles, guild.id, member)
+    const roles = validatePermissionRolesList(value.roles, guild.id, member.roleIds)
     if (!roles)
         return inputValidationFailure(
             "input.roles[]",
             "format",
             "Permission roles must be unique same-guild roles with unsigned 64-bit permissions and cover the member roles",
         )
-    const channels = validateChannels(value.channel, value.parentChannel, guild.id)
+    const channels = validatePermissionChannels(value.channel, value.parentChannel, guild.id)
     if (channels instanceof InputValidationFailure) return channels
     return { guild, member, roles, ...channels }
 }
 
-function applyOverwrite(permissions: bigint, overwrite: PermissionOverwrite): bigint {
-    return (permissions & ~overwrite.deny) | overwrite.allow
-}
-
-/** Fluxer's thread rule: SendMessages in a thread follows SendMessagesInThreads in its parent, whichever way it is set */
-function threadPermissions(parentPermissions: bigint): bigint {
-    const withoutSend = parentPermissions & ~Permissions.SendMessages
-    return (parentPermissions & Permissions.SendMessagesInThreads) === Permissions.SendMessagesInThreads
-        ? withoutSend | Permissions.SendMessages
-        : withoutSend
-}
-
 function calculate(input: ValidatedInput): bigint {
-    const { guild, member, roles, channel, inThread } = input
-    if (member.userId === guild.ownerId) return allPermissions
-
-    let permissions = roles.get(guild.id)!.permissions
-    for (const roleId of member.roleIds) permissions |= roles.get(roleId)!.permissions
-    if ((permissions & administrator) === administrator) return allPermissions
-    if (!channel) return permissions
-
-    const overwrites = channel.permissionOverwrites!
-    for (const overwrite of overwrites)
-        if (overwrite.type === "role" && overwrite.id === guild.id) permissions = applyOverwrite(permissions, overwrite)
-
-    let roleAllow = 0n
-    let roleDeny = 0n
-    const memberRoles = new Set(member.roleIds)
-    for (const overwrite of overwrites)
-        if (overwrite.type === "role" && memberRoles.has(overwrite.id)) {
-            roleAllow |= overwrite.allow
-            roleDeny |= overwrite.deny
-        }
-    permissions = (permissions & ~roleDeny) | roleAllow
-
-    for (const overwrite of overwrites)
-        if (overwrite.type === "member" && overwrite.id === member.userId)
-            permissions = applyOverwrite(permissions, overwrite)
-
-    if (inThread) permissions = threadPermissions(permissions)
-
-    // Channel applicability mask (fluxer_gateway/rust/crates/perm_core/src/channels.rs:63-69 and
-    // fluxer_gateway/rust/crates/perm_core/src/flags.rs at 303b2e973f):
-    // Stage channels strip Speak, UseVad, PrioritySpeaker and DeafenMembers, Category keeps all bits, and every other
-    // typed channel (including threads) strips RequestToSpeak and ModerateStage. Minimal fixtures that omit type stay
-    // unmasked
-    if (channel.type === ChannelType.Stage) permissions &= ~stageInapplicable
-    else if (inThread || (channel.type !== undefined && channel.type !== ChannelType.Category))
-        permissions &= ~stageOnly
-
-    return permissions
+    return computePermissionBits({
+        guildId: input.guild.id,
+        isOwner: input.member.userId === input.guild.ownerId,
+        memberUserId: input.member.userId,
+        roleIds: input.member.roleIds,
+        roles: input.roles,
+        channel: input.channel,
+        inThread: input.inThread,
+    })
 }
 
 /**
@@ -313,6 +149,20 @@ export function calculatePermissions(input: PermissionInput): Effect.Effect<bigi
         return validated instanceof InputValidationFailure
             ? Effect.fail(inputFailure("permissions.calculate", validated))
             : Effect.succeed(calculate(validated))
+    })
+}
+
+/**
+ * Effect-wrapped role-set permission calculation sharing the exact same engine as calculatePermissions
+ */
+export function calculatePermissionsForRolesEffect(
+    input: RolePermissionInput,
+): Effect.Effect<bigint, GuildOperationError> {
+    return suspendMarked(() => {
+        const validated = readCaller(() => validateRolePermissionInput(input))
+        return validated instanceof InputValidationFailure
+            ? Effect.fail(inputFailure("permissions.calculateForRoles", validated))
+            : Effect.succeed(computePermissionBits(validated))
     })
 }
 

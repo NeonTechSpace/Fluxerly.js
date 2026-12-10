@@ -4,7 +4,11 @@ import { sdkMeta } from "./install-globals.ts"
 export function readFileSync(path: string | URL): string {
     const target = typeof path === "string" ? path : path.href
     if (target.endsWith("package.json")) {
-        return JSON.stringify({ version: sdkMeta.version, homepage: sdkMeta.homepage })
+        return JSON.stringify({
+            name: "@neontechspace/fluxerly",
+            version: sdkMeta.version,
+            homepage: sdkMeta.homepage,
+        })
     }
     throw new Error(`Filesystem access is unavailable in the browser sandbox (${target})`)
 }

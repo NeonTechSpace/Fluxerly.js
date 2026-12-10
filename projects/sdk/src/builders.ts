@@ -235,7 +235,7 @@ export class EmbedBuilder {
  */
 export class MessageBuilder<HasBody extends boolean = false> {
     declare private readonly hasBodyState: HasBody
-    private contentValue: string | undefined
+    private contentValue: string | null | undefined
     private readonly embedValues: EmbedInput[] = []
     private readonly attachmentValues: AttachmentInput[] = []
     private readonly stickerValues: string[] = []
@@ -244,9 +244,83 @@ export class MessageBuilder<HasBody extends boolean = false> {
     private flagsValue: number | undefined
     private nonceValue: MessageNonce | undefined
     private ttsValue: boolean | undefined
+    private extraFields: Record<PropertyKey, unknown> | undefined
 
     /** Start with no content or settings. TypeScript callers must use a body-selection method before build, not choose HasBody themselves */
     constructor(..._empty: [HasBody] extends [false] ? ([false] extends [HasBody] ? [] : [never]) : [never]) {}
+
+    /**
+     * Create a new mutable MessageBuilder by deep-copying an existing MessageBuilder, preserving its HasBody state.
+     * Later changes to the source or the returned builder do not affect each other
+     */
+    static from<B extends boolean>(input: MessageBuilder<B>): MessageBuilder<B>
+    /**
+     * Create a new mutable MessageBuilder by deep-copying a text string or plain MessageInput object.
+     * Embeds, allowedMentions, messageReference, stickerIds and attachment metadata are copied, while attachment byte,
+     * file and stream sources stay shared just as with `attachment`.
+     * Non-object input or non-array embeds, attachments or stickerIds throws ConfigurationError
+     */
+    static from(input: string | MessageInput): MessageBuilder<true>
+    static from(
+        input: string | MessageInput | MessageBuilder<boolean>,
+    ): MessageBuilder<true> | MessageBuilder<boolean> {
+        if (input instanceof MessageBuilder) return input.clone()
+        if (typeof input === "string") return new MessageBuilder().content(input)
+        if (!structuralRecord(input))
+            throw new ConfigurationError(
+                "message",
+                "MessageBuilder.from requires a string, message input object or MessageBuilder",
+            )
+        const source = input as Record<string, unknown>
+        const embeds = source.embeds
+        if (embeds !== undefined && !Array.isArray(embeds))
+            throw new ConfigurationError("message", "MessageBuilder.from embeds must be an array")
+        const attachments = source.attachments
+        if (attachments !== undefined && !Array.isArray(attachments))
+            throw new ConfigurationError("message", "MessageBuilder.from attachments must be an array")
+        const stickerIds = source.stickerIds
+        if (stickerIds !== undefined && !Array.isArray(stickerIds))
+            throw new ConfigurationError("message", "MessageBuilder.from stickerIds must be an array")
+        const builder = new MessageBuilder() as unknown as MessageBuilder<true>
+        if (source.content !== undefined) builder.contentValue = source.content as string | null
+        if (embeds !== undefined)
+            builder.embedValues.push(
+                ...(embeds as readonly (EmbedInput | EmbedBuilder)[]).map((value) =>
+                    copyEmbedInput(value instanceof EmbedBuilder ? value.build() : value),
+                ),
+            )
+        if (attachments !== undefined)
+            builder.attachmentValues.push(...(attachments as readonly AttachmentInput[]).map(copyAttachment))
+        if (stickerIds !== undefined) builder.stickerValues.push(...(stickerIds as readonly string[]))
+        if (source.allowedMentions !== undefined)
+            builder.allowedMentionsValue = copyAllowedMentions(source.allowedMentions as AllowedMentions)
+        if (source.messageReference !== undefined)
+            builder.messageReferenceValue = copyMessageReference(source.messageReference as MessageReference)
+        if (source.flags !== undefined) builder.flagsValue = source.flags as number
+        if (source.nonce !== undefined) builder.nonceValue = source.nonce as MessageNonce
+        if (source.tts !== undefined) builder.ttsValue = source.tts as boolean
+        const extra = copyOwnProperties(source, messageInputKeys)
+        if (extra !== undefined) builder.extraFields = extra
+        return builder
+    }
+
+    /** Return an independent deep copy of this builder, preserving its HasBody state */
+    clone(): MessageBuilder<HasBody> {
+        const copy = new MessageBuilder() as unknown as MessageBuilder<HasBody>
+        copy.contentValue = this.contentValue
+        copy.embedValues.push(...this.embedValues.map(copyEmbedInput))
+        copy.attachmentValues.push(...this.attachmentValues.map(copyAttachment))
+        copy.stickerValues.push(...this.stickerValues)
+        if (this.allowedMentionsValue !== undefined)
+            copy.allowedMentionsValue = copyAllowedMentions(this.allowedMentionsValue)
+        if (this.messageReferenceValue !== undefined)
+            copy.messageReferenceValue = copyMessageReference(this.messageReferenceValue)
+        copy.flagsValue = this.flagsValue
+        copy.nonceValue = this.nonceValue
+        copy.ttsValue = this.ttsValue
+        if (this.extraFields !== undefined) copy.extraFields = copyOwnProperties(this.extraFields)
+        return copy
+    }
 
     /** Replace the message text and return this builder, now buildable in TypeScript. Empty or invalid text is still checked by the message operation */
     content(value: string): MessageBuilder<true> {
@@ -381,6 +455,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
      */
     readonly build = (() => {
         return {
+            ...(this.extraFields === undefined ? {} : (copyOwnProperties(this.extraFields) ?? {})),
             ...(this.contentValue === undefined ? {} : { content: this.contentValue }),
             ...(this.embedValues.length === 0 ? {} : { embeds: this.embedValues.map(copyEmbedInput) }),
             ...(this.attachmentValues.length === 0 ? {} : { attachments: this.attachmentValues.map(copyAttachment) }),
@@ -424,6 +499,19 @@ export const builders: Readonly<{
     embed: () => new EmbedBuilder(),
     message: () => new MessageBuilder(),
 })
+
+/** Writable top-level keys of MessageInput */
+const messageInputKeys: ReadonlySet<PropertyKey> = new Set([
+    "content",
+    "embeds",
+    "attachments",
+    "stickerIds",
+    "allowedMentions",
+    "messageReference",
+    "flags",
+    "nonce",
+    "tts",
+])
 
 /** Writable top-level keys of EmbedInput */
 const embedInputKeys: ReadonlySet<PropertyKey> = new Set([

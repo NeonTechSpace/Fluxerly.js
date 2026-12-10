@@ -1,5 +1,9 @@
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import type { ResultAsync } from "neverthrow"
 import type {
     CanManageGuardOptions,
+    ChannelOnlyOptions,
     GuardCacheOptions,
     GuardCombinatorOptions,
     GuardMessageRefinement,
@@ -17,18 +21,25 @@ import {
     botSelfIds,
     canManageArgumentName,
     canManageGuardOptions,
-    canManageTarget,
     channelIds as validChannelIds,
+    channelOnlyOptions,
     combinatorOptions,
+    evalAllGuards,
+    evalAnyGuards,
+    evalCanManage,
+    evalChannelOnly,
+    evalDmOnly,
+    evalGuildOnly,
+    evalGuildOwnerOnly,
+    evalNotGuard,
+    evalOwnerOnly,
+    evalRequireBotPermissions,
+    evalRequirePermissions,
+    evalRequireRoles,
     getClientOwner,
     guardCacheOptions,
     guardDenials,
     guardList,
-    guardVerdict,
-    hasRequiredRoles,
-    inGuild,
-    missingPermissions,
-    notPrivateChannel,
     ownerIds as validOwnerIds,
     pendingApplicationOwners,
     pendingBotSelfIds,
@@ -37,9 +48,9 @@ import {
     requireRolesOptions,
     singleflightDefault,
     singleGuard,
+    type GuardClientAdapter,
 } from "#sdk/internal/command-guards"
-import { throwIfErr } from "#sdk/internal/failures"
-import { isUnconfirmedPermissions } from "#sdk/internal/permissions"
+import { primaryError, throwIfErr } from "#sdk/internal/failures"
 import { fetchCanManageBoth } from "#sdk/internal/role-hierarchy-workflow"
 import { orThrow } from "./results.js"
 
@@ -49,6 +60,156 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
         value !== null &&
         typeof (value as { then?: unknown }).then === "function"
     )
+}
+
+function fromResultAsync<A, E>(call: () => ResultAsync<A, E>): Effect.Effect<A, E> {
+    return Effect.tryPromise({
+        try: async () => orThrow(await call()),
+        catch: (error) => error as E,
+    })
+}
+
+function runDefaultCallback(fn: (context: unknown) => unknown, ctx: unknown): Effect.Effect<unknown, unknown> {
+    return Effect.suspend(() => {
+        const raw = fn(ctx)
+        if (isPromiseLike(raw))
+            // @effect-diagnostics-next-line unknownInEffectCatch:off
+            return Effect.tryPromise({
+                try: () =>
+                    Promise.resolve(raw).then((resolved) => {
+                        throwIfErr(resolved)
+                        return resolved
+                    }),
+                catch: (error) => error,
+            })
+        throwIfErr(raw)
+        return Effect.succeed(raw)
+    })
+}
+
+function defaultGuardAdapter<M extends MessageCore>(context: PrefixCommandContext<M>): GuardClientAdapter<never> {
+    return {
+        getDirectMessage: (channelId) => Effect.sync(() => context.client.directMessages.get(channelId)),
+        fetchDirectMessage: (channelId) =>
+            fromResultAsync(() => context.client.directMessages.fetch(channelId, { signal: context.signal })),
+        getChannel: (channelId) => Effect.sync(() => context.client.channels.get(channelId)),
+        fetchChannel: (channelId) =>
+            fromResultAsync(() => context.client.channels.fetch(channelId, { signal: context.signal })),
+        fetchApplicationOwnerId: () =>
+            // @effect-diagnostics-next-line unknownInEffectCatch:off
+            Effect.tryPromise({
+                try: () =>
+                    singleflightDefault(
+                        applicationOwners,
+                        pendingApplicationOwners,
+                        context.client,
+                        context.signal,
+                        "application.fetch",
+                        async (sharedSignal) =>
+                            orThrow(await context.client.application.fetch({ signal: sharedSignal })).ownerId,
+                    ),
+                catch: (error) => error,
+            }),
+        getSelfUserId: () => Effect.sync(() => context.client.users.getSelf()?.id),
+        fetchSelfUserId: () =>
+            // @effect-diagnostics-next-line unknownInEffectCatch:off
+            Effect.tryPromise({
+                try: () =>
+                    singleflightDefault(
+                        botSelfIds,
+                        pendingBotSelfIds,
+                        context.client,
+                        context.signal,
+                        "users.fetchSelf",
+                        async (sharedSignal) =>
+                            orThrow(await context.client.users.fetchSelf({ signal: sharedSignal })).id,
+                    ),
+                catch: (error) => error,
+            }),
+        fetchPermissions: (target, preferCache) =>
+            fromResultAsync(() => context.client.permissions.fetch(target, { preferCache, signal: context.signal })),
+        getMember: (target) => Effect.sync(() => context.client.members.get(target)),
+        fetchMember: (target) =>
+            fromResultAsync(() => context.client.members.fetch(target, { signal: context.signal })),
+        getGuild: (guildId) => Effect.sync(() => context.client.guilds.get(guildId)),
+        fetchGuild: (guildId) =>
+            fromResultAsync(() => context.client.guilds.fetch(guildId, { signal: context.signal })),
+        fetchCanManage: (target, options) =>
+            fromResultAsync(() =>
+                context.client.members.fetchCanManage(target, { ...options, signal: context.signal }),
+            ),
+        fetchCanManageBoth: (target, actorUserId, preferCache) => {
+            const owner = getClientOwner(context.client)
+            if (owner !== undefined) {
+                const effect = fetchCanManageBoth(owner, target, actorUserId, { preferCache })
+                const provided = owner.logging ? owner.logging.provide(effect) : effect
+                return fromResultAsync(() =>
+                    executeOperation(provided, "members.fetchCanManage", { signal: context.signal }),
+                )
+            }
+            // @effect-diagnostics-next-line unknownInEffectCatch:off
+            return Effect.tryPromise({
+                try: async () => {
+                    const controller = new AbortController()
+                    const onAbort = () => controller.abort()
+                    if (context.signal.aborted) controller.abort()
+                    else context.signal.addEventListener("abort", onAbort, { once: true })
+                    let failed = false
+                    let firstError: unknown
+                    const fail = <E>(error: E): E => {
+                        if (!failed) {
+                            failed = true
+                            firstError = error
+                            controller.abort()
+                        }
+                        return error
+                    }
+                    try {
+                        const [actorRead, botRead] = await Promise.all([
+                            context.client.members
+                                .fetchCanManage(target, {
+                                    actorUserId,
+                                    preferCache,
+                                    signal: controller.signal,
+                                })
+                                .mapErr(fail),
+                            context.client.members
+                                .fetchCanManage(target, {
+                                    preferCache,
+                                    signal: controller.signal,
+                                })
+                                .mapErr(fail),
+                        ])
+                        if (failed) throw firstError
+                        return { actorCanManage: orThrow(actorRead), botCanManage: orThrow(botRead) }
+                    } finally {
+                        context.signal.removeEventListener("abort", onAbort)
+                    }
+                },
+                catch: (error) => error,
+            })
+        },
+        runGuard: runDefaultCallback,
+        runResolver: runDefaultCallback,
+        isAborted: () => Boolean(context.signal?.aborted),
+    }
+}
+
+function runDefaultGuard(
+    effect: Effect.Effect<PrefixCommandGuardResult, unknown>,
+): PrefixCommandGuardResult | Promise<PrefixCommandGuardResult> {
+    const fiber = Effect.runFork(effect)
+    const exit = fiber.pollUnsafe()
+    if (exit !== undefined) {
+        if (Exit.isSuccess(exit)) return exit.value
+        throw primaryError(exit.cause)
+    }
+    return new Promise<PrefixCommandGuardResult>((resolve, reject) => {
+        fiber.addObserver((finalExit) => {
+            if (Exit.isSuccess(finalExit)) resolve(finalExit.value)
+            else reject(primaryError(finalExit.cause))
+        })
+    })
 }
 
 /**
@@ -185,14 +346,34 @@ export interface Guards {
     ): BuiltInCommandGuard<GuildMessageRefinement>
     /**
      * Allow the command only when the invoking member holds required community roles, and deny it in direct messages.
-     * Pass one or more positive decimal role IDs in an array. By default (`options.mode: "any"`), holding at least one
-     * listed role allows the command. Set `options.mode: "all"` to require every listed role.
+     * Pass one or more positive decimal role IDs in an array, or a resolver function returning role IDs per invocation.
+     * When a resolver returns an empty array, the guard denies cleanly without fetching the member.
+     * By default (`options.mode: "any"`), holding at least one listed role allows the command. Set `options.mode: "all"`
+     * to require every listed role.
      * By default (`options.preferCache: true`), the guard checks the enabled member cache with members.get first and
      * falls back to members.fetch when absent. Set `options.preferCache: false` to fetch the member remotely on every
      * invocation. A failed member fetch fails the command, which is reported with the command name.
      * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
      */
     requireRoles(roleIds: readonly string[], options?: RequireRolesOptions): BuiltInCommandGuard<GuildMessageRefinement>
+    /**
+     * Allow the command only when the invoking member holds community roles resolved per invocation, and deny it in
+     * direct messages.
+     * Returning an empty array denies cleanly without fetching the member.
+     * Narrows `context.message.guildId` to `string` in `afterParse`, `cooldown.key` and `execute`
+     */
+    requireRoles<C extends PrefixCommandContext<MessageCore> = PrefixCommandContext<MessageCore>>(
+        roleIds: (
+            context: C & {
+                /** Incoming community message narrowed so `guildId` is present */
+                readonly message: C["message"] & GuildMessageRefinement
+            },
+        ) => readonly string[] | PromiseLike<readonly string[]>,
+        options?: RequireRolesOptions,
+    ): ((context: C) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>) & {
+        /** Type-only marker naming message properties guaranteed when this guard allows execution */
+        readonly __message?: GuildMessageRefinement
+    }
     /**
      * Allow the command only when the invoking user is the community's owner (`guild.ownerId === message.author.id`),
      * and deny it in direct messages.
@@ -211,10 +392,24 @@ export interface Guards {
      */
     canManage<const K extends string>(argumentName: K, options?: CanManageGuardOptions): CanManageGuard<K>
     /**
-     * Allow the command only in one of the given positive decimal channel IDs.
-     * Invalid or empty channel IDs throw ConfigurationError when the guard is created
+     * Allow the command only in allowed positive decimal channel IDs (static or resolved per invocation), or in threads
+     * whose parent channel is listed when `options.includeThreads` is true.
+     * Returning an empty array from a resolver denies cleanly without fetching the channel.
+     * Invalid or empty static channel IDs throw ConfigurationError when the guard is created
      */
-    channelOnly(channelIds: string | readonly string[]): BuiltInCommandGuard
+    channelOnly(channelIds: string | readonly string[], options?: ChannelOnlyOptions): BuiltInCommandGuard
+    /**
+     * Allow the command only in channel IDs resolved per invocation, or in threads whose parent channel is listed when
+     * `options.includeThreads` is true.
+     * Returning an empty array denies cleanly without fetching the channel
+     */
+    channelOnly<C extends PrefixCommandContext<MessageCore> = PrefixCommandContext<MessageCore>>(
+        channelIds: (context: C) => string | readonly string[] | PromiseLike<string | readonly string[]>,
+        options?: ChannelOnlyOptions,
+    ): ((context: C) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>) & {
+        /** Type-only marker matching BuiltInCommandGuard shape so mixed guard tuples preserve narrowing */
+        readonly __message?: never
+    }
     /**
      * Allow the command only when every listed guard allows it, stopping at the first denial.
      * Intersects message narrowings across all listed guards.
@@ -278,34 +473,13 @@ export const guards: Guards = Object.freeze({
     guildOnly:
         (): BuiltInCommandGuard<GuildMessageRefinement> =>
         ({ message }) =>
-            inGuild(message) || { deny: guardDenials.guildOnly },
-    dmOnly:
-        (): BuiltInCommandGuard =>
-        async ({ client, message, signal }) => {
-            const denied = { deny: guardDenials.dmOnly }
-            if (inGuild(message)) return denied
-            if (client.directMessages.get(message.channelId) !== undefined) return true
-            if (client.channels.get(message.channelId) !== undefined) return denied
-            const read = await client.directMessages.fetch(message.channelId, { signal })
-            if (read.isOk()) return true
-            // A non-private answer is the expected result in a community channel and becomes the reported denial
-            if (notPrivateChannel(read.error)) return denied
-            throw read.error
-        },
+            evalGuildOnly(message),
+    dmOnly: (): BuiltInCommandGuard => (context) =>
+        runDefaultGuard(evalDmOnly(context.message, defaultGuardAdapter(context))),
     ownerOnly: (...ownerIds: [] | [string | readonly string[]]): BuiltInCommandGuard => {
         const denied = { deny: guardDenials.ownerOnly }
         if (ownerIds.length === 0)
-            return async ({ client, message, signal }) => {
-                const owner = await singleflightDefault(
-                    applicationOwners,
-                    pendingApplicationOwners,
-                    client,
-                    signal,
-                    "application.fetch",
-                    async (sharedSignal) => orThrow(await client.application.fetch({ signal: sharedSignal })).ownerId,
-                )
-                return owner === message.author.id || denied
-            }
+            return (context) => runDefaultGuard(evalOwnerOnly(context.message, undefined, defaultGuardAdapter(context)))
         const owners = validOwnerIds(ownerIds[0])
         return ({ message }) => owners.has(message.author.id) || denied
     },
@@ -315,17 +489,10 @@ export const guards: Guards = Object.freeze({
     ): BuiltInCommandGuard<GuildMessageRefinement> => {
         const required = permissionNames(names)
         const { preferCache } = guardCacheOptions(options, "requirePermissions")
-        return async ({ client, message, signal }) => {
-            if (!inGuild(message)) return { deny: guardDenials.guildOnly }
-            const read = await client.permissions.fetch(
-                { guildId: message.guildId, userId: message.author.id, channelId: message.channelId },
-                { preferCache, signal },
+        return (context) =>
+            runDefaultGuard(
+                evalRequirePermissions(context.message, required, preferCache, defaultGuardAdapter(context)),
             )
-            if (read.isErr() && isUnconfirmedPermissions(read.error)) return { deny: guardDenials.unconfirmedChannel }
-            const bits = orThrow(read)
-            const missing = missingPermissions(bits, required)
-            return missing.length === 0 || { deny: guardDenials.missing(missing) }
-        }
     },
     requireBotPermissions: (
         names: readonly PermissionName[],
@@ -333,206 +500,77 @@ export const guards: Guards = Object.freeze({
     ): BuiltInCommandGuard<GuildMessageRefinement> => {
         const required = permissionNames(names, "requireBotPermissions")
         const { preferCache } = guardCacheOptions(options, "requireBotPermissions")
-        return async ({ client, message, signal }) => {
-            if (!inGuild(message)) return { deny: guardDenials.guildOnly }
-            const botId =
-                client.users.getSelf()?.id ??
-                (await singleflightDefault(
-                    botSelfIds,
-                    pendingBotSelfIds,
-                    client,
-                    signal,
-                    "users.fetchSelf",
-                    async (sharedSignal) => orThrow(await client.users.fetchSelf({ signal: sharedSignal })).id,
-                ))
-            const read = await client.permissions.fetch(
-                { guildId: message.guildId, userId: botId, channelId: message.channelId },
-                { preferCache, signal },
+        return (context) =>
+            runDefaultGuard(
+                evalRequireBotPermissions(context.message, required, preferCache, defaultGuardAdapter(context)),
             )
-            if (read.isErr() && isUnconfirmedPermissions(read.error)) return { deny: guardDenials.unconfirmedChannel }
-            const bits = orThrow(read)
-            const missing = missingPermissions(bits, required)
-            return missing.length === 0 || { deny: guardDenials.botMissing(missing) }
-        }
     },
-    requireRoles: (
-        roleIds: readonly string[],
+    requireRoles: ((
+        roleIds: readonly string[] | ((context: unknown) => unknown),
         options?: RequireRolesOptions,
     ): BuiltInCommandGuard<GuildMessageRefinement> => {
-        const required = requiredRoleIds(roleIds)
+        const source = typeof roleIds === "function" ? roleIds : requiredRoleIds(roleIds)
         const { mode, preferCache } = requireRolesOptions(options)
-        const denied = { deny: guardDenials.missingRoles(mode) }
-        return async ({ client, message, signal }) => {
-            if (!inGuild(message)) return { deny: guardDenials.guildOnly }
-            const target = { guildId: message.guildId, userId: message.author.id }
-            const member =
-                (preferCache ? client.members.get(target) : undefined) ??
-                orThrow(await client.members.fetch(target, { signal }))
-            return hasRequiredRoles(member.roleIds, required, mode) || denied
-        }
-    },
+        return (context) =>
+            runDefaultGuard(
+                evalRequireRoles(context, context.message, source, mode, preferCache, defaultGuardAdapter(context)),
+            )
+    }) as Guards["requireRoles"],
     guildOwnerOnly: (options?: GuardCacheOptions): BuiltInCommandGuard<GuildMessageRefinement> => {
         const { preferCache } = guardCacheOptions(options, "guildOwnerOnly")
-        const denied = { deny: guardDenials.guildOwnerOnly }
-        return async ({ client, message, signal }) => {
-            if (!inGuild(message)) return { deny: guardDenials.guildOnly }
-            const guild =
-                (preferCache ? client.guilds.get(message.guildId) : undefined) ??
-                orThrow(await client.guilds.fetch(message.guildId, { signal }))
-            return guild.ownerId === message.author.id || denied
-        }
+        return (context) =>
+            runDefaultGuard(evalGuildOwnerOnly(context.message, preferCache, defaultGuardAdapter(context)))
     },
     canManage: <const K extends string>(argumentName: K, options?: CanManageGuardOptions): CanManageGuard<K> => {
         const name = canManageArgumentName(argumentName)
         const { checkBot, checkActor, preferCache } = canManageGuardOptions(options)
-        return async (context) => {
-            const target = canManageTarget(context, name)
-            if (target._tag === "GuildOnly") return { deny: guardDenials.guildOnly }
-            if (target._tag === "Skip") return true
-            const { client, message, signal } = context
-            if (checkActor && checkBot) {
-                const owner = getClientOwner(client)
-                if (owner !== undefined) {
-                    const effect = fetchCanManageBoth(owner, target.member, message.author.id, { preferCache })
-                    const provided = owner.logging ? owner.logging.provide(effect) : effect
-                    const both = orThrow(await executeOperation(provided, "members.fetchCanManage", { signal }))
-                    if (!both.actorCanManage) return { deny: guardDenials.cannotManageActor }
-                    if (!both.botCanManage) return { deny: guardDenials.cannotManageBot }
-                    return true
-                }
-                const controller = new AbortController()
-                const onAbort = () => controller.abort()
-                if (signal.aborted) controller.abort()
-                else signal.addEventListener("abort", onAbort, { once: true })
-                let failed = false
-                let firstError: unknown
-                const fail = <E>(error: E): E => {
-                    if (!failed) {
-                        failed = true
-                        firstError = error
-                        controller.abort()
-                    }
-                    return error
-                }
-                try {
-                    const [actorRead, botRead] = await Promise.all([
-                        client.members
-                            .fetchCanManage(target.member, {
-                                actorUserId: message.author.id,
-                                preferCache,
-                                signal: controller.signal,
-                            })
-                            .mapErr(fail),
-                        client.members
-                            .fetchCanManage(target.member, {
-                                preferCache,
-                                signal: controller.signal,
-                            })
-                            .mapErr(fail),
-                    ])
-                    if (failed) throw firstError
-                    if (!orThrow(actorRead)) return { deny: guardDenials.cannotManageActor }
-                    if (!orThrow(botRead)) return { deny: guardDenials.cannotManageBot }
-                    return true
-                } finally {
-                    signal.removeEventListener("abort", onAbort)
-                }
-            }
-            if (checkActor) {
-                const allowed = orThrow(
-                    await client.members.fetchCanManage(target.member, {
-                        actorUserId: message.author.id,
-                        preferCache,
-                        signal,
-                    }),
-                )
-                return allowed || { deny: guardDenials.cannotManageActor }
-            }
-            const allowed = orThrow(
-                await client.members.fetchCanManage(target.member, {
+        return async (context) =>
+            await runDefaultGuard(
+                evalCanManage(
+                    context,
+                    context.message,
+                    name,
+                    checkBot,
+                    checkActor,
                     preferCache,
-                    signal,
-                }),
+                    defaultGuardAdapter(context),
+                ),
             )
-            return allowed || { deny: guardDenials.cannotManageBot }
-        }
     },
-    channelOnly: (channelIds: string | readonly string[]): BuiltInCommandGuard => {
-        const allowed = validChannelIds(channelIds)
+    channelOnly: ((
+        channelIds: string | readonly string[] | ((context: unknown) => unknown),
+        options?: ChannelOnlyOptions,
+    ): BuiltInCommandGuard => {
+        const source = typeof channelIds === "function" ? channelIds : validChannelIds(channelIds)
+        const { includeThreads, preferCache } = channelOnlyOptions(options)
         const denied = { deny: guardDenials.channelOnly }
-        return ({ message }) => allowed.has(message.channelId) || denied
-    },
+        if (typeof source !== "function" && !includeThreads)
+            return ({ message }) => source.has(message.channelId) || denied
+        return (context) =>
+            runDefaultGuard(
+                evalChannelOnly(
+                    context,
+                    context.message,
+                    source,
+                    includeThreads,
+                    preferCache,
+                    defaultGuardAdapter(context),
+                ),
+            )
+    }) as Guards["channelOnly"],
     all: ((list: unknown): BuiltInCommandGuard => {
         const checks = guardList<(context: unknown) => unknown>(list, "all")
-        return (context) => {
-            const run = (index: number): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult> => {
-                for (let i = index; i < checks.length; i += 1) {
-                    if (context.signal?.aborted) return false
-                    const raw = checks[i]!(context)
-                    if (isPromiseLike(raw))
-                        return Promise.resolve(raw).then((resolved) => {
-                            if (context.signal?.aborted) return false
-                            throwIfErr(resolved)
-                            const verdict = guardVerdict(resolved)
-                            if (verdict !== true) return verdict.reason === undefined ? false : { deny: verdict.reason }
-                            return run(i + 1)
-                        })
-                    if (context.signal?.aborted) return false
-                    throwIfErr(raw)
-                    const verdict = guardVerdict(raw)
-                    if (verdict !== true) return verdict.reason === undefined ? false : { deny: verdict.reason }
-                }
-                return true
-            }
-            return run(0)
-        }
+        return (context) => runDefaultGuard(evalAllGuards(checks, context, defaultGuardAdapter(context)))
     }) as Guards["all"],
     any: ((list: unknown, options?: GuardCombinatorOptions): BuiltInCommandGuard => {
         const checks = guardList<(context: unknown) => unknown>(list, "any")
         const { deny } = combinatorOptions(options, "any")
-        return (context) => {
-            let firstReason: string | undefined
-            const run = (index: number): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult> => {
-                for (let i = index; i < checks.length; i += 1) {
-                    if (context.signal?.aborted) return false
-                    const raw = checks[i]!(context)
-                    if (isPromiseLike(raw))
-                        return Promise.resolve(raw).then((resolved) => {
-                            if (context.signal?.aborted) return false
-                            throwIfErr(resolved)
-                            const verdict = guardVerdict(resolved)
-                            if (verdict === true) return true
-                            if (firstReason === undefined && verdict.reason !== undefined) firstReason = verdict.reason
-                            return run(i + 1)
-                        })
-                    if (context.signal?.aborted) return false
-                    throwIfErr(raw)
-                    const verdict = guardVerdict(raw)
-                    if (verdict === true) return true
-                    if (firstReason === undefined && verdict.reason !== undefined) firstReason = verdict.reason
-                }
-                if (deny !== undefined) return { deny }
-                return firstReason === undefined ? false : { deny: firstReason }
-            }
-            return run(0)
-        }
+        return (context) => runDefaultGuard(evalAnyGuards(checks, deny, context, defaultGuardAdapter(context)))
     }) as Guards["any"],
     not: ((guard: unknown, options?: GuardCombinatorOptions): BuiltInCommandGuard => {
         const check = singleGuard<(context: unknown) => unknown>(guard)
         const { deny } = combinatorOptions(options, "not")
         const denied: PrefixCommandGuardResult = deny === undefined ? false : { deny }
-        return (context) => {
-            if (context.signal?.aborted) return false
-            const raw = check(context)
-            if (isPromiseLike(raw))
-                return Promise.resolve(raw).then((resolved) => {
-                    if (context.signal?.aborted) return false
-                    throwIfErr(resolved)
-                    return guardVerdict(resolved) === true ? denied : true
-                })
-            if (context.signal?.aborted) return false
-            throwIfErr(raw)
-            return guardVerdict(raw) === true ? denied : true
-        }
+        return (context) => runDefaultGuard(evalNotGuard(check, denied, context, defaultGuardAdapter(context)))
     }) as Guards["not"],
 })

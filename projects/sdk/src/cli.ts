@@ -7,6 +7,8 @@
  * Running `fluxerly doctor` verifies a bot project's Node.js, ESM, TypeScript, Effect and hygiene settings offline.
  * Running `fluxerly verify` runs an opt-in read-only check against Fluxer to verify the bot token and gateway discovery.
  * Running `fluxerly simulate` runs a bot locally in an offline interactive simulator and exports runnable tests.
+ * Running `fluxerly dev` starts a local hot-reload visual playground and REST cost profiler on 127.0.0.1.
+ * Running `fluxerly codes` looks up SDK error codes, operation reasons and log codes offline.
  * Running `fluxerly triage` starts a coding agent with redacted project facts and Fluxerly's triage playbook.
  * Running `fluxerly invite` builds a Fluxer bot installation URL offline
  */
@@ -33,7 +35,7 @@ async function withDeferredNodeVersionCheck<T>(load: () => Promise<T>): Promise<
 
 const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
-type CliCommandName = "init" | "agents" | "doctor" | "verify" | "simulate" | "triage" | "invite"
+type CliCommandName = "init" | "agents" | "doctor" | "verify" | "simulate" | "dev" | "codes" | "triage" | "invite"
 
 interface OptionRow {
     readonly flag: string
@@ -81,7 +83,7 @@ const commands: readonly CommandMetadata[] = [
         heading: "Options for agents:",
         rows: [
             {
-                flag: "--target agents|skill|cursor|claude|gemini|all",
+                flag: "--target agents|skill|cursor|claude|gemini|copilot|all",
                 description: "Chooses which agent instruction files to write or check",
             },
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
@@ -143,6 +145,38 @@ const commands: readonly CommandMetadata[] = [
         ],
     },
     {
+        name: "dev",
+        usage: "fluxerly dev [entry] [options]",
+        description: "Starts a local hot-reload visual playground and REST cost profiler on 127.0.0.1",
+        heading: "Options for dev:",
+        rows: [
+            {
+                flag: "[entry]",
+                description: "Bot entry file exporting a bot or default export (defaults to bot.ts or bot.js)",
+            },
+            { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
+            { flag: "--port <number>", description: "Sets the local HTTP port on 127.0.0.1 (default 4317)" },
+            { flag: "--mode auto|default|effect", description: "Selects the default or Effect runtime harness" },
+            { flag: "--persona owner|moderator|member|dm", description: "Sets the initial simulated sender persona" },
+            { flag: "--debug", description: "Lowers the simulated client's log level to debug" },
+            { flag: "--no-open", description: "Skips opening the playground URL in the default browser" },
+        ],
+    },
+    {
+        name: "codes",
+        usage: "fluxerly codes [query] [options]",
+        description: "Looks up SDK error codes, operation reasons and log codes offline",
+        heading: "Options for codes:",
+        rows: [
+            { flag: "[query]", description: "Optional exact code, concrete family code or substring filter" },
+            {
+                flag: "--kind errors|logs|reasons|all",
+                description: "Limits lookup to error codes, log codes, operation reasons or all",
+            },
+            { flag: "--json", description: "Prints structured JSON code catalogue results" },
+        ],
+    },
+    {
         name: "triage",
         usage: "fluxerly triage [options] [problem]",
         description: "Investigates a bot or SDK issue with a coding agent (or prints a redacted triage brief)",
@@ -196,6 +230,10 @@ const commands: readonly CommandMetadata[] = [
         rows: [
             { flag: "<applicationId>", description: "Decimal Fluxer application ID" },
             { flag: "--permissions <value>", description: "Comma-separated permission names or a decimal bitfield" },
+            {
+                flag: "--from <file>",
+                description: "Computes least-privilege permissions by inspecting a bot file",
+            },
             {
                 flag: "--instance <url>",
                 description: "Targets a self-hosted Fluxer web app origin instead of https://fluxer.com",
@@ -317,158 +355,129 @@ export interface CliEnvironment {
     readonly nodeVersion?: string
 }
 
+async function requireSupportedNodeVersion(options: {
+    readonly rest: readonly string[]
+    readonly nodeVersion: string | undefined
+    readonly errorOutput: NodeJS.WritableStream & CliStreamLike
+    readonly env: Readonly<Record<string, string | undefined>>
+    readonly platform: NodeJS.Platform
+}): Promise<boolean> {
+    const { isHelpFlag } = await import("./internal/cli-args.js")
+    if (options.rest.some(isHelpFlag)) return true
+    const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
+        () => import("./internal/node-version.js"),
+    )
+    try {
+        assertSupportedNodeVersion({ node: options.nodeVersion ?? process.versions.node })
+        return true
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Unsupported Node.js version"
+        await writeCliError(options.errorOutput, message, { env: options.env, platform: options.platform })
+        return false
+    }
+}
+
+interface ResolvedCliContext {
+    readonly input: NonNullable<CliEnvironment["input"]>
+    readonly output: NonNullable<CliEnvironment["output"]>
+    readonly errorOutput: NonNullable<CliEnvironment["errorOutput"]>
+    readonly project: string
+    readonly packageRoot: string
+    readonly env: Readonly<Record<string, string | undefined>>
+    readonly platform: NodeJS.Platform
+    readonly userAgent: string | undefined
+    readonly nodeVersion: string | undefined
+}
+
+async function dispatchSubcommand(
+    command: CliCommandName,
+    rest: readonly string[],
+    ctx: ResolvedCliContext,
+): Promise<0 | 1 | "usage" | "help"> {
+    const { nodeVersion, ...baseCtx } = ctx
+    const versionedCtx = nodeVersion === undefined ? baseCtx : { ...baseCtx, nodeVersion }
+    if (command === "init") {
+        const { runInit } = await withDeferredNodeVersionCheck(() => import("./internal/init-command.js"))
+        return runInit(rest, versionedCtx)
+    }
+    if (command === "agents") {
+        const { runAgentsCommand } = await import("./internal/agents-section.js")
+        return runAgentsCommand(rest, baseCtx)
+    }
+    if (command === "doctor") {
+        const { runDoctor } = await withDeferredNodeVersionCheck(() => import("./internal/doctor-command.js"))
+        return runDoctor(rest, versionedCtx)
+    }
+    if (command === "verify") {
+        const { runVerifyCommand } = await withDeferredNodeVersionCheck(() => import("./internal/verify-command.js"))
+        return runVerifyCommand(rest, baseCtx)
+    }
+    if (command === "simulate") {
+        if (!(await requireSupportedNodeVersion({ rest, ...ctx }))) return 1
+        const { runSimulateCommand } = await import("./internal/simulate-command.js")
+        return runSimulateCommand(rest, baseCtx)
+    }
+    if (command === "dev") {
+        if (!(await requireSupportedNodeVersion({ rest, ...ctx }))) return 1
+        const { runDevCommand } = await import("./internal/dev-command.js")
+        return runDevCommand(rest, baseCtx)
+    }
+    if (command === "codes") {
+        const { runCodesCommand } = await withDeferredNodeVersionCheck(() => import("./internal/codes-command.js"))
+        return runCodesCommand(rest, baseCtx)
+    }
+    if (command === "triage") {
+        const { runTriage } = await withDeferredNodeVersionCheck(() => import("./internal/triage-command.js"))
+        return runTriage(rest, versionedCtx)
+    }
+    const { runInvite } = await import("./internal/invite-command.js")
+    return runInvite(rest, baseCtx)
+}
+
 /** Dispatch one `fluxerly` CLI invocation and return its process exit code (0 or 1) */
 export async function runCli(argv: readonly string[], environment: CliEnvironment = {}): Promise<0 | 1> {
-    const input = environment.input ?? process.stdin
-    const output = environment.output ?? process.stdout
-    const errorOutput = environment.errorOutput ?? process.stderr
-    const project = environment.project ?? process.cwd()
-    const packageRoot = environment.packageRoot ?? defaultPackageRoot
     const env = environment.env ?? process.env
-    const platform = environment.platform ?? process.platform
-    const userAgent = environment.userAgent ?? env.npm_config_user_agent
-    const usageOptions: UsageFormatOptions = { packageRoot, env, platform }
+    const ctx: ResolvedCliContext = {
+        input: environment.input ?? process.stdin,
+        output: environment.output ?? process.stdout,
+        errorOutput: environment.errorOutput ?? process.stderr,
+        project: environment.project ?? process.cwd(),
+        packageRoot: environment.packageRoot ?? defaultPackageRoot,
+        env,
+        platform: environment.platform ?? process.platform,
+        userAgent: environment.userAgent ?? env.npm_config_user_agent,
+        nodeVersion: environment.nodeVersion,
+    }
+    const usageOptions: UsageFormatOptions = { packageRoot: ctx.packageRoot, env: ctx.env, platform: ctx.platform }
 
-    const finishSubcommand = async (name: CliCommandName, outcome: 0 | 1 | "usage" | "help"): Promise<0 | 1> => {
+    const [command, ...rest] = argv
+    if (command !== undefined && commandMetadataByName.has(command as CliCommandName)) {
+        const name = command as CliCommandName
+        const outcome = await dispatchSubcommand(name, rest, ctx)
         if (outcome === "help") {
-            output.write(`${await formatCommandUsage(name, output, usageOptions)}\n`)
+            ctx.output.write(`${await formatCommandUsage(name, ctx.output, usageOptions)}\n`)
             return 0
         }
         if (outcome === "usage") {
-            errorOutput.write(`\n${await formatCommandUsage(name, errorOutput, usageOptions)}\n`)
+            ctx.errorOutput.write(`\n${await formatCommandUsage(name, ctx.errorOutput, usageOptions)}\n`)
             return 1
         }
         return outcome
     }
-
-    const [command, ...rest] = argv
-    if (command === "init") {
-        const { isHelpFlag } = await import("./internal/cli-args.js")
-        if (!rest.some(isHelpFlag)) {
-            const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
-                () => import("./internal/node-version.js"),
-            )
-            try {
-                assertSupportedNodeVersion({ node: environment.nodeVersion ?? process.versions.node })
-            } catch (error) {
-                const message = error instanceof Error ? error.message : "Unsupported Node.js version"
-                await writeCliError(errorOutput, message, { env, platform })
-                return 1
-            }
-        }
-        const { runInit } = await import("./internal/init-command.js")
-        const outcome = await runInit(rest, {
-            input,
-            output,
-            errorOutput,
-            project,
-            packageRoot,
-            env,
-            platform,
-            userAgent,
-        })
-        return finishSubcommand("init", outcome)
-    }
-    if (command === "agents") {
-        const { runAgentsCommand } = await import("./internal/agents-section.js")
-        const outcome = runAgentsCommand(rest, {
-            project,
-            packageRoot,
-            output,
-            errorOutput,
-            env,
-            platform,
-        })
-        return finishSubcommand("agents", outcome)
-    }
-    if (command === "doctor") {
-        const { runDoctor } = await withDeferredNodeVersionCheck(() => import("./internal/doctor-command.js"))
-        const outcome = runDoctor(rest, {
-            project,
-            packageRoot,
-            output,
-            errorOutput,
-            env,
-            platform,
-            ...(environment.nodeVersion === undefined ? {} : { nodeVersion: environment.nodeVersion }),
-        })
-        return finishSubcommand("doctor", outcome)
-    }
-    if (command === "verify") {
-        const { runVerifyCommand } = await withDeferredNodeVersionCheck(() => import("./internal/verify-command.js"))
-        const outcome = await runVerifyCommand(rest, {
-            project,
-            packageRoot,
-            output,
-            errorOutput,
-            env,
-            platform,
-        })
-        return finishSubcommand("verify", outcome)
-    }
-    if (command === "simulate") {
-        const { isHelpFlag } = await import("./internal/cli-args.js")
-        if (!rest.some(isHelpFlag)) {
-            const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
-                () => import("./internal/node-version.js"),
-            )
-            try {
-                assertSupportedNodeVersion({ node: environment.nodeVersion ?? process.versions.node })
-            } catch (error) {
-                const message = error instanceof Error ? error.message : "Unsupported Node.js version"
-                await writeCliError(errorOutput, message, { env, platform })
-                return 1
-            }
-        }
-        const { runSimulateCommand } = await import("./internal/simulate-command.js")
-        const outcome = await runSimulateCommand(rest, {
-            input,
-            output,
-            errorOutput,
-            project,
-            env,
-            platform,
-        })
-        return finishSubcommand("simulate", outcome)
-    }
-    if (command === "triage") {
-        const { runTriage } = await withDeferredNodeVersionCheck(() => import("./internal/triage-command.js"))
-        const outcome = await runTriage(rest, {
-            project,
-            packageRoot,
-            input,
-            output,
-            errorOutput,
-            env,
-            platform,
-            ...(environment.nodeVersion === undefined ? {} : { nodeVersion: environment.nodeVersion }),
-        })
-        return finishSubcommand("triage", outcome)
-    }
-    if (command === "invite") {
-        const { runInvite } = await import("./internal/invite-command.js")
-        const outcome = runInvite(rest, {
-            output,
-            errorOutput,
-            env,
-            platform,
-        })
-        return finishSubcommand("invite", outcome)
-    }
     if (command === "--help" || command === "-h") {
-        output.write(`${await formatUsage(output, usageOptions)}\n`)
+        ctx.output.write(`${await formatUsage(ctx.output, usageOptions)}\n`)
         return 0
     }
     if (command === "--version" || command === "-v") {
-        output.write(`${readPackageVersion(packageRoot) ?? "unknown"}\n`)
+        ctx.output.write(`${readPackageVersion(ctx.packageRoot) ?? "unknown"}\n`)
         return 0
     }
     const message =
         command === undefined
-            ? "Missing command. Supported commands are init, agents, doctor, verify, simulate, triage and invite"
-            : `Unknown command "${command}". Supported commands are init, agents, doctor, verify, simulate, triage and invite`
-    await writeCliError(errorOutput, message, { env, platform })
-    errorOutput.write(`\n${await formatUsage(errorOutput, usageOptions)}\n`)
+            ? "Missing command. Supported commands are init, agents, doctor, verify, simulate, dev, codes, triage and invite"
+            : `Unknown command "${command}". Supported commands are init, agents, doctor, verify, simulate, dev, codes, triage and invite`
+    await writeCliError(ctx.errorOutput, message, { env: ctx.env, platform: ctx.platform })
+    ctx.errorOutput.write(`\n${await formatUsage(ctx.errorOutput, usageOptions)}\n`)
     return 1
 }
 

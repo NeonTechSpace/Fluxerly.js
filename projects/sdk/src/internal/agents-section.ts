@@ -129,10 +129,18 @@ function* linkNotes(project: string) {
         if (existsSync(path) && !readFileSync(path, "utf8").includes("AGENTS.md"))
             yield `${name} does not mention AGENTS.md, so tools that read ${name} can miss these rules. To connect them, ${fix}`
     }
+    const copilotPath = join(project, copilotRelativePath)
+    if (existsSync(copilotPath)) {
+        const text = readFileSync(copilotPath, "utf8")
+        if (!text.includes("AGENTS.md") && !text.includes(start))
+            yield `${copilotRelativePath} does not include the Fluxerly section, so GitHub Copilot can miss these rules. Run fluxerly agents --target copilot to add it`
+    }
 }
 
-export type AgentsTarget = "agents" | "skill" | "cursor" | "claude" | "gemini" | "all"
+export type AgentsTarget = "agents" | "skill" | "cursor" | "claude" | "gemini" | "copilot" | "all"
 export type AgentsCheckStatus = "current" | "missing" | "stale" | "broken"
+
+const copilotRelativePath = ".github/copilot-instructions.md"
 
 function candidateManagers(project: string): readonly (AgentsPackageManager | undefined)[] {
     const hasLockfile =
@@ -181,6 +189,11 @@ function writeIfChanged(file: string, content: string): "created" | "updated" | 
 }
 
 function skillFileContent(packageRoot: string): string {
+    const packagedSkill = join(packageRoot, "agents/SKILL.md")
+    if (existsSync(packagedSkill)) {
+        const canonical = readFileSync(packagedSkill, "utf8").replaceAll("\r\n", "\n")
+        return canonical.endsWith("\n") ? canonical : `${canonical}\n`
+    }
     const guide = readFileSync(join(packageRoot, "agents/AGENTS.md"), "utf8").replaceAll("\r\n", "\n")
     return [
         "---",
@@ -204,6 +217,60 @@ function cursorRuleContent(project: string, packageRoot: string, manager?: Agent
         section,
         "",
     ].join("\n")
+}
+
+/** Read-only freshness check for `.github/copilot-instructions.md` against the installed SDK version */
+export function checkCopilotInstructions(project: string, packageRoot: string): AgentsCheckStatus {
+    const file = join(project, copilotRelativePath)
+    if (!existsSync(file)) return "missing"
+    const current = readFileSync(file, "utf8")
+    let existing
+    try {
+        existing = between(current, start, end, copilotRelativePath)
+    } catch (error) {
+        if (error instanceof AgentsSectionError) return "broken"
+        throw error
+    }
+    if (!existing) return "missing"
+    const newline = current.includes("\r\n") ? "\r\n" : "\n"
+    const actual = current.slice(existing.first, existing.last)
+    return candidateManagers(project).some(
+        (manager) => packagedSection(project, packageRoot, manager).replaceAll("\n", newline) === actual,
+    )
+        ? "current"
+        : "stale"
+}
+
+function writeCopilotInstructions(
+    project: string,
+    packageRoot: string,
+    manager?: AgentsPackageManager,
+): { status: "created" | "added" | "updated" | "current"; file: string } {
+    const file = join(project, copilotRelativePath)
+    const section = packagedSection(project, packageRoot, manager)
+    if (!existsSync(file)) {
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, `# Copilot instructions\n\n${section}\n`)
+        return { status: "created", file }
+    }
+    const current = readFileSync(file, "utf8")
+    const newline = current.includes("\r\n") ? "\r\n" : "\n"
+    const written = section.replaceAll("\n", newline)
+    const existing = between(current, start, end, copilotRelativePath)
+    if (!existing) {
+        const separator =
+            current.length === 0 || current.endsWith(newline + newline)
+                ? ""
+                : current.endsWith(newline)
+                  ? newline
+                  : newline + newline
+        writeFileSync(file, `${current}${separator}${written}${newline}`)
+        return { status: "added", file }
+    }
+    const next = current.slice(0, existing.first) + written + current.slice(existing.last)
+    if (next === current) return { status: "current", file }
+    writeFileSync(file, next)
+    return { status: "updated", file }
 }
 
 /** Read-only freshness check for `.agents/skills/fluxerly/SKILL.md` against the installed SDK guide */
@@ -268,12 +335,18 @@ function linkInstructionFile(
     return "updated"
 }
 
-const validTargets = new Set<AgentsTarget>(["agents", "skill", "cursor", "claude", "gemini", "all"])
+const validTargets = new Set<AgentsTarget>(["agents", "skill", "cursor", "claude", "gemini", "copilot", "all"])
 const agentsMessages = {
     created: "Created AGENTS.md with the Fluxerly section",
     added: "Added the Fluxerly section to AGENTS.md",
     updated: "Updated the Fluxerly section in AGENTS.md",
     current: "The Fluxerly section in AGENTS.md is already current",
+}
+const copilotMessages = {
+    created: `Created ${copilotRelativePath} with the Fluxerly section`,
+    added: `Added the Fluxerly section to ${copilotRelativePath}`,
+    updated: `Updated the Fluxerly section in ${copilotRelativePath}`,
+    current: `The Fluxerly section in ${copilotRelativePath} is already current`,
 }
 const statusVerb = { created: "Created", updated: "Updated", current: "Already current" }
 
@@ -313,11 +386,11 @@ function parseAgentsArgs(args: readonly string[]): ParsedAgentsArgs {
             const { value: next, nextIndex } = readOptionValue(args, index, inlineValue)
             if (next === undefined || next === "")
                 return {
-                    error: "Missing value for --target. Supported targets are agents, skill, cursor, claude, gemini and all",
+                    error: "Missing value for --target. Supported targets are agents, skill, cursor, claude, gemini, copilot and all",
                 }
             if (!validTargets.has(next as AgentsTarget))
                 return {
-                    error: `Unsupported --target value "${next}". Supported targets are agents, skill, cursor, claude, gemini and all`,
+                    error: `Unsupported --target value "${next}". Supported targets are agents, skill, cursor, claude, gemini, copilot and all`,
                 }
             target = next as AgentsTarget
             index = nextIndex
@@ -423,6 +496,25 @@ function checkAgentsTarget(options: CheckAgentsTargetOptions): 0 | 1 {
             writeError(`${reason}. Run ${command}${targetFlag("gemini")} to link it`)
         }
     }
+    if (chosen === "copilot" || chosen === "all") {
+        const status = checkCopilotInstructions(project, packageRoot)
+        if (status === "current") {
+            writeOut(`The Fluxerly section in ${copilotRelativePath} is current`, "ok")
+        } else {
+            allCurrent = false
+            if (status === "broken") {
+                writeError(
+                    `${copilotRelativePath} has broken Fluxerly markers. Repair the file so one ${start} precedes one ${end}, then run ${command}${targetFlag("copilot")}`,
+                )
+            } else {
+                const reason =
+                    status === "missing"
+                        ? `${copilotRelativePath} has no Fluxerly section`
+                        : `The Fluxerly section in ${copilotRelativePath} is out of date`
+                writeError(`${reason}. Run ${command}${targetFlag("copilot")} to refresh it`)
+            }
+        }
+    }
     return allCurrent ? 0 : 1
 }
 
@@ -459,9 +551,13 @@ function applyAgentsTarget(
             "ok",
         )
     }
+    if (chosen === "copilot" || chosen === "all") {
+        const copilot = writeCopilotInstructions(project, packageRoot)
+        writeLine(copilotMessages[copilot.status], "ok")
+    }
 }
 
-/** Run `fluxerly agents [--dir <folder>] [--target agents|skill|cursor|claude|gemini|all] [--check] [--print]` */
+/** Run `fluxerly agents [--dir <folder>] [--target agents|skill|cursor|claude|gemini|copilot|all] [--check] [--print]` */
 export function runAgentsCommand(
     args: readonly string[],
     environment: {
@@ -525,7 +621,8 @@ export function runAgentsCommand(
         return 0
     } catch (error) {
         if (!(error instanceof AgentsSectionError)) throw error
-        const detail = `${error.message}. AGENTS.md was not changed. Remove duplicate or unmatched markers so one ${start} precedes one ${end}, then run ${command}`
+        const targetName = error.message.startsWith(copilotRelativePath) ? copilotRelativePath : "AGENTS.md"
+        const detail = `${error.message}. ${targetName} was not changed. Remove duplicate or unmatched markers so one ${start} precedes one ${end}, then run ${command}`
         writeError(detail)
         return 1
     }

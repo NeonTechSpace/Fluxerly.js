@@ -222,6 +222,7 @@ export function executeRestRequest<M extends MessageCore, A>(
                             request.decodeDirectMessage!(response, channel.id, signal),
                     }
                 }
+                let bodyBytes: number | undefined = bytes
                 if (request.body?.files.length && !request.webhookId && !request.inlineAttachments) {
                     const uploadMode = yield* prepareUploads({
                         runtime,
@@ -235,9 +236,11 @@ export function executeRestRequest<M extends MessageCore, A>(
                         deadline,
                         stringifyPayload,
                     })
+                    // prepareUploads rewrites request.body.json, so exchange recomputes the new length
+                    bodyBytes = undefined
                     if (uploadMode === "inline") request = { ...request, inlineAttachments: true }
                 }
-                return yield* runExchange(runtime, token, { request, progress, generation, deadline })
+                return yield* runExchange(runtime, token, { request, progress, generation, deadline, bodyBytes })
             }).pipe(
                 // Admission and the attempt close without knowing how far the request got, so the progress decides:
                 // Queued is notDispatched, waiting out a 429 is rejected and in flight is unknown

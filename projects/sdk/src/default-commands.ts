@@ -1,3 +1,4 @@
+import type { OperationOptions } from "#sdk/client"
 import { readCaller } from "#sdk/internal/defects"
 import type {
     CommandCooldownClaim,
@@ -5,6 +6,7 @@ import type {
     CommandCooldownRequest,
     MemoryCooldownOptions,
     NarrowedCommandContext,
+    ParseQuotedOptions,
     PrefixCommandDefinition,
     PrefixCommandGroupDefinition,
     PrefixCommandGroupMetadata,
@@ -27,8 +29,13 @@ import type {
     CommandArgumentValue,
     CommandArgumentValues,
 } from "#sdk/command-arguments"
-import type { CommandContextHelpOptions, CommandHelpOptions } from "#sdk/command-help"
-import { commandHelp, contextHelpOptions } from "#sdk/internal/command-help"
+import type {
+    AsyncCommandContextHelpOptions,
+    AsyncCommandHelpOptions,
+    CommandContextHelpOptions,
+    CommandHelpOptions,
+} from "#sdk/command-help"
+import { asyncContextHelpOptions, commandHelp, commandHelpAsync, contextHelpOptions } from "#sdk/internal/command-help"
 import { parseQuotedPrefixCommand } from "#sdk/commands"
 import { CancelledError, ConfigurationError } from "#sdk/errors"
 import {
@@ -39,21 +46,26 @@ import {
     snapshotClaimInput,
     dispatchCommand,
     type LocalMemoryCooldownStore,
-    type MatchedCommandGroup,
     PrefixCommandRegistry,
     rejectionReply,
+    resolveCooldownStore,
+    resolveFeedbackMode,
     routerAdapterKeys,
     routerSubscriptionOptions,
     sameCommandPath,
-    snapshotCommandDefinition,
-    snapshotCommandCooldown,
-    validateCommandShape,
-    validateCooldownStore,
+    settleAroundCommand,
+    type SharedRouterAdapterSettings,
+    snapshotRouterAdapterSettings,
+    snapshotStoredCommand,
+    snapshotStoredCommandBatch,
+    snapshotStoredGroup,
+    validateDispatchTarget,
     checkBotCommandKeys,
     localSetup,
+    markQuotedParser,
     registerCallback,
-    snapshotFunctions,
 } from "#sdk/internal/commands"
+import { operationSignalError } from "#sdk/internal/operation-signal"
 import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
@@ -73,7 +85,7 @@ import {
 } from "#sdk/internal/rejection-scope"
 import type { ClientLogger } from "#sdk/internal/logging"
 import { recordCommandFailure } from "#sdk/internal/events"
-import { errAsync, type ResultAsync } from "neverthrow"
+import { err, ResultAsync } from "neverthrow"
 import { askerPageOptions } from "#sdk/internal/reaction-pages"
 import type { ConfirmFailure, ConfirmResult } from "#sdk/reaction-confirm"
 import type { PageInput, PaginateFailure, PaginateResult } from "#sdk/reaction-pages"
@@ -146,12 +158,12 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
     ) => ResultAsync<ConfirmResult<M>, ConfirmFailure | CancelledError>
     /**
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
-     * Takes the same optional settings as `help`. One page is sent as a plain message, and several pages use `paginate`
-     * with its defaults, so only the command's author can flip them.
+     * Takes the same optional settings as `help`, and `include` may also return a Promise. One page is sent as a plain
+     * message, and several pages use `paginate` with its defaults, so only the command's author can flip them.
      * Invalid settings, and help with no visible entries, return ConfigurationError without sending anything
      */
     readonly sendHelp: (
-        options?: CommandContextHelpOptions,
+        options?: AsyncCommandContextHelpOptions,
     ) => ResultAsync<PaginateResult<M>, PaginateFailure | CancelledError>
 }
 
@@ -492,6 +504,11 @@ export interface PrefixCommandRouter<in M extends MessageCore = Message> {
     /** Frozen plain group metadata in registration order, including empty groups, without group guard callbacks or cooldown stores */
     readonly groups: readonly PrefixCommandGroupMetadata[]
     /**
+     * Return all registered commands and groups in registration order as structured frozen metadata, including hidden
+     * entries, with `kind: "group"` distinguishing groups from executable commands
+     */
+    entries(): readonly PrefixCommandMetadata[]
+    /**
      * Build frozen help-text pages locally, for example `router.help({ prefix: "!", maxLength: 2000 })`
      *
      * Root help lists immediate commands and groups in sibling registration order.
@@ -513,6 +530,14 @@ export interface PrefixCommandRouter<in M extends MessageCore = Message> {
      * A throwing option getter throws SdkDefect for `commands` with code `application.defect` and the thrown value as its cause, while another unexpected fault uses `sdk.defect`
      */
     help(options: CommandHelpOptions): readonly string[]
+    /**
+     * Build frozen help-text pages asynchronously, allowing `options.include` to return a Promise (for example to check
+     * permissions or per-guild settings before showing commands).
+     * Follows the same selection, formatting, hidden-entry filtering and pagination rules as `router.help`.
+     * Rejects with ConfigurationError for malformed options or invalid/throwing predicates, and SdkDefect for throwing
+     * option getters
+     */
+    filterHelp(options: AsyncCommandHelpOptions): Promise<readonly string[]>
     /**
      * Validate and add one executable command to a new router, at root unless `options.group` selects an existing parent by registered names.
      * Copies metadata and arguments while retaining callbacks and the cooldown store.
@@ -596,6 +621,16 @@ export interface PrefixCommandRouter<in M extends MessageCore = Message> {
      * The client must have this router's message type `M`. A full-message router cannot attach to a client with omitted fields
      */
     attach(client: Client<M>, options?: EventHandlerOptions<M>): Subscription
+    /**
+     * Dispatch one message directly through this router's prefix matching, middleware, guards, argument conversion,
+     * cooldowns and execution without creating a `messageCreate` subscription.
+     * Returns true when a registered command matched and ran through dispatch, and false when the message was ignored,
+     * had no matching prefix or did not match a registered command.
+     * Command, guard, parser, prefix-resolver, cooldown-store and `onUnmatched` failures reject with their error so the
+     * caller's own `messageCreate` pipeline or error boundary can handle them.
+     * Pass `options.signal` to cancel later dispatch stages cooperatively, resolving to false when aborted
+     */
+    dispatch(client: Client<M>, message: M, options?: OperationOptions): Promise<boolean>
 }
 
 /**
@@ -623,6 +658,7 @@ export interface Commands {
      */
     parseQuoted<M extends MessageCore = Message>(
         input: PrefixCommandParseInput<M>,
+        options?: ParseQuotedOptions,
     ): PrefixCommandParse | PrefixCommandParseRejection | undefined
     /**
      * Name the candidate closest to a misspelled name, such as `commands.suggest("pnig", ["ping", "help"])`, which returns `"ping"`.
@@ -684,7 +720,10 @@ function createDefaultRouter<M extends MessageCore = Message>(
 export const defaultCommands: Commands = Object.freeze({
     // Avoid structural variance probing across PrefixCommandsOptions -> Client -> EventEntryOf on the frozen wrapper
     create: createDefaultRouter as unknown as Commands["create"],
-    parseQuoted: parseQuotedPrefixCommand,
+    parseQuoted: markQuotedParser(
+        <M extends MessageCore = Message>(input: PrefixCommandParseInput<M>, options?: ParseQuotedOptions) =>
+            localSetup(() => parseQuotedPrefixCommand(input, options)),
+    ),
     suggest: (name: string, candidates: Iterable<string>) => localSetup(() => suggestName(name, candidates)),
     parseArgument: <const D extends Exclude<CommandArgumentDescriptor, CommandArgumentCustom>>(
         token: string | undefined,
@@ -718,12 +757,12 @@ interface StoredDefaultGroupHooks<in out M extends MessageCore> {
     }
 }
 
-interface RouterSettings<in out M extends MessageCore> {
-    readonly onUnmatched?: PrefixCommandsOptions<M>["onUnmatched"]
-    readonly onReject?: PrefixCommandRejectionFeedback<M>
-    readonly use: readonly PrefixCommandMiddleware<M>[]
-    readonly cooldownStore?: CooldownStore
-}
+type RouterSettings<M extends MessageCore> = SharedRouterAdapterSettings<
+    PrefixCommandsOptions<M>["onUnmatched"],
+    PrefixCommandRejectionFeedback<M>,
+    PrefixCommandMiddleware<M>,
+    CooldownStore
+>
 
 class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
     readonly #registry: PrefixCommandRegistry<StoredDefaultCommand<M>, M, StoredDefaultGroupHooks<M>>
@@ -745,8 +784,23 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
         return this.#registry.groups
     }
 
+    entries(): readonly PrefixCommandMetadata[] {
+        return this.#registry.entries
+    }
+
     help(options: CommandHelpOptions): readonly string[] {
         return localSetup(() => commandHelp(this.#registry.visibleEntries, options, this.#registry.caseSensitive))
+    }
+
+    filterHelp(options: AsyncCommandHelpOptions): Promise<readonly string[]> {
+        return commandHelpAsync(this.#registry.visibleEntries, options, this.#registry.caseSensitive).catch(
+            (error: unknown) => {
+                if (error instanceof ConfigurationError) throw error
+                return localSetup(() => {
+                    throw error
+                })
+            },
+        )
     }
 
     register<
@@ -852,7 +906,8 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                 })
         const registered = client.on(
             "messageCreate",
-            (message, signal) => this.dispatch(client, message, signal, services, services && report(services)),
+            (message, signal) =>
+                this.#dispatch(client, message, signal, services, services && report(services)).then(() => undefined),
             // Reports of the subscription itself, such as a failing partitionReady hook, join the router's queue
             routerSubscriptionOptions(options, hooks) as EventHandlerOptions<M>,
         )
@@ -860,14 +915,52 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
         return registered
     }
 
-    private dispatch(
+    dispatch(client: Client<M>, message: M, options?: OperationOptions): Promise<boolean> {
+        return Promise.resolve().then(() => {
+            const signalOption = localSetup(() => {
+                validateDispatchTarget(client, message)
+                return readCaller(() => {
+                    if (options === undefined) return undefined
+                    if (typeof options !== "object" || options === null || Array.isArray(options))
+                        throw new ConfigurationError("commands", "Dispatch options must be an object")
+                    for (const key of Reflect.ownKeys(options))
+                        if (key !== "signal")
+                            throw new ConfigurationError(
+                                "commands",
+                                typeof key === "string"
+                                    ? `Unsupported dispatch option ${JSON.stringify(key)}`
+                                    : "Dispatch options must not have symbol keys",
+                            )
+                    const rawSignal = options.signal
+                    const invalidSignal = operationSignalError(rawSignal)
+                    if (invalidSignal) throw invalidSignal
+                    return rawSignal
+                })
+            })
+            const controller = new AbortController()
+            let detach: (() => void) | undefined
+            if (signalOption !== undefined) {
+                if (signalOption.aborted) controller.abort()
+                else {
+                    const forward = () => controller.abort()
+                    signalOption.addEventListener("abort", forward, { once: true })
+                    detach = () => signalOption.removeEventListener("abort", forward)
+                }
+            }
+            return this.#dispatch(client, message, controller.signal, clientServices(client), undefined).finally(() =>
+                detach?.(),
+            )
+        })
+    }
+
+    #dispatch(
         client: Client<M>,
         message: M,
         signal: AbortSignal,
         services: ClientServices | undefined,
         report:
             ((message: M, name: string | undefined, cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const registry = this.#registry
         const settings = this.#settings
         const logger: ClientLogger | undefined = services?.logging
@@ -900,16 +993,20 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundDefaultPaginate<M>(client, message, signal),
                     confirm: boundDefaultConfirm<M>(client, message, signal),
-                    sendHelp: (options?: CommandContextHelpOptions) => {
-                        let pages: readonly string[]
-                        try {
-                            pages = this.help(contextHelpOptions(options, match.prefix))
-                        } catch (error) {
-                            if (error instanceof ConfigurationError) return errAsync(error)
-                            throw error
-                        }
-                        return boundDefaultPaginate<M>(client, message, signal)(pages)
-                    },
+                    sendHelp: (options?: AsyncCommandContextHelpOptions) =>
+                        new ResultAsync(
+                            (async () => {
+                                let pages: readonly string[]
+                                try {
+                                    pages = await this.filterHelp(asyncContextHelpOptions(options, match.prefix))
+                                } catch (error) {
+                                    if (error instanceof ConfigurationError) return err(error)
+                                    throw error
+                                }
+                                if (signal.aborted) return err(new CancelledError("commands"))
+                                return await boundDefaultPaginate<M>(client, message, signal)(pages)
+                            })(),
+                        ),
                 }) as PrefixCommandContext<M>,
             ...(settings.use.length === 0
                 ? {}
@@ -978,14 +1075,7 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                                   match.unmatched,
                               ),
                           ),
-            feedback: (definition) => {
-                const feedback = definition.onReject ?? settings.onReject
-                return feedback === undefined || feedback === "silent"
-                    ? undefined
-                    : feedback === "reply"
-                      ? "reply"
-                      : "callback"
-            },
+            feedback: (definition) => resolveFeedbackMode(definition.onReject, settings.onReject),
             reject: (definition, context, rejection, now) => {
                 const feedback = definition.onReject ?? settings.onReject
                 if (feedback === undefined || feedback === "silent") return Effect.void
@@ -1005,7 +1095,7 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                     group.path,
                     context,
                     routerStore,
-                    resolveDefaultStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
+                    resolveCooldownStore(group.hook.cooldown?.store, groups, groupIndex, settings.cooldownStore),
                 ),
             cooldown: (definition, context, routerStore, groups) =>
                 defaultCooldownClaim<M>(
@@ -1013,12 +1103,12 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                     context.path ?? definition.name,
                     context,
                     routerStore,
-                    resolveDefaultStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
+                    resolveCooldownStore(definition.cooldown?.store, groups, groups.length, settings.cooldownStore),
                 ),
             execute: (definition, context) => defaultCallback(() => definition.execute(context)),
             active: () => !signal.aborted,
         })
-        if (signal.aborted) return Promise.resolve()
+        if (signal.aborted) return Promise.resolve(false)
         const controller = new AbortController()
         const abort = () => controller.abort()
         signal.addEventListener("abort", abort, { once: true })
@@ -1026,10 +1116,12 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
         // client's manual clock, when attached, also times its cooldowns and rejection replies
         const clock = services?.logging.clock
         const timed = clock === undefined ? operation : operation.pipe(Effect.provideService(Clock.Clock, clock))
-        return Effect.runPromise(withRejectionScope(timed, currentRejectionScope()), { signal: controller.signal })
-            .catch((error: unknown) => {
-                if (signal.aborted) return
-                throw error
+        return Effect.runPromiseExit(withRejectionScope(timed, currentRejectionScope()), { signal: controller.signal })
+            .then((exit) => {
+                if (Exit.isSuccess(exit)) return exit.value
+                if (!Cause.hasInterruptsOnly(exit.cause)) throw primaryError(exit.cause)
+                if (signal.aborted) return false
+                throw primaryError(exit.cause)
             })
             .finally(() => signal.removeEventListener("abort", abort))
     }
@@ -1077,7 +1169,7 @@ function aroundCommand<M extends MessageCore, E>(
             stages[index] = stage
             return stage
         }
-        const settle = settleAround(
+        const settle = settleAroundCommand(
             () => restExit,
             (cause) => primaryError(cause) === restError,
             report,
@@ -1101,174 +1193,33 @@ function aroundCommand<M extends MessageCore, E>(
     })
 }
 
-/**
- * Settle a command wrapped by middleware. The command's own failure is reported once, with its command name, whether
- * middleware succeeded, threw it again or failed differently. A different middleware failure is reported after it.
- * The `saved` argument reports a command failure that nothing else settled, such as after interruption
- */
-function settleAround(
-    restExit: () => Exit.Exit<void, unknown> | undefined,
-    rethrown: (cause: Cause.Cause<unknown>) => boolean,
-    report: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined,
-) {
-    let settled = false
-    const commandFailure = () => {
-        const exit = restExit()
-        return exit !== undefined && Exit.isFailure(exit) ? exit.cause : undefined
-    }
-    const saved = Effect.suspend(() => {
-        const failure = commandFailure()
-        if (settled || failure === undefined || report === undefined || Cause.hasInterrupts(failure)) return Effect.void
-        settled = true
-        return report(failure)
-    })
-    const finish = (middlewareFailure: Cause.Cause<unknown> | undefined): Effect.Effect<void, unknown> =>
-        Effect.suspend(() => {
-            const failure = commandFailure()
-            if (failure === undefined)
-                return middlewareFailure === undefined ? Effect.void : Effect.failCause(middlewareFailure)
-            // Recovered or rethrown, the command's failure reaches the dispatcher's report once
-            if (
-                middlewareFailure === undefined ||
-                (!Cause.hasInterrupts(middlewareFailure) && rethrown(middlewareFailure))
-            ) {
-                settled = true
-                return Effect.failCause(failure)
-            }
-            // Without a separate report, one combined failure still carries both errors
-            if (report === undefined) {
-                settled = true
-                return Effect.failCause(Cause.combine(failure, middlewareFailure))
-            }
-            return saved.pipe(Effect.andThen(Effect.failCause(middlewareFailure)))
-        })
-    return { finish, saved }
-}
-
 function snapshotRouterSettings<M extends MessageCore>(options: PrefixCommandsOptions<M>): RouterSettings<M> {
-    const { onUnmatched, onReject, use, cooldownStore } = options
-    if (onUnmatched !== undefined && typeof onUnmatched !== "function")
-        throw new ConfigurationError("commands", 'The option "onUnmatched" must be a function')
-    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
-        throw new ConfigurationError("commands", 'The option "onReject" must be "reply", "silent" or a function')
-    validateCooldownStore(cooldownStore)
-    return Object.freeze({
-        ...(onUnmatched === undefined ? {} : { onUnmatched }),
-        ...(onReject === undefined ? {} : { onReject }),
-        ...(cooldownStore === undefined ? {} : { cooldownStore }),
-        use: snapshotFunctions<PrefixCommandMiddleware<M>>(
-            use,
-            'The option "use" must be an array of middleware functions',
-        ),
-    })
+    return snapshotRouterAdapterSettings<
+        PrefixCommandsOptions<M>["onUnmatched"],
+        PrefixCommandRejectionFeedback<M>,
+        PrefixCommandMiddleware<M>,
+        CooldownStore
+    >(options)
 }
 
 function snapshotDefaultGroup<M extends MessageCore>(
     group: unknown,
 ): { readonly definition: PrefixCommandGroupDefinition; readonly hooks?: StoredDefaultGroupHooks<M> } {
-    validateCommandShape(group, ["name", "aliases", "description", "hidden", "guard", "cooldown"])
-    const { name, aliases, description, hidden, guard, cooldown: sourceCooldown } = group as Record<string, unknown>
-    const guards: readonly PrefixCommandGuard<M>[] =
-        guard === undefined
-            ? Object.freeze([])
-            : typeof guard === "function"
-              ? Object.freeze([guard as PrefixCommandGuard<M>])
-              : snapshotFunctions<PrefixCommandGuard<M>>(
-                    guard,
-                    'The option "guard" must be a function or an array of functions',
-                )
-    const cooldown = snapshotCommandCooldown(sourceCooldown)
-    const definition: PrefixCommandGroupDefinition = {
-        name: name as string,
-        ...(aliases === undefined ? {} : { aliases: aliases as readonly string[] }),
-        ...(description === undefined ? {} : { description: description as string }),
-        ...(hidden === undefined ? {} : { hidden: hidden as boolean }),
-    }
-    if (guards.length === 0 && cooldown === undefined) return { definition }
-    return {
-        definition,
-        hooks: Object.freeze({
-            guards,
-            ...(cooldown === undefined
-                ? {}
-                : { cooldown: cooldown as NonNullable<StoredDefaultGroupHooks<M>["cooldown"]> }),
-        }),
-    }
+    return snapshotStoredGroup<PrefixCommandGuard<M>, NonNullable<StoredDefaultGroupHooks<M>["cooldown"]>>(group)
 }
 
 function snapshotDefaultCommand<M extends MessageCore>(command: unknown, keyedName?: string): StoredDefaultCommand<M> {
-    validateCommandShape(command, [
-        "name",
-        "aliases",
-        "description",
-        "usage",
-        "hidden",
-        "arguments",
-        "guard",
-        "afterParse",
-        "onReject",
-        "cooldown",
-        "execute",
-    ])
-    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command as Record<string, unknown>
-    if (typeof execute !== "function")
-        throw new ConfigurationError("command", 'The command option "execute" must be a function')
-    const guards: readonly PrefixCommandGuard<M>[] =
-        guard === undefined
-            ? Object.freeze([])
-            : typeof guard === "function"
-              ? Object.freeze([guard as PrefixCommandGuard<M>])
-              : snapshotFunctions<PrefixCommandGuard<M>>(
-                    guard,
-                    'The option "guard" must be a function or an array of functions',
-                )
-    const afterParseGuards: readonly PrefixCommandAfterParseGuard<CommandArgumentSchema, M>[] =
-        afterParse === undefined
-            ? Object.freeze([])
-            : typeof afterParse === "function"
-              ? Object.freeze([afterParse as PrefixCommandAfterParseGuard<CommandArgumentSchema, M>])
-              : snapshotFunctions<PrefixCommandAfterParseGuard<CommandArgumentSchema, M>>(
-                    afterParse,
-                    'The option "afterParse" must be a function or an array of functions',
-                )
-    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
-        throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
-    const cooldown = snapshotCommandCooldown(sourceCooldown)
-    const definition = snapshotCommandDefinition(command as PrefixCommandDefinition, keyedName)
-    return Object.freeze({
-        ...definition,
-        execute: execute as StoredDefaultCommand<M>["execute"],
-        guards,
-        afterParse: afterParseGuards,
-        ...(onReject === undefined ? {} : { onReject: onReject as PrefixCommandRejectionFeedback<M> }),
-        ...(cooldown === undefined ? {} : { cooldown: cooldown as NonNullable<StoredDefaultCommand<M>["cooldown"]> }),
-    })
+    return snapshotStoredCommand<
+        StoredDefaultCommand<M>["execute"],
+        PrefixCommandGuard<M>,
+        PrefixCommandAfterParseGuard<CommandArgumentSchema, M>,
+        PrefixCommandRejectionFeedback<M>,
+        NonNullable<StoredDefaultCommand<M>["cooldown"]>
+    >(command, keyedName)
 }
 
 function snapshotDefaultCommandBatch<M extends MessageCore>(commands: unknown): readonly StoredDefaultCommand<M>[] {
-    if (typeof commands !== "object" || commands === null || Array.isArray(commands))
-        throw new ConfigurationError("command", "A command batch must be an object")
-    for (const key of Reflect.ownKeys(commands))
-        if (typeof key === "symbol" && Object.prototype.propertyIsEnumerable.call(commands, key))
-            throw new ConfigurationError("command", "Command batch keys must be strings")
-    const names = Object.keys(commands)
-    if (names.length === 0) throw new ConfigurationError("command", "A command batch must not be empty")
-    const stored: StoredDefaultCommand<M>[] = []
-    for (const name of names) {
-        const value = (commands as Readonly<Record<string, unknown>>)[name]
-        if (typeof value !== "object" || value === null || Array.isArray(value))
-            throw new ConfigurationError("command", `The command batch entry ${JSON.stringify(name)} must be an object`)
-        if (Object.prototype.hasOwnProperty.call(value, "name"))
-            throw new ConfigurationError(
-                "command",
-                `The command batch entry ${JSON.stringify(name)} must not set "name", because its object key is the name`,
-                {
-                    hint: "Remove the name property from the command object, or register it with router.register instead",
-                },
-            )
-        stored.push(snapshotDefaultCommand<M>(value, name))
-    }
-    return Object.freeze(stored)
+    return snapshotStoredCommandBatch(commands, (value, name) => snapshotDefaultCommand<M>(value, name))
 }
 
 /**
@@ -1363,20 +1314,6 @@ function bindDefaultReplyOptions(
             return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
         },
     })
-}
-
-function resolveDefaultStore<M extends MessageCore>(
-    ownStore: CooldownStore | undefined,
-    groups: readonly MatchedCommandGroup<StoredDefaultGroupHooks<M>>[],
-    endExclusive: number,
-    routerDefaultStore: CooldownStore | undefined,
-): CooldownStore | undefined {
-    if (ownStore !== undefined) return ownStore
-    for (let index = endExclusive - 1; index >= 0; index -= 1) {
-        const groupStore = groups[index]!.hook.cooldown?.store
-        if (groupStore !== undefined) return groupStore
-    }
-    return routerDefaultStore
 }
 
 function defaultCooldownClaim<M extends MessageCore>(

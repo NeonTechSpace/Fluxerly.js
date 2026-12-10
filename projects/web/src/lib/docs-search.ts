@@ -1066,7 +1066,19 @@ async function toHit(api: PagefindApi, result: PagefindResult, query: Query): Pr
 }
 
 // The API reference has a page of the same name for each entry point. Its address names the entry point
-const entryNames: Record<string, string> = { "js-ts": "JavaScript & TypeScript", effect: "Effect", testing: "Testing", "effect-testing": "Effect Testing" }
+const entryNames: Record<string, string> = {
+    "js-ts": "JavaScript & TypeScript",
+    effect: "Effect",
+    testing: "Testing",
+    "effect-testing": "Effect Testing",
+    core: "Universal Core",
+    edge: "Edge Client",
+    preflight: "Permission Preflight",
+    panels: "Reaction Panels",
+    bulk: "Bulk Operations",
+    health: "Health Probes",
+    otel: "OpenTelemetry & Metrics",
+}
 
 // One result per place, at most eight, materializing excerpts only for the displayed hits. Shown pages of the same
 // name are told apart by their entry point

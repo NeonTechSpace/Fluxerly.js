@@ -2,6 +2,9 @@ import type { RequestOptions } from "./client.js"
 import type { MessageReference } from "./messages.js"
 import type { ExpressionBase } from "./expressions.js"
 import type { GuildMember } from "./guilds.js"
+import { HelperError } from "./helpers.js"
+import { inputId, record } from "./internal/decode/primitives.js"
+import { normalizeText } from "./internal/text-normalize.js"
 
 /** Options for adding or removing a reaction, including an optional gateway session correlation ID
  *
@@ -81,7 +84,7 @@ export interface ReactionUsersPage {
  * Markup must occupy the whole string. Shortcodes such as `:wave:` and URL-encoded text are rejected.
  * Custom animation flags are optional and do not change the request identity or collector match
  *
- * Unicode input receives Fluxer's normalization, which removes U+000C and U+202E and trims whitespace, and the normalized emoji is what the SDK checks, sends and matches in collectors.
+ * Unicode input receives Fluxer's normalization, which removes U+000C, U+202E and U+FE0F variation selectors and trims whitespace, and the normalized emoji is what the SDK checks, sends and matches in collectors.
  * It is limited to 64 UTF-16 code units and rejects spaces, control characters and reserved markup characters.
  * Fluxer checks that the emoji is supported and that the bot may use it. The SDK does not fetch the emoji or decide whether the bot has permission to use it
  *
@@ -180,3 +183,167 @@ export interface MessageReactionBatch extends ReactionTarget {
         readonly member?: GuildMember
     }[]
 }
+
+/**
+ * Normalized reaction emoji parsed from a Unicode string, custom emoji markup, ReactionEmoji or GuildEmoji
+ *
+ * @category Messages
+ */
+export type ParsedReactionEmoji =
+    | {
+          /** Identifies a Unicode reaction emoji */
+          readonly kind: "unicode"
+          /** Normalized Unicode emoji text with U+FE0F variation selectors removed */
+          readonly name: string
+      }
+    | {
+          /** Identifies a custom community reaction emoji */
+          readonly kind: "custom"
+          /** Custom emoji name */
+          readonly name: string
+          /** Decimal custom emoji ID */
+          readonly id: string
+          /** Whether the custom emoji was marked animated, false when unspecified */
+          readonly animated: boolean
+      }
+
+/**
+ * Methods of the reactions helper, which normalizes, parses, compares and encodes reaction emojis without network requests
+ *
+ * @category Messages
+ */
+export type ReactionHelpers = Readonly<{
+    /**
+     * Normalize a Unicode reaction emoji string by removing U+000C, U+202E and U+FE0F variation selectors and trimming
+     * surrounding whitespace, so equivalent emoji spellings such as `"⭐"` and `"⭐\ufe0f"` match consistently.
+     * Throws HelperError for non-string input
+     */
+    normalizeUnicode(value: string): string
+    /**
+     * Parse a Unicode string, custom emoji markup (`<:name:id>` or `<a:name:id>`), ReactionEmoji or GuildEmoji into a
+     * frozen ParsedReactionEmoji, or return undefined when the input is malformed or unsupported
+     */
+    parse(input: ReactionEmojiInput): ParsedReactionEmoji | undefined
+    /**
+     * Build a canonical, unambiguous string key (`"unicode:<normalized>"` or `"custom:<id>"`) for deduplicating or
+     * indexing reaction emojis in a Map or Set, or return undefined for invalid input
+     */
+    key(input: ReactionEmojiInput): string | undefined
+    /**
+     * Return whether two reaction emoji inputs refer to the same reaction identity: Custom emojis match by decimal ID
+     * regardless of name or animation flag, and Unicode emojis match by normalized text without U+FE0F variation
+     * selectors. Returns false when either input is invalid
+     */
+    matches(left: ReactionEmojiInput, right: ReactionEmojiInput): boolean
+    /**
+     * Encode a reaction emoji input into the URL-encoded Fluxer route path segment (`encodeURIComponent(name)` for
+     * Unicode or `encodeURIComponent("name:id")` for custom emoji), or return undefined when the input is invalid
+     */
+    encode(input: ReactionEmojiInput): string | undefined
+}>
+
+const reactionNameValid = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    value.isWellFormed() &&
+    // oxlint-disable-next-line no-control-regex -- rejects control characters and spaces in emoji names
+    !/[\x00-\x20\x7f]/.test(value)
+
+const customEmojiMarkupPattern = /^<(a?):([A-Za-z0-9_-]{1,32}):([0-9]+)>$/u
+const customEmojiNamePattern = /^[A-Za-z0-9_-]{1,32}$/
+
+/** Normalize Unicode reaction text by stripping Fluxer-stripped characters, trimming and removing U+FE0F */
+function normalizeUnicodeText(value: string): string {
+    return normalizeText(value).replaceAll("\ufe0f", "")
+}
+
+/** Validate and normalize a Unicode reaction emoji string */
+function parseUnicodeReaction(value: unknown): ParsedReactionEmoji | undefined {
+    if (typeof value !== "string") return undefined
+    const normalized = normalizeUnicodeText(value)
+    if (!reactionNameValid(normalized) || normalized.length > 64 || /[%/:<>]/.test(normalized)) return undefined
+    return Object.freeze({ kind: "unicode" as const, name: normalized })
+}
+
+/** Parse any supported ReactionEmojiInput into a frozen ParsedReactionEmoji */
+function parseReactionInput(value: ReactionEmojiInput): ParsedReactionEmoji | undefined {
+    if (typeof value === "string") {
+        if (!value.startsWith("<")) return parseUnicodeReaction(value)
+        const match = customEmojiMarkupPattern.exec(value)
+        if (!match) return undefined
+        const id = inputId(match[3])
+        if (id === undefined) return undefined
+        return Object.freeze({
+            kind: "custom" as const,
+            name: match[2]!,
+            id,
+            animated: match[1] === "a",
+        })
+    }
+    if (!record(value)) return undefined
+    const hasGuildId = "guildId" in value
+    const hasAnimated = "animated" in value
+    const guildId = hasGuildId ? value.guildId : undefined
+    const animated = hasAnimated ? value.animated : undefined
+    const snapshot = hasGuildId && hasAnimated && inputId(guildId) !== undefined && typeof animated === "boolean"
+    const allowCloning = snapshot ? value.allowCloning : undefined
+    const metadata = snapshot && typeof allowCloning === "boolean"
+    if (
+        Object.keys(value).some(
+            (key) =>
+                ![
+                    "name",
+                    "id",
+                    "animated",
+                    ...(snapshot ? ["guildId", "creatorId", "nsfw"] : []),
+                    ...(metadata ? ["allowCloning"] : []),
+                ].includes(key),
+        )
+    )
+        return undefined
+    if (snapshot && value.nsfw !== undefined && typeof value.nsfw !== "boolean") return undefined
+    const rawId = value.id
+    if (animated !== undefined && (typeof animated !== "boolean" || rawId === undefined)) return undefined
+    const nameValue = value.name
+    if (rawId === undefined) return parseUnicodeReaction(nameValue)
+    const id = inputId(rawId)
+    if (typeof nameValue !== "string" || !customEmojiNamePattern.test(nameValue) || id === undefined) return undefined
+    return Object.freeze({
+        kind: "custom" as const,
+        name: nameValue,
+        id,
+        animated: animated === true,
+    })
+}
+
+/**
+ * Pure helpers for normalizing, parsing, matching and encoding Unicode and custom Fluxer reaction emojis without a client
+ *
+ * @category Messages
+ */
+export const reactions: ReactionHelpers = Object.freeze({
+    normalizeUnicode(value: string): string {
+        if (typeof value !== "string") throw new HelperError("reactions.normalizeUnicode", "text")
+        return normalizeUnicodeText(value)
+    },
+    parse: parseReactionInput,
+    key(input: ReactionEmojiInput): string | undefined {
+        const parsed = parseReactionInput(input)
+        if (parsed === undefined) return undefined
+        return parsed.kind === "unicode" ? `unicode:${parsed.name}` : `custom:${parsed.id}`
+    },
+    matches(left: ReactionEmojiInput, right: ReactionEmojiInput): boolean {
+        const a = parseReactionInput(left)
+        const b = parseReactionInput(right)
+        if (a === undefined || b === undefined || a.kind !== b.kind) return false
+        return a.kind === "unicode"
+            ? a.name === (b as { readonly name: string }).name
+            : a.id === (b as { readonly id: string }).id
+    },
+    encode(input: ReactionEmojiInput): string | undefined {
+        const parsed = parseReactionInput(input)
+        if (parsed === undefined) return undefined
+        return encodeURIComponent(parsed.kind === "unicode" ? parsed.name : `${parsed.name}:${parsed.id}`)
+    },
+})

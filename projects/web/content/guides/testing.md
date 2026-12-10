@@ -300,6 +300,219 @@ test("personas and reactions run against one seeded world", async () => {
 
 Both `say` and `react` require an attached world when `persona` is passed. Explicit overrides replace the persona defaults: `options.message` on `say`, and `userId`, `channelId`, `guildId` and `member` on `react`. Pass `{ action: "remove" }` to `react` to emit a `MESSAGE_REACTION_REMOVE` dispatch instead of adding a reaction
 
+A `TestWorld` models a full in-memory Fluxer server across one or more communities:
+
+- Multi-guild and channel state: Pass `guilds` to `createTestWorld` or call `world.addGuild()` to add extra communities, inspect per-guild state with `world.getGuild(guildId)`, and seed active `threads`, direct-message channels (`dmChannel`, `dmChannels`), channel `overwrites`, `bans`, `messages` and custom `personas`
+- Permission and hierarchy enforcement: Set `enforcePermissions: true` alongside `botPermissions` and `botPosition` so stateful writes run Fluxerly's real permission calculation and role-hierarchy checks, returning HTTP 403 `MISSING_PERMISSIONS` on unauthorized writes
+- Declared capability checks: Pass `enforceCapabilities: { permissions, mode: "reject" }` (or `mode: "record"`) to flag any REST write whose required Fluxer permission is missing from the bot's declared bitmask (for example from [`defineCapabilities`](/docs/production-patterns/#declare-capabilities-and-audit-guilds-with-preflight)) and inspect violations through `world.capabilityViolations()`
+- Gateway sync and snapshots: Enable `syncGateway: true` to emit `GUILD_CREATE` after `ready()` and dispatch matching gateway events when stateful REST routes mutate channels, members or messages. Call `world.snapshot()` for a deep frozen snapshot of guilds, roles, channels, threads, members, messages, pins, reactions, bans, synthetic `auditLogs` and capability violations
+
+### Assert full turns with bot.turn()
+
+While `say` returns only messages the bot sent, `testBot.turn(content, options?)` returns a structured `TestTurnResult` grouping the incoming `message` alongside every successful `replies`, `edits`, `deletions`, `reactions`, `roleChanges`, `channelEdits`, `bans` and `kicks` action recorded during that turn:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Permissions, defineBot } from "@neontechspace/fluxerly"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+
+const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            verify: {
+                execute: async ({ client, message, reply }) => {
+                    const roles = message.guildId ? await client.roles.fetchAll(message.guildId) : undefined
+                    if (roles?.isOk()) {
+                        const verified = roles.value.find((entry) => entry.name === "Verified")
+                        if (verified && message.guildId) {
+                            await client.members.addRole({ guildId: message.guildId, userId: message.author.id }, verified.id)
+                        }
+                    }
+                    const sent = await reply("Verified")
+                    if (sent.isOk()) await client.messages.addReaction(sent.value, "✅")
+                    return sent
+                },
+            },
+        },
+    },
+})
+
+test("turn records replies, reactions, role changes and world state", async () => {
+    const permissions =
+        Permissions.ViewChannel |
+        Permissions.SendMessages |
+        Permissions.AddReactions |
+        Permissions.ManageRoles
+    const world = createTestWorld({
+        botPermissions: permissions,
+        roles: [{ name: "Verified", position: 1 }],
+        enforcePermissions: true,
+        enforceCapabilities: { permissions, mode: "reject" },
+    })
+
+    await using testBot = createTestBot({ ...bot, world })
+    await testBot.ready()
+
+    const turn = await testBot.turn("!verify", { persona: "member" })
+    assert.deepEqual(testBot.failures(), [])
+    assert.equal(turn.replies[0]?.content, "Verified")
+    assert.equal(turn.reactions[0]?.emoji, "✅")
+    assert.equal(turn.roleChanges[0]?.action, "add")
+    assert.deepEqual(world.capabilityViolations(), [])
+    assert.ok(world.snapshot().auditLogs.length >= 1)
+})
+```
+
+## Build decoded model fixtures for unit tests
+
+Pure helper functions and formatting modules often take decoded camelCase SDK models (`User`, `Guild`, `GuildChannel`, `GuildThreadChannel`, `GuildRole`, `GuildMember`, `Message`, `GuildVoiceState`) rather than snake_case wire payloads. Every fixture set exposes `fixtures.decoded`, and `createModelFixtures(base?)` creates an independent set of frozen camelCase model builders with partial overrides and no type casts:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import type { Message } from "@neontechspace/fluxerly"
+import { createModelFixtures } from "@neontechspace/fluxerly/testing"
+
+function formatAuditSummary(message: Message): string {
+    return `${message.author.username} in <#${message.channelId}>: ${message.content}`
+}
+
+test("decoded model fixtures build typed camelCase models", () => {
+    const models = createModelFixtures()
+    const author = models.user({ username: "ada" })
+    const message = models.message({ author, content: "Opened ticket #42" })
+
+    assert.equal(formatAuditSummary(message), `ada in <#${models.ids.channel}>: Opened ticket #42`)
+    assert.equal(models.member({ user: author }).user?.id, author.id)
+})
+```
+
+Pass an existing `createFixtures()` set to `createModelFixtures(base)` (or read `test.fixtures.decoded` directly) when unit tests need decoded models and wire payloads to share the exact same deterministic snowflake IDs
+
+## Gate requests, wait for handlers and replay tapes
+
+For timing-sensitive flows, race conditions and recorded incident reproductions, three test controls remove arbitrary sleeps:
+
+- Request gates (`rest.hold`): Call `test.rest.hold(matcher)` to pause the next single matching HTTP request until the test calls `hold.release(response?)` or `hold.reject(error?)`. The route disarms synchronously on its first match, `hold.reject()` fails the request without polluting `failures()`, and client shutdown rejects an unmatched `hold.request` with `ClientClosedError`
+- Handler completion (`waitForHandled`): Call `test.waitForHandled(event, { filter?, timeoutMs? })` before emitting a dispatch to wait until the matching event arrives and every subscribed async handler finishes processing it
+- Deterministic tape replay (`replay`): Call `test.replay(events, { intervalMs?, settleEach?, skipIgnored?, timeoutMs? })` with Fluxerly capture entries (`{ event, payload }`), `{ type, payload }` or raw gateway frames (`{ t, d }`). Under `clock: "manual"`, each entry's `delayMs`, `atMs` or shared `intervalMs` advances the manual clock deterministically without real waiting
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createTestClient } from "@neontechspace/fluxerly/testing"
+
+test("hold gates concurrent requests, waitForHandled tracks handlers and replay advances manual time", async () => {
+    await using testClient = createTestClient({ clock: "manual" })
+    const timeline: string[] = []
+
+    testClient.client.on("messageCreate", async (message) => {
+        if (message.content === "!sync") {
+            await testClient.client.messages.send(message.channelId, "saved")
+        }
+        timeline.push(message.content)
+    })
+    testClient.client.schedule(
+        () => {
+            timeline.push("scheduled")
+        },
+        { delayMs: 5_000 },
+    )
+    await testClient.ready()
+
+    const gate = testClient.rest.hold("POST /channels/:id/messages")
+    const handled = testClient.waitForHandled("messageCreate", {
+        filter: (message) => message.content === "!sync",
+        timeoutMs: 2_000,
+    })
+    testClient.emit("MESSAGE_CREATE", testClient.fixtures.message({ content: "!sync" }))
+
+    const intercepted = await gate.request
+    assert.equal((intercepted.body as { content?: string }).content, "saved")
+    gate.release({ body: testClient.fixtures.message({ content: "saved" }) })
+    await handled
+
+    await testClient.replay(
+        [
+            { event: "MESSAGE_CREATE", payload: testClient.fixtures.message({ content: "first" }) },
+            { t: "MESSAGE_CREATE", d: testClient.fixtures.message({ content: "second" }), delayMs: 6_000 },
+        ],
+        { skipIgnored: true },
+    )
+    assert.deepEqual(timeline, ["!sync", "first", "scheduled", "second"])
+})
+```
+
+## Intercept writes with createDryRunTransport
+
+Use `createDryRunTransport(baseTransport?, options?)` when running a bot or maintenance script against real read endpoints while blocking every mutation. The wrapper forwards `GET` and `HEAD` requests to the base transport and intercepts every `POST`, `PUT`, `PATCH` and `DELETE` request, recording them in `writes()` without credentials and returning synthetic responses:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createClient } from "@neontechspace/fluxerly"
+import { createDryRunTransport, fixtures } from "@neontechspace/fluxerly/testing"
+
+test("dry-run transport forwards reads and captures every write", async () => {
+    const botUser = fixtures.botUser({ username: "audit-bot" })
+    const observedWrites: string[] = []
+
+    const dryRun = createDryRunTransport(
+        {
+            fetch: async (url) => {
+                if (url.endsWith("/.well-known/fluxer")) {
+                    return Response.json({
+                        api_code_version: 1,
+                        endpoints: {
+                            api: "https://api.fluxer.app",
+                            api_client: "https://api.fluxer.app",
+                            api_public: "https://api.fluxer.app",
+                            gateway: "wss://gateway.fluxer.app",
+                            media: "https://media.fluxer.app",
+                            static_cdn: "https://cdn.fluxer.app",
+                            marketing: "https://fluxer.app",
+                            admin: "https://admin.fluxer.app",
+                            invite: "https://fluxer.gg",
+                            gift: "https://fluxer.gift",
+                            webapp: "https://web.fluxer.app",
+                        },
+                        features: { presigned_attachment_uploads: false },
+                    })
+                }
+                if (url.endsWith("/users/@me")) return Response.json(botUser)
+                return Response.json({ code: "NOT_FOUND", message: "Not found" }, { status: 404 })
+            },
+        },
+        {
+            author: botUser,
+            onWrite: (request) => {
+                observedWrites.push(`${request.method} ${request.path}`)
+            },
+        },
+    )
+
+    const client = createClient({ token: "dry-run-token", transport: dryRun })
+    try {
+        const me = await client.users.fetchSelf()
+        assert.equal(me.isOk() && me.value.username, "audit-bot")
+
+        const sent = await client.messages.send(fixtures.ids.channel, "Dry-run preview")
+        assert.equal(sent.isOk() && sent.value.content, "Dry-run preview")
+
+        assert.deepEqual(observedWrites, [`POST /channels/${fixtures.ids.channel}/messages`])
+        assert.equal(dryRun.writes().length, 1)
+        dryRun.clearWrites()
+        assert.equal(dryRun.writes().length, 0)
+    } finally {
+        await client.shutdown()
+    }
+})
+```
+
+Pass the `DryRunTransport` directly as `createClient({ token, transport: dryRun })`, or pass `dryRun.transport` when only a plain `TransportOptions` object is expected. Supply `options.respond` to customize synthetic responses for specific write routes
+
 ## Inspect what the bot sent
 
 The test client records everything, without the token or Authorization header:

@@ -1052,6 +1052,7 @@ test.each(modes)("%s unsafe member search payloads hide community invite codes",
 const allowedConversions: Record<string, readonly string[]> = {
     // Request bodies, query strings and gateway frames sent to Fluxer, or to the test transport that stands in for it
     "Wire data sent to Fluxer, not output text": [
+        "edge.ts JSON.stringify payload",
         "internal/client.ts JSON.stringify data",
         "internal/expressions.ts JSON.stringify body",
         "internal/gateway/commands.ts JSON.stringify { op, d }",
@@ -1060,8 +1061,6 @@ const allowedConversions: Record<string, readonly string[]> = {
         "internal/member-search.ts JSON.stringify wireFields(checked, wireNames)",
         "internal/message.ts JSON.stringify",
         "internal/oauth.ts join request.scopes",
-        "internal/gateway/dispatch-table.ts JSON.stringify rawVoiceStates",
-        "internal/gateway/dispatch-table.ts JSON.stringify rawBody",
         "internal/rest/download.ts JSON.stringify payload",
         "internal/rest/http-coordinator.ts JSON.stringify payload",
         "internal/rest/owner.ts JSON.stringify payload",

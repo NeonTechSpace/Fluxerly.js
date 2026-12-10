@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { afterEach, expect, test } from "vitest"
 import {
     AgentsSectionError,
+    checkCopilotInstructions,
     checkInstructionLink,
     runAgentsCommand,
     writeAgentsSection,
@@ -182,7 +183,7 @@ test("agents --check works with every --target value and catches missing, stale 
     const pkgV1 = installedPackage("1000.0.0-rc.9")
     const pkgV2 = installedPackage("1000.0.0-rc.10")
 
-    for (const target of ["agents", "skill", "cursor", "claude", "gemini", "all"] as const) {
+    for (const target of ["agents", "skill", "cursor", "claude", "gemini", "copilot", "all"] as const) {
         const project = temporary()
         const before = captureCliStreams()
         expect(
@@ -206,6 +207,7 @@ test("agents --check works with every --target value and catches missing, stale 
             target === "cursor" ||
             target === "claude" ||
             target === "gemini" ||
+            target === "copilot" ||
             target === "all"
         ) {
             const stale = captureCliStreams()
@@ -273,4 +275,58 @@ test("agents --check works with every --target value and catches missing, stale 
         }),
     ).toBe("usage")
     expect(printTarget.stderr()).toContain("--print")
+})
+
+test("agents --target skill uses canonical packaged agents/SKILL.md directly and falls back only when absent", () => {
+    const projectWithCanonical = temporary()
+    const writeCanonical = captureCliStreams()
+    expect(
+        runAgentsCommand(["--target", "skill"], { project: projectWithCanonical, packageRoot: sdk, ...writeCanonical }),
+    ).toBe(0)
+    const canonicalSource = readFileSync(join(sdk, "agents/SKILL.md"), "utf8").replaceAll("\r\n", "\n")
+    const expectedCanonical = canonicalSource.endsWith("\n") ? canonicalSource : `${canonicalSource}\n`
+    expect(readFileSync(join(projectWithCanonical, ".agents/skills/fluxerly/SKILL.md"), "utf8")).toBe(expectedCanonical)
+
+    // Fallback when packaged agents/SKILL.md is absent
+    const pkgWithoutSkill = installedPackage("1000.0.0-rc.9")
+    const projectFallback = temporary()
+    expect(
+        runAgentsCommand(["--target", "skill"], {
+            project: projectFallback,
+            packageRoot: pkgWithoutSkill,
+            ...captureCliStreams(),
+        }),
+    ).toBe(0)
+    const fallbackText = readFileSync(join(projectFallback, ".agents/skills/fluxerly/SKILL.md"), "utf8")
+    expect(fallbackText).toContain("name: fluxerly")
+    expect(fallbackText).toContain("<!-- fluxerly-rules:start -->")
+})
+
+test("agents --target copilot preserves existing instructions, updates in place and catches broken markers", () => {
+    const pkgV1 = installedPackage("1000.0.0-rc.9")
+    const pkgV2 = installedPackage("1000.0.0-rc.10")
+    const project = temporary()
+    mkdirSync(join(project, ".github"), { recursive: true })
+    const copilotFile = join(project, ".github/copilot-instructions.md")
+    writeFileSync(copilotFile, "# Team Copilot rules\n\nKeep PRs small\n")
+
+    expect(checkCopilotInstructions(project, pkgV1)).toBe("missing")
+    expect(runAgentsCommand(["--target", "copilot"], { project, packageRoot: pkgV1, ...captureCliStreams() })).toBe(0)
+    const afterAdd = readFileSync(copilotFile, "utf8")
+    expect(afterAdd).toContain("# Team Copilot rules\n\nKeep PRs small")
+    expect(afterAdd).toContain("<!-- fluxerly:start -->")
+    expect(afterAdd).toContain("1000.0.0-rc.9")
+    expect(checkCopilotInstructions(project, pkgV1)).toBe("current")
+    expect(checkCopilotInstructions(project, pkgV2)).toBe("stale")
+
+    expect(runAgentsCommand(["--target", "copilot"], { project, packageRoot: pkgV2, ...captureCliStreams() })).toBe(0)
+    expect(readFileSync(copilotFile, "utf8")).toContain("1000.0.0-rc.10")
+
+    const broken = "# Broken\n<!-- fluxerly:start -->\nunclosed\n"
+    writeFileSync(copilotFile, broken)
+    expect(checkCopilotInstructions(project, pkgV2)).toBe("broken")
+    const brokenRun = captureCliStreams()
+    expect(runAgentsCommand(["--target", "copilot"], { project, packageRoot: pkgV2, ...brokenRun })).toBe(1)
+    expect(brokenRun.stderr()).toContain(".github/copilot-instructions.md")
+    expect(readFileSync(copilotFile, "utf8")).toBe(broken)
 })

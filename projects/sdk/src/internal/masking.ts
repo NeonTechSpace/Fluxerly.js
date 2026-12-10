@@ -18,7 +18,382 @@
  * such as Effect log annotations, and hints the caller writes on a ConfigurationError, which are trusted as written.
  * This module has no SDK imports, so the error classes can use it without an import cycle. Implements [SDK contracts: Logging](/docs/SDK-CONTRACTS.md#logging)
  */
-import { inspect, types } from "node:util"
+/** Custom inspect symbol compatible with Node's util.inspect without importing node:util */
+const customInspectSymbol = Symbol.for("nodejs.util.inspect.custom")
+
+/** Private probe object used for read-only WeakMap/WeakSet brand checks */
+const slotProbe: object = Object.freeze({})
+
+type PrototypeGetter = ((this: unknown) => unknown) | undefined
+
+function prototypeGetter(prototype: object, property: string): PrototypeGetter {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, property) as { readonly get?: unknown } | undefined
+    return typeof descriptor?.get === "function" ? (descriptor.get as (this: unknown) => unknown) : undefined
+}
+
+const regExpSourceGetter = prototypeGetter(RegExp.prototype, "source")
+const mapSizeGetter = prototypeGetter(Map.prototype, "size")
+const setSizeGetter = prototypeGetter(Set.prototype, "size")
+const arrayBufferByteLengthGetter = prototypeGetter(ArrayBuffer.prototype, "byteLength")
+const sharedArrayBufferByteLengthGetter =
+    typeof SharedArrayBuffer === "function" ? prototypeGetter(SharedArrayBuffer.prototype, "byteLength") : undefined
+const dataViewByteLengthGetter = prototypeGetter(DataView.prototype, "byteLength")
+
+function isDateValue(item: unknown): item is Date {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        Date.prototype.getTime.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for Date
+        return false
+    }
+}
+
+function isRegExpValue(item: unknown): item is RegExp {
+    if (typeof item !== "object" || item === null || regExpSourceGetter === undefined) return false
+    try {
+        Reflect.apply(regExpSourceGetter, item, [])
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for RegExp
+        return false
+    }
+}
+
+function isMapValue(item: unknown): item is Map<unknown, unknown> {
+    if (typeof item !== "object" || item === null || mapSizeGetter === undefined) return false
+    try {
+        Reflect.apply(mapSizeGetter, item, [])
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for Map
+        return false
+    }
+}
+
+function isSetValue(item: unknown): item is Set<unknown> {
+    if (typeof item !== "object" || item === null || setSizeGetter === undefined) return false
+    try {
+        Reflect.apply(setSizeGetter, item, [])
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for Set
+        return false
+    }
+}
+
+function isWeakMapValue(item: unknown): item is WeakMap<object, unknown> {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        WeakMap.prototype.has.call(item, slotProbe)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for WeakMap
+        return false
+    }
+}
+
+function isWeakSetValue(item: unknown): item is WeakSet<object> {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        WeakSet.prototype.has.call(item, slotProbe)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for WeakSet
+        return false
+    }
+}
+
+function isAnyArrayBufferValue(item: unknown): item is ArrayBuffer | SharedArrayBuffer {
+    if (typeof item !== "object" || item === null) return false
+    if (arrayBufferByteLengthGetter !== undefined) {
+        try {
+            Reflect.apply(arrayBufferByteLengthGetter, item, [])
+            return true
+        } catch {
+            // allow-silent: Internal-slot brand check for ArrayBuffer
+        }
+    }
+    if (sharedArrayBufferByteLengthGetter !== undefined) {
+        try {
+            Reflect.apply(sharedArrayBufferByteLengthGetter, item, [])
+            return true
+        } catch {
+            // allow-silent: Internal-slot brand check for SharedArrayBuffer
+        }
+    }
+    return false
+}
+
+function isDataViewValue(item: unknown): item is DataView {
+    if (typeof item !== "object" || item === null || dataViewByteLengthGetter === undefined) return false
+    try {
+        Reflect.apply(dataViewByteLengthGetter, item, [])
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for DataView
+        return false
+    }
+}
+
+function isStringObjectValue(item: unknown): boolean {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        String.prototype.valueOf.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for boxed String
+        return false
+    }
+}
+
+function isNumberObjectValue(item: unknown): boolean {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        Number.prototype.valueOf.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for boxed Number
+        return false
+    }
+}
+
+function isBooleanObjectValue(item: unknown): boolean {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        Boolean.prototype.valueOf.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for boxed Boolean
+        return false
+    }
+}
+
+function isBigIntObjectValue(item: unknown): boolean {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        BigInt.prototype.valueOf.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for boxed BigInt
+        return false
+    }
+}
+
+function isSymbolObjectValue(item: unknown): boolean {
+    if (typeof item !== "object" || item === null) return false
+    try {
+        Symbol.prototype.valueOf.call(item)
+        return true
+    } catch {
+        // allow-silent: Internal-slot brand check for boxed Symbol
+        return false
+    }
+}
+
+function isNativeErrorValue(item: unknown): item is Error {
+    if (typeof item !== "object" || item === null) return false
+    const isError = (Error as { readonly isError?: (value: unknown) => boolean }).isError
+    if (typeof isError === "function") return isError(item)
+    return item instanceof Error
+}
+
+function isPromiseValue(item: object): boolean {
+    if (item instanceof Promise) return true
+    return chainData(item, Symbol.toStringTag) === "Promise" && typeof chainData(item, "then") === "function"
+}
+
+const identifierKeyPattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+/** Escape and quote a string in the same compact single/double/backtick style as util.inspect */
+function quoteInspectedString(value: string): string {
+    const delimiter = !value.includes("'")
+        ? "'"
+        : !value.includes('"')
+          ? '"'
+          : !value.includes("`") && !value.includes("${")
+            ? "`"
+            : "'"
+    let output = delimiter
+    for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index)
+        const character = value[index]!
+        if (character === "\\") output += "\\\\"
+        else if (character === delimiter) output += `\\${delimiter}`
+        else if (code === 0x0a) output += "\\n"
+        else if (code === 0x0d) output += "\\r"
+        else if (code === 0x09) output += "\\t"
+        else if (code === 0x08) output += "\\b"
+        else if (code === 0x0c) output += "\\f"
+        else if (code === 0x0b) output += "\\v"
+        else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) output += `\\x${code.toString(16).padStart(2, "0")}`
+        else output += character
+    }
+    return output + delimiter
+}
+
+/** Format a URLSearchParams instance in the same compact style as util.inspect */
+function formatUrlSearchParams(params: URLSearchParams): string {
+    const entries = [...URLSearchParams.prototype.entries.call(params)]
+    if (entries.length === 0) return "URLSearchParams {}"
+    return `URLSearchParams { ${entries.map(([key, entry]) => `${quoteInspectedString(key)} => ${quoteInspectedString(entry)}`).join(", ")} }`
+}
+
+/** Pure-JS compact formatter matching Node util.inspect for already-masked copies */
+function formatInspectedValue(value: unknown, maxDepth = 2): string {
+    const seen = new WeakSet<object>()
+    const formatKey = (key: string): string => (identifierKeyPattern.test(key) ? key : quoteInspectedString(key))
+    const formatDescriptor = (target: object, key: string, depth: number): string => {
+        const descriptor = Object.getOwnPropertyDescriptor(target, key)
+        if (descriptor === undefined) return `${formatKey(key)}: undefined`
+        if (!("value" in descriptor)) {
+            const label =
+                descriptor.get && descriptor.set ? "[Getter/Setter]" : descriptor.get ? "[Getter]" : "[Setter]"
+            return `${formatKey(key)}: ${label}`
+        }
+        return `${formatKey(key)}: ${render(descriptor.value, depth)}`
+    }
+    const formatInternal = (item: object): string | undefined => {
+        if (isDateValue(item)) {
+            const time = Date.prototype.getTime.call(item)
+            return Number.isNaN(time) ? "Invalid Date" : Date.prototype.toISOString.call(item)
+        }
+        if (isRegExpValue(item)) return RegExp.prototype.toString.call(item)
+        if (isWeakMapValue(item)) return "WeakMap { <items unknown> }"
+        if (isWeakSetValue(item)) return "WeakSet { <items unknown> }"
+        if (isNumberObjectValue(item)) {
+            const numberValue = Number.prototype.valueOf.call(item)
+            return `[Number: ${Object.is(numberValue, -0) ? "-0" : String(numberValue)}]`
+        }
+        if (isBooleanObjectValue(item)) return `[Boolean: ${String(Boolean.prototype.valueOf.call(item))}]`
+        if (isBigIntObjectValue(item)) return `[BigInt: ${BigInt.prototype.valueOf.call(item).toString()}n]`
+        if (isSymbolObjectValue(item))
+            return `[Symbol: ${Symbol.prototype.toString.call(Symbol.prototype.valueOf.call(item))}]`
+        if (isAnyArrayBufferValue(item)) {
+            const tag = className(item) ?? "ArrayBuffer"
+            return `${tag} { byteLength: ${item.byteLength} }`
+        }
+        if (isDataViewValue(item)) return `DataView { byteLength: ${item.byteLength}, byteOffset: ${item.byteOffset} }`
+        if (ArrayBuffer.isView(item)) {
+            const bytes = new Uint8Array(item.buffer, item.byteOffset, item.byteLength)
+            if (typeof Buffer === "function" && Buffer.isBuffer(item)) {
+                const shown = Math.min(bytes.length, 50)
+                const hex: string[] = []
+                for (let index = 0; index < shown; index++) hex.push(bytes[index]!.toString(16).padStart(2, "0"))
+                const extra = bytes.length > shown ? ` ... ${bytes.length - shown} more bytes` : ""
+                return hex.length === 0 ? "<Buffer >" : `<Buffer ${hex.join(" ")}${extra}>`
+            }
+            const tag = className(item) ?? "TypedArray"
+            const indexed = item as unknown as ArrayLike<number | bigint>
+            const shown = Math.min(indexed.length, 100)
+            const parts: string[] = []
+            for (let index = 0; index < shown; index++) parts.push(String(indexed[index]))
+            if (indexed.length > shown) parts.push(`... ${indexed.length - shown} more items`)
+            return parts.length === 0 ? `${tag}(0) []` : `${tag}(${indexed.length}) [ ${parts.join(", ")} ]`
+        }
+        return undefined
+    }
+    const accessorLabel = (descriptor: PropertyDescriptor): string =>
+        descriptor.get && descriptor.set ? "[Getter/Setter]" : descriptor.get ? "[Getter]" : "[Setter]"
+    const formatArrayObject = (object: unknown[], depth: number): string => {
+        if (object.length === 0) return "[]"
+        const parts: string[] = []
+        let emptyRun = 0
+        const flushEmpty = () => {
+            if (emptyRun > 0) {
+                parts.push(`<${emptyRun} empty ${emptyRun === 1 ? "item" : "items"}>`)
+                emptyRun = 0
+            }
+        }
+        for (let index = 0; index < object.length; index++) {
+            const descriptor = Object.getOwnPropertyDescriptor(object, index)
+            if (descriptor === undefined) {
+                emptyRun++
+                continue
+            }
+            flushEmpty()
+            parts.push("value" in descriptor ? render(descriptor.value, depth + 1) : accessorLabel(descriptor))
+        }
+        flushEmpty()
+        return `[ ${parts.join(", ")} ]`
+    }
+    const formatErrorObject = (object: Error, depth: number): string => {
+        const stack = errorStack(object)
+        const name = chainData(object, "name")
+        const message = chainData(object, "message")
+        const header =
+            typeof stack === "string"
+                ? stack
+                : `${typeof name === "string" ? name : "Error"}: ${typeof message === "string" ? message : ""}`
+        const extra: string[] = []
+        for (const key of Object.keys(object)) {
+            if (errorOwnKeys.has(key)) continue
+            extra.push(formatDescriptor(object, key, depth + 1))
+        }
+        for (const hiddenKey of ["cause", "errors"]) {
+            const descriptor = Object.getOwnPropertyDescriptor(object, hiddenKey)
+            if (descriptor !== undefined && "value" in descriptor && !descriptor.enumerable)
+                extra.push(`[${hiddenKey}]: ${render(descriptor.value, depth + 1)}`)
+        }
+        return extra.length === 0 ? header : `${header} { ${extra.join(", ")} }`
+    }
+    const formatPlainObject = (object: object, depth: number): string => {
+        const name = Object.getPrototypeOf(object) === null ? undefined : className(object)
+        const prefix =
+            Object.getPrototypeOf(object) === null ? "[Object: null prototype] " : name === undefined ? "" : `${name} `
+        const keys = Object.keys(object)
+        if (keys.length === 0) return `${prefix}{}`
+        return `${prefix}{ ${keys.map((key) => formatDescriptor(object, key, depth + 1)).join(", ")} }`
+    }
+    const formatPrimitive = (item: unknown): string | undefined => {
+        if (item === undefined) return "undefined"
+        if (item === null) return "null"
+        if (typeof item === "string") return quoteInspectedString(item)
+        if (typeof item === "boolean") return item ? "true" : "false"
+        if (typeof item === "number") return Object.is(item, -0) ? "-0" : String(item)
+        if (typeof item === "bigint") return `${item.toString()}n`
+        if (typeof item === "symbol") return Symbol.prototype.toString.call(item)
+        if (typeof item === "function") {
+            const name = ownData(item, "name")
+            return `[Function: ${typeof name === "string" && name !== "" ? name : "(anonymous)"}]`
+        }
+        return undefined
+    }
+    const render = (item: unknown, depth: number): string => {
+        const primitive = formatPrimitive(item)
+        if (primitive !== undefined) return primitive
+        const object = item as object
+        const custom = ownData(object, customInspectSymbol)
+        if (typeof custom === "function") {
+            const shown: unknown = (custom as () => unknown).call(object)
+            if (typeof shown === "string") return shown
+        }
+        const internal = formatInternal(object)
+        if (internal !== undefined) return internal
+        if (seen.has(object)) return "[Circular]"
+        if (depth > maxDepth) return `[${Array.isArray(object) ? "Array" : (className(object) ?? "Object")}]`
+        seen.add(object)
+        try {
+            if (Array.isArray(object)) return formatArrayObject(object, depth)
+            if (isMapValue(object)) {
+                const entries = [...Map.prototype.entries.call(object)]
+                if (entries.length === 0) return "Map(0) {}"
+                return `Map(${entries.length}) { ${entries.map(([key, entry]) => `${render(key, depth + 1)} => ${render(entry, depth + 1)}`).join(", ")} }`
+            }
+            if (isSetValue(object)) {
+                const entries = [...Set.prototype.values.call(object)]
+                if (entries.length === 0) return "Set(0) {}"
+                return `Set(${entries.length}) { ${entries.map((entry) => render(entry, depth + 1)).join(", ")} }`
+            }
+            if (object instanceof Error || isNativeErrorValue(object)) return formatErrorObject(object, depth)
+            return formatPlainObject(object, depth)
+        } finally {
+            seen.delete(object)
+        }
+    }
+    return render(value, 0)
+}
 
 const redacted = "[redacted]"
 
@@ -78,6 +453,19 @@ const oauthKeys = new Set(["state", "redirecturi", "codeverifier", "granttype"])
 /** Whether keys hold an OAuth field, so their code is an authorization code */
 const oauthShape = (keys: Iterable<unknown>) => {
     for (const key of keys) if (typeof key === "string" && oauthKeys.has(policyKey(key))) return true
+    return false
+}
+/** Whether keys hold a Fluxer gift payload's fields (duration_type or durationType alongside redeemed), so their code is a gift code */
+const giftShape = (keys: Iterable<unknown>) => {
+    let hasDurationType = false
+    let hasRedeemed = false
+    for (const key of keys) {
+        if (typeof key !== "string") continue
+        const normalized = policyKey(key)
+        if (normalized === "durationtype") hasDurationType = true
+        else if (normalized === "redeemed") hasRedeemed = true
+        if (hasDurationType && hasRedeemed) return true
+    }
     return false
 }
 /** A value that cannot hold a secret, so a credential key keeps it and a missing header does not look hidden */
@@ -435,16 +823,20 @@ function maskAt(text: string, secrets: readonly string[], depth: number, escaped
             // authority, so an @ in a path, query or fragment is kept, and the last @ in the authority ends the user information
             .replace(/(:\/\/)[^\s/?#"'<>\\]+@/g, `$1${redacted}@`)
             .replace(/((?:fluxer\.gg|\/invites?|\/invite)\/)[A-Za-z0-9-]+/gi, `$1${redacted}`)
+            .replace(
+                /(\/(?:gifts|streams)\/)(?!(?::[a-z_]+|\{[a-z_]+\}|\[redacted\])(?:[/\s?#"'`<>,)}\]\\]|$))[^\s/?#"'`<>,)}\]\\]+/gi,
+                `$1${redacted}`,
+            )
     )
 }
 /** Audit log action types for invite creation, update and deletion, whose target ID and code changes are invite codes */
 const inviteAuditActions = new Set([40, 41, 42])
 /** Gateway dispatch types whose data carries an invite code, also when it has no other invite field */
 const inviteDispatches = new Set(["INVITE_CREATE", "INVITE_DELETE"])
-/** REST route templates whose request and response bodies carry an invite code in their code field, such as the vanity
- * code sent to set it
+/** REST route templates whose request and response bodies carry an invite or gift code in their code field, such as the vanity
+ * code sent to set it or gift metadata
  */
-const inviteCodeRoutes = new Set(["/guilds/:id/vanity-url"])
+const inviteCodeRoutes = new Set(["/guilds/:id/vanity-url", "/gifts/:code"])
 /** Audit change pair values in policy form, such as old_value or the SDK's oldValue, which hold a credential when the
  * pair's key is a credential key
  */
@@ -478,7 +870,8 @@ function finishPayloadObject(
         invite ||
         inviteShapeKeys.some((key) => object.keys.has(key)) ||
         (object.keys.has("channel") && object.keys.has("guild")) ||
-        oauthShape(object.keys)
+        oauthShape(object.keys) ||
+        giftShape(object.keys)
     )
         ranges.push(...object.codes)
     if (signedLinkShape(object.keys)) ranges.push(...object.signatures)
@@ -662,7 +1055,7 @@ function typeTag(value: unknown): string {
 /** Inspection text for a masked copy, or the original's type tag when inspection throws. Never throws */
 function inspected(copy: unknown, original: unknown): string {
     try {
-        return inspect(copy, { depth: 2, breakLength: Infinity })
+        return formatInspectedValue(copy, 2)
     } catch {
         // allow-silent: An uninspectable value falls back to its type tag in the same description
         return typeTag(original)
@@ -707,7 +1100,7 @@ function emptyLike(source: object): Record<string, unknown> {
 }
 
 /** A stand-in that inspection prints as this text, without quotes */
-const printed = (text: string) => ({ [inspect.custom]: () => text })
+const printed = (text: string) => ({ [customInspectSymbol]: () => text })
 
 /** A property descriptor read as data, so its accessor functions are compared rather than called as methods */
 type Descriptor = { readonly get?: unknown; readonly value?: unknown }
@@ -729,16 +1122,16 @@ function errorStack(error: object): unknown {
 /** Objects that inspection shows from internal state rather than keys, kept as they are: Dates, binary data and the like */
 function internalState(item: object): boolean {
     return (
-        types.isDate(item) ||
-        types.isRegExp(item) ||
-        types.isArrayBufferView(item) ||
-        types.isAnyArrayBuffer(item) ||
-        types.isWeakMap(item) ||
-        types.isWeakSet(item) ||
-        types.isNumberObject(item) ||
-        types.isBooleanObject(item) ||
-        types.isBigIntObject(item) ||
-        types.isSymbolObject(item)
+        isDateValue(item) ||
+        isRegExpValue(item) ||
+        ArrayBuffer.isView(item) ||
+        isAnyArrayBufferValue(item) ||
+        isWeakMapValue(item) ||
+        isWeakSetValue(item) ||
+        isNumberObjectValue(item) ||
+        isBooleanObjectValue(item) ||
+        isBigIntObjectValue(item) ||
+        isSymbolObjectValue(item)
     )
 }
 
@@ -749,12 +1142,14 @@ type CopyContext = "invite" | "inviteChange" | "headerNames" | undefined
  * whether it is an invite audit entry or a masked change pair, and whether it is an invite dispatch
  */
 function keyFacts(source: object, keys: readonly string[], context: CopyContext) {
-    // A code is an invite code in invite data, or an authorization code next to an OAuth field
+    // A code is an invite or gift code in invite or gift data, or an authorization code next to an OAuth field
     const codes =
         context === "invite" ||
         inviteShapeKeys.some((key) => key in source) ||
         ("channel" in source && "guild" in source) ||
-        oauthShape(keys)
+        oauthShape(keys) ||
+        giftShape(keys) ||
+        (("duration_type" in source || "durationType" in source) && "redeemed" in source)
     const actionType = ownData(source, "action_type") ?? ownData(source, "actionType")
     const inviteAudit = typeof actionType === "number" && inviteAuditActions.has(actionType)
     const changeKey = ownData(source, "key")
@@ -814,6 +1209,8 @@ function maskedCopy(
     const seen = new WeakSet<object>()
     let jsonObjects = 0
     const maxJsonObjects = 10_000
+    let jsonArrayEntries = 0
+    const maxJsonArrayEntries = 10_000
     type Context = CopyContext
 
     /** Copy own enumerable string keys with the key policy */
@@ -878,16 +1275,23 @@ function maskedCopy(
         return copy
     }
 
-    /** A masked array copy. Inspection prints at most 100 entries, and so does the copy */
+    /** A masked array copy. Inspection prints at most 100 entries, and JSON copies stay within the array entry budget */
     const copyArray = (item: unknown[], depth: number, context: Context): unknown[] => {
         const length = json ? item.length : ownData(item, "length")
         const total = typeof length === "number" ? length : 0
-        const shown = json ? total : Math.min(total, 100)
+        const remaining = json ? Math.max(0, maxJsonArrayEntries - jsonArrayEntries) : 100
+        const shown = Math.min(total, remaining)
         const entries: unknown[] = []
         const copy: unknown[] = []
         for (let index = 0; index < shown; index++) {
-            if (json) entries[index] = item[index]
-            else {
+            if (json) {
+                jsonArrayEntries++
+                if (!Object.hasOwn(item, index)) {
+                    copy.length = index + 1
+                    continue
+                }
+                entries[index] = item[index]
+            } else {
                 const descriptor = Object.getOwnPropertyDescriptor(item, index)
                 if (descriptor === undefined) {
                     copy.length = index + 1
@@ -901,7 +1305,7 @@ function maskedCopy(
             }
             copy[index] = visit(entries[index], depth + 1, context)
         }
-        if (shown < total) copy.push(printed(`... ${total - shown} more items`))
+        if (shown < total) copy.push(json ? "[truncated]" : printed(`... ${total - shown} more items`))
         // A header pair list or rawHeaders array holds names at even indexes, so a credential header name there hides
         // the entry after it, unless that entry is itself a header name, as in a list of header names. Under a key that
         // names a list of header names, such as missingHeaders, a lowercase name such as x-trace-id also counts
@@ -926,20 +1330,33 @@ function maskedCopy(
      * list of names and stays readable
      */
     const hideEntryValues = (entries: readonly unknown[], copies: readonly unknown[]) => {
-        if (entries.length === 0 || !entries.every((entry) => Array.isArray(entry) && ownData(entry, "length") === 2))
-            return
-        const names = new Set(entries.map((entry) => ownData(entry as unknown[], 0)))
+        if (entries.length === 0) return
+        let present = 0
+        for (let index = 0; index < entries.length; index++) {
+            if (!Object.hasOwn(entries, index)) continue
+            const entry = entries[index]
+            if (!Array.isArray(entry) || ownData(entry, "length") !== 2) return
+            present++
+        }
+        if (present === 0) return
+        const names = new Set<unknown>()
+        for (let index = 0; index < entries.length; index++) {
+            if (Object.hasOwn(entries, index)) names.add(ownData(entries[index] as unknown[], 0))
+        }
         const invite =
             inviteShapeKeys.some((key) => names.has(key)) ||
             (names.has("channel") && names.has("guild")) ||
-            oauthShape(names)
+            oauthShape(names) ||
+            giftShape(names)
         const signed = signedLinkShape(names)
-        for (const [index, entry] of entries.entries()) {
-            const name = ownData(entry as unknown[], 0)
+        for (let index = 0; index < entries.length; index++) {
+            if (!Object.hasOwn(entries, index)) continue
+            const entry = entries[index] as unknown[]
+            const name = ownData(entry, 0)
             const target = copies[index]
             if (
                 typeof name === "string" &&
-                (hiddenEntry(name, ownData(entry as unknown[], 1)) || companionCredential(name, invite, signed)) &&
+                (hiddenEntry(name, ownData(entry, 1)) || companionCredential(name, invite, signed)) &&
                 Array.isArray(target)
             )
                 target[1] = redacted
@@ -949,7 +1366,7 @@ function maskedCopy(
     const copyObject = (item: object, depth: number, context: Context, custom: boolean): unknown => {
         if (Array.isArray(item)) return copyArray(item, depth, context)
         if (json) {
-            if (types.isDate(item)) {
+            if (isDateValue(item)) {
                 const time = Date.prototype.getTime.call(item)
                 return Number.isFinite(time) ? Date.prototype.toISOString.call(item) : null
             }
@@ -968,38 +1385,48 @@ function maskedCopy(
             const name = ownData(item, "name")
             return printed(`[Function: ${typeof name === "string" && name !== "" ? name : "(anonymous)"}]`)
         }
-        if (types.isPromise(item)) return printed("Promise { <not shown> }")
-        if (types.isStringObject(item))
-            return printed(`[String: ${inspect(maskText(String.prototype.valueOf.call(item), secrets))}]`)
+        if (isPromiseValue(item)) return printed("Promise { <not shown> }")
+        if (isStringObjectValue(item))
+            return printed(`[String: ${quoteInspectedString(maskText(String.prototype.valueOf.call(item), secrets))}]`)
         // Inspection of a URL also prints its searchParams, which no text rule reads, so it is shown as its masked text
-        if (item instanceof URL) return printed(`URL ${inspect(maskText(item.href, secrets))}`)
+        if (item instanceof URL) return printed(`URL ${quoteInspectedString(maskText(item.href, secrets))}`)
         // A parsed query, such as a URL's searchParams, is masked as the query text it came from, so an OAuth code stays
         // hidden and other parameters such as state stay readable
         if (item instanceof URLSearchParams)
             return printed(
-                inspect(new URLSearchParams(maskText(`?${URLSearchParams.prototype.toString.call(item)}`, secrets))),
+                formatUrlSearchParams(
+                    new URLSearchParams(maskText(`?${URLSearchParams.prototype.toString.call(item)}`, secrets)),
+                ),
             )
         if (internalState(item)) return item
-        const method = custom ? chainData(item, inspect.custom) : undefined
+        const method = custom ? chainData(item, customInspectSymbol) : undefined
         if (typeof method === "function") {
             // The object's own inspection runs as inspection would run it, and what it returns is masked like any value
             const shown: unknown = (method as (...args: unknown[]) => unknown).call(
                 item,
                 2 - depth,
-                { ...inspect.defaultOptions, depth: 2 - depth, breakLength: Infinity, stylize: (text: string) => text },
+                {
+                    depth: 2 - depth,
+                    breakLength: Infinity,
+                    compact: true,
+                    colors: false,
+                    showHidden: false,
+                    stylize: (text: string) => text,
+                },
                 (inner: unknown) => maskValue(inner, secrets),
             )
             if (typeof shown === "string") return printed(maskText(shown, secrets))
             return visitObject(shown, depth, context, false)
         }
-        if (types.isNativeError(item) || item instanceof Error) return copyError(item, depth)
-        if (types.isMap(item)) {
+        if (isNativeErrorValue(item) || item instanceof Error) return copyError(item, depth)
+        if (isMapValue(item)) {
             const entries = [...(Map.prototype.entries.call(item) as MapIterator<[unknown, unknown]>)]
             const keys = new Set(entries.map(([key]) => key))
             const invite =
                 inviteShapeKeys.some((key) => keys.has(key)) ||
                 (keys.has("channel") && keys.has("guild")) ||
-                oauthShape(keys)
+                oauthShape(keys) ||
+                giftShape(keys)
             const signed = signedLinkShape(keys)
             const copy = new Map<unknown, unknown>()
             for (const [key, entry] of entries)
@@ -1011,7 +1438,7 @@ function maskedCopy(
                 )
             return copy
         }
-        if (types.isSet(item)) {
+        if (isSetValue(item)) {
             const entries = [...(Set.prototype.values.call(item) as SetIterator<unknown>)]
             const copies = entries.map((entry) => visit(entry, depth + 1))
             hideEntryValues(entries, copies)
@@ -1109,8 +1536,9 @@ export function maskValue(value: unknown, secrets: readonly string[] = []): stri
 export function maskedErrorCode(error: object, code: string, secrets: readonly string[] = []): string {
     try {
         if (inviteShapeKeys.some((key) => Object.prototype.hasOwnProperty.call(error, key))) return redacted
-        // An Error that also carries an OAuth field, such as state, holds an authorization code
-        if (oauthShape(Object.keys(error))) return redacted
+        // An Error that also carries an OAuth or gift field holds an authorization or gift code
+        const keys = Object.keys(error)
+        if (oauthShape(keys) || giftShape(keys)) return redacted
     } catch {
         // allow-silent: An Error that rejects reading its keys keeps only its masked code text
     }
@@ -1208,7 +1636,9 @@ function snapshotDetails(
             snapshotFacts.codes ||
             inviteShapeKeys.some(hasKey) ||
             (hasKey("channel") && hasKey("guild")) ||
-            oauthShape(knownKeys),
+            oauthShape(knownKeys) ||
+            giftShape(knownKeys) ||
+            ((hasKey("duration_type") || hasKey("durationType")) && hasKey("redeemed")),
         signed: snapshotFacts.signed || signedLinkShape(knownKeys),
     }
     for (const key of snapshotKeys)

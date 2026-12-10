@@ -203,6 +203,14 @@ export class EventBus<M extends MessageCore = Message> {
     hasSources(event: EventName): boolean {
         return this.#sources[event].size > 0
     }
+    /** Whether any open message collector currently listens on any channel */
+    hasMessageCollectors(): boolean {
+        return this.#collectors.size > 0
+    }
+    /** Whether any open reaction collector listens for reaction events, or specifically single reaction removals */
+    hasReactionCollectors(removalOnly = false): boolean {
+        return removalOnly ? this.#reactionRemovalListeners > 0 : this.#reactionCollectors.size > 0
+    }
     /** Event names with at least one open subscription, stream, wait or collector */
     registeredEvents(): ReadonlySet<EventName> {
         const names = new Set(

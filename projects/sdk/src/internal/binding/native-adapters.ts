@@ -11,7 +11,12 @@ import type * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import type { Attachment, AttachmentDownloadOptions } from "#sdk/attachments"
 import { usedAttachmentStream } from "#sdk/internal/rest"
-import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
+import type {
+    CacheSnapshot,
+    CacheSnapshotExportOptions,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+} from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CacheKind, RequestOptions } from "#sdk/client"
 import type { MemberChunkOptions, MemberChunkQuery } from "#sdk/member-chunks"
 import { ClientClosedError, type ConfigurationError } from "#sdk/errors"
@@ -28,6 +33,7 @@ import type {
     ReactionCollector,
     ReactionCollectorOptions,
 } from "#sdk/api/effect/collectors"
+import { nativeCacheOnChange } from "#sdk/internal/cache-changes"
 import { collect } from "#sdk/internal/collector"
 import { collectReactions } from "#sdk/internal/reaction-collector"
 import { effectInstance, type ResolvedInstance } from "#sdk/api/effect/instance"
@@ -38,55 +44,55 @@ import { readInput } from "#sdk/internal/defects"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import type { RestCallArguments, RestCallInput, RestRequest, RestRoute, RestRouteResponse } from "#sdk/rest"
 
-export const nativeInstanceResolve = <M extends MessageCore>(owner: ClientOwner<M>) => {
+const nativeInstanceResolve = <M extends MessageCore>(owner: ClientOwner<M>) => {
     // Resolution repeats discovery when needed, but the client keeps returning its first native instance view
     let instance: ResolvedInstance | undefined
     return (options?: RequestOptions) =>
         owner.instance.resolveInfo(options).pipe(Effect.map((value) => (instance ??= effectInstance(value))))
 }
 
-export const nativeRestRequest =
+const nativeRestRequest =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <T = unknown>(input: RestRequest) =>
         owner.request<T>(input)
 
-export const nativeRestCall =
+const nativeRestCall =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <R extends RestRoute>(route: R, ...input: RestCallArguments<R, RestCallInput<R>>) =>
         owner.call<RestRouteResponse<R>>(route, input[0])
 
-export const nativeCacheEntries =
+const nativeCacheEntries =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <K extends CacheKind>(kind: K, options?: CacheEntriesOptions) =>
         // Invalid arguments are misuse, so they become a defect rather than a typed failure
         owner.cacheEntries(kind, options).pipe(Effect.orDie)
 
-export const nativeCacheClear =
+const nativeCacheClear =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (kind?: CacheKind) =>
         owner.clearCache(kind)
 
-export const nativeCacheDelete =
+const nativeCacheDelete =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (kind: CacheKind, key: string) =>
         owner.deleteCacheEntry(kind, key)
 
-export const nativeCacheExportSnapshot =
+const nativeCacheExportSnapshot =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
-    (): CacheSnapshot<M> =>
-        owner.exportCacheSnapshot()
+    (options?: CacheSnapshotExportOptions): CacheSnapshot<M> =>
+        owner.exportCacheSnapshot(options)
 
-export const nativeCacheImportSnapshot =
+const nativeCacheImportSnapshot =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport =>
         owner.importCacheSnapshot(snapshot, options)
 
-export const nativeMemberChunks =
+const nativeMemberChunks =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (guildId: string, query: MemberChunkQuery, options?: MemberChunkOptions) =>
         memberChunkStream(owner.memberChunks.open(guildId, query, options))
 
-export const nativeAttachmentStream =
+const nativeAttachmentStream =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     (attachment: Attachment, options: AttachmentDownloadOptions) => {
         let consumed = false
@@ -165,7 +171,7 @@ const failedNative = <A>(failure: CollectorFailure) =>
         result: () => Effect.fail(failure) as Effect.Effect<A, CollectorFailure>,
     })
 
-export const nativeCollect =
+const nativeCollect =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <E = never, R = never>(channelId: string, options?: CollectorOptions<E, R, M>) =>
         Effect.uninterruptible(
@@ -188,7 +194,7 @@ export const nativeCollect =
             ),
         )
 
-export const nativeCollectReactions =
+const nativeCollectReactions =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <E = never, R = never>(target: MessageReference, options?: ReactionCollectorOptions<E, R>) =>
         Effect.uninterruptible(
@@ -210,7 +216,27 @@ export const nativeCollectReactions =
             ),
         )
 
-export const nativeKeepTyping =
+const nativeKeepTyping =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <A, E, R>(channelId: string, task: Effect.Effect<A, E, R>, options?: RequestOptions) =>
         owner.keepTyping(channelId, task, options)
+
+/** Native custom adapter table indexed by CustomAdapterKey, keeping operations.ts free of adapter imports */
+export function nativeCustomAdapterMap<M extends MessageCore>() {
+    return {
+        "instance.resolve": nativeInstanceResolve<M>,
+        "cache.entries": nativeCacheEntries<M>,
+        "cache.clear": nativeCacheClear<M>,
+        "cache.delete": nativeCacheDelete<M>,
+        "cache.onChange": nativeCacheOnChange<M>,
+        "cache.exportSnapshot": nativeCacheExportSnapshot<M>,
+        "cache.importSnapshot": nativeCacheImportSnapshot<M>,
+        "rest.request": nativeRestRequest<M>,
+        "rest.call": nativeRestCall<M>,
+        "members.iterateChunks": nativeMemberChunks<M>,
+        "attachments.stream": nativeAttachmentStream<M>,
+        "messages.collect": nativeCollect<M>,
+        "messages.collectReactions": nativeCollectReactions<M>,
+        "messages.keepTyping": nativeKeepTyping<M>,
+    }
+}

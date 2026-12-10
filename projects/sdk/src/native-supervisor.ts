@@ -7,17 +7,9 @@ import type * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import { ConfigurationError, type ConnectError } from "#sdk/errors"
-import { clientServices } from "#sdk/internal/client-registry"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
-import {
-    ChildBridge,
-    childClientOptions,
-    childFailureReason,
-    createSupervisor,
-    readChildOptions,
-} from "#sdk/internal/supervisor"
-import { readInput, suspendMarked } from "#sdk/internal/defects"
-import { holdsReason } from "#sdk/internal/effect-failures"
+import { ChildBridge, childClientOptions, createSupervisor, runSupervisedChild } from "#sdk/internal/supervisor"
+import { suspendMarked } from "#sdk/internal/defects"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import {
     SupervisorChildError,
@@ -403,158 +395,98 @@ export function makeNativeSupervisor(
             void,
             ConfigurationError | ConnectError | SupervisorChildError | E,
             Exclude<R | OptionsServices | SessionLoadServices | SessionSaveServices, Scope.Scope>
-        > =>
-            // Reading the caller options is marked as application input
-            readInput(() =>
-                readChildOptions<
-                    ClientOptions<OptionsError, OptionsServices, F, never, SessionLoadServices, SessionSaveServices>,
-                    SupervisorChildOptions<
-                        E,
-                        R,
-                        F,
-                        OptionsError,
-                        OptionsServices,
-                        SessionLoadServices,
-                        SessionSaveServices
-                    >["configure"]
-                >(options, true),
-            ).pipe(
-                Effect.flatMap((settings) => {
-                    if (settings instanceof ConfigurationError) return Effect.fail(settings)
-                    return Effect.scoped(
-                        Effect.gen(function* () {
-                            const bridge = yield* ChildBridge.open()
-                            yield* Effect.addFinalizer(() => Effect.sync(() => bridge.close()))
-                            const initial = yield* Effect.raceFirst(
-                                bridge
-                                    .waitForAssignment()
-                                    .pipe(Effect.map((assignment) => ({ kind: "assignment" as const, assignment }))),
-                                bridge.waitForStop().pipe(Effect.map(() => ({ kind: "stop" as const }))),
-                            )
-                            if (initial.kind === "stop") return
-                            const assigned = initial.assignment
-                            const client = yield* createClient(childClientOptions(settings, assigned, bridge))
-                            const services = clientServices(client)
-                            if (services) bridge.setSecretReader?.(() => services.logging.secrets)
-                            const activeIpcFibers = new Set<Fiber.Fiber<unknown, unknown>>()
-                            let ipcClosing = false
-                            const ipcTracker: NativeIpcTracker = {
-                                isClosing: () => ipcClosing,
-                                track: (fiber) => {
-                                    activeIpcFibers.add(fiber)
-                                },
-                                untrack: (fiber) => {
-                                    activeIpcFibers.delete(fiber)
-                                },
-                            }
-                            yield* Effect.addFinalizer(() =>
-                                Effect.suspend(() => {
-                                    ipcClosing = true
-                                    const running = [...activeIpcFibers]
-                                    if (running.length === 0) return Effect.void
-                                    return Effect.all(
-                                        running.map((fiber) => Fiber.interrupt(fiber)),
-                                        { concurrency: "unbounded" },
-                                    ).pipe(Effect.asVoid)
-                                }),
-                            )
-                            yield* Stream.runForEach(client.observeState(), (state) =>
-                                Effect.sync(() => bridge.state(state)),
-                            ).pipe(Effect.forkScoped)
-                            const configureExits: Exit.Exit<unknown, E>[] = []
-                            let stoppedDuringConfiguration = false
-                            const configured = yield* Effect.exit(
-                                Effect.raceFirst(
-                                    settings
-                                        .configure(
-                                            Object.freeze({
-                                                client,
-                                                assignment: assigned,
-                                                ipc: makeNativeChildIpc(bridge, ipcTracker),
-                                            }),
-                                        )
-                                        .pipe(
-                                            Effect.onExit((exit) =>
-                                                Effect.sync(() => {
-                                                    configureExits.push(exit)
-                                                }),
-                                            ),
-                                            Effect.as("configured" as const),
-                                        ),
-                                    bridge.waitForStop().pipe(
-                                        Effect.tap(() =>
-                                            Effect.sync(() => {
-                                                stoppedDuringConfiguration = true
-                                            }),
-                                        ),
-                                        Effect.as("stop" as const),
-                                    ),
-                                ).pipe(
-                                    // raceFirst awaits the interrupted configure branch but discards its finalizer defects
-                                    // A cooperative stop remains an IPC success, while the child retains local cleanup defects
-                                    Effect.onExit((outcome) => {
-                                        const missing = configureExits.flatMap((exit) =>
-                                            Exit.isFailure(exit)
-                                                ? exit.cause.reasons.filter(
-                                                      (reason) =>
-                                                          reason._tag !== "Interrupt" &&
-                                                          (!Exit.isFailure(outcome) ||
-                                                              !holdsReason(outcome.cause, reason)),
-                                                  )
-                                                : [],
-                                        )
-                                        return missing.length
-                                            ? Effect.failCause(Cause.fromReasons(missing))
-                                            : Effect.void
-                                    }),
-                                ),
-                            )
-                            if (Exit.isFailure(configured)) {
-                                if (!stoppedDuringConfiguration) bridge.failed("configure")
-                                return yield* Effect.failCause(configured.cause)
-                            }
-                            if (configured.value === "stop") return
-                            bridge.ready()
-                            bridge.state(client.state)
-                            bridge.reportDiagnostics(() => client.diagnostics())
-                            let stopping = false
-                            const outcome = yield* Effect.exit(
-                                Effect.raceFirst(
-                                    client.run().pipe(
-                                        // A stop before READY cancels startup, so run fails with ClientClosedError.
-                                        // The stop branch then finishes the drain and decides the outcome
-                                        Effect.catchTag("ClientClosedError", (error) =>
-                                            stopping ? Effect.never : Effect.fail(error),
-                                        ),
-                                        Effect.as("client" as const),
-                                    ),
-                                    bridge.waitForStop().pipe(
-                                        // Begin the drain before raceFirst interrupts run and its zero-drain finalizer
-                                        Effect.flatMap(() => {
-                                            stopping = true
-                                            return client.shutdown(
-                                                bridge.drainMs > 0 ? { drainMs: bridge.drainMs } : undefined,
-                                            )
-                                        }),
-                                        Effect.as("stop" as const),
-                                    ),
-                                ),
-                            )
-                            if (Exit.isFailure(outcome)) {
-                                const failure = outcome.cause.reasons.find((reason) => reason._tag === "Fail")
-                                if (failure?._tag !== "Fail") bridge.failed("client")
-                                else if (!(failure.error instanceof SupervisorChildError))
-                                    bridge.failed(childFailureReason(failure.error))
-                                return yield* Effect.failCause(outcome.cause)
-                            }
+        > => {
+            type NativeOptions = ClientOptions<
+                OptionsError,
+                OptionsServices,
+                F,
+                never,
+                SessionLoadServices,
+                SessionSaveServices
+            >
+            type NativeConfigure = SupervisorChildOptions<
+                E,
+                R,
+                F,
+                OptionsError,
+                OptionsServices,
+                SessionLoadServices,
+                SessionSaveServices
+            >["configure"]
+            type NativeClient = Client<SelectedMessage<F>>
+            type NativeServices = R | OptionsServices | SessionLoadServices | SessionSaveServices
+            return runSupervisedChild<
+                NativeOptions,
+                NativeConfigure,
+                {
+                    readonly client: NativeClient
+                    readonly rawClient: object
+                    readonly state: NativeClient["state"]
+                    readonly diagnostics: () => ReturnType<NativeClient["diagnostics"]>
+                    readonly run: () => Effect.Effect<void, ConnectError>
+                    readonly shutdown: (drainMs?: number) => Effect.Effect<void>
+                    ipcTracker?: NativeIpcTracker
+                },
+                E,
+                NativeServices
+            >(options, {
+                native: true,
+                openBridge: () => ChildBridge.open(),
+                createClient: (settings, assigned, bridge) =>
+                    Effect.map(createClient(childClientOptions(settings, assigned, bridge)), (client) => ({
+                        client,
+                        rawClient: client,
+                        get state() {
+                            return client.state
+                        },
+                        diagnostics: () => client.diagnostics(),
+                        run: () => client.run(),
+                        shutdown: (drainMs?: number) =>
+                            client.shutdown(drainMs !== undefined && drainMs > 0 ? { drainMs } : undefined),
+                    })),
+                prepareScope: (handle) =>
+                    Effect.gen(function* () {
+                        const activeIpcFibers = new Set<Fiber.Fiber<unknown, unknown>>()
+                        let ipcClosing = false
+                        handle.ipcTracker = {
+                            isClosing: () => ipcClosing,
+                            track: (fiber) => {
+                                activeIpcFibers.add(fiber)
+                            },
+                            untrack: (fiber) => {
+                                activeIpcFibers.delete(fiber)
+                            },
+                        }
+                        yield* Effect.addFinalizer(() =>
+                            Effect.suspend(() => {
+                                ipcClosing = true
+                                const running = [...activeIpcFibers]
+                                if (running.length === 0) return Effect.void
+                                return Effect.all(
+                                    running.map((fiber) => Fiber.interrupt(fiber)),
+                                    { concurrency: "unbounded" },
+                                ).pipe(Effect.asVoid)
+                            }),
+                        )
+                    }),
+                observeState: (handle, bridge) =>
+                    Stream.runForEach(handle.client.observeState(), (state) =>
+                        Effect.sync(() => bridge.state(state)),
+                    ).pipe(Effect.forkScoped, Effect.asVoid),
+                configure: (settings, handle, assigned, bridge) =>
+                    settings.configure(
+                        Object.freeze({
+                            client: handle.client,
+                            assignment: assigned,
+                            ipc: makeNativeChildIpc(bridge, handle.ipcTracker!),
                         }),
-                    )
-                }),
-            ) as Effect.Effect<
+                    ),
+            }) as Effect.Effect<
                 void,
                 ConfigurationError | ConnectError | SupervisorChildError | E,
                 Exclude<R | OptionsServices | SessionLoadServices | SessionSaveServices, Scope.Scope>
-            >,
+            >
+        },
     })
     return Object.freeze({
         create: <E = never, R = never>(

@@ -18,12 +18,22 @@ export interface RestObservation {
     readonly durationMs: number
     /** One-based attempt number. Values above 1 are automatic retries of the same request */
     readonly attempt: number
+    /** Milliseconds spent waiting in the REST admission and rate-limit queue before sending, when queued through the REST scheduler */
+    readonly queuedMs?: number
+    /** The X-RateLimit-Remaining header from the response, when present and valid */
+    readonly remaining?: number
+    /** The X-RateLimit-Limit header from the response, when present and valid */
+    readonly limit?: number
+    /** The X-RateLimit-Reset-After header from the response in milliseconds, when present and valid */
+    readonly resetAfterMs?: number
 }
 
 /**
- * A REST request that waits before retrying because Fluxer rate-limited it with HTTP 429.
- * The optional members repeat the rate-limit headers and body members of that response, so the limiter that answered
- * can be identified. Each is absent when the response did not send it or sent it in another form.
+ * A REST request that waits before sending or retrying because of a rate limit, either proactively from a learned
+ * local bucket, client pause or multi-host coordinator grant, or reactively after Fluxer answered with HTTP 429.
+ * For reactive HTTP 429 waits, the optional header and body members repeat what that response sent, so the limiter
+ * that answered can be identified. Each is absent when the wait was proactive or when the response did not send it or
+ * sent it in another form.
  * The scope and bucket headers must be at most 64 letters, digits, underscores, periods, colons or hyphens, a count
  * header at most 15 digits, and a seconds header at most 32 characters of digits with one optional decimal point.
  * The body members must be a finite non-negative number for retry_after and a boolean for global.
@@ -69,6 +79,8 @@ export interface RateLimitObservation {
     readonly retryAfterSeconds?: number
     /** The body's global member, unlike global, which combines it with the headers */
     readonly bodyGlobal?: boolean
+    /** Whether the SDK paused the request proactively before sending, because of a learned local limit or rate-limit coordinator grant, rather than after an HTTP 429 response */
+    readonly proactive?: boolean
 }
 
 /**

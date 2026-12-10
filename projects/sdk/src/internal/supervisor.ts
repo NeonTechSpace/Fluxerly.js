@@ -20,16 +20,21 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import * as Scope from "effect/Scope"
-import { ConfigurationError } from "#sdk/errors"
+import { ConfigurationError, type CancelledError, type ConnectError } from "#sdk/errors"
+import type { ClientDiagnostics, ConnectionState } from "#sdk/client"
 import { maximumTimerMs } from "#sdk/internal/clock"
+import { clientServices } from "#sdk/internal/client-registry"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { record, safeInteger } from "#sdk/internal/decode/primitives"
-import { callerFields, readCaller, suspendMarked } from "#sdk/internal/defects"
+import { callerFields, readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
+import { holdsReason } from "#sdk/internal/effect-failures"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { admitReshard } from "#sdk/internal/sharding"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import {
+    SupervisorChildError,
     SupervisorError,
+    type SupervisorAssignment,
     type SupervisorBroadcastEntry,
     type SupervisorIpcError,
     type SupervisorOptions,
@@ -71,10 +76,12 @@ import {
     positiveTimer,
 } from "./supervisor/protocol.js"
 
+import { ChildBridge, readChildOptions, type ChildSettings } from "./supervisor/child-bridge.js"
+import { childFailureReason } from "./supervisor/protocol.js"
+
 export { supervisorOptionError } from "./supervisor/options.js"
 export { maximumForwardedLineLength } from "./supervisor/output.js"
 export { ChildBridge, childClientOptions, readChildOptions, type ChildSettings } from "./supervisor/child-bridge.js"
-export { childFailureReason } from "./supervisor/protocol.js"
 
 const maximumChildIdLength = 128
 
@@ -1057,4 +1064,179 @@ export function createSupervisor(
         ),
         Effect.map((configuration) => new SupervisorOwner(configuration, native)),
     )
+}
+
+/** Minimal client handle driven by the unified supervised child lifecycle */
+export interface SupervisedChildClientHandle {
+    readonly state: ConnectionState
+    readonly rawClient: object
+    readonly diagnostics: () => ClientDiagnostics
+    readonly run: () => Effect.Effect<void, ConnectError | CancelledError | ConfigurationError>
+    readonly shutdown: (drainMs?: number) => Effect.Effect<void>
+}
+
+/** Adapter hooks connecting either the default or native supervisor child API to `runSupervisedChild` */
+export interface SupervisedChildLifecycleAdapter<
+    Options extends object,
+    Configure extends (context: never) => unknown,
+    C extends SupervisedChildClientHandle,
+    E,
+    R,
+> {
+    readonly native: boolean
+    readonly openBridge: () => Effect.Effect<ChildBridge, SupervisorChildError>
+    readonly createClient: (
+        settings: ChildSettings<Options, Configure>,
+        assigned: SupervisorAssignment,
+        bridge: ChildBridge,
+    ) => Effect.Effect<C, ConfigurationError, Scope.Scope | R>
+    readonly prepareScope?: (client: C, bridge: ChildBridge) => Effect.Effect<void, never, Scope.Scope>
+    readonly observeState: (client: C, bridge: ChildBridge) => Effect.Effect<void, never, Scope.Scope>
+    readonly configure: (
+        settings: ChildSettings<Options, Configure>,
+        client: C,
+        assigned: SupervisorAssignment,
+        bridge: ChildBridge,
+    ) => Effect.Effect<unknown, E, Scope.Scope | R>
+}
+
+/**
+ * Shared supervised child lifecycle executed by both default and native `supervisor.child.run`:
+ * Read options, open bridge, await assignment or stop, create client, configure, signal ready, run client until stop
+ * or failure, and run deterministic scoped cleanup
+ */
+export function runSupervisedChild<
+    Options extends object,
+    Configure extends (context: never) => unknown,
+    C extends SupervisedChildClientHandle,
+    E,
+    R,
+>(
+    options: Parameters<typeof readChildOptions<Options, Configure>>[0],
+    adapter: SupervisedChildLifecycleAdapter<Options, Configure, C, E, R>,
+): Effect.Effect<
+    void,
+    ConfigurationError | ConnectError | CancelledError | SupervisorChildError | E,
+    Exclude<R, Scope.Scope>
+> {
+    return readInput(() => readChildOptions<Options, Configure>(options, adapter.native)).pipe(
+        Effect.flatMap((settings) => {
+            if (settings instanceof ConfigurationError) return Effect.fail(settings)
+            const body = Effect.gen(function* () {
+                const bridge = yield* adapter.openBridge()
+                yield* Effect.addFinalizer(() => Effect.sync(() => bridge.close()))
+                const initial = yield* Effect.raceFirst(
+                    bridge
+                        .waitForAssignment()
+                        .pipe(Effect.map((assignment) => ({ kind: "assignment" as const, assignment }))),
+                    bridge.waitForStop().pipe(Effect.map(() => ({ kind: "stop" as const }))),
+                )
+                if (initial.kind === "stop") return
+                const assigned = initial.assignment
+                const created = yield* Effect.exit(adapter.createClient(settings, assigned, bridge))
+                if (Exit.isFailure(created)) {
+                    const failure = created.cause.reasons.find((reason) => reason._tag === "Fail")
+                    if (failure?._tag === "Fail" && failure.error instanceof ConfigurationError)
+                        bridge.failed("configure")
+                    return yield* Effect.failCause(created.cause)
+                }
+                const client = created.value
+                const services = clientServices(client.rawClient)
+                if (services) bridge.setSecretReader?.(() => services.logging.secrets)
+                if (adapter.prepareScope) yield* adapter.prepareScope(client, bridge)
+                yield* adapter.observeState(client, bridge)
+                const configureExits: Exit.Exit<unknown, E>[] = []
+                let stoppedDuringConfiguration = false
+                const configured = yield* Effect.exit(
+                    Effect.raceFirst(
+                        adapter.configure(settings, client, assigned, bridge).pipe(
+                            Effect.onExit((exit) =>
+                                Effect.sync(() => {
+                                    configureExits.push(exit)
+                                }),
+                            ),
+                            Effect.as("configured" as const),
+                        ),
+                        bridge.waitForStop().pipe(
+                            Effect.tap(() =>
+                                Effect.sync(() => {
+                                    stoppedDuringConfiguration = true
+                                }),
+                            ),
+                            Effect.as("stop" as const),
+                        ),
+                    ).pipe(
+                        // raceFirst awaits the interrupted configure branch but discards its finalizer defects
+                        // A cooperative stop remains an IPC success, while the child retains local cleanup defects
+                        Effect.onExit((outcome) => {
+                            const missing = configureExits.flatMap((exit) =>
+                                Exit.isFailure(exit)
+                                    ? exit.cause.reasons.filter(
+                                          (reason) =>
+                                              reason._tag !== "Interrupt" &&
+                                              (!Exit.isFailure(outcome) || !holdsReason(outcome.cause, reason)),
+                                      )
+                                    : [],
+                            )
+                            return missing.length ? Effect.failCause(Cause.fromReasons(missing)) : Effect.void
+                        }),
+                    ),
+                )
+                if (Exit.isFailure(configured)) {
+                    if (!stoppedDuringConfiguration) bridge.failed("configure")
+                    return yield* Effect.failCause(configured.cause)
+                }
+                if (configured.value === "stop") return
+                bridge.ready()
+                bridge.state(client.state)
+                bridge.reportDiagnostics?.(() => client.diagnostics())
+                let stopping = false
+                const outcome = yield* Effect.exit(
+                    Effect.raceFirst(
+                        client.run().pipe(
+                            // A stop before READY cancels startup, so run fails with ClientClosedError.
+                            // The stop branch then finishes the drain and decides the outcome
+                            Effect.catchIf(
+                                (error) => stopping && error._tag === "ClientClosedError",
+                                () => Effect.never,
+                            ),
+                            Effect.as("client" as const),
+                        ),
+                        bridge.waitForStop().pipe(
+                            // Begin the drain before raceFirst interrupts run and its zero-drain finalizer
+                            Effect.flatMap(() => {
+                                stopping = true
+                                return client.shutdown((bridge.drainMs ?? 0) > 0 ? bridge.drainMs : undefined)
+                            }),
+                            Effect.as("stop" as const),
+                        ),
+                    ),
+                )
+                if (Exit.isFailure(outcome)) {
+                    const failure = outcome.cause.reasons.find((reason) => reason._tag === "Fail")
+                    if (failure?._tag !== "Fail") bridge.failed("client")
+                    else if (!(failure.error instanceof SupervisorChildError))
+                        bridge.failed(childFailureReason(failure.error))
+                    return yield* Effect.failCause(outcome.cause)
+                }
+            })
+            if (adapter.native) return Effect.scoped(body)
+            // Default child.run exposes typed failures as Failure entries beside cleanup Defects inside SdkDefect.reasons
+            return Effect.uninterruptibleMask((restore) =>
+                Effect.gen(function* () {
+                    const scope = yield* Scope.make()
+                    const bodyExit = yield* Effect.exit(restore(body.pipe(Scope.provide(scope))))
+                    const closeExit = yield* Effect.exit(Scope.close(scope, bodyExit))
+                    if (Exit.isFailure(bodyExit) && Exit.isFailure(closeExit))
+                        return yield* Effect.failCause(Cause.combine(bodyExit.cause, closeExit.cause))
+                    if (Exit.isFailure(bodyExit)) return yield* Effect.failCause(bodyExit.cause)
+                    if (Exit.isFailure(closeExit)) return yield* Effect.failCause(closeExit.cause)
+                }),
+            )
+        }),
+    ) as Effect.Effect<
+        void,
+        ConfigurationError | ConnectError | CancelledError | SupervisorChildError | E,
+        Exclude<R, Scope.Scope>
+    >
 }

@@ -24,6 +24,7 @@ import { stageReleaseAsync } from "../../scripts/packages.js"
 import { authoredGuides } from "../../../web/scripts/docs/guide-files.mjs"
 import { javascriptTwin } from "../../../web/scripts/docs/remark-guides.mjs"
 import { guideImportSpecifiers } from "./guide-imports.js"
+import { assertSubpathImportIsolation } from "./subpath-isolation.js"
 
 const sdk = fileURLToPath(new URL("../../", import.meta.url))
 const fixtureDirectory = fileURLToPath(new URL("./consumers/", import.meta.url))
@@ -340,9 +341,19 @@ const entryPointKinds = new Map([
     [`${manifest.name}/effect`, "effect"],
     [`${manifest.name}/effect/testing`, "effect"],
 ])
+const sharedSubpathNames = ["core", "edge", "preflight", "panels", "bulk", "health", "otel"]
+const sharedSubpathSpecifiers = new Set(sharedSubpathNames.map((name) => `${manifest.name}/${name}`))
+const publicExportSpecifiers = [
+    manifest.name,
+    `${manifest.name}/effect`,
+    `${manifest.name}/testing`,
+    `${manifest.name}/effect/testing`,
+    ...sharedSubpathSpecifiers,
+]
 
 function entryPointKind(imports, location) {
     const entries = new Set([...imports].flatMap((specifier) => entryPointKinds.get(specifier) ?? []))
+    if (entries.size === 0 && [...imports].some((specifier) => sharedSubpathSpecifiers.has(specifier))) return "default"
     if (entries.size !== 1) throw new Error(`Example must import public SDK entry points of one kind: ${location}`)
     return entries.values().next().value
 }
@@ -382,7 +393,14 @@ function declarationImports(installed, entry) {
 
 // Default consumers compile without Effect's declarations, so no default declaration may reach the effect package
 function assertDefaultDeclarationsAvoidEffect(installed) {
-    const reached = new Map([...declarationImports(installed, "index"), ...declarationImports(installed, "testing")])
+    const reached = new Map([
+        ...declarationImports(installed, "index"),
+        ...declarationImports(installed, "testing"),
+        ...declarationImports(installed, "core"),
+        ...declarationImports(installed, "edge"),
+        ...declarationImports(installed, "health"),
+        ...declarationImports(installed, "otel"),
+    ])
     const offenders = [...reached].flatMap(([file, external]) =>
         external
             .filter((specifier) => specifier === "effect" || specifier.startsWith("effect/"))
@@ -934,17 +952,12 @@ async function main() {
             if (!actual.equals(expected)) assert.deepEqual(actual, expected, `Packed bytes differ from staged ${path}`)
         })
         onInstalledVerified()
-        for (const path of ["README.md", "agents/AGENTS.md", "agents/TRIAGE.md"]) {
+        for (const path of ["README.md", "agents/AGENTS.md", "agents/SKILL.md", "agents/TRIAGE.md"]) {
             assert.equal(readFileSync(join(installed, path), "utf8"), readFileSync(join(sdk, path), "utf8"))
         }
         assert.deepEqual(readFileSync(join(installed, "LICENSE")), readFileSync(join(sdk, "../../LICENSE")))
         // The SDK is ESM-only, so require() must reach the explanatory module rather than fail to resolve
-        for (const specifier of [
-            manifest.name,
-            `${manifest.name}/effect`,
-            `${manifest.name}/testing`,
-            `${manifest.name}/effect/testing`,
-        ])
+        for (const specifier of publicExportSpecifiers)
             assert.throws(
                 () => createRequire(join(consumer, "package.json"))(specifier),
                 (error) => error.constructor === Error && error.code === undefined && /ESM-only/.test(error.message),
@@ -966,12 +979,23 @@ async function main() {
                     )
                     assert.ok(agents.includes("1. Import only from"), "AGENTS.md contains the rules")
                 }),
+                packageManager(["exec", "fluxerly", "agents", "--target", "skill"], consumer, 120_000, {
+                    lane: "light",
+                }).then(() => {
+                    const written = readFileSync(join(consumer, ".agents/skills/fluxerly/SKILL.md"), "utf8")
+                    const canonical = readFileSync(join(installed, "agents/SKILL.md"), "utf8").replaceAll("\r\n", "\n")
+                    assert.equal(
+                        written,
+                        canonical.endsWith("\n") ? canonical : `${canonical}\n`,
+                        "fluxerly agents --target skill must copy the packaged agents/SKILL.md",
+                    )
+                }),
             )
         }
 
         const installedManifest = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"))
         assert.ok(!installedManifest.private && !installedManifest.scripts && !installedManifest.devDependencies)
-        for (const field of ["peerDependencies", "peerDependenciesMeta", "imports", "engines"])
+        for (const field of ["sideEffects", "peerDependencies", "peerDependenciesMeta", "imports", "engines"])
             assert.deepEqual(
                 installedManifest[field],
                 manifest[field],
@@ -1103,6 +1127,7 @@ async function main() {
 
         copyFileSync(join(fixtureDirectory, `${kind}.ts`), join(consumer, "consumer.ts"))
         copyFileSync(join(fixtureDirectory, `testing-${kind}.ts`), join(consumer, "testing-consumer.ts"))
+        copyFileSync(join(fixtureDirectory, "subpaths.ts"), join(consumer, "subpaths.ts"))
         // Type-only consumers of exports that the entry point consumers above do not name
         if (kind === "default") copyFileSync(join(fixtureDirectory, "logging.ts"), join(consumer, "logging.ts"))
         if (kind === "effect") {
@@ -1226,6 +1251,8 @@ async function main() {
             kind === "default"
                 ? "import { pingTest } from './out/testing-consumer.js'; const requests = await pingTest(); if (requests.length !== 1) throw Error('The respond handler did not run once')"
                 : "import { Effect } from 'effect'; import { pingTest } from './out/testing-consumer.js'; const requests = await Effect.runPromise(pingTest); if (requests.length !== 1) throw Error('The respond handler did not run once')"
+        const subpathsInvocation =
+            "import { subpathNamespaces } from './out/subpaths.js'; for (const [name, mod] of Object.entries(subpathNamespaces)) { if (!Object.values(mod).some((value) => typeof value === 'function')) throw Error(`Subpath ./${name} exports no functions`) }"
         tasks.push(
             runCompiler(["-p", "tsconfig.json"], consumer, 120_000, 2).then(() =>
                 Promise.all([
@@ -1237,6 +1264,7 @@ async function main() {
                     ),
                     runLight(process.execPath, ["--input-type=module", "--eval", invocation], consumer, 10_000),
                     runLight(process.execPath, ["--input-type=module", "--eval", testingInvocation], consumer, 15_000),
+                    runLight(process.execPath, ["--input-type=module", "--eval", subpathsInvocation], consumer, 10_000),
                 ]),
             ),
         )
@@ -1367,17 +1395,26 @@ async function main() {
         const files = stagedFiles.map((file) => file.path)
         const stagedBuffers = staged.npm.buffers
         assert.ok(stagedBuffers instanceof Map, "Expected in-memory staged file buffers from stageReleaseAsync")
-        // A ceiling about a fifth above the current size catches accidental duplication, such as embedded map sources.
-        // Raise it deliberately when the SDK itself grows. In 1005.0.0 and 1005.0.1 it grew to 18.0 MB with Stage
-        // Channels, voice signaling, bidirectional zstd-stream compression, test worlds, multi-host scaling and CLI tools
+        // A ceiling tightly above the current size (~10% headroom) catches accidental duplication, such as embedded map
+        // sources. Raise it deliberately when the SDK itself grows. In 1008.0.0 it grew to ~21.5 MB with the seven
+        // subpath entry points (core, edge, preflight, panels, bulk, health and otel), agents/SKILL.md and CLI tools
         const unpackedBytes = stagedFiles.reduce((total, file) => total + file.size, 0)
         assert.ok(
-            unpackedBytes <= 21_600_000,
-            `The npm package unpacks to ${unpackedBytes} bytes, above the 21.6 MB ceiling`,
+            unpackedBytes <= 23_600_000,
+            `The npm package unpacks to ${unpackedBytes} bytes, above the 23.6 MB ceiling`,
         )
-        for (const entry of ["index", "effect", "testing", "effect-testing", "cache", "application", "sharding"]) {
+        for (const entry of [
+            "index",
+            "effect",
+            "testing",
+            "effect-testing",
+            ...sharedSubpathNames,
+            "cache",
+            "application",
+            "sharding",
+        ]) {
             for (const extension of ["js", "js.map", "d.ts", "d.ts.map"]) {
-                assert.ok(files.includes(`dist/${entry}.${extension}`))
+                assert.ok(files.includes(`dist/${entry}.${extension}`), `Missing packed dist/${entry}.${extension}`)
             }
         }
         assert.ok(
@@ -1387,6 +1424,7 @@ async function main() {
                         "package.json",
                         "README.md",
                         "agents/AGENTS.md",
+                        "agents/SKILL.md",
                         "agents/TRIAGE.md",
                         "esm-only.cjs",
                         "LICENSE",
@@ -1398,6 +1436,7 @@ async function main() {
             ),
         )
         assert.ok(files.includes("agents/AGENTS.md"))
+        assert.ok(files.includes("agents/SKILL.md"))
         assert.ok(files.includes("agents/TRIAGE.md"))
         assert.ok(files.includes("README.md"))
         assert.ok(files.includes("LICENSE"))
@@ -1441,6 +1480,7 @@ async function main() {
         const auditStagedPackage = async () => {
             await Promise.all([defaultVerified.promise, effectVerified.promise])
             assertDefaultDeclarationsAvoidEffect(staged.npm.directory)
+            assertSubpathImportIsolation(staged.npm.directory)
             const fileSet = new Set(files)
             const checkedSources = new Set()
             for (const file of files) {
@@ -1466,7 +1506,7 @@ async function main() {
 
         // Start checkInitSuite alongside both consumer installs using staged.npm.directory, whose files checkConsumer
         // verifies byte for byte against the installed package, so starterOptionsDeferred resolves before installs end
-        await Promise.all([
+        const tasks = [
             auditStagedPackage(),
             checkConsumer("default", stagedBuffers, files, tarball, () => defaultVerified.resolve()).catch((error) => {
                 defaultVerified.reject(error)
@@ -1478,13 +1518,16 @@ async function main() {
             }),
             checkInitSuite(staged.npm.directory, tarball),
             checkIncompatibleEffect(tarball),
-        ])
+        ]
+        const outcomes = await Promise.allSettled(tasks)
+        const failure = outcomes.find((outcome) => outcome.status === "rejected")
+        if (failure) throw failure.reason
     } finally {
         await stagePromise?.catch(() => undefined)
         const target = realpathSync(temporary)
         assert.equal(dirname(target), temporaryRoot)
         assert.ok(target.startsWith(`${temporaryRoot}${sep}`) && resolve(target) === resolve(temporary))
-        rmSync(target, { recursive: true })
+        rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
 }
 

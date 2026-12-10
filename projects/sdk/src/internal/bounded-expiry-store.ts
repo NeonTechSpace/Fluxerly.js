@@ -29,14 +29,152 @@ export function emptyCacheDiagnostic(stats?: Readonly<CacheStats>): CacheDiagnos
     }
 }
 
-/** Accounted UTF-8 JSON byte length of a retained cache snapshot */
-export function jsonByteLength(value: object): number {
-    return Buffer.byteLength(JSON.stringify(value))
+const maxByteEstimateDepth = 64
+
+function positiveIntDigits(value: number): number {
+    if (value < 10) return 1
+    if (value < 100) return 2
+    if (value < 1_000) return 3
+    if (value < 10_000) return 4
+    if (value < 100_000) return 5
+    if (value < 1_000_000) return 6
+    if (value < 10_000_000) return 7
+    if (value < 100_000_000) return 8
+    if (value < 1_000_000_000) return 9
+    if (value < 10_000_000_000) return 10
+    if (value < 100_000_000_000) return 11
+    if (value < 1_000_000_000_000) return 12
+    if (value < 10_000_000_000_000) return 13
+    if (value < 100_000_000_000_000) return 14
+    if (value < 1_000_000_000_000_000) return 15
+    return 16
+}
+
+function jsonNumberByteLength(value: number): number {
+    if (!Number.isFinite(value)) return 4
+    if (value === 0) return 1
+    if (Number.isSafeInteger(value)) return value < 0 ? 1 + positiveIntDigits(-value) : positiveIntDigits(value)
+    return String(value).length
+}
+
+function bigIntStringByteLength(value: bigint): number {
+    const sign = value < 0n ? 1 : 0
+    const abs = value < 0n ? -value : value
+    if (abs <= 9_007_199_254_740_991n) return 2 + sign + positiveIntDigits(Number(abs))
+    if (abs < 9_007_199_254_740_992_000_000_000n) return 2 + sign + positiveIntDigits(Number(abs / 1_000_000_000n)) + 9
+    return 2 + sign + abs.toString().length
+}
+
+function jsonStringByteLength(text: string): number {
+    const length = text.length
+    let bytes = 2
+    for (let index = 0; index < length; index++) {
+        const code = text.charCodeAt(index)
+        if (code >= 0x20 && code < 0x80 && code !== 0x22 && code !== 0x5c) {
+            bytes += 1
+        } else if (code < 0x80) {
+            if (
+                code === 0x22 ||
+                code === 0x5c ||
+                code === 0x08 ||
+                code === 0x09 ||
+                code === 0x0a ||
+                code === 0x0c ||
+                code === 0x0d
+            )
+                bytes += 2
+            else bytes += 6
+        } else if (code < 0x800) {
+            bytes += 2
+        } else if (code >= 0xd800 && code <= 0xdfff) {
+            if (code <= 0xdbff && index + 1 < length) {
+                const next = text.charCodeAt(index + 1)
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    bytes += 4
+                    index += 1
+                    continue
+                }
+            }
+            bytes += 6
+        } else {
+            bytes += 3
+        }
+    }
+    return bytes
+}
+
+const byteFlagBigInt = 1
+const byteFlagToJson = 2
+
+function estimateJsonArrayBytes(items: readonly unknown[], allowBigInt: boolean, depth: number): number {
+    const length = items.length
+    if (length === 0) return 2
+    const itemFlags = allowBigInt ? byteFlagBigInt | byteFlagToJson : byteFlagToJson
+    let bytes = 2 + (length - 1)
+    for (let index = 0; index < length; index++) {
+        const itemBytes = estimateJsonValueBytes(items[index], itemFlags, String(index), depth + 1)
+        bytes += itemBytes === undefined ? 4 : itemBytes
+    }
+    return bytes
+}
+
+function estimateJsonObjectBytes(value: object, allowBigInt: boolean, depth: number): number {
+    const proto: unknown = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) {
+        if (value instanceof Number) return jsonNumberByteLength(value.valueOf())
+        if (value instanceof String) return jsonStringByteLength(value.valueOf())
+        if (value instanceof Boolean) return value.valueOf() ? 4 : 5
+    }
+    const propFlags = allowBigInt ? byteFlagBigInt | byteFlagToJson : byteFlagToJson
+    let bytes = 2
+    let count = 0
+    const record = value as Record<string, unknown>
+    for (const property in record) {
+        if (!Object.hasOwn(record, property)) continue
+        const itemBytes = estimateJsonValueBytes(record[property], propFlags, property, depth + 1)
+        if (itemBytes === undefined) continue
+        bytes += jsonStringByteLength(property) + 1 + itemBytes
+        count += 1
+    }
+    if (count > 1) bytes += count - 1
+    return bytes
+}
+
+function estimateJsonValueBytes(value: unknown, flags: number, key: string, depth: number): number | undefined {
+    if (value === null) return 4
+    const kind = typeof value
+    if (kind === "string") return jsonStringByteLength(value as string)
+    if (kind === "number") return jsonNumberByteLength(value as number)
+    if (kind === "boolean") return (value as boolean) ? 4 : 5
+    const allowBigInt = (flags & byteFlagBigInt) !== 0
+    if (kind === "bigint") {
+        if (!allowBigInt) throw new TypeError("Do not know how to serialize a BigInt")
+        return bigIntStringByteLength(value as bigint)
+    }
+    if (kind !== "object") return undefined
+    if (depth > maxByteEstimateDepth) {
+        const serialized = allowBigInt
+            ? JSON.stringify(value, (_, item) => (typeof item === "bigint" ? item.toString() : item))
+            : JSON.stringify(value)
+        return serialized === undefined ? undefined : Buffer.byteLength(serialized)
+    }
+    if ((flags & byteFlagToJson) !== 0) {
+        const toJson = (value as { readonly toJSON?: unknown }).toJSON
+        if (typeof toJson === "function")
+            return estimateJsonValueBytes(toJson.call(value, key), flags & ~byteFlagToJson, key, depth + 1)
+    }
+    if (Array.isArray(value)) return estimateJsonArrayBytes(value, allowBigInt, depth)
+    return estimateJsonObjectBytes(value as object, allowBigInt, depth)
+}
+
+/** Accounted UTF-8 JSON byte length of a retained cache snapshot without allocating intermediate JSON text */
+export function jsonByteLength(value: unknown): number {
+    return estimateJsonValueBytes(value, byteFlagToJson, "", 0) ?? 0
 }
 
 /** Accounted UTF-8 JSON byte length of a snapshot that may contain bigint permission fields */
-export function bigIntJsonByteLength(value: object): number {
-    return Buffer.byteLength(JSON.stringify(value, (_, item) => (typeof item === "bigint" ? item.toString() : item)))
+export function bigIntJsonByteLength(value: unknown): number {
+    return estimateJsonValueBytes(value, byteFlagBigInt | byteFlagToJson, "", 0) ?? 0
 }
 
 /** Configuration and lifecycle callbacks for one BoundedExpiryStore */
@@ -56,7 +194,7 @@ export interface BoundedExpiryStoreOptions<K, V> {
     /** Accounted byte size of one retained value. Defaults to 0 */
     readonly sizeOf?: (value: V) => number
     /** Called after a new or replacement entry is retained */
-    readonly onSet?: (key: K, value: V) => void
+    readonly onSet?: (key: K, value: V, previous?: V) => void
     /** Called after an entry is explicitly removed or dropped because a replacement did not fit */
     readonly onDelete?: (key: K, value: V) => void
     /** Called after an entry is evicted for capacity under maxSize or maxBytes */
@@ -134,7 +272,7 @@ export class BoundedExpiryStore<K, V> {
     readonly #maxAgeMs: number | null
     readonly #now: () => number
     readonly #sizeOf: (value: V) => number
-    readonly #onSet: ((key: K, value: V) => void) | undefined
+    readonly #onSet: ((key: K, value: V, previous?: V) => void) | undefined
     readonly #onDelete: ((key: K, value: V) => void) | undefined
     readonly #onEvict: ((key: K, value: V) => void) | undefined
     readonly #onExpire: ((key: K, value: V) => void) | undefined
@@ -248,7 +386,7 @@ export class BoundedExpiryStore<K, V> {
         this.#entries.set(key, entry)
         this.#bytes += bytes
         if (expires !== null) this.#expiry.push(entry as StoreEntry<K, V> & { readonly expires: number })
-        this.#onSet?.(key, value)
+        this.#onSet?.(key, value, existing?.value)
         this.#schedule()
         return true
     }
@@ -262,6 +400,21 @@ export class BoundedExpiryStore<K, V> {
         this.#onDelete?.(key, entry.value)
         this.#schedule()
         return true
+    }
+
+    /** Remove each retained entry named in keys (and matching an optional predicate), reporting onDelete and rescheduling once */
+    deleteKeys(keys: Iterable<K>, match?: (value: V, key: K) => boolean): number {
+        let removed = 0
+        for (const key of keys) {
+            const entry = this.#entries.get(key)
+            if (!entry || (match !== undefined && !match(entry.value, key))) continue
+            this.#entries.delete(key)
+            this.#bytes -= entry.bytes
+            this.#onDelete?.(key, entry.value)
+            removed++
+        }
+        if (removed > 0) this.#schedule()
+        return removed
     }
 
     /** Remove every retained entry matched by predicate, reporting onDelete for each and rescheduling once */
@@ -280,6 +433,7 @@ export class BoundedExpiryStore<K, V> {
 
     /** Purge every expired entry in deadline order and reschedule the next-expiry timer */
     purge(now?: number): number {
+        if (this.#expiry.size === 0) return 0
         const removed = this.#purgeExpired(now)
         this.#schedule()
         return removed

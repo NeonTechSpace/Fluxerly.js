@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { expect, test } from "vitest"
 import { checkAgentsSection, runAgentsCommand } from "../../src/internal/agents-section.js"
 import { parseInitArguments, runInit } from "../../src/internal/init-command.js"
-import { runInvite } from "../../src/internal/invite-command.js"
+import { inspectBotPermissions, runInvite } from "../../src/internal/invite-command.js"
 import { captureCliStreams, sdkRoot as sdk, useTempDirs } from "../support/cli-harness.js"
 
 const temporary = useTempDirs("fluxerly-cli-tools-")
@@ -75,6 +75,10 @@ test("fluxerly agents supports --check, --print, --target all (all 5 files) and 
     const gemini = captureCliStreams()
     expect(runAgentsCommand(["--target=gemini"], { project: single, packageRoot: sdk, ...gemini })).toBe(0)
     expect(readFileSync(join(single, "GEMINI.md"), "utf8")).toContain("AGENTS.md")
+
+    const copilot = captureCliStreams()
+    expect(runAgentsCommand(["--target=copilot"], { project: single, packageRoot: sdk, ...copilot })).toBe(0)
+    expect(readFileSync(join(single, ".github/copilot-instructions.md"), "utf8")).toContain("<!-- fluxerly:start -->")
 })
 
 test("fluxerly invite builds installation URLs from permission names, decimal bits and --instance origins", () => {
@@ -141,6 +145,168 @@ test("fluxerly invite builds installation URLs from permission names, decimal bi
     const badId = captureCliStreams()
     expect(runInvite(["not-a-snowflake"], badId)).toBe(1)
     expect(badId.stderr()).toContain("links.installation")
+})
+
+test("fluxerly invite --from computes least-privilege permission bits from capabilities, guards and SDK calls", () => {
+    const dir = temporary()
+    const capBot = join(dir, "cap-bot.ts")
+    writeFileSync(
+        capBot,
+        `export const bot = defineBot({
+    capabilities: ["ViewChannel", "SendMessages", "EmbedLinks"],
+    // capabilities: ["Administrator"]
+})\n`,
+    )
+    const capResult = inspectBotPermissions(capBot)
+    expect("permissions" in capResult && capResult.source).toBe("capabilities")
+    expect("permissions" in capResult && capResult.permissions).toEqual(["ViewChannel", "SendMessages", "EmbedLinks"])
+
+    const capStreams = captureCliStreams()
+    expect(runInvite(["123456789012345678", "--from", "cap-bot.ts"], { ...capStreams, project: dir })).toBe(0)
+    expect(capStreams.stderr()).toBe("")
+    expect(capStreams.stdout().trim()).toBe(
+        `https://fluxer.com/oauth2/authorize?client_id=123456789012345678&scope=bot&permissions=${"bits" in capResult ? capResult.bits : 0n}`,
+    )
+
+    const guardBot = join(dir, "guard-bot.ts")
+    writeFileSync(
+        guardBot,
+        `export const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            kick: {
+                guard: guards.requireBotPermissions(["KickMembers"]),
+                execute: ({ reply }) => reply("Kicked"),
+            },
+        },
+    },
+})\n`,
+    )
+    const guardResult = inspectBotPermissions(guardBot)
+    expect("permissions" in guardResult && guardResult.source).toBe("guards")
+    expect("permissions" in guardResult && guardResult.permissions).toEqual([
+        "ViewChannel",
+        "SendMessages",
+        "KickMembers",
+    ])
+
+    // Combining --from with --permissions unions both bitfields
+    const combined = captureCliStreams()
+    expect(
+        runInvite(["123456789012345678", "--from=guard-bot.ts", "--permissions=BanMembers"], {
+            ...combined,
+            project: dir,
+        }),
+    ).toBe(0)
+    expect(combined.stdout().trim()).toContain("permissions=3078")
+
+    // Starter/moderation fallback inference without explicit capabilities or requireBotPermissions
+    const modResult = inspectBotPermissions(join(sdk, "examples/moderation/bot.ts"))
+    expect("permissions" in modResult && modResult.source).toBe("inferred")
+    expect("permissions" in modResult && modResult.permissions).toEqual(
+        expect.arrayContaining([
+            "ViewChannel",
+            "SendMessages",
+            "ReadMessageHistory",
+            "KickMembers",
+            "BanMembers",
+            "ModerateMembers",
+            "ManageMessages",
+        ]),
+    )
+
+    const missing = captureCliStreams()
+    expect(runInvite(["123456789012345678", "--from", "does-not-exist.ts"], { ...missing, project: dir })).toBe(1)
+    expect(missing.stderr()).toContain("Bot file not found")
+})
+
+test("fluxerly invite --from ignores strings, templates and regexes while handling control-flow regexes and regexes inside defineCapabilities", () => {
+    const dir = temporary()
+
+    // Fake capabilities, guards and SDK calls inside strings, templates and regexes must never inflate permissions
+    const noisyBot = join(dir, "noisy-bot.ts")
+    writeFileSync(
+        noisyBot,
+        `const docs = 'defineCapabilities(["Administrator"]) capabilities: ["Administrator"] requireBotPermissions(["BanMembers"])'
+const tpl = \`
+defineCapabilities(["ManageGuild"])
+capabilities: ["Administrator"]
+requireBotPermissions(["KickMembers"])
+client.members.ban(member)
+client.members.kick(member)
+new EmbedBuilder()
+embeds: []
+files: []
+attachments: []
+\`
+const re1 = /\\.members\\.ban\\(/
+const re2 = /capabilities:\\s*\\["Administrator"\\]/
+export const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => reply(docs + tpl + re1.source + re2.source) },
+        },
+    },
+})
+`,
+        "utf8",
+    )
+    const noisyResult = inspectBotPermissions(noisyBot)
+    expect("permissions" in noisyResult && noisyResult.source).toBe("inferred")
+    expect("permissions" in noisyResult && noisyResult.permissions).toEqual([
+        "ViewChannel",
+        "SendMessages",
+        "ReadMessageHistory",
+    ])
+
+    // Regex after control-flow `)` (e.g. `if (x) /https?:\/\//`) must not swallow following code as a comment,
+    // and real SDK calls inside template `${...}` interpolations must still be detected
+    const controlRegexBot = join(dir, "control-regex-bot.ts")
+    writeFileSync(
+        controlRegexBot,
+        `export const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            moderate: {
+                execute: async ({ client, message, reply }) => {
+                    if (message.content) /https?:\\/\\//.test(message.content)
+                    for (const part of message.content.split(" ")) /https?:\\/\\//.test(part)
+                    const label = \`pinned:\${await client.messages.pin(message)}\`
+                    await client.members.kick(message.guildId!, message.author.id)
+                    return reply(label)
+                },
+            },
+        },
+    },
+})
+`,
+        "utf8",
+    )
+    const controlRegexResult = inspectBotPermissions(controlRegexBot)
+    expect("permissions" in controlRegexResult && controlRegexResult.source).toBe("inferred")
+    expect("permissions" in controlRegexResult && controlRegexResult.permissions).toEqual(
+        expect.arrayContaining(["ViewChannel", "SendMessages", "ReadMessageHistory", "KickMembers", "PinMessages"]),
+    )
+
+    // Regex literals containing quotes or closing delimiters inside defineCapabilities({ ... }) must never break parsing
+    const regexInCapBot = join(dir, "regex-in-cap-bot.ts")
+    writeFileSync(
+        regexInCapBot,
+        `export const bot = defineBot({
+    capabilities: defineCapabilities({
+        pattern: /['")]/,
+        permissions: ["SendMessages", Permissions.EmbedLinks],
+    }),
+})
+`,
+        "utf8",
+    )
+    const regexInCapResult = inspectBotPermissions(regexInCapBot)
+    expect("permissions" in regexInCapResult && regexInCapResult.source).toBe("capabilities")
+    expect("permissions" in regexInCapResult && regexInCapResult.permissions).toEqual(["SendMessages", "EmbedLinks"])
 })
 
 test("fluxerly agents reports specific usage errors, marker repair steps and lockfile-scoped refresh commands", () => {

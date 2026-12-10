@@ -65,3 +65,31 @@ export interface CommandContextHelpOptions {
     /** Return false to leave an entry out, as in `router.help`. Hidden entries never appear */
     readonly include?: (command: PrefixCommandMetadata) => boolean
 }
+
+/**
+ * Choose the text prefix, page length and visible entries for `router.filterHelp` with a synchronous or asynchronous
+ * `include` predicate.
+ * Help reads registered metadata only, without connecting a client, executing commands or sending messages
+ *
+ * @category Commands
+ */
+export interface AsyncCommandHelpOptions extends Omit<CommandHelpOptions, "include"> {
+    /**
+     * Return true to show an entry or false to exclude it, synchronously or through a Promise.
+     * Entries registered with `hidden: true`, and everything inside a hidden group, are left out before this callback runs.
+     * A throw or rejection fails with ConfigurationError whose cause is the thrown value, and a non-boolean result
+     * fails with ConfigurationError
+     */
+    readonly include?: (command: PrefixCommandMetadata) => boolean | PromiseLike<boolean>
+}
+
+/**
+ * Choose help pages for the `sendHelp` function of a command context, accepting a synchronous or asynchronous
+ * `include` predicate
+ *
+ * @category Commands
+ */
+export interface AsyncCommandContextHelpOptions extends Omit<CommandContextHelpOptions, "include"> {
+    /** Return false to leave an entry out, synchronously or through a Promise. Hidden entries never appear */
+    readonly include?: (command: PrefixCommandMetadata) => boolean | PromiseLike<boolean>
+}

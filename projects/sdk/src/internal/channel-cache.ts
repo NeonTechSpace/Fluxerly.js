@@ -79,6 +79,8 @@ export type ChannelCacheGuard = ChannelCacheRequest & {
 }
 
 const categoryType = 4
+const emptyChannels: readonly GuildChannel[] = Object.freeze([])
+const emptyThreads: readonly GuildThreadChannel[] = Object.freeze([])
 
 const selection = (request: ChannelCacheRequest) => ({
     ...(request.channelId === undefined ? {} : { channelId: request.channelId }),
@@ -187,6 +189,10 @@ export class ChannelCache {
     #requests = new Set<ChannelCacheGuard>()
     /** Guilds whose complete non-thread channel list is currently retained */
     readonly #completeGuildIds = new Set<string>()
+    /** Cached non-thread channel IDs indexed by guild ID for atomic guild-list reads */
+    readonly #nonThreadsByGuild = new Map<string, Set<string>>()
+    /** Cached thread IDs indexed by parent channel ID for O(parent threads) lookups and cascade eviction */
+    readonly #threadsByParent = new Map<string, Set<string>>()
     readonly #liveTouched = new Set<string>()
     readonly #liveTouchedGuilds = new Set<string>()
     readonly #liveTouchedCompleteGuilds = new Set<string>()
@@ -202,12 +208,40 @@ export class ChannelCache {
         private readonly report: (error: unknown) => void = () => undefined,
         /** Whether a guild's shard is connected, so that its channel events keep a channel list read now current */
         private readonly live: (guildId: string) => boolean = () => true,
+        /** Whether live writes and deletions record conflict-fencing keys for snapshot hydration */
+        private readonly trackLiveTouched = true,
     ) {
         this.#now = now
-        const onDeleted = (id: string) => {
+        const indexAdd = (id: string, channel: GuildChannel) => {
+            if (isThreadChannel(channel)) {
+                let ids = this.#threadsByParent.get(channel.parentId)
+                if (!ids) this.#threadsByParent.set(channel.parentId, (ids = new Set()))
+                ids.add(id)
+                return
+            }
+            let ids = this.#nonThreadsByGuild.get(channel.guildId)
+            if (!ids) this.#nonThreadsByGuild.set(channel.guildId, (ids = new Set()))
+            ids.add(id)
+        }
+        const indexRemove = (id: string, channel: GuildChannel) => {
+            if (isThreadChannel(channel)) {
+                const ids = this.#threadsByParent.get(channel.parentId)
+                if (!ids) return
+                ids.delete(id)
+                if (ids.size === 0) this.#threadsByParent.delete(channel.parentId)
+                return
+            }
+            const ids = this.#nonThreadsByGuild.get(channel.guildId)
+            if (!ids) return
+            ids.delete(id)
+            if (ids.size === 0) this.#nonThreadsByGuild.delete(channel.guildId)
+        }
+        const onDeleted = (id: string, channel: GuildChannel) => {
+            indexRemove(id, channel)
             if (this.changes?.active) this.changes.record("channels", "delete", id)
         }
         const onLost = (id: string, channel: GuildChannel) => {
+            indexRemove(id, channel)
             if (!isThreadChannel(channel)) this.#completeGuildIds.delete(channel.guildId)
             if (this.changes?.active) this.changes.record("channels", "delete", id)
         }
@@ -218,13 +252,17 @@ export class ChannelCache {
             now,
             logical,
             sizeOf: bigIntJsonByteLength,
-            onSet: (id) => {
+            onSet: (id, channel, previous) => {
+                if (previous !== undefined) indexRemove(id, previous)
+                indexAdd(id, channel)
                 if (this.changes?.active) this.changes.record("channels", "set", id)
             },
             onDelete: onDeleted,
             onEvict: onLost,
             onExpire: onLost,
             onClear: (hadEntries) => {
+                this.#nonThreadsByGuild.clear()
+                this.#threadsByParent.clear()
                 this.#completeGuildIds.clear()
                 if (hadEntries && this.changes?.active) this.changes.record("channels", "clear", null)
             },
@@ -243,6 +281,44 @@ export class ChannelCache {
     /** The retained channel, without counting a lookup or making it less likely to be removed */
     peek(channelId: string): GuildChannel | undefined {
         return this.#store.peek(channelId)
+    }
+
+    /** Return every unexpired cached thread whose parent channel is parentId as a frozen array, without counting a lookup or promoting LRU */
+    getChildThreads(parentId: string): readonly GuildThreadChannel[] {
+        if (this.#closed) return emptyThreads
+        const ids = this.#threadsByParent.get(parentId)
+        if (!ids || ids.size === 0) return emptyThreads
+        const threads: GuildThreadChannel[] = []
+        for (const id of Array.from(ids)) {
+            const channel = this.#store.peek(id)
+            if (channel !== undefined && isThreadChannel(channel) && channel.parentId === parentId)
+                threads.push(channel)
+        }
+        return threads.length > 0 ? Object.freeze(threads) : emptyThreads
+    }
+
+    /**
+     * Every non-thread channel of a community when its complete list is currently retained, or undefined otherwise.
+     * A hit records one lookup and promotes the guild's retained non-thread channels in LRU order without extending expiry
+     */
+    getGuild(guildId: string): readonly GuildChannel[] | undefined {
+        if (this.#closed) return undefined
+        this.#store.purge()
+        const complete = this.#completeGuildIds.has(guildId)
+        if (complete) this.#store.recordHit()
+        else this.#store.recordMiss()
+        if (!complete) return undefined
+        const ids = this.#nonThreadsByGuild.get(guildId)
+        if (!ids || ids.size === 0) return emptyChannels
+        const channels: GuildChannel[] = []
+        for (const id of ids) {
+            const channel = this.#store.peekRaw(id)
+            if (channel !== undefined && !isThreadChannel(channel) && channel.guildId === guildId) {
+                this.#store.touch(id)
+                channels.push(channel)
+            }
+        }
+        return channels.length > 0 ? Object.freeze(channels) : emptyChannels
     }
 
     /** Whether a guild's non-thread channel list is currently known complete, without counting a lookup or promoting LRU */
@@ -620,14 +696,11 @@ export class ChannelCache {
         return guard
     }
 
-    complete(guard: ChannelCacheGuard, result: unknown) {
+    complete(guard: ChannelCacheGuard, result: unknown): readonly GuildThreadChannel[] {
         guard.success = true
-        if (this.#closed) return
-        if (guard.mutation) {
-            this.#mutated(guard)
-            return
-        }
-        if (guard.generation !== this.#generation || guard.gapped) return
+        if (this.#closed) return emptyThreads
+        if (guard.mutation) return this.#mutated(guard)
+        if (guard.generation !== this.#generation || guard.gapped) return emptyThreads
         // Request decoders own the result shape and freezing. Void responses never fabricate a snapshot
         const values: readonly GuildChannel[] =
             result === undefined
@@ -656,6 +729,7 @@ export class ChannelCache {
             this.live(guard.guildId)
         )
             this.#markGuildComplete(guard.guildId, values)
+        return emptyThreads
     }
 
     #markGuildComplete(guildId: string, channels: readonly GuildChannel[]) {
@@ -670,21 +744,24 @@ export class ChannelCache {
         this.#evict(selection(guard), guard)
     }
 
-    end(guard: ChannelCacheGuard, dispatched: boolean) {
+    end(guard: ChannelCacheGuard, dispatched: boolean): readonly GuildThreadChannel[] {
         // A dispatched write can partially apply a category subtree or ordering before a later rejection, so it affects
         // the same channels as a successful one. This deliberately changes only this channel cache and its guards
-        if (!guard.success && guard.mutation && dispatched && !this.#closed) this.#mutated(guard)
+        const evicted =
+            !guard.success && guard.mutation && dispatched && !this.#closed ? this.#mutated(guard) : emptyThreads
         this.#requests.delete(guard)
+        return evicted
     }
 
-    event(event: EventName, value: EventMap[EventName]) {
-        if (this.#closed) return
+    event(event: EventName, value: EventMap[EventName]): readonly GuildThreadChannel[] {
+        if (this.#closed) return emptyThreads
         if (event === "guildChannelUpdateBulk") {
             // Gateway bulk lists are visibility-trimmed and reordered before permission copying, never a full snapshot
             this.#evict({ guildId: (value as EventMap["guildChannelUpdateBulk"]).guildId })
         } else if (event === "guildChannelCreate" || event === "guildChannelUpdate" || event === "guildChannelDelete") {
             const channel = value as GuildChannel
-            if (!isThreadChannel(channel)) markBoundedKey(this.#liveTouchedCompleteGuilds, channel.guildId)
+            if (this.trackLiveTouched && !isThreadChannel(channel))
+                markBoundedKey(this.#liveTouchedCompleteGuilds, channel.guildId)
             const held = event === "guildChannelDelete" ? this.#store.peekRaw(channel.id) : undefined
             // A category can change its children's parentage and order. Its own observation is insufficient to retain
             // the rest of the guild, so evict every affected channel rather than caching a partial reconciliation. A
@@ -692,7 +769,7 @@ export class ChannelCache {
             if ((channel.type === categoryType || held?.type === categoryType) && event !== "guildChannelCreate")
                 this.#evict({ guildId: channel.guildId })
             else if (event === "guildChannelDelete")
-                this.#removeChannel(
+                return this.#removeChannel(
                     channel.id,
                     channel.guildId,
                     threadParentTypes.has(channel.type) ||
@@ -722,6 +799,7 @@ export class ChannelCache {
             )
             for (const thread of sync.threads) this.#observe(thread)
         }
+        return emptyThreads
     }
 
     /** Evict one thread, such as one whose cached membership of the bot is no longer current. An unknown guild matches any */
@@ -804,6 +882,8 @@ export class ChannelCache {
         this.#generation++
         for (const guard of this.#requests) guard.invalid = true
         this.#completeGuildIds.clear()
+        this.#nonThreadsByGuild.clear()
+        this.#threadsByParent.clear()
         this.#liveTouched.clear()
         this.#liveTouchedGuilds.clear()
         this.#liveTouchedCompleteGuilds.clear()
@@ -822,20 +902,26 @@ export class ChannelCache {
      * channel evicts that channel, with its threads when the write can change them, or the community of a category. A
      * channel the cache has not observed can belong to any community, so a write to it clears every channel snapshot
      */
-    #mutated(guard: ChannelCacheGuard) {
+    #mutated(guard: ChannelCacheGuard): readonly GuildThreadChannel[] {
         if (guard.thread) {
             if (guard.channelId !== undefined) this.#evict(selection(guard), guard)
         } else if (guard.channelId === undefined) {
-            if (guard.guildId === undefined) return this.gap()
+            if (guard.guildId === undefined) {
+                this.gap()
+                return emptyThreads
+            }
             this.#evict({ guildId: guard.guildId }, guard)
         } else {
             const held = this.#store.peekRaw(guard.channelId)
             const place: ChannelPlace | undefined = guard.target ?? held
-            if (place === undefined) return this.gap()
+            if (place === undefined) {
+                this.gap()
+                return emptyThreads
+            }
             if (place.type === categoryType) this.#evict({ guildId: place.guildId }, guard)
             else {
                 if (!isThreadChannel(place as GuildChannel)) this.#completeGuildIds.delete(place.guildId)
-                this.#removeChannel(
+                const evictedThreads = this.#removeChannel(
                     guard.channelId,
                     place.guildId,
                     guard.changesThreads === true && threadParentTypes.has(place.type),
@@ -851,8 +937,10 @@ export class ChannelCache {
                     if (earlier === undefined || [...earlier].some(removed)) this.#stopThreadReads(forum.id, guard)
                     this.#dropThreads(forum, (post) => "appliedTagIds" in post && post.appliedTagIds?.some(removed))
                 }
+                return evictedThreads
             }
         }
+        return emptyThreads
     }
 
     /**
@@ -894,7 +982,10 @@ export class ChannelCache {
 
     /** Remove the cached threads of one channel that only accepts */
     #dropThreads(parent: Pick<GuildChannel, "id" | "guildId">, only: (thread: GuildThreadChannel) => unknown) {
-        this.#store.deleteWhere(
+        const ids = this.#threadsByParent.get(parent.id)
+        if (!ids || ids.size === 0) return
+        this.#store.deleteKeys(
+            Array.from(ids),
             (channel) =>
                 isThreadChannel(channel) &&
                 channel.parentId === parent.id &&
@@ -904,24 +995,40 @@ export class ChannelCache {
     }
 
     /**
-     * Remove one non-category channel, and when threads is true also the cached threads it can hold. A deleted or hidden
-     * parent takes its threads, and Fluxer sends no THREAD_DELETE for them. The guild-wide request also stops ID-only
-     * reads in flight, which can name one of those threads
+     * Remove one non-category channel, and when threads is true also the cached threads it can hold, returning any
+     * cascade-evicted unexpired child threads. A deleted or hidden parent takes its threads, and Fluxer sends no
+     * THREAD_DELETE for them. The guild-wide invalidation also stops ID-only reads in flight, which can name one of
+     * those threads
      */
+    // oxlint-disable-next-line max-params -- preserves optional guard and completeness flags on internal removal
     #removeChannel(
         channelId: string,
         guildId: string,
         threads: boolean,
         except?: ChannelCacheGuard,
         preserveCompleteness = false,
-    ) {
+    ): readonly GuildThreadChannel[] {
         this.#evict({ channelId, guildId }, except, undefined, preserveCompleteness)
-        if (threads)
-            this.#evict(
-                { guildId },
-                except,
-                (candidate) => isThreadChannel(candidate) && candidate.parentId === channelId,
-            )
+        if (!threads) return emptyThreads
+        this.#invalidate({ guildId }, except)
+        const threadIds = this.#threadsByParent.get(channelId)
+        if (!threadIds || threadIds.size === 0) return emptyThreads
+        const evicted: GuildThreadChannel[] = []
+        const toDelete: string[] = []
+        for (const id of Array.from(threadIds)) {
+            const candidate = this.#store.peek(id)
+            if (
+                candidate !== undefined &&
+                isThreadChannel(candidate) &&
+                candidate.parentId === channelId &&
+                candidate.guildId === guildId
+            ) {
+                evicted.push(candidate)
+                toDelete.push(id)
+            }
+        }
+        if (toDelete.length > 0) this.#store.deleteKeys(toDelete)
+        return evicted.length > 0 ? Object.freeze(evicted) : emptyThreads
     }
 
     /** Remove the retained channels the request selects, narrowed to those that only accepts when it is given */
@@ -931,11 +1038,13 @@ export class ChannelCache {
         only?: (channel: GuildChannel) => boolean,
         preserveCompleteness = false,
     ) {
-        if (request.channelId !== undefined) markBoundedKey(this.#liveTouched, request.channelId)
-        else if (request.guildId !== undefined && only === undefined)
-            markBoundedKey(this.#liveTouchedGuilds, request.guildId)
-        else if (request.channelId === undefined && request.guildId === undefined && only === undefined)
-            this.#liveTouchedAll = true
+        if (this.trackLiveTouched) {
+            if (request.channelId !== undefined) markBoundedKey(this.#liveTouched, request.channelId)
+            else if (request.guildId !== undefined && only === undefined)
+                markBoundedKey(this.#liveTouchedGuilds, request.guildId)
+            else if (request.channelId === undefined && request.guildId === undefined && only === undefined)
+                this.#liveTouchedAll = true
+        }
         this.#invalidate(request, except)
         if (!preserveCompleteness) {
             if (request.channelId === undefined) {
@@ -965,7 +1074,7 @@ export class ChannelCache {
 
     #observe(channel: GuildChannel, except?: ChannelCacheGuard) {
         if (this.#closed) return
-        markBoundedKey(this.#liveTouched, channel.id)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, channel.id)
         this.#invalidate({ channelId: channel.id, guildId: channel.guildId }, except)
         const resolved = retentionAge(this.settings.maxAgeMs, channel, "channels cache", "snapshot")
         if (this.#closed) return

@@ -1,4 +1,5 @@
 import type { Message, MessageCore } from "./messages.js"
+import { ConfigurationError } from "./errors.js"
 import type {
     CommandArgumentMetadata,
     CommandArgumentRejectionReason,
@@ -97,7 +98,7 @@ export interface PrefixCommandRegistrationOptions {
  * Inspect `_tag` to distinguish a denied guard, cooldown or invalid arguments.
  * The router replies only when `onReject: "reply"` is selected, and it schedules no retry.
  * That reply is limited: An active cooldown key is answered once until its `retryAtMs`, and a guard denial once per user
- * and command every 5 seconds. Argument rejections are always answered
+ * and command every 5 seconds by default (configurable with `guardFeedbackWindowMs`). Argument rejections are always answered
  *
  * @category Commands
  */
@@ -238,6 +239,19 @@ export interface PrefixCommandParseRejection {
 }
 
 /**
+ * Options for `commands.parseQuoted` controlling how unmatched opening quotes are handled
+ *
+ * @category Commands
+ */
+export interface ParseQuotedOptions {
+    /**
+     * Treat an unmatched opening quote as a literal character instead of rejecting with a parse error.
+     * Useful for human prose such as `!remind 2h don't forget "keys`. Defaults to false
+     */
+    readonly allowUnmatchedQuotes?: boolean
+}
+
+/**
  * Whether a single-quoted span ends at the single quote at this index. It does unless a letter or digit follows, because
  * then the quote is an apostrophe inside a word. The end of the input, whitespace, quotes and punctuation all end the span
  */
@@ -247,22 +261,13 @@ const endsSingleQuotedSpan = (text: string, index: number): boolean => {
 }
 
 /**
- * Split arguments while keeping quoted words together, such as `repeat "hello world" 3`.
- * Single and double quotes delimit text, and a backslash escapes the next character inside or outside quotes.
- * A double quote opens a span anywhere and closes at the next double quote, and text that touches a span joins its word, so `a"b c"` is `ab c`, `"a""b"` is `ab` and `key="a b"` is `key=a b`.
- * A single quote opens a span only at the start of a word, which is the start of the input, after whitespace or right after a closed span.
- * Inside a single-quoted span a single quote closes it unless the next character is a letter or digit, so the end of the input, whitespace, quotes and punctuation all close it. A single quote anywhere else in a word is an apostrophe and stays literal, so `say don't` is `don't`, `it's Ada's` is `it's` and `Ada's`, `'it's fine'` is `it's fine`, `'don't'` is `don't` and `'Yes', 'No'` is `Yes,` and `No`.
- * Quotes and escapes are removed from `args`, but `rawArgs` retains the text after command-name separator whitespace.
- * Empty quotes produce an empty token, which a text argument descriptor rejects.
- * Returns undefined for empty input or an invalid command name.
- * For a quote that never closes or a trailing backslash, it returns a `PrefixCommandParseRejection` with a fixed `reason` and the command `name`, which `onUnmatched` receives.
- * When an unclosed single-quoted span held a single quote followed by a letter or digit, as in `'a'b`, the `reason` adds that such a quote does not close the span and suggests a space after it or double quotes.
- * A word that begins with an apostrophe, such as `'twas`, opens a span, so write it as `\'twas` to keep the apostrophe literal.
- * This synchronous helper does not inspect the message or change the router's whitespace-only default.
- * Use the public `commands.parseQuoted` helper as the router's `parse` option to opt in
+ * Internal quoted parser supporting literal fallback for unmatched quotes starting at `allowUnmatchedFromArg`
+ *
+ * @internal
  */
-export function parseQuotedPrefixCommand<M extends MessageCore = Message>(
+export function parseQuotedPrefixCommandFromArg<M extends MessageCore = Message>(
     input: PrefixCommandParseInput<M>,
+    allowUnmatchedFromArg: number,
 ): PrefixCommandParse | PrefixCommandParseRejection | undefined {
     const source = input.source.trimStart()
     if (source.length === 0) return undefined
@@ -278,7 +283,27 @@ export function parseQuotedPrefixCommand<M extends MessageCore = Message>(
     let closedAt = -1
     // Whether the open single-quoted span held a single quote that a letter or digit kept literal
     let heldApostrophe = false
-    for (let index = 0; index < rawArgs.length; index += 1) {
+    // State captured when opening a quote so an unclosed quote can be replayed literally in at most two passes
+    let quoteStart = -1
+    let quotePrefix = ""
+    let quoteArgIndex = 0
+    let disableDoubleQuote = false
+    let disableSingleQuote = false
+    for (let index = 0; ; index += 1) {
+        if (index >= rawArgs.length) {
+            if (quote !== undefined && quoteArgIndex >= allowUnmatchedFromArg) {
+                if (quote === '"') disableDoubleQuote = true
+                else disableSingleQuote = true
+                current = quotePrefix + quote
+                started = true
+                quote = undefined
+                closedAt = -1
+                heldApostrophe = false
+                index = quoteStart
+                continue
+            }
+            break
+        }
         const character = rawArgs[index]!
         if (character === "\\") {
             if (index + 1 === rawArgs.length) return { reason: "A backslash at the end has nothing to escape", name }
@@ -294,8 +319,14 @@ export function parseQuotedPrefixCommand<M extends MessageCore = Message>(
                 current += character
                 if (character === "'") heldApostrophe = true
             }
-        } else if (character === '"' || (character === "'" && (!started || closedAt === index - 1))) {
+        } else if (
+            (character === '"' && !disableDoubleQuote) ||
+            (character === "'" && !disableSingleQuote && (!started || closedAt === index - 1))
+        ) {
             quote = character
+            quoteStart = index
+            quotePrefix = current
+            quoteArgIndex = args.length
             heldApostrophe = false
             started = true
         } else if (/\s/.test(character)) {
@@ -319,6 +350,46 @@ export function parseQuotedPrefixCommand<M extends MessageCore = Message>(
         }
     if (started) args.push(current)
     return { name, rawArgs, args }
+}
+
+/**
+ * Split arguments while keeping quoted words together, such as `repeat "hello world" 3`.
+ * Single and double quotes delimit text, and a backslash escapes the next character inside or outside quotes.
+ * A double quote opens a span anywhere and closes at the next double quote, and text that touches a span joins its word, so `a"b c"` is `ab c`, `"a""b"` is `ab` and `key="a b"` is `key=a b`.
+ * A single quote opens a span only at the start of a word, which is the start of the input, after whitespace or right after a closed span.
+ * Inside a single-quoted span a single quote closes it unless the next character is a letter or digit, so the end of the input, whitespace, quotes and punctuation all close it. A single quote anywhere else in a word is an apostrophe and stays literal, so `say don't` is `don't`, `it's Ada's` is `it's` and `Ada's`, `'it's fine'` is `it's fine`, `'don't'` is `don't` and `'Yes', 'No'` is `Yes,` and `No`.
+ * Quotes and escapes are removed from `args`, but `rawArgs` retains the text after command-name separator whitespace.
+ * Empty quotes produce an empty token, which a text argument descriptor rejects.
+ * Returns undefined for empty input or an invalid command name.
+ * For a quote that never closes or a trailing backslash, it returns a `PrefixCommandParseRejection` with a fixed `reason` and the command `name`, which `onUnmatched` receives.
+ * Pass `{ allowUnmatchedQuotes: true }` to keep an unmatched opening quote literal instead of rejecting.
+ * When an unclosed single-quoted span held a single quote followed by a letter or digit, as in `'a'b`, the `reason` adds that such a quote does not close the span and suggests a space after it or double quotes.
+ * A word that begins with an apostrophe, such as `'twas`, opens a span, so write it as `\'twas` to keep the apostrophe literal.
+ * This synchronous helper does not inspect the message or change the router's whitespace-only default.
+ * Use the public `commands.parseQuoted` helper as the router's `parse` option to opt in
+ */
+export function parseQuotedPrefixCommand<M extends MessageCore = Message>(
+    input: PrefixCommandParseInput<M>,
+    options?: ParseQuotedOptions,
+): PrefixCommandParse | PrefixCommandParseRejection | undefined {
+    let allowUnmatchedQuotes = false
+    if (options !== undefined) {
+        if (typeof options !== "object" || options === null || Array.isArray(options))
+            throw new ConfigurationError("parser", "The parseQuoted options must be an object")
+        for (const key of Reflect.ownKeys(options))
+            if (key !== "allowUnmatchedQuotes")
+                throw new ConfigurationError(
+                    "parser",
+                    typeof key === "string"
+                        ? `Unsupported parseQuoted option ${JSON.stringify(key)}`
+                        : "The parseQuoted options must not have symbol keys",
+                )
+        const flag = options.allowUnmatchedQuotes
+        if (flag !== undefined && typeof flag !== "boolean")
+            throw new ConfigurationError("parser", 'The parseQuoted option "allowUnmatchedQuotes" must be a boolean')
+        allowUnmatchedQuotes = flag === true
+    }
+    return parseQuotedPrefixCommandFromArg(input, allowUnmatchedQuotes ? 0 : Infinity)
 }
 
 /**
@@ -362,6 +433,12 @@ export interface PrefixCommandParsing<M extends MessageCore = Message> {
      * Invalid options throw ConfigurationError when the router is created
      */
     readonly cooldowns?: MemoryCooldownOptions
+    /**
+     * Milliseconds that `onReject: "reply"` stays quiet for one user and command after answering a guard denial.
+     * Must be a safe integer from 0 through 2,147,483,647. Set to 0 to disable guard denial reply suppression.
+     * Defaults to 5,000
+     */
+    readonly guardFeedbackWindowMs?: number
 }
 
 /**
@@ -456,6 +533,20 @@ export interface RequireRolesOptions extends GuardCacheOptions {
      * Whether the invoking member needs at least one listed role (`"any"`, default) or every listed role (`"all"`)
      */
     readonly mode?: "any" | "all"
+}
+
+/**
+ * Thread-matching and cache settings for `guards.channelOnly`
+ *
+ * @category Commands
+ */
+export interface ChannelOnlyOptions extends GuardCacheOptions {
+    /**
+     * Allow messages posted inside threads whose parent channel is in the allowed channel list.
+     * Reads the enabled channel cache first when `preferCache` is true and fetches the channel only when the message's
+     * channel ID is not directly listed. Defaults to false
+     */
+    readonly includeThreads?: boolean
 }
 
 /**

@@ -495,6 +495,90 @@ export interface AllowedMentions {
     readonly repliedUser?: boolean
 }
 
+/**
+ * Pre-built AllowedMentions presets for message sends, replies and edits
+ *
+ * @category Messages
+ */
+export const AllowedMentions: Readonly<{
+    /** Disable every mention notification category: No users, no roles, no everyone/here and no replied-user ping */
+    readonly none: Readonly<{
+        /** Empty user mention list */
+        readonly users: readonly never[]
+        /** Empty role mention list */
+        readonly roles: readonly never[]
+        /** Disables @everyone and @here notifications */
+        readonly everyone: false
+        /** Disables reply-target author notifications */
+        readonly repliedUser: false
+    }>
+}> = Object.freeze({
+    none: Object.freeze({
+        users: Object.freeze([]),
+        roles: Object.freeze([]),
+        everyone: false,
+        repliedUser: false,
+    }),
+})
+
+/**
+ * Frozen Fluxer message limits enforced by the SDK or Fluxer's default server rules.
+ * Server-configurable limits such as `content`, `embeds` and `attachments` can be higher on some bots or instances
+ *
+ * @category Messages
+ */
+export const MessageLimits: Readonly<{
+    /** Guaranteed minimum maximum content length for bots and webhooks (4,000 characters) */
+    readonly content: 4_000
+    /** Default maximum embeds per message */
+    readonly embeds: 10
+    /** Default maximum attachments per message */
+    readonly attachments: 10
+    /** Maximum sticker IDs per message */
+    readonly stickers: 3
+    /** Maximum user IDs in allowedMentions.users */
+    readonly mentionUsers: 100
+    /** Maximum role IDs in allowedMentions.roles */
+    readonly mentionRoles: 100
+    /** Maximum normalized UTF-16 code units in a string message nonce */
+    readonly nonce: 32
+    /** Maximum message IDs accepted by one bulkDelete call */
+    readonly bulkDeleteMax: 100
+    /** Maximum messages requested in one history page */
+    readonly historyPageMax: 100
+    /** Maximum attachment IDs selected in one message forward */
+    readonly forwardAttachments: 10
+    /** Maximum embed indices selected in one message forward */
+    readonly forwardEmbeds: 10
+    /** Maximum UTF-16 code units in an attachment filename */
+    readonly attachmentFilename: 255
+    /** Maximum normalized UTF-16 code units in an attachment title */
+    readonly attachmentTitle: 1_024
+    /** Maximum normalized UTF-16 code units in an attachment description */
+    readonly attachmentDescription: 4_096
+    /** Maximum normalized UTF-16 code units in a message voice-note waveform */
+    readonly voiceWaveform: 4_096
+    /** Maximum normalized UTF-16 code units in a webhook voice-note waveform */
+    readonly webhookVoiceWaveform: 256
+}> = Object.freeze({
+    content: 4_000,
+    embeds: 10,
+    attachments: 10,
+    stickers: 3,
+    mentionUsers: 100,
+    mentionRoles: 100,
+    nonce: 32,
+    bulkDeleteMax: 100,
+    historyPageMax: 100,
+    forwardAttachments: 10,
+    forwardEmbeds: 10,
+    attachmentFilename: 255,
+    attachmentTitle: 1_024,
+    attachmentDescription: 4_096,
+    voiceWaveform: 4_096,
+    webhookVoiceWaveform: 256,
+} as const)
+
 /** Known bits in a received message's flags, including server-managed publishing state.
  * Test an observed bit with bitwise AND, such as `(message.flags & MessageFlags.IsCrosspost) !== 0`.
  * Only SuppressEmbeds and SuppressNotifications are writable through message or webhook send and edit operations,

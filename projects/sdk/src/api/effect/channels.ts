@@ -14,6 +14,7 @@ import type {
     ForumTagInput,
     GuildForumChannel,
     GuildMediaChannel,
+    GuildThreadChannel,
 } from "#sdk/channels"
 import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 
@@ -112,6 +113,14 @@ export interface Channels {
      */
     get(channelId: string): Effect.Effect<GuildChannel | undefined>
     /**
+     * Look up every unexpired cached thread whose parent channel matches `parentId`, without a request.
+     * Returns an empty frozen list when `cache.channels` is disabled, the client is closed, or no cached threads belong
+     * to that parent channel.
+     * An invalid parent ID is misuse: The default API throws ChannelOperationError with reason input and the native API
+     * dies with it
+     */
+    getChildThreads(parentId: string): Effect.Effect<readonly GuildThreadChannel[]>
+    /**
      * Fetch a community channel by decimal ID and return a frozen snapshot.
      * The ID can name a thread or a forum post, which returns a thread shape, so compare type or use isThreadChannel
      * before reading fields that only some shapes have. A thread has no permission overwrites of its own.
@@ -135,6 +144,18 @@ export interface Channels {
      * No members, roles, private channels or missing overwrite targets are fetched
      */
     fetchAll(guildId: string, options?: RequestOptions): Effect.Effect<readonly GuildChannel[], ChannelOperationFailure>
+    /**
+     * Return a community's non-thread channels from the enabled channel cache when a complete community channel
+     * snapshot is currently cached, or fetch them remotely via `channels.fetchAll` while coalescing concurrent misses
+     * for the same community onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getAllOrFetch(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<readonly GuildChannel[], ChannelOperationFailure>
     /**
      * Create a supported community channel and return its frozen server snapshot.
      * Fluxer chooses the initial position.

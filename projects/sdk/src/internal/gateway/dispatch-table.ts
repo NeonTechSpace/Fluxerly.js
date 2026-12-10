@@ -7,7 +7,13 @@
 import type { EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
 import type { GatewayMessageDecoder } from "../message-fields.js"
-import { decodeDeletion, decodeBulkDeletion } from "../message.js"
+import {
+    decodeDeletion,
+    decodeBulkDeletion,
+    validateBulkDeletion,
+    validateDeletion,
+    validateGatewayMessage,
+} from "../message.js"
 import { identifier, record } from "../decode/primitives.js"
 import { decodeUser, decodeDirectMessage } from "../users.js"
 import { decodeReaction, reactionEvents } from "../reactions.js"
@@ -59,6 +65,27 @@ import {
 /** Decoder result for a well-formed dispatch the SDK deliberately does not deliver */
 const ignored: unique symbol = Symbol("ignored dispatch")
 
+/** Shared frozen placeholder emitted when a valid dispatch had no subscriber, collector or cache consumer */
+export const skippedEventPlaceholder: Readonly<{ readonly id: string; readonly channelId: string }> = Object.freeze({
+    id: "",
+    channelId: "",
+})
+
+/** Predicate deciding whether a dispatch type needs full object construction rather than validation only */
+export type DispatchNeeded = (type: string) => boolean
+
+const dispatchNeeds = new WeakMap<GatewayMessageDecoder<MessageCore>, DispatchNeeded>()
+
+/** Bind a per-shard dispatch-demand predicate to its messageDecoder so routeDispatch can skip constructing unused payloads */
+export function withDispatchFilter<M extends MessageCore>(
+    decoder: GatewayMessageDecoder<M>,
+    needed: DispatchNeeded,
+): GatewayMessageDecoder<M> {
+    const wrapped: GatewayMessageDecoder<M> = (value, type) => decoder(value, type)
+    dispatchNeeds.set(wrapped as GatewayMessageDecoder<MessageCore>, needed)
+    return wrapped
+}
+
 /** Values a dispatch decoder depends on besides the body */
 export interface DispatchContext {
     readonly messageDecoder: GatewayMessageDecoder<MessageCore>
@@ -79,6 +106,8 @@ export interface DispatchSinks {
     readonly memberChunks?: Pick<MemberChunkOwner, "receive" | "rateLimited"> | undefined
     /** Received byte length of the whole frame, charged against subscriber and member-chunk budgets */
     readonly bytes: number
+    /** Optional demand predicate allowing direct callers to test validation-only routing without constructing unused payloads */
+    readonly shouldDecode?: DispatchNeeded | undefined
 }
 
 /** One dispatch type's handling */
@@ -87,6 +116,8 @@ interface DispatchEntry<V> {
     readonly event?: EventName
     /** Cache intake that validates the raw body itself and runs before this entry's decoder */
     readonly rawCache?: (body: unknown, sinks: DispatchSinks, type: string) => void
+    /** Validate the body without constructing or freezing a public snapshot when no consumer needs it */
+    readonly validate?: (body: unknown, context: DispatchContext, type: string) => boolean
     /** Validate and convert the body. A result of undefined marks it malformed, and ignored marks a valid body that is not delivered */
     readonly decode: (body: unknown, context: DispatchContext, type: string) => V | undefined | typeof ignored
     /** Cache intake that runs after successful decoding and before projection */
@@ -103,6 +134,19 @@ const passThrough = (body: unknown) => ({ body })
 const guildCache = (body: unknown, sinks: DispatchSinks, type: string, decoded?: DecodedGuildSnapshot) =>
     sinks.guildCache?.(type, body, decoded)
 
+/** Estimate top-level guild payload size from array lengths without serializing megabytes of JSON */
+function estimateGuildBodyBytes(rawBody: unknown, estimatedVoiceBytes: number): number {
+    if (!record(rawBody)) return estimatedVoiceBytes + 256
+    let estimate = 256 + estimatedVoiceBytes
+    if (Array.isArray(rawBody.channels)) estimate += rawBody.channels.length * 256
+    if (Array.isArray(rawBody.roles)) estimate += rawBody.roles.length * 160
+    if (Array.isArray(rawBody.members)) estimate += rawBody.members.length * 256
+    if (Array.isArray(rawBody.emojis)) estimate += rawBody.emojis.length * 96
+    if (Array.isArray(rawBody.stickers)) estimate += rawBody.stickers.length * 128
+    if (Array.isArray(rawBody.threads)) estimate += rawBody.threads.length * 256
+    return estimate
+}
+
 /**
  * Split one GUILD_CREATE or GUILD_SYNC frame's byte count between the guild event and voiceStateSnapshot so their sum
  * never exceeds totalBytes and both receive a positive share whenever totalBytes >= 2
@@ -114,53 +158,82 @@ function splitGuildCreateBytes(
 ): readonly [guildBytes: number, voiceBytes: number] {
     const total = Math.max(0, totalBytes)
     if (total <= 1) return [total, 0]
-    const rawVoiceBytes = Buffer.byteLength(JSON.stringify(rawVoiceStates))
+    const estimatedVoiceBytes = Array.isArray(rawVoiceStates) ? 2 + rawVoiceStates.length * 240 : 2
     let voiceBytes: number
-    if (rawVoiceBytes < total) {
-        voiceBytes = Math.max(1, rawVoiceBytes)
+    if (estimatedVoiceBytes < total) {
+        voiceBytes = Math.max(1, estimatedVoiceBytes)
     } else {
-        const rawBodyBytes = Math.max(rawVoiceBytes + 1, Buffer.byteLength(JSON.stringify(rawBody)))
-        voiceBytes = Math.min(total - 1, Math.max(1, Math.round((total * rawVoiceBytes) / rawBodyBytes)))
+        const estimatedBodyBytes = Math.max(
+            estimatedVoiceBytes + 1,
+            estimateGuildBodyBytes(rawBody, estimatedVoiceBytes),
+        )
+        voiceBytes = Math.min(total - 1, Math.max(1, Math.round((total * estimatedVoiceBytes) / estimatedBodyBytes)))
     }
     return [total - voiceBytes, voiceBytes]
 }
 
-function decodeTypingStart(value: unknown): EventMap["typingStart"] | undefined {
-    if (
-        !record(value) ||
-        !identifier(value.channel_id) ||
-        !identifier(value.user_id) ||
-        typeof value.timestamp !== "number" ||
-        !Number.isSafeInteger(value.timestamp) ||
-        value.timestamp < 0 ||
-        (value.guild_id !== undefined && value.guild_id !== null && !identifier(value.guild_id))
+function validateTypingStart(value: unknown): boolean {
+    return (
+        record(value) &&
+        identifier(value.channel_id) &&
+        identifier(value.user_id) &&
+        typeof value.timestamp === "number" &&
+        Number.isSafeInteger(value.timestamp) &&
+        value.timestamp >= 0 &&
+        (value.guild_id === undefined || value.guild_id === null || identifier(value.guild_id))
     )
-        return undefined
-    const member = decodeDispatchMember("TYPING_START", value)
-    return Object.freeze({
-        channelId: value.channel_id,
-        userId: value.user_id,
-        timestamp: value.timestamp,
-        ...(typeof value.guild_id === "string" ? { guildId: value.guild_id } : {}),
-        ...(member === undefined ? {} : { member }),
-    })
+}
+
+function decodeTypingStart(value: unknown): EventMap["typingStart"] | undefined {
+    if (!validateTypingStart(value)) return undefined
+    const wire = value as Record<string, unknown> & {
+        readonly channel_id: string
+        readonly user_id: string
+        readonly timestamp: number
+    }
+    const member = decodeDispatchMember("TYPING_START", wire)
+    const typing: Record<string, unknown> = {
+        channelId: wire.channel_id,
+        userId: wire.user_id,
+        timestamp: wire.timestamp,
+    }
+    if (typeof wire.guild_id === "string") typing.guildId = wire.guild_id
+    if (member !== undefined) typing.member = member
+    return Object.freeze(typing) as unknown as EventMap["typingStart"]
+}
+
+function validateRecipientChange(value: unknown): boolean {
+    return record(value) && identifier(value.channel_id) && record(value.user) && identifier(value.user.id)
 }
 
 function decodeRecipientChange(value: unknown) {
-    if (!record(value) || !identifier(value.channel_id) || !record(value.user) || !identifier(value.user.id))
-        return undefined
-    const user = decodeUser(value.user)
-    return Object.freeze({ channelId: value.channel_id, userId: value.user.id, ...(user ? { user } : {}) })
+    if (!validateRecipientChange(value)) return undefined
+    const wire = value as Record<string, unknown> & {
+        readonly channel_id: string
+        readonly user: Record<string, unknown> & { readonly id: string }
+    }
+    const user = decodeUser(wire.user)
+    return Object.freeze({ channelId: wire.channel_id, userId: wire.user.id, ...(user ? { user } : {}) })
+}
+
+function validateGuildHealthUpdate(value: unknown): boolean {
+    return record(value) && identifier(value.guild_id) && typeof value.degraded === "boolean"
 }
 
 function decodeGuildHealthUpdate(value: unknown): EventMap["guildHealthUpdate"] | undefined {
-    if (!record(value) || !identifier(value.guild_id) || typeof value.degraded !== "boolean") return undefined
-    return Object.freeze({ guildId: value.guild_id, degraded: value.degraded })
+    if (!validateGuildHealthUpdate(value)) return undefined
+    const wire = value as Record<string, unknown> & { readonly guild_id: string; readonly degraded: boolean }
+    return Object.freeze({ guildId: wire.guild_id, degraded: wire.degraded })
+}
+
+function validateWebhooksUpdate(value: unknown): boolean {
+    return record(value) && identifier(value.guild_id) && identifier(value.channel_id)
 }
 
 function decodeWebhooksUpdate(value: unknown) {
-    if (!record(value) || !identifier(value.guild_id) || !identifier(value.channel_id)) return undefined
-    return Object.freeze({ guildId: value.guild_id, channelId: value.channel_id })
+    if (!validateWebhooksUpdate(value)) return undefined
+    const wire = value as Record<string, unknown> & { readonly guild_id: string; readonly channel_id: string }
+    return Object.freeze({ guildId: wire.guild_id, channelId: wire.channel_id })
 }
 
 function decodeAuditLogEntryCreate(value: unknown): EventMap["guildAuditLogEntryCreate"] | undefined {
@@ -289,6 +362,7 @@ const entries: Record<string, DispatchEntry<unknown>> = {
     ),
     GUILD_HEALTH_UPDATE: entry({
         event: "guildHealthUpdate",
+        validate: validateGuildHealthUpdate,
         decode: decodeGuildHealthUpdate,
         project: (health, sinks) => sinks.emit("guildHealthUpdate", health),
     }),
@@ -378,16 +452,19 @@ const entries: Record<string, DispatchEntry<unknown>> = {
     }),
     CHANNEL_RECIPIENT_ADD: entry({
         event: "directMessageRecipientAdd",
+        validate: validateRecipientChange,
         decode: decodeRecipientChange,
         project: (change, sinks) => sinks.emit("directMessageRecipientAdd", change),
     }),
     CHANNEL_RECIPIENT_REMOVE: entry({
         event: "directMessageRecipientRemove",
+        validate: validateRecipientChange,
         decode: decodeRecipientChange,
         project: (change, sinks) => sinks.emit("directMessageRecipientRemove", change),
     }),
     WEBHOOKS_UPDATE: entry({
         event: "webhooksUpdate",
+        validate: validateWebhooksUpdate,
         decode: decodeWebhooksUpdate,
         project: (update, sinks) => sinks.emit("webhooksUpdate", update),
     }),
@@ -444,18 +521,21 @@ const entries: Record<string, DispatchEntry<unknown>> = {
     }),
     MESSAGE_CREATE: entry({
         event: "messageCreate",
+        validate: (body) => validateGatewayMessage(body, "MESSAGE_CREATE"),
         decode: (body, context) => context.messageDecoder(body, "MESSAGE_CREATE"),
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
         project: (message, sinks) => sinks.emit("messageCreate", message),
     }),
     MESSAGE_UPDATE: entry({
         event: "messageUpdate",
+        validate: (body) => validateGatewayMessage(body, "MESSAGE_UPDATE"),
         decode: (body, context) => context.messageDecoder(body, "MESSAGE_UPDATE"),
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
         project: (message, sinks) => sinks.emit("messageUpdate", message),
     }),
     TYPING_START: entry({
         event: "typingStart",
+        validate: validateTypingStart,
         decode: decodeTypingStart,
         cache: (_value, body, sinks, type) => guildCache(body, sinks, type),
         project: (typing, sinks) => sinks.emit("typingStart", typing),
@@ -495,11 +575,13 @@ const entries: Record<string, DispatchEntry<unknown>> = {
     }),
     MESSAGE_DELETE: entry({
         event: "messageDelete",
+        validate: validateDeletion,
         decode: (body) => decodeDeletion(body),
         project: (deletion, sinks) => sinks.emit("messageDelete", deletion),
     }),
     MESSAGE_DELETE_BULK: entry({
         event: "messageDeleteBulk",
+        validate: validateBulkDeletion,
         decode: (body) => decodeBulkDeletion(body),
         project: (deletion, sinks) => sinks.emit("messageDeleteBulk", deletion),
     }),
@@ -549,6 +631,18 @@ export function routeDispatch(
 ): DispatchResult {
     if (!Object.hasOwn(dispatchTable, type)) return { kind: "unknown" }
     const handler = dispatchTable[type]!
+    const shouldDecode = sinks.shouldDecode ?? dispatchNeeds.get(context.messageDecoder)
+    if (
+        shouldDecode !== undefined &&
+        handler.validate !== undefined &&
+        handler.event !== undefined &&
+        !shouldDecode(type)
+    ) {
+        if (!handler.validate(body, context, type))
+            return { kind: "malformed", decode: (copy) => handler.decode(copy, context, type) }
+        sinks.emit(handler.event, skippedEventPlaceholder as never, 0)
+        return { kind: "delivered" }
+    }
     handler.rawCache?.(body, sinks, type)
     const value = handler.decode(body, context, type)
     if (value === ignored) return { kind: "ignored" }

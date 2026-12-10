@@ -278,6 +278,18 @@ export interface Voice {
     getUserStates(guildId: string | null, userId: string): Effect.Effect<readonly VoiceState[]>
 
     /**
+     * Return whether the enabled voice-state cache currently holds a synced snapshot for one community, without a
+     * request.
+     * Returns false when `cache.voiceStates` is disabled, the client is closed, or no synced voice-state list has been
+     * received for that community since the latest session start or invalidation.
+     * An invalid community ID fails locally as an input error
+     *
+     * @remarks
+     * Dies with `VoiceError` reason `input` for an invalid community ID
+     */
+    isGuildSynced(guildId: string): Effect.Effect<boolean>
+
+    /**
      * Fetch the bot's own current voice state in a community over HTTP without requiring a gateway connection.
      * Returns a frozen GuildVoiceState snapshot.
      * Fails with `GuildOperationError` and `apiError.code` `unknownVoiceState` (HTTP 404) when the bot is not

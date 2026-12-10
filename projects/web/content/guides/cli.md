@@ -1,18 +1,20 @@
 ---
 title: Use the Fluxerly CLI
 navTitle: CLI
-description: Scaffold bots, check setup offline with doctor, verify tokens, simulate locally, triage failures, build invite URLs and sync agent rules
+description: Scaffold bots, check setup offline, verify tokens, simulate or hot-reload locally, look up error codes, triage failures, build invites and sync agent rules
 search:
     - fluxerly doctor
     - fluxerly verify
     - fluxerly simulate
+    - fluxerly dev
+    - fluxerly codes
     - fluxerly triage
     - fluxerly invite
     - fluxerly agents
     - command line
 ---
 
-The `@neontechspace/fluxerly` package ships the `fluxerly` CLI with subcommands for scaffolding, checking, verifying, simulating, triage, invites and agent rules (`init`, `doctor`, `verify`, `simulate`, `triage`, `invite` and `agents`). Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. Both `doctor` and `triage` run even on Node.js older than 26.13 so version mismatches report cleanly instead of crashing on load
+The `@neontechspace/fluxerly` package ships the `fluxerly` CLI with subcommands for scaffolding, checking, verifying, simulating, hot-reload development, error code lookup, triage, invites and agent rules (`init`, `doctor`, `verify`, `simulate`, `dev`, `codes`, `triage`, `invite` and `agents`). Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands run even on Node.js older than 26.13 so version mismatches report cleanly instead of crashing on load
 
 Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm. The [CLI tools feature overview](/cli/) summarizes each subcommand with example terminal output
 
@@ -33,7 +35,7 @@ Available options:
 - `--pm npm|pnpm|bun`: Selects the package manager instead of detecting the launcher
 - `--no-install`: Skips package installation and prints the install commands instead
 
-The [quick start](/docs/quick-start/) walks through the generated files, `.env` setup and first run
+When run on Node.js older than 26.13, `init` still writes the project files and prints a warning advising an upgrade to Node.js 26.13 or newer before running the bot. The [quick start](/docs/quick-start/) walks through the generated files, `.env` setup and first run
 
 ## Check setup offline with doctor
 
@@ -79,10 +81,12 @@ Type any message to send it from the active persona and print the bot's replies 
 - `:persona <owner|moderator|member|dm>` (or `:as`): Switches the speaking persona
 - `:react <id|last> <emoji> [add|remove]`: Emits a reaction add or remove event on a message
 - `:emit <TYPE> [json]`: Emits a custom gateway dispatch into the bot
-- `:fault <429|403|disconnect|clear>`: Injects a one-shot HTTP 429, HTTP 403 or gateway disconnect fault, or clears active faults
+- `:fault <status> [METHOD /path]` and `:fault <disconnect|clear>`: Injects a one-shot HTTP fault (default `POST /channels/:id/messages`) or gateway disconnect, or clears active faults
+- `:clock [+<duration>]`: Shows or advances the simulated manual clock (for example `:clock +30s`, `:clock +5m` or `:clock +1h30m`)
+- `:reload [fresh]`: Reloads the bot file from disk while preserving the current `TestWorld` state, or resets the world when `fresh` is passed
 - `:rest [n]` and `:logs [n]`: Prints the most recent recorded REST requests or SDK log records
 - `:world` and `:reset`: Inspects seeded IDs or resets the simulated community
-- `:export [file]`: Writes the recorded session as a standalone `node:test` file using `createTestBot` and `createTestWorld`
+- `:export [file]`: Writes the recorded session as a standalone `node:test` file using `createTestBot` with `world: true`
 - `:help` and `:quit` (or `:exit`): Lists REPL commands or exits cleanly
 
 Available options:
@@ -94,6 +98,40 @@ Available options:
 - `--script <file>`: Replays lines from a script file non-interactively instead of opening a prompt
 - `--export <file>`: Exports the session as a `node:test` file on exit
 - `--debug`: Lowers the simulated client's log level to debug so `:logs` captures Debug records as well
+
+## Develop interactively with dev
+
+Start a zero-dependency local visual playground and REST cost profiler bound to `127.0.0.1` against a seeded in-memory `TestWorld`, with automatic hot reload whenever bot files change:
+
+```command
+{"kind":"exec","command":"fluxerly dev"}
+```
+
+The browser UI exposes persona switching, fault injection, simulated clock controls, live REST, gateway and log timelines, one-click `node:test` export and per-turn REST cost warnings for excessive requests, duplicate `GET` reads and N+1 request loops
+
+Available options:
+
+- `[entry]`: Path to the bot module exporting named `bot` or a default export (auto-detects `bot.ts`, `bot.js` or project entry files)
+- `--dir <folder>`: Targets a bot folder other than the current directory
+- `--port <number>`: Sets the local HTTP port on `127.0.0.1` (default 4317)
+- `--mode auto|default|effect`: Chooses default or Effect test execution mode (default `auto`)
+- `--persona owner|moderator|member|dm`: Sets the initial speaking persona
+- `--debug`: Lowers the simulated client's log level to debug
+- `--no-open`: Skips opening the playground URL in the default browser
+
+## Look up error and log codes with codes
+
+Search Fluxerly's local code catalogue offline for SDK error codes (including concrete family codes such as `guild.rejected` or `connection.gateway.closed`), operation reasons and log record codes along with their meanings and suggested fixes:
+
+```command
+{"kind":"exec","command":"fluxerly codes message.send.rejected"}
+```
+
+Available options:
+
+- `[query]`: Optional exact code, concrete family code or substring filter (omit to list all matching catalogue entries)
+- `--kind errors|logs|reasons|all`: Limits lookup to error codes, log codes, operation reasons or all (default `all`)
+- `--json`: Prints structured JSON code catalogue results for scripts or tooling
 
 ## Investigate failures with triage
 
@@ -130,7 +168,14 @@ Generate a Fluxer bot installation URL offline from a decimal application ID, va
 Available options:
 
 - `--permissions <value>`: Accepts comma-separated permission names or a decimal bitfield
+- `--from <file>`: Inspects a JavaScript or TypeScript bot file offline to compute least-privilege permissions from declared `capabilities`, `requireBotPermissions` guards or inferred SDK calls without executing the file
 - `--instance <url>`: Targets a [self-hosted Fluxer instance](/docs/self-hosted/) origin instead of hosted Fluxer
+
+For example, derive permissions directly from a bot entry file:
+
+```command
+{"kind":"exec","command":"fluxerly invite 1234567890123456789 --from bot.ts"}
+```
 
 See [create a bot](/docs/create-a-bot/#3-invite-the-bot-to-a-community) for application setup and community authorization steps
 
@@ -144,7 +189,7 @@ Add, refresh or verify Fluxerly's bundled rules for coding agents after installi
 
 Available options:
 
-- `--target agents|skill|cursor|claude|gemini|all`: Chooses which agent instruction files to write
+- `--target agents|skill|cursor|claude|gemini|copilot|all`: Chooses which agent instruction files to write (`copilot` manages `.github/copilot-instructions.md`)
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--check`: Exits non-zero when target rule files are missing or out of date
 - `--print`: Prints the Fluxerly rules section without modifying files

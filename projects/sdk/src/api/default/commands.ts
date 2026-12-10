@@ -10,7 +10,8 @@ import { defaultCommands } from "#sdk/default-commands"
  * Command handlers send replies and decide access, with optional guards, cooldowns and middleware.
  * The router does not retry failed handlers, and a handler that returns an Err result is reported like a throw
  *
- * Optional groups organize names and help text, but a protected command still needs its own guard.
+ * Optional groups organize names and help text, and can define shared `guard` and `cooldown` settings inherited by
+ * commands registered inside them, evaluated outermost group first before each command's own guard and cooldown.
  * A guard decides whether a matched command may run, and the built-in `guards` cover common checks
  *
  * Optional argument schemas convert raw args into frozen typed values after the guards.

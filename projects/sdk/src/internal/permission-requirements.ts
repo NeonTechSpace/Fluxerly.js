@@ -53,10 +53,10 @@ export const threadSend = `In a thread, ${label("SendMessagesInThreads")} in the
 /** A permission label followed by the different title that a channel's permission screen shows for it, if any */
 const withChannelTitle = (name: PermissionName): string => {
     const title = channelScreenLabel(name)
-    return title === undefined ? label(name) : `${label(name)} (titled "${title}" in a channel's permission overrides)`
+    return title === undefined ? label(name) : `${label(name)} ("${title}" in channel overrides)`
 }
 
-const stageModeratorFallback = `Having ${withChannelTitle("ManageChannels")}, ${label("MuteMembers")} and ${label("MoveMembers")} together in the channel also makes the bot a stage moderator`
+const stageModeratorFallback = `${withChannelTitle("ManageChannels")}, ${label("MuteMembers")} and ${label("MoveMembers")} together in the channel also grant stage moderator`
 
 /** Requirement of each operation whose permission checks the pinned source ties to one set */
 export const permissionRequirements: Readonly<Partial<Record<Operation, PermissionRequirement>>> = {
@@ -67,7 +67,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "stages.create": requires(
         "channel",
         ["ViewChannel", "ModerateStage"],
-        `${stageModeratorFallback}. Sending a start notification with sendStartNotification also needs ${label("MentionEveryone")}`,
+        `${stageModeratorFallback}. Using sendStartNotification also needs ${label("MentionEveryone")}`,
     ),
     "stages.fetch": requires("channel", ["ViewChannel"]),
     "stages.edit": requires("channel", ["ViewChannel", "ModerateStage"], stageModeratorFallback),
@@ -92,7 +92,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "channels.create": requires(
         "guild",
         ["ManageChannels"],
-        `Setting permission overwrites also needs ${withChannelTitle("ManageRoles")}. Unless the bot has Administrator, it can allow only permissions it has in the parent category, or in the community when there is no parent. ${refusedGrantsHint}`,
+        `Setting overwrites also needs ${withChannelTitle("ManageRoles")}, and without Administrator the bot can only allow permissions it holds in the parent category or community (check permissionBits.refusedGrants)`,
     ),
     // channel/services/channel_data/ChannelOperationsService.ts:164, 189, 217-261 at 597116a, where every target of the old
     // or new overwrite list is compared and the community owner skips the comparison. A thread goes to the thread rules in
@@ -101,7 +101,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "channels.edit": requires(
         "channel",
         ["ViewChannel", "ManageChannels"],
-        `Changing permission overwrites also needs ${withChannelTitle("ManageRoles")}. Unless the bot has Administrator, ${ownPermissions}. ${refusedGrantsHint}. Changing a voice region also needs ${label("UpdateRtcRegion")}. For a thread, Fluxer applies thread rules instead: Renaming or archiving another member's thread, changing its slowmode or flags, unlocking it or changing anything in a locked thread needs ${label("ManageThreads")} in its parent channel, and threads.edit covers these changes`,
+        `Overwrites need ${label("ManageRoles")} ("${channelScreenLabel("ManageRoles")}") and granted bits (permissionBits.refusedGrants). Voice regions need ${label("UpdateRtcRegion")}. Threads use ${label("ManageThreads")} (threads.edit)`,
     ),
     // channel/services/channel_data/ChannelOperationsService.ts:418
     // Deleting a thread goes to the thread rules in channel/services/ChannelRequestService.ts:206-213 and
@@ -118,7 +118,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "channels.reorder": requires(
         "guild",
         ["ManageChannels"],
-        `Moving a channel into another category with syncPermissionsOnMove also needs ${withChannelTitle("ManageRoles")} in the moved channel. Unless the bot has Administrator, the category's overwrites can allow, or stop denying, only permissions the bot has in that channel. ${refusedGrantsHint}. Fluxer moves the channel first, so a refusal leaves it moved without the category's overwrites`,
+        `Moving categories with syncPermissionsOnMove also needs ${withChannelTitle("ManageRoles")} and the synced channel bits (permissionBits.refusedGrants). The move runs first, so a refusal leaves it moved`,
     ),
     // channel/services/channel_data/ChannelOperationsService.ts:647-676 at 597116a
     "channels.setPermissionOverwrite": requires(
@@ -130,7 +130,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
     "channels.removePermissionOverwrite": requires(
         "channel",
         ["ManageRoles"],
-        `Also, unless the bot has Administrator, it can remove an overwrite only when it has every permission that the overwrite denies in the channel. ${refusedGrantsHint}`,
+        "Without Administrator, the bot must also hold every permission the overwrite denies in the channel (check permissionBits.refusedGrants)",
     ),
     // webhook/ChannelFollowService.ts:77-100, webhook/WebhookService.ts:614-634
     "channels.follow": requires(

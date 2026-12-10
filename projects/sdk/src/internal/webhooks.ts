@@ -62,15 +62,8 @@ import { decodeUser } from "./users.js"
 import { type LogicalScheduler, makeLogicalScheduler } from "./logical-scheduler.js"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { omitRejectionScope } from "./rejection-scope.js"
-import {
-    defaultHttpTransport,
-    defaultUserAgent,
-    platformHttpTransport,
-    userAgentMaxLength,
-    validUserAgent,
-    withUserAgent,
-    type HttpTransport,
-} from "./transport/index.js"
+import { defaultHttpTransport, platformHttpTransport, withUserAgent, type HttpTransport } from "./transport/http.js"
+import { defaultUserAgent, userAgentMaxLength, validUserAgent } from "./transport/user-agent.js"
 import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
 
 export type WebhookRequest<A> = {

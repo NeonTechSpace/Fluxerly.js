@@ -33,7 +33,7 @@ export class ZstdCodecError extends Error {
 export interface ZstdCodecOptions {
     /** Largest decompressed UTF-8 frame allowed from the gateway */
     readonly maxDecompressedBytes?: number
-    /** Largest raw UTF-8 and compressed wire frame allowed to the gateway */
+    /** Largest raw UTF-8 payload allowed to the gateway, with framing headroom reserved for incompressible compressed output */
     readonly maxOutboundBytes?: number
 }
 
@@ -45,6 +45,195 @@ export interface ZstdCodec {
     readonly compress: (utf8: string) => Promise<Buffer>
     /** Destroy both underlying streams immediately and reject any pending work */
     readonly destroy: () => void
+}
+
+const emptyBuffer = Buffer.alloc(0)
+
+interface PendingFrame<I> {
+    readonly input: I
+    readonly resolve: (output: Buffer) => void
+    readonly reject: (error: ZstdCodecError) => void
+}
+
+interface StreamQueueOptions<I> {
+    readonly stream: zlib.ZstdCompress | zlib.ZstdDecompress
+    readonly maxOutputBytes: number
+    readonly overflowReason: ZstdCodecErrorReason
+    readonly overflowMessage: string
+    readonly corruptMessage: string
+    readonly closedMessage: string
+    readonly closedMidFrameMessage: string
+    readonly flushMode: number | undefined
+    readonly prepare: (input: I) => Uint8Array | ZstdCodecError
+    readonly isDestroyed: () => boolean
+    readonly destroyCodec: () => void
+}
+
+interface StreamQueue<I> {
+    readonly enqueue: (input: I) => Promise<Buffer>
+    readonly failAll: () => void
+}
+
+/** Persistent-listener FIFO queue over one zlib Transform stream, avoiding per-frame listener churn and extra Promises */
+function createStreamQueue<I>(options: StreamQueueOptions<I>): StreamQueue<I> {
+    const {
+        stream,
+        maxOutputBytes,
+        overflowReason,
+        overflowMessage,
+        corruptMessage,
+        closedMessage,
+        closedMidFrameMessage,
+        flushMode,
+        prepare,
+        isDestroyed,
+        destroyCodec,
+    } = options
+    const queue: (PendingFrame<I> | undefined)[] = []
+    let head = 0
+    let queued = 0
+    let active: PendingFrame<I> | undefined
+    const pieces: Buffer[] = []
+    let totalBytes = 0
+    let pumping = false
+
+    const dequeue = (): PendingFrame<I> | undefined => {
+        if (queued === 0) return undefined
+        const next = queue[head]
+        queue[head] = undefined
+        head++
+        queued--
+        if (queued === 0) {
+            queue.length = 0
+            head = 0
+        } else if (head >= 64 && head * 2 >= queue.length) {
+            queue.splice(0, head)
+            head = 0
+        }
+        return next
+    }
+
+    const rejectQueued = (message: string) => {
+        if (queued === 0) return
+        const pending: PendingFrame<I>[] = []
+        for (let index = head; index < queue.length; index++) {
+            const item = queue[index]
+            if (item !== undefined) pending.push(item)
+        }
+        queue.length = 0
+        head = 0
+        queued = 0
+        for (const item of pending) item.reject(new ZstdCodecError("destroyed", message))
+    }
+
+    const failAll = () => {
+        if (active !== undefined) {
+            const current = active
+            active = undefined
+            pieces.length = 0
+            totalBytes = 0
+            current.reject(new ZstdCodecError("destroyed", closedMidFrameMessage))
+        }
+        rejectQueued(closedMessage)
+    }
+
+    // Persistent listeners avoid per-frame add/remove churn and keep post-close errors from becoming uncaught throws
+    stream.on("data", (piece: Buffer) => {
+        if (active === undefined) return
+        totalBytes += piece.byteLength
+        if (totalBytes > maxOutputBytes) {
+            const current = active
+            active = undefined
+            pieces.length = 0
+            totalBytes = 0
+            current.reject(new ZstdCodecError(overflowReason, overflowMessage))
+            destroyCodec()
+            return
+        }
+        pieces.push(piece)
+    })
+
+    stream.on("error", (error: Error) => {
+        if (active !== undefined) {
+            const current = active
+            active = undefined
+            pieces.length = 0
+            totalBytes = 0
+            current.reject(new ZstdCodecError("corrupt", corruptMessage, error))
+        }
+        destroyCodec()
+    })
+
+    stream.on("close", () => {
+        failAll()
+        if (!isDestroyed()) destroyCodec()
+    })
+
+    const pump = () => {
+        if (pumping) return
+        pumping = true
+        try {
+            while (active === undefined && queued > 0) {
+                const next = dequeue()!
+                if (isDestroyed() || stream.destroyed) {
+                    next.reject(new ZstdCodecError("destroyed", closedMessage))
+                    continue
+                }
+                const prepared = prepare(next.input)
+                if (prepared instanceof ZstdCodecError) {
+                    next.reject(prepared)
+                    continue
+                }
+                active = next
+                pieces.length = 0
+                totalBytes = 0
+                try {
+                    stream.write(prepared)
+                    if (active === next && !isDestroyed() && !stream.destroyed) {
+                        const onFlush = () => {
+                            if (active !== next) return
+                            const output =
+                                pieces.length === 0
+                                    ? emptyBuffer
+                                    : pieces.length === 1
+                                      ? pieces[0]!
+                                      : Buffer.concat(pieces, totalBytes)
+                            active = undefined
+                            pieces.length = 0
+                            totalBytes = 0
+                            next.resolve(output)
+                            pump()
+                        }
+                        if (flushMode === undefined) stream.flush(onFlush)
+                        else stream.flush(flushMode, onFlush)
+                    }
+                } catch (error) {
+                    if (active === next) {
+                        active = undefined
+                        pieces.length = 0
+                        totalBytes = 0
+                        next.reject(new ZstdCodecError("corrupt", corruptMessage, error))
+                        destroyCodec()
+                    }
+                }
+            }
+        } finally {
+            pumping = false
+        }
+    }
+
+    const enqueue = (input: I): Promise<Buffer> => {
+        if (isDestroyed() || stream.destroyed) {
+            return Promise.reject(new ZstdCodecError("destroyed", closedMessage))
+        }
+        return new Promise<Buffer>((resolve, reject) => {
+            queue.push({ input, resolve, reject })
+            queued++
+            if (active === undefined) pump()
+        })
+    }
+
+    return { enqueue, failAll }
 }
 
 /** Create one persistent bidirectional zstd codec for a single gateway socket attempt */
@@ -60,195 +249,60 @@ export function createZstdCodec(options: ZstdCodecOptions = {}): ZstdCodec {
         params: { [zlib.constants.ZSTD_d_windowLogMax]: serverWindowLogMax },
     })
 
-    // Persistent listeners keep destroy() or post-close stream errors from becoming uncaught EventEmitter throws
-    compressor.on("error", () => {})
-    decompressor.on("error", () => {})
-
     let destroyed = false
-    let decompressTail: Promise<void> = Promise.resolve()
-    let compressTail: Promise<void> = Promise.resolve()
+    let inbound!: StreamQueue<Uint8Array>
+    let outbound!: StreamQueue<string>
 
     const destroy = () => {
         if (destroyed) return
         destroyed = true
+        inbound.failAll()
+        outbound.failAll()
         if (!compressor.destroyed) compressor.destroy()
         if (!decompressor.destroyed) decompressor.destroy()
     }
 
-    const decompressOne = (chunk: Uint8Array): Promise<Buffer> =>
-        new Promise<Buffer>((resolve, reject) => {
-            if (destroyed || decompressor.destroyed) {
-                reject(new ZstdCodecError("destroyed", "Gateway zstd decompressor is closed"))
-                return
-            }
-            const pieces: Buffer[] = []
-            let totalBytes = 0
-            let settled = false
+    inbound = createStreamQueue<Uint8Array>({
+        stream: decompressor,
+        maxOutputBytes: maxDecompressedBytes,
+        overflowReason: "tooLarge",
+        overflowMessage: `Decompressed gateway frame exceeded ${maxDecompressedBytes} bytes`,
+        corruptMessage: "Gateway zstd decompression failed",
+        closedMessage: "Gateway zstd decompressor is closed",
+        closedMidFrameMessage: "Gateway zstd decompressor closed before frame completed",
+        flushMode: undefined,
+        prepare: (chunk) => chunk,
+        isDestroyed: () => destroyed,
+        destroyCodec: destroy,
+    })
 
-            const cleanup = () => {
-                decompressor.off("data", onData)
-                decompressor.off("error", onError)
-                decompressor.off("close", onClose)
-            }
+    const maxCompressedOutboundBytes = maxOutboundBytes + Math.max(1_024, Math.ceil(maxOutboundBytes / 256) + 64)
 
-            const onData = (piece: Buffer) => {
-                if (settled) return
-                totalBytes += piece.byteLength
-                if (totalBytes > maxDecompressedBytes) {
-                    settled = true
-                    cleanup()
-                    destroy()
-                    reject(
-                        new ZstdCodecError(
-                            "tooLarge",
-                            `Decompressed gateway frame exceeded ${maxDecompressedBytes} bytes`,
-                        ),
-                    )
-                    return
-                }
-                pieces.push(piece)
-            }
-
-            const onError = (error: Error) => {
-                if (settled) return
-                settled = true
-                cleanup()
-                destroy()
-                reject(new ZstdCodecError("corrupt", "Gateway zstd decompression failed", error))
-            }
-
-            const onClose = () => {
-                if (settled) return
-                settled = true
-                cleanup()
-                reject(new ZstdCodecError("destroyed", "Gateway zstd decompressor closed before frame completed"))
-            }
-
-            decompressor.on("data", onData)
-            decompressor.once("error", onError)
-            decompressor.once("close", onClose)
-
-            try {
-                decompressor.write(chunk)
-                if (!settled && !decompressor.destroyed) {
-                    decompressor.flush(() => {
-                        if (settled) return
-                        settled = true
-                        cleanup()
-                        resolve(pieces.length === 1 ? pieces[0]! : Buffer.concat(pieces, totalBytes))
-                    })
-                }
-            } catch (error) {
-                if (settled) return
-                settled = true
-                cleanup()
-                destroy()
-                reject(new ZstdCodecError("corrupt", "Gateway zstd decompression failed", error))
-            }
-        })
-
-    const compressOne = (utf8: string): Promise<Buffer> =>
-        new Promise<Buffer>((resolve, reject) => {
-            if (destroyed || compressor.destroyed) {
-                reject(new ZstdCodecError("destroyed", "Gateway zstd compressor is closed"))
-                return
-            }
-            const raw = Buffer.from(utf8, "utf8")
-            if (raw.byteLength > maxOutboundBytes) {
-                reject(
-                    new ZstdCodecError(
-                        "outboundTooLarge",
-                        `Outbound gateway payload exceeded ${maxOutboundBytes} UTF-8 bytes`,
-                    ),
+    outbound = createStreamQueue<string>({
+        stream: compressor,
+        maxOutputBytes: maxCompressedOutboundBytes,
+        overflowReason: "outboundTooLarge",
+        overflowMessage: `Compressed outbound gateway frame exceeded ${maxCompressedOutboundBytes} bytes`,
+        corruptMessage: "Gateway zstd compression failed",
+        closedMessage: "Gateway zstd compressor is closed",
+        closedMidFrameMessage: "Gateway zstd compressor closed before frame completed",
+        flushMode: zlib.constants.ZSTD_e_flush,
+        prepare: (utf8) => {
+            if (Buffer.byteLength(utf8, "utf8") > maxOutboundBytes) {
+                return new ZstdCodecError(
+                    "outboundTooLarge",
+                    `Outbound gateway payload exceeded ${maxOutboundBytes} UTF-8 bytes`,
                 )
-                return
             }
-
-            const pieces: Buffer[] = []
-            let totalBytes = 0
-            let settled = false
-
-            const cleanup = () => {
-                compressor.off("data", onData)
-                compressor.off("error", onError)
-                compressor.off("close", onClose)
-            }
-
-            const onData = (piece: Buffer) => {
-                if (settled) return
-                totalBytes += piece.byteLength
-                if (totalBytes > maxOutboundBytes) {
-                    settled = true
-                    cleanup()
-                    destroy()
-                    reject(
-                        new ZstdCodecError(
-                            "outboundTooLarge",
-                            `Compressed outbound gateway frame exceeded ${maxOutboundBytes} bytes`,
-                        ),
-                    )
-                    return
-                }
-                pieces.push(piece)
-            }
-
-            const onError = (error: Error) => {
-                if (settled) return
-                settled = true
-                cleanup()
-                destroy()
-                reject(new ZstdCodecError("corrupt", "Gateway zstd compression failed", error))
-            }
-
-            const onClose = () => {
-                if (settled) return
-                settled = true
-                cleanup()
-                reject(new ZstdCodecError("destroyed", "Gateway zstd compressor closed before frame completed"))
-            }
-
-            compressor.on("data", onData)
-            compressor.once("error", onError)
-            compressor.once("close", onClose)
-
-            try {
-                compressor.write(raw)
-                if (!settled && !compressor.destroyed) {
-                    compressor.flush(zlib.constants.ZSTD_e_flush, () => {
-                        if (settled) return
-                        settled = true
-                        cleanup()
-                        resolve(pieces.length === 1 ? pieces[0]! : Buffer.concat(pieces, totalBytes))
-                    })
-                }
-            } catch (error) {
-                if (settled) return
-                settled = true
-                cleanup()
-                destroy()
-                reject(new ZstdCodecError("corrupt", "Gateway zstd compression failed", error))
-            }
-        })
+            return Buffer.from(utf8, "utf8")
+        },
+        isDestroyed: () => destroyed,
+        destroyCodec: destroy,
+    })
 
     return {
-        decompress: (chunk) => {
-            const next = decompressTail.then(() => decompressOne(chunk))
-            // allow-silent: The returned next promise delivers the rejection to the caller; the tail only preserves FIFO ordering
-            decompressTail = next.then(
-                () => undefined,
-                () => undefined,
-            )
-            return next
-        },
-        compress: (utf8) => {
-            const next = compressTail.then(() => compressOne(utf8))
-            // allow-silent: The returned next promise delivers the rejection to the caller; the tail only preserves FIFO ordering
-            compressTail = next.then(
-                () => undefined,
-                () => undefined,
-            )
-            return next
-        },
+        decompress: inbound.enqueue,
+        compress: outbound.enqueue,
         destroy,
     }
 }

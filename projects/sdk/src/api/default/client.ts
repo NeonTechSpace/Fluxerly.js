@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
@@ -20,6 +21,7 @@ import type {
     ClientState,
     ClientOptions,
     ConnectionState,
+    OnReactionAddOptions,
     OperationOptions,
     ScheduleOptions,
     ShutdownOptions,
@@ -43,6 +45,7 @@ import {
 import { type EventWaitFailure } from "#sdk/message-errors"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "#sdk/messages"
 import type { EventContext, EventEntry, EventMap, EventName, EventSubscribeOptions } from "#sdk/events"
+import type { MessageReaction } from "#sdk/reactions"
 import {
     type Subscription,
     type EventSubscription,
@@ -75,7 +78,8 @@ import { type Voice } from "./voice.js"
 import { type ClientLogging } from "./logging.js"
 import { type Instance } from "./instance.js"
 import { bindDefault, defaultContext } from "#sdk/internal/binding/default"
-import { localValue, runShutdown } from "#sdk/internal/binding/execute"
+import { runShutdown } from "#sdk/internal/binding/execute"
+import { expandReactionBatch, localValue, parseOnReactionAddOptions } from "#sdk/internal/binding/shared"
 import { type Presence } from "./presence.js"
 import { type CurrentBotApplication } from "./application.js"
 import { type Gifts } from "./gifts.js"
@@ -1004,4 +1008,57 @@ export function createClient<const F extends MessageFields | undefined = undefin
     }
     Object.freeze(client)
     return registerClientOwner(client, owner)
+}
+
+/**
+ * Subscribe to both single (`messageReactionAdd`) and batched (`messageReactionAddMany`) reaction additions through
+ * one handler that always receives individual frozen `MessageReaction` snapshots in received order.
+ * Pass `{ ignoreSelf: true }` to skip additions authored by the bot once its account ID is known from READY.
+ * Invalid arguments throw `ConfigurationError` synchronously
+ *
+ * @category Events and collectors
+ */
+export function onReactionAdd<M extends MessageCore = Message>(
+    client: Client<M>,
+    handler: (
+        reaction: MessageReaction,
+        signal: AbortSignal,
+        context: EventContext<"messageReactionAdd" | "messageReactionAddMany", M>,
+    ) => unknown,
+    options?: OnReactionAddOptions,
+): Subscription {
+    if (
+        typeof client !== "object" ||
+        client === null ||
+        typeof client.onMany !== "function" ||
+        typeof client.users?.getSelf !== "function"
+    )
+        throw new ConfigurationError("configuration", "The reaction listener client must be a Fluxerly client")
+    if (typeof handler !== "function")
+        throw new ConfigurationError("handler", "The reaction handler must be a function")
+    let parsed: ReturnType<typeof parseOnReactionAddOptions>
+    try {
+        parsed = parseOnReactionAddOptions(options)
+    } catch (error) {
+        throw new SdkDefect("onMany", [defectReason(error, "application")])
+    }
+    if (parsed instanceof ConfigurationError) {
+        Error.captureStackTrace(parsed, onReactionAdd)
+        throw parsed
+    }
+    const { ignoreSelf } = parsed
+    return client.onMany(["messageReactionAdd", "messageReactionAddMany"], (entry, signal, context) => {
+        const selfId = ignoreSelf ? client.users.getSelf()?.id : undefined
+        if (entry.event === "messageReactionAdd") {
+            if (selfId !== undefined && entry.payload.userId === selfId) return
+            return handler(entry.payload, signal, context)
+        }
+        return (async () => {
+            for (const reaction of expandReactionBatch(entry.payload)) {
+                if (signal.aborted) return
+                if (selfId !== undefined && reaction.userId === selfId) continue
+                throwIfErr(await handler(reaction, signal, context))
+            }
+        })()
+    })
 }

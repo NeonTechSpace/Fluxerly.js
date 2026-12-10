@@ -46,6 +46,10 @@ export interface CommandArgumentMetadata {
     readonly default?: unknown
     /** True for a `duration` descriptor that rejects a millisecond part. Absent otherwise */
     readonly wholeSeconds?: true
+    /** Additional accepted spellings for a `boolean` descriptor, such as `"toggle"`. Absent otherwise */
+    readonly aliases?: "toggle"
+    /** True for a `rest` `text` descriptor that keeps unmatched opening quotes literal under `commands.parseQuoted`. Absent otherwise */
+    readonly allowUnmatchedQuotes?: true
     /** Short description of the expected value for a `custom` descriptor, used in rejection replies. Absent for other types */
     readonly expected?: string
 }
@@ -166,6 +170,11 @@ export interface CommandArgumentText {
     readonly default?: string
     /** Set to true to join remaining tokens with single spaces. This descriptor must be last. Omitted means consume one token */
     readonly rest?: true
+    /**
+     * Allow an unmatched opening quote in this `rest` text argument to stay literal instead of failing `commands.parseQuoted`.
+     * Requires `rest: true`. Defaults to false
+     */
+    readonly allowUnmatchedQuotes?: boolean
 }
 
 /**
@@ -274,17 +283,24 @@ export interface CommandArgumentCustom<T = unknown> {
 }
 
 /**
- * Convert only the exact lowercase strings `true` and `false` to booleans, rejecting other spellings and numeric substitutes
+ * Convert the exact lowercase strings `true` and `false` to booleans by default, or also accept case-insensitive
+ * `on`, `off`, `yes`, `no`, `true` and `false` when `aliases` is set to `"toggle"`
  *
  * @category Commands
  */
 export interface CommandArgumentBoolean {
-    /** Require `true` or `false` and return the corresponding boolean */
+    /** Require `true` or `false` (or toggle aliases when configured) and return the corresponding boolean */
     readonly type: "boolean"
     /** Set to true to permit omission and return undefined. A supplied invalid token still rejects */
     readonly optional?: true
     /** Boolean used when the argument is omitted, which makes it optional without adding undefined to its value */
     readonly default?: boolean
+    /**
+     * Accept additional case-insensitive boolean spellings alongside `true` and `false`.
+     * Set to `"toggle"` to accept `true`, `false`, `on`, `off`, `yes` and `no` regardless of letter case.
+     * Omit to accept only exact lowercase `true` and `false`
+     */
+    readonly aliases?: "toggle"
 }
 
 /**

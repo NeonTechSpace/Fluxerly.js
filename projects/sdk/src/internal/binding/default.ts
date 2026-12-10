@@ -16,11 +16,22 @@ import { readInput } from "#sdk/internal/defects"
 import { withInstanceUrlRule } from "#sdk/internal/field-text"
 import { operationSignalError } from "#sdk/internal/operation-signal"
 import { iterationOptions, type Pagination } from "#sdk/internal/pagination"
-import { executeOperation, localValue, lookup, type DefaultContext, type OperationFailure } from "./execute.js"
-import { eachEntry, operationTable, type OperationTable } from "./operations.js"
+import { defaultCustomAdapterMap } from "./default-adapters.js"
+import { executeOperation, lookup, type DefaultContext, type OperationFailure } from "./execute.js"
+import {
+    eachEntry,
+    operationTable,
+    type CustomAdapterKey,
+    type CustomEntry,
+    type OperationTable,
+} from "./operations.js"
+import { localValue } from "./shared.js"
 import type { RequestOptions } from "#sdk/api/default/options"
 
 type Run<E> = E extends { readonly run: (owner: never, ...args: infer P) => infer R } ? [P, R] : never
+type DefaultCustomMember<M extends MessageCore, K extends CustomAdapterKey> = ReturnType<
+    ReturnType<typeof defaultCustomAdapterMap<M>>[K]
+>
 
 /** The default API member built from one table entry */
 export type DefaultMember<E> = E extends { readonly kind: "op" }
@@ -46,8 +57,8 @@ export type DefaultMember<E> = E extends { readonly kind: "op" }
                     Result<A, F | PaginationError | CancelledError | ConfigurationError | ClientClosedError>
                 >
               : never
-          : E extends { readonly default: (context: never) => infer D }
-            ? D
+          : E extends CustomEntry<infer M, infer K>
+            ? DefaultCustomMember<M, K>
             : never
 
 /** The default namespaces derived from the operation table */
@@ -118,6 +129,7 @@ export function defaultContext<M extends MessageCore>(owner: ClientOwner<M>): De
 /** Build every default namespace object for one client from the operation table */
 export function bindDefault<M extends MessageCore>(context: DefaultContext<M>): DefaultNamespaces<OperationTable<M>> {
     const { owner } = context
+    const customAdapters = defaultCustomAdapterMap<M>()
     const namespaces = eachEntry(operationTable<M>(), (entry, id) => {
         switch (entry.kind) {
             case "op":
@@ -151,7 +163,7 @@ export function bindDefault<M extends MessageCore>(context: DefaultContext<M>): 
                         args[entry.optionsAt] as RequestOptions | undefined,
                     )
             case "custom":
-                return entry.default(context)
+                return customAdapters[entry.adapter](context)
         }
     })
     // The table's derived member types are checked against the public interfaces by tests/types/binding-parity.ts

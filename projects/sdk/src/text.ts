@@ -1,5 +1,4 @@
-import { err, ok, type Result } from "neverthrow"
-import { HelperError, valueOrThrow } from "./helpers.js"
+import { HelperError, pureErr, pureOk, valueOrThrow, type PureResult } from "./helpers.js"
 
 /**
  * Choose the largest piece `text.split` may return. Supply a limit explicitly. This helper does not discover a server's message limit
@@ -65,8 +64,11 @@ export type TextHelpers = Readonly<{
     truncate(content: string, options: TextTruncateOptions): string
 }>
 
-/** Break long text into smaller strings, or shorten it, for later sending or display. No message is sent.
+/**
+ * Break long text into smaller strings, or shorten it, for later sending or display. No message is sent.
  * The split and truncate methods return their result directly and throw HelperError for invalid text or options
+ *
+ * @category Builders and formatting
  */
 export const text: TextHelpers = Object.freeze({
     split: (content: string, options: TextSplitOptions): readonly string[] => valueOrThrow(splitText(content, options)),
@@ -76,8 +78,49 @@ export const text: TextHelpers = Object.freeze({
 /** Finds the grapheme (user-perceived character) that contains a UTF-16 index, which text.truncate and text.split cut between */
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-/** Shorten text with the public truncate rules, returning invalid input as an Err */
-function truncateText(input: string, options: TextTruncateOptions): Result<string, HelperError> {
+interface SplitTextOk {
+    readonly ok: true
+    readonly value: readonly string[]
+    isErr(): this is SplitTextErr
+}
+
+interface SplitTextErr {
+    readonly ok: false
+    readonly error: HelperError
+    isErr(): this is SplitTextErr
+}
+
+/** Zero-dependency outcome of splitText, exposing both ok/value and isErr() for internal callers */
+type SplitTextResult = SplitTextOk | SplitTextErr
+
+class SplitTextOkValue implements SplitTextOk {
+    readonly ok = true as const
+    readonly value: readonly string[]
+    constructor(value: readonly string[]) {
+        this.value = value
+    }
+    isErr(): this is SplitTextErr {
+        return false
+    }
+}
+
+class SplitTextErrValue implements SplitTextErr {
+    readonly ok = false as const
+    readonly error: HelperError
+    constructor(error: HelperError) {
+        this.error = error
+    }
+    isErr(): this is SplitTextErr {
+        return true
+    }
+}
+
+const splitOk = (value: readonly string[]): SplitTextResult => new SplitTextOkValue(value)
+
+const splitErr = (error: HelperError): SplitTextResult => new SplitTextErrValue(error)
+
+/** Shorten text with the public truncate rules, returning invalid input as a PureResult error */
+function truncateText(input: string, options: TextTruncateOptions): PureResult<string, HelperError> {
     if (
         typeof options !== "object" ||
         options === null ||
@@ -86,21 +129,21 @@ function truncateText(input: string, options: TextTruncateOptions): Result<strin
         !Number.isSafeInteger(options.maxLength) ||
         options.maxLength <= 0
     )
-        return err(new HelperError("text.truncate", "limit"))
+        return pureErr(new HelperError("text.truncate", "limit"))
     const suffix = options.suffix === undefined ? "…" : options.suffix
     if (typeof suffix !== "string" || !suffix.isWellFormed() || suffix.length > options.maxLength)
-        return err(new HelperError("text.truncate", "limit"))
-    if (typeof input !== "string") return err(new HelperError("text.truncate", "text"))
+        return pureErr(new HelperError("text.truncate", "limit"))
+    if (typeof input !== "string") return pureErr(new HelperError("text.truncate", "text"))
     const content = input.toWellFormed()
-    if (content.length <= options.maxLength) return ok(content)
+    if (content.length <= options.maxLength) return pureOk(content)
     let end = options.maxLength - suffix.length
     // Cut at the last grapheme boundary within the room, which is 0 when the first grapheme does not fit
     if (end > 0) end = graphemes.segment(content).containing(end)!.index
-    return ok(content.slice(0, end) + suffix)
+    return pureOk(content.slice(0, end) + suffix)
 }
 
-/** Split text with the public split rules, returning invalid input as an Err for SDK callers that map it to their own error */
-export function splitText(input: string, options: TextSplitOptions): Result<readonly string[], HelperError> {
+/** Split text with the public split rules, returning invalid input as an error for SDK callers that map it to their own error */
+export function splitText(input: string, options: TextSplitOptions): SplitTextResult {
     if (
         typeof options !== "object" ||
         options === null ||
@@ -109,8 +152,8 @@ export function splitText(input: string, options: TextSplitOptions): Result<read
         !Number.isSafeInteger(options.maxLength) ||
         options.maxLength <= 0
     )
-        return err(new HelperError("text.split", "limit"))
-    if (typeof input !== "string") return err(new HelperError("text.split", "text"))
+        return splitErr(new HelperError("text.split", "limit"))
+    if (typeof input !== "string") return splitErr(new HelperError("text.split", "text"))
     const content = input.toWellFormed()
     const chunks: string[] = []
     const segments = graphemes.segment(content)
@@ -135,7 +178,7 @@ export function splitText(input: string, options: TextSplitOptions): Result<read
             }
             if (cutInside && isHighSurrogate(content.charCodeAt(end - 1))) end -= 1
         }
-        if (end === start) return err(new HelperError("text.split", "limit"))
+        if (end === start) return splitErr(new HelperError("text.split", "limit"))
         if (end < content.length) {
             let wordEnd = 0
             let lineEnd = 0
@@ -152,7 +195,7 @@ export function splitText(input: string, options: TextSplitOptions): Result<read
         chunks.push(content.slice(start, end))
         start = end
     }
-    return ok(Object.freeze(chunks))
+    return splitOk(Object.freeze(chunks))
 }
 
 function isHighSurrogate(unit: number): boolean {

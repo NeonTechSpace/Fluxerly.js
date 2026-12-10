@@ -7,7 +7,14 @@ import { modes, type Mode } from "../support/both-apis.js"
 import { settle } from "../support/settle.js"
 
 /** Every cache category that supplies a previous snapshot */
-const cached: TestClientOptions["cache"] = { messages: true, guilds: true, members: true, roles: true, channels: true }
+const cached: TestClientOptions["cache"] = {
+    messages: true,
+    guilds: true,
+    members: true,
+    roles: true,
+    channels: true,
+    voiceStates: true,
+}
 
 /** One test client driven through either API style with the same promise-returning calls */
 async function open(mode: Mode, options: TestClientOptions = {}) {
@@ -392,3 +399,98 @@ test.each(modes)("%s lastReceipt reads the receipt of the most recently accepted
     expect(typing.map((context) => context.receipt)).toEqual([1, 3])
     expect(api.client.lastReceipt).toBe(3)
 })
+
+test.each(modes)(
+    "%s voiceStateUpdate carries the previous cached voice state without counting a lookup or touching LRU",
+    async (mode) => {
+        const api = await open(mode, { cache: { voiceStates: { maxEntries: 2 } } })
+        const disabled = await open(mode)
+        const guildId = api.fixtures.ids.guild
+        const firstChannelId = api.fixtures.ids.channel
+        const secondChannelId = api.fixtures.nextId()
+        const userA = api.fixtures.ids.user
+        const userB = api.fixtures.nextId()
+        const userC = api.fixtures.nextId()
+
+        const updates = await api.record("voiceStateUpdate")
+        const disabledUpdates = await disabled.record("voiceStateUpdate")
+        await api.ready()
+        await disabled.ready()
+
+        const joinA = {
+            guild_id: guildId,
+            channel_id: firstChannelId,
+            user_id: userA,
+            connection_id: "conn-a",
+            session_id: "sess-a",
+            deaf: false,
+            mute: false,
+            self_deaf: false,
+            self_mute: false,
+            suppress: false,
+            self_video: false,
+            self_stream: false,
+            is_mobile: false,
+            version: 1,
+        }
+        const joinB = { ...joinA, user_id: userB, connection_id: "conn-b", session_id: "sess-b" }
+        const muteA = { ...joinA, self_mute: true, version: 2 }
+        const leaveA = { ...muteA, channel_id: null, version: 3 }
+
+        // First join has no previous voice state
+        await api.emit("VOICE_STATE_UPDATE", joinA)
+        await api.emit("VOICE_STATE_UPDATE", joinB)
+        await api.idle()
+        expect(api.client.diagnostics().caches.voiceStates.hits).toBe(0)
+        expect(api.client.diagnostics().caches.voiceStates.misses).toBe(0)
+
+        // Updating conn-a delivers the frozen previous state from before the update
+        await api.emit("VOICE_STATE_UPDATE", muteA)
+        // Disconnecting conn-a delivers the muted state as previous and removes it from the cache
+        await api.emit("VOICE_STATE_UPDATE", leaveA)
+        await api.idle()
+
+        expect(updates).toHaveLength(4)
+        expect(updates[0]!.previous).toBeUndefined()
+        expect(updates[1]!.previous).toBeUndefined()
+        expect(updates[2]!.previous).toMatchObject({
+            guildId,
+            channelId: firstChannelId,
+            userId: userA,
+            connectionId: "conn-a",
+            isSelfMuted: false,
+        })
+        expect(Object.isFrozen(updates[2]!.previous)).toBe(true)
+        expect(updates[3]!.previous).toMatchObject({
+            guildId,
+            channelId: firstChannelId,
+            userId: userA,
+            connectionId: "conn-a",
+            isSelfMuted: true,
+        })
+        expect(Object.isFrozen(updates[3]!.previous)).toBe(true)
+        // Snapshot capture uses non-counting peek, leaving hit and miss counters untouched
+        expect(api.client.diagnostics().caches.voiceStates.hits).toBe(0)
+        expect(api.client.diagnostics().caches.voiceStates.misses).toBe(0)
+
+        // Verify a non-mutating previous peek did not promote conn-b ahead of a newer entry on capacity eviction
+        await api.emit("VOICE_STATE_UPDATE", { ...joinA, channel_id: secondChannelId, version: 4 })
+        await api.emit("VOICE_STATE_UPDATE", {
+            ...joinA,
+            user_id: userC,
+            connection_id: "conn-c",
+            session_id: "sess-c",
+        })
+        await api.idle()
+        // conn-b was oldest (LRU) so conn-c evicted conn-b, giving conn-b no previous snapshot next
+        await api.emit("VOICE_STATE_UPDATE", { ...joinB, self_mute: true, version: 2 })
+        await api.idle()
+        expect(updates.at(-1)!.previous).toBeUndefined()
+
+        // Disabled voiceStates cache always delivers undefined previous
+        await disabled.emit("VOICE_STATE_UPDATE", joinA)
+        await disabled.emit("VOICE_STATE_UPDATE", muteA)
+        await disabled.idle()
+        expect(previous(disabledUpdates)).toEqual([undefined, undefined])
+    },
+)

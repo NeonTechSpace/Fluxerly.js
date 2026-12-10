@@ -27,6 +27,7 @@
                 "history-and-cache",
                 "emoji-and-stickers",
                 "webhooks-and-oauth",
+                "edge-and-dashboards",
                 "raw-requests-and-events"
             ]
         },
@@ -34,6 +35,7 @@
             "title": "Running in production",
             "items": [
                 "production-checklist",
+                "production-patterns",
                 "configuration",
                 "self-hosted",
                 "logging",

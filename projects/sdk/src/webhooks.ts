@@ -517,19 +517,11 @@ function hasControlOrSpace(value: string): boolean {
     return false
 }
 
-/**
- * Strictly parse a Fluxer incoming webhook URL (`https://{host}/api(/v{n})?/webhooks/{id}/{token}`) into its decimal
- * ID, token and optional self-hosted `instance` origin.
- * Rejects non-HTTPS URLs, userinfo, query parameters, fragments, percent-encoded or traversal path segments, invalid
- * IDs and invalid tokens with ConfigurationError without quoting the input URL or token
- *
- * @category Invites and webhooks
- */
-export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
+function parseValidatedHttpsWebhookUrl(url: string | URL): { readonly raw: string; readonly parsed: URL } {
     if (typeof url !== "string" && !(url instanceof URL))
         throw new ConfigurationError("configuration", "Webhook URL must be an https:// URL string or URL object")
     const raw = typeof url === "string" ? url : url.href
-    if (raw.length === 0 || raw !== raw.trim() || hasControlOrSpace(raw))
+    if (raw.length === 0 || raw !== raw.trim() || hasControlOrSpace(raw) || raw.includes("\\"))
         throw new ConfigurationError("configuration", "Webhook URL must be a valid https:// webhook URL")
     if (raw.includes("?") || raw.includes("#"))
         throw new ConfigurationError("configuration", "Webhook URL must not contain query parameters or a fragment")
@@ -542,15 +534,29 @@ export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
     }
     if (parsed.protocol !== "https:")
         throw new ConfigurationError("configuration", "Webhook URL must use the https: protocol")
+    if (!/^https:\/\//i.test(raw))
+        throw new ConfigurationError("configuration", "Webhook URL must be a valid https:// webhook URL")
     if (parsed.username !== "" || parsed.password !== "")
         throw new ConfigurationError("configuration", "Webhook URL must not contain userinfo")
+    return { raw, parsed }
+}
+
+/**
+ * Strictly parse a Fluxer incoming webhook URL (`https://{host}/api(/v{n})?/webhooks/{id}/{token}`) into its decimal
+ * ID, token and optional self-hosted `instance` origin.
+ * Rejects non-HTTPS URLs, userinfo, query parameters, fragments, percent-encoded or traversal path segments, invalid
+ * IDs and invalid tokens with ConfigurationError without quoting the input URL or token
+ *
+ * @category Invites and webhooks
+ */
+export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
+    const { raw, parsed } = parseValidatedHttpsWebhookUrl(url)
     const afterScheme = raw.slice("https://".length)
     const slashIndex = afterScheme.indexOf("/")
     const authority = slashIndex === -1 ? afterScheme : afterScheme.slice(0, slashIndex)
     const rawPath = slashIndex === -1 ? "" : afterScheme.slice(slashIndex)
     if (authority.includes("@")) throw new ConfigurationError("configuration", "Webhook URL must not contain userinfo")
     if (
-        rawPath.includes("\\") ||
         rawPath.includes("%") ||
         rawPath.includes("//") ||
         rawPath.includes("/.") ||

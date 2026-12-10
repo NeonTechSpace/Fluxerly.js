@@ -1,9 +1,8 @@
 import { operationErrorMessage } from "./api-errors.js"
 import { FluxerlyError, operationDetails } from "./errors.js"
-import { err, ok, type Result } from "neverthrow"
 import { GuildMemberProfileFlags } from "./guilds.js"
 import type { Guild, GuildMember, GuildRole } from "./guilds.js"
-import { valueOrThrow } from "./helpers.js"
+import { pureErr, pureOk, valueOrThrow, type PureResult } from "./helpers.js"
 import { inputId } from "./internal/decode/primitives.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
 import type { DirectMessageChannel, ProfileBadge, User, UserProfileFields } from "./users.js"
@@ -236,54 +235,58 @@ function assetError(operation: AssetOperation, reason: AssetUrlError["reason"]):
     return new AssetUrlError(operation, reason)
 }
 
-function target(value: unknown, operation: AssetOperation): Result<Record<string, unknown>, AssetUrlError> {
+function mapPure<A, B>(result: PureResult<A, AssetUrlError>, fn: (value: A) => B): PureResult<B, AssetUrlError> {
+    return result.ok ? pureOk(fn(result.value)) : result
+}
+
+function target(value: unknown, operation: AssetOperation): PureResult<Record<string, unknown>, AssetUrlError> {
     return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? ok(value as Record<string, unknown>)
-        : err(assetError(operation, "target"))
+        ? pureOk(value as Record<string, unknown>)
+        : pureErr(assetError(operation, "target"))
 }
 
-function id(value: unknown, operation: AssetOperation): Result<string, AssetUrlError> {
+function id(value: unknown, operation: AssetOperation): PureResult<string, AssetUrlError> {
     const trimmed = inputId(value)
-    return trimmed === undefined ? err(assetError(operation, "id")) : ok(trimmed)
+    return trimmed === undefined ? pureErr(assetError(operation, "id")) : pureOk(trimmed)
 }
 
-function hash(value: unknown, operation: AssetOperation): Result<string, AssetUrlError> {
+function hash(value: unknown, operation: AssetOperation): PureResult<string, AssetUrlError> {
     return typeof value === "string" && value !== "a_" && hashPattern.test(value)
-        ? ok(value)
-        : err(assetError(operation, "hash"))
+        ? pureOk(value)
+        : pureErr(assetError(operation, "hash"))
 }
 
-function optionalHash(value: unknown, operation: AssetOperation): Result<AssetHash, AssetUrlError> {
-    if (value === undefined || value === null) return ok(value)
+function optionalHash(value: unknown, operation: AssetOperation): PureResult<AssetHash, AssetUrlError> {
+    if (value === undefined || value === null) return pureOk(value)
     return hash(value, operation)
 }
 
 function userTarget(
     value: unknown,
     operation: AssetOperation,
-): Result<Readonly<{ id: string; avatar: string | null }>, AssetUrlError> {
+): PureResult<Readonly<{ id: string; avatar: string | null }>, AssetUrlError> {
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(resolved.error)
+    if (!resolved.ok) return resolved
     const userId = id(resolved.value.id, operation)
-    if (userId.isErr()) return err(userId.error)
-    if (resolved.value.avatar === null) return ok({ id: userId.value, avatar: null })
-    return hash(resolved.value.avatar, operation).map((avatar) => ({ id: userId.value, avatar }))
+    if (!userId.ok) return userId
+    if (resolved.value.avatar === null) return pureOk({ id: userId.value, avatar: null })
+    return mapPure(hash(resolved.value.avatar, operation), (avatar) => ({ id: userId.value, avatar }))
 }
 
 function memberTarget(
     value: unknown,
     property: "avatar" | "banner",
     operation: AssetOperation,
-): Result<Readonly<{ guildId: string; userId: string; asset: AssetHash; profileFlags?: unknown }>, AssetUrlError> {
+): PureResult<Readonly<{ guildId: string; userId: string; asset: AssetHash; profileFlags?: unknown }>, AssetUrlError> {
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(resolved.error)
+    if (!resolved.ok) return resolved
     const guildId = id(resolved.value.guildId, operation)
-    if (guildId.isErr()) return err(guildId.error)
+    if (!guildId.ok) return guildId
     const userId = id(resolved.value.userId, operation)
-    if (userId.isErr()) return err(userId.error)
+    if (!userId.ok) return userId
     const asset = optionalHash(resolved.value[property], operation)
-    if (asset.isErr()) return err(asset.error)
-    return ok({
+    if (!asset.ok) return asset
+    return pureOk({
         guildId: guildId.value,
         userId: userId.value,
         asset: asset.value,
@@ -297,25 +300,25 @@ function guildTarget(
     value: unknown,
     property: "icon" | "banner" | "splash" | "embedSplash",
     operation: AssetOperation,
-): Result<Readonly<{ id: string; asset: AssetHash }>, AssetUrlError> {
+): PureResult<Readonly<{ id: string; asset: AssetHash }>, AssetUrlError> {
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(resolved.error)
+    if (!resolved.ok) return resolved
     const guildId = id(resolved.value.id, operation)
-    if (guildId.isErr()) return err(guildId.error)
-    return optionalHash(resolved.value[property], operation).map((asset) => ({ id: guildId.value, asset }))
+    if (!guildId.ok) return guildId
+    return mapPure(optionalHash(resolved.value[property], operation), (asset) => ({ id: guildId.value, asset }))
 }
 
 function expressionTarget(
     value: unknown,
     operation: "assets.emoji" | "assets.sticker",
-): Result<Readonly<{ id: string; animated: boolean }>, AssetUrlError> {
+): PureResult<Readonly<{ id: string; animated: boolean }>, AssetUrlError> {
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(resolved.error)
+    if (!resolved.ok) return resolved
     const expressionId = id(resolved.value.id, operation)
-    if (expressionId.isErr()) return err(expressionId.error)
+    if (!expressionId.ok) return expressionId
     return typeof resolved.value.animated === "boolean"
-        ? ok({ id: expressionId.value, animated: resolved.value.animated })
-        : err(assetError(operation, "target"))
+        ? pureOk({ id: expressionId.value, animated: resolved.value.animated })
+        : pureErr(assetError(operation, "target"))
 }
 
 const imageOptionKeys = new Set(["size", "format", "animated", "quality", "download"])
@@ -326,46 +329,48 @@ function imageOptions(
     operation: AssetOperation,
     defaultAnimated: boolean | undefined,
     includeDefaultAnimated: boolean,
-): Result<AssetOptions, AssetUrlError> {
+): PureResult<AssetOptions, AssetUrlError> {
     if (value === undefined)
-        return ok({
+        return pureOk({
             format: AssetFormats.Webp,
             ...(includeDefaultAnimated && defaultAnimated ? { animated: true } : {}),
         })
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(assetError(operation, "options"))
+    if (!resolved.ok) return pureErr(assetError(operation, "options"))
     if (!Object.keys(resolved.value).every((key) => imageOptionKeys.has(key)))
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
 
     const inputSize = resolved.value.size
     if (
         inputSize !== undefined &&
         (typeof inputSize !== "number" || !Number.isInteger(inputSize) || inputSize < 0 || inputSize > largestSize)
     )
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const size = typeof inputSize === "number" ? inputSize : undefined
     const inputFormat = resolved.value.format
     if (
         inputFormat !== undefined &&
         (typeof inputFormat !== "string" || !Object.values(AssetFormats).includes(inputFormat as AssetFormat))
     )
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const format: AssetFormat = typeof inputFormat === "string" ? (inputFormat as AssetFormat) : AssetFormats.Webp
     const inputAnimated = resolved.value.animated
-    if (inputAnimated !== undefined && typeof inputAnimated !== "boolean") return err(assetError(operation, "options"))
+    if (inputAnimated !== undefined && typeof inputAnimated !== "boolean")
+        return pureErr(assetError(operation, "options"))
     const animated = typeof inputAnimated === "boolean" ? inputAnimated : undefined
     const inputQuality = resolved.value.quality
     if (inputQuality !== undefined && (typeof inputQuality !== "string" || !qualityValues.has(inputQuality)))
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const quality = typeof inputQuality === "string" ? (inputQuality as AssetQuality) : undefined
     const inputDownload = resolved.value.download
-    if (inputDownload !== undefined && typeof inputDownload !== "boolean") return err(assetError(operation, "options"))
+    if (inputDownload !== undefined && typeof inputDownload !== "boolean")
+        return pureErr(assetError(operation, "options"))
     const download = typeof inputDownload === "boolean" ? inputDownload : undefined
 
     const effectiveAnimated = animated ?? defaultAnimated
     if (effectiveAnimated === true && (format === AssetFormats.Png || format === AssetFormats.Jpeg))
-        return err(assetError(operation, "options"))
-    return ok({
+        return pureErr(assetError(operation, "options"))
+    return pureOk({
         ...(size === undefined ? {} : { size }),
         format,
         ...(animated === undefined
@@ -381,21 +386,21 @@ function imageOptions(
 function badgeOptions(
     value: unknown,
     operation: "assets.profileBadge",
-): Result<Readonly<{ format: AssetFormat; small: boolean }>, AssetUrlError> {
-    if (value === undefined) return ok({ format: AssetFormats.Webp, small: false })
+): PureResult<Readonly<{ format: AssetFormat; small: boolean }>, AssetUrlError> {
+    if (value === undefined) return pureOk({ format: AssetFormats.Webp, small: false })
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(assetError(operation, "options"))
+    if (!resolved.ok) return pureErr(assetError(operation, "options"))
     if (!Object.keys(resolved.value).every((key) => key === "format" || key === "small"))
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const inputFormat = resolved.value.format
     if (
         inputFormat !== undefined &&
         (typeof inputFormat !== "string" || !Object.values(AssetFormats).includes(inputFormat as AssetFormat))
     )
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const inputSmall = resolved.value.small
-    if (inputSmall !== undefined && typeof inputSmall !== "boolean") return err(assetError(operation, "options"))
-    return ok({
+    if (inputSmall !== undefined && typeof inputSmall !== "boolean") return pureErr(assetError(operation, "options"))
+    return pureOk({
         format: typeof inputFormat === "string" ? (inputFormat as AssetFormat) : AssetFormats.Webp,
         small: inputSmall === true,
     })
@@ -405,24 +410,25 @@ function stickerOptions(
     value: unknown,
     operation: "assets.sticker",
     defaultAnimated: boolean,
-): Result<Omit<AssetOptions, "format">, AssetUrlError> {
-    if (value === undefined) return ok(defaultAnimated ? { animated: true } : {})
+): PureResult<Omit<AssetOptions, "format">, AssetUrlError> {
+    if (value === undefined) return pureOk(defaultAnimated ? { animated: true } : {})
     const resolved = target(value, operation)
-    if (resolved.isErr()) return err(assetError(operation, "options"))
+    if (!resolved.ok) return pureErr(assetError(operation, "options"))
     if (!Object.keys(resolved.value).every((key) => key === "size" || key === "animated"))
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
 
     const inputSize = resolved.value.size
     if (
         inputSize !== undefined &&
         (typeof inputSize !== "number" || !Number.isInteger(inputSize) || inputSize < 0 || inputSize > largestSize)
     )
-        return err(assetError(operation, "options"))
+        return pureErr(assetError(operation, "options"))
     const size = typeof inputSize === "number" ? inputSize : undefined
     const inputAnimated = resolved.value.animated
-    if (inputAnimated !== undefined && typeof inputAnimated !== "boolean") return err(assetError(operation, "options"))
+    if (inputAnimated !== undefined && typeof inputAnimated !== "boolean")
+        return pureErr(assetError(operation, "options"))
     const animated = typeof inputAnimated === "boolean" ? inputAnimated : undefined
-    return ok({
+    return pureOk({
         ...(size === undefined ? {} : { size }),
         ...(animated === undefined ? (defaultAnimated ? { animated: true } : {}) : { animated }),
     })
@@ -444,8 +450,8 @@ function ownerAsset(
     path: (id: string, hash: string, format: AssetFormat) => string,
     options: AssetUrlOptions | undefined,
     operation: AssetOperation,
-): Result<string, AssetUrlError> {
-    return imageOptions(options, operation, assetHash.startsWith("a_"), false).map((resolved) =>
+): PureResult<string, AssetUrlError> {
+    return mapPure(imageOptions(options, operation, assetHash.startsWith("a_"), false), (resolved) =>
         mediaUrl(path(ownerId, assetHash, resolved.format), resolved),
     )
 }
@@ -457,17 +463,17 @@ function staticDefaultAvatar(userId: string): string {
 function validateImageOptions(
     options: AssetUrlOptions | undefined,
     operation: AssetOperation,
-): Result<void, AssetUrlError> {
-    return imageOptions(options, operation, undefined, false).map(() => undefined)
+): PureResult<void, AssetUrlError> {
+    return mapPure(imageOptions(options, operation, undefined, false), () => undefined)
 }
 
 function displayUserAvatar(
     user: Readonly<{ id: string; avatar: string | null }>,
     options: AssetUrlOptions | undefined,
     operation: "assets.displayAvatar" | "assets.displayMemberAvatar",
-): Result<string, AssetUrlError> {
+): PureResult<string, AssetUrlError> {
     return user.avatar === null
-        ? validateImageOptions(options, operation).map(() => staticDefaultAvatar(user.id))
+        ? mapPure(validateImageOptions(options, operation), () => staticDefaultAvatar(user.id))
         : ownerAsset(user.id, user.avatar, (id, hash, format) => `/avatars/${id}/${hash}.${format}`, options, operation)
 }
 
@@ -477,22 +483,22 @@ function absentOrOwnerAsset(
     path: (id: string, hash: string, format: AssetFormat) => string,
     options: AssetUrlOptions | undefined,
     operation: AssetOperation,
-): Result<string | null | undefined, AssetUrlError> {
+): PureResult<string | null | undefined, AssetUrlError> {
     return assetHash === undefined
-        ? validateImageOptions(options, operation).map(() => undefined)
+        ? mapPure(validateImageOptions(options, operation), () => undefined)
         : assetHash === null
-          ? validateImageOptions(options, operation).map(() => null)
+          ? mapPure(validateImageOptions(options, operation), () => null)
           : ownerAsset(ownerId, assetHash, path, options, operation)
 }
 
 function memberProfileFlags(
     value: unknown,
     operation: "assets.displayMemberAvatar" | "assets.displayMemberBanner",
-): Result<number | null | undefined, AssetUrlError> {
-    if (value === undefined || value === null) return ok(value)
+): PureResult<number | null | undefined, AssetUrlError> {
+    if (value === undefined || value === null) return pureOk(value)
     return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647
-        ? ok(value)
-        : err(assetError(operation, "target"))
+        ? pureOk(value)
+        : pureErr(assetError(operation, "target"))
 }
 
 /**
@@ -640,7 +646,7 @@ export type AssetHelpers = Readonly<{
     sticker(sticker: Pick<GuildSticker, "id" | "animated">, options?: StickerAssetUrlOptions): string
 }>
 
-/** Result-returning URL builders behind the public asset helpers, which throw their AssetUrlError */
+/** PureResult-returning URL builders behind the public asset helpers, which throw their AssetUrlError */
 const assetUrls = Object.freeze({
     userBanner(
         profile: Readonly<{
@@ -648,32 +654,32 @@ const assetUrls = Object.freeze({
             profile: Pick<UserProfileFields, "banner">
         }>,
         options?: AssetUrlOptions,
-    ): Result<string | null, AssetUrlError> {
+    ): PureResult<string | null, AssetUrlError> {
         const operation = "assets.userBanner"
         const resolved = target(profile, operation)
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         const user = target(resolved.value.user, operation)
-        if (user.isErr()) return err(user.error)
+        if (!user.ok) return user
         const userId = id(user.value.id, operation)
-        if (userId.isErr()) return err(userId.error)
+        if (!userId.ok) return userId
         const fields = target(resolved.value.profile, operation)
-        if (fields.isErr()) return err(fields.error)
-        if (fields.value.banner === null) return validateImageOptions(options, operation).map(() => null)
-        return hash(fields.value.banner, operation).andThen((banner) =>
-            ownerAsset(
-                userId.value,
-                banner,
-                (id, hash, format) => `/banners/${id}/${hash}.${format}`,
-                options,
-                operation,
-            ),
+        if (!fields.ok) return fields
+        if (fields.value.banner === null) return mapPure(validateImageOptions(options, operation), () => null)
+        const banner = hash(fields.value.banner, operation)
+        if (!banner.ok) return banner
+        return ownerAsset(
+            userId.value,
+            banner.value,
+            (id, hash, format) => `/banners/${id}/${hash}.${format}`,
+            options,
+            operation,
         )
     },
-    avatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): Result<string | null, AssetUrlError> {
+    avatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): PureResult<string | null, AssetUrlError> {
         const resolved = userTarget(user, "assets.avatar")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return resolved.value.avatar === null
-            ? validateImageOptions(options, "assets.avatar").map(() => null)
+            ? mapPure(validateImageOptions(options, "assets.avatar"), () => null)
             : ownerAsset(
                   resolved.value.id,
                   resolved.value.avatar,
@@ -682,20 +688,20 @@ const assetUrls = Object.freeze({
                   "assets.avatar",
               )
     },
-    defaultAvatar(userId: string): Result<string, AssetUrlError> {
-        return id(userId, "assets.defaultAvatar").map(staticDefaultAvatar)
+    defaultAvatar(userId: string): PureResult<string, AssetUrlError> {
+        return mapPure(id(userId, "assets.defaultAvatar"), staticDefaultAvatar)
     },
-    displayAvatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): Result<string, AssetUrlError> {
+    displayAvatar(user: Pick<User, "id" | "avatar">, options?: AssetUrlOptions): PureResult<string, AssetUrlError> {
         const resolved = userTarget(user, "assets.displayAvatar")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return displayUserAvatar(resolved.value, options, "assets.displayAvatar")
     },
     memberAvatar(
         member: Pick<GuildMember, "guildId" | "userId" | "avatar">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = memberTarget(member, "avatar", "assets.memberAvatar")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.userId,
             resolved.value.asset,
@@ -707,9 +713,9 @@ const assetUrls = Object.freeze({
     memberBanner(
         member: Pick<GuildMember, "guildId" | "userId" | "banner">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = memberTarget(member, "banner", "assets.memberBanner")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.userId,
             resolved.value.asset,
@@ -722,23 +728,23 @@ const assetUrls = Object.freeze({
         user: Pick<User, "id" | "avatar">,
         member: Pick<GuildMember, "guildId" | "userId" | "avatar" | "profileFlags">,
         options?: AssetUrlOptions,
-    ): Result<string | undefined, AssetUrlError> {
+    ): PureResult<string | undefined, AssetUrlError> {
         const resolvedUser = userTarget(user, "assets.displayMemberAvatar")
-        if (resolvedUser.isErr()) return err(resolvedUser.error)
+        if (!resolvedUser.ok) return resolvedUser
         const resolvedMember = memberTarget(member, "avatar", "assets.displayMemberAvatar")
-        if (resolvedMember.isErr()) return err(resolvedMember.error)
+        if (!resolvedMember.ok) return resolvedMember
         if (resolvedUser.value.id !== resolvedMember.value.userId)
-            return err(assetError("assets.displayMemberAvatar", "target"))
+            return pureErr(assetError("assets.displayMemberAvatar", "target"))
         const profileFlags = memberProfileFlags(resolvedMember.value.profileFlags, "assets.displayMemberAvatar")
-        if (profileFlags.isErr()) return err(profileFlags.error)
+        if (!profileFlags.ok) return profileFlags
         if (profileFlags.value === undefined)
-            return validateImageOptions(options, "assets.displayMemberAvatar").map(() => undefined)
+            return mapPure(validateImageOptions(options, "assets.displayMemberAvatar"), () => undefined)
         if (profileFlags.value !== null && (profileFlags.value & GuildMemberProfileFlags.AvatarUnset) !== 0)
-            return validateImageOptions(options, "assets.displayMemberAvatar").map(() =>
+            return mapPure(validateImageOptions(options, "assets.displayMemberAvatar"), () =>
                 staticDefaultAvatar(resolvedUser.value.id),
             )
         if (resolvedMember.value.asset === undefined)
-            return validateImageOptions(options, "assets.displayMemberAvatar").map(() => undefined)
+            return mapPure(validateImageOptions(options, "assets.displayMemberAvatar"), () => undefined)
         return resolvedMember.value.asset === null
             ? displayUserAvatar(resolvedUser.value, options, "assets.displayMemberAvatar")
             : ownerAsset(
@@ -756,28 +762,28 @@ const assetUrls = Object.freeze({
         }>,
         member: Pick<GuildMember, "guildId" | "userId" | "banner" | "profileFlags">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const operation = "assets.displayMemberBanner"
         const resolvedProfile = target(profile, operation)
-        if (resolvedProfile.isErr()) return err(resolvedProfile.error)
+        if (!resolvedProfile.ok) return resolvedProfile
         const user = target(resolvedProfile.value.user, operation)
-        if (user.isErr()) return err(user.error)
+        if (!user.ok) return user
         const userId = id(user.value.id, operation)
-        if (userId.isErr()) return err(userId.error)
+        if (!userId.ok) return userId
         const fields = target(resolvedProfile.value.profile, operation)
-        if (fields.isErr()) return err(fields.error)
-        const accountBanner = fields.value.banner === null ? ok(null) : hash(fields.value.banner, operation)
-        if (accountBanner.isErr()) return err(accountBanner.error)
+        if (!fields.ok) return fields
+        const accountBanner = fields.value.banner === null ? pureOk(null) : hash(fields.value.banner, operation)
+        if (!accountBanner.ok) return accountBanner
         const resolvedMember = memberTarget(member, "banner", operation)
-        if (resolvedMember.isErr()) return err(resolvedMember.error)
-        if (userId.value !== resolvedMember.value.userId) return err(assetError(operation, "target"))
+        if (!resolvedMember.ok) return resolvedMember
+        if (userId.value !== resolvedMember.value.userId) return pureErr(assetError(operation, "target"))
         const profileFlags = memberProfileFlags(resolvedMember.value.profileFlags, operation)
-        if (profileFlags.isErr()) return err(profileFlags.error)
-        if (profileFlags.value === undefined) return validateImageOptions(options, operation).map(() => undefined)
+        if (!profileFlags.ok) return profileFlags
+        if (profileFlags.value === undefined) return mapPure(validateImageOptions(options, operation), () => undefined)
         if (profileFlags.value !== null && (profileFlags.value & GuildMemberProfileFlags.BannerUnset) !== 0)
-            return validateImageOptions(options, operation).map(() => null)
+            return mapPure(validateImageOptions(options, operation), () => null)
         if (resolvedMember.value.asset === undefined)
-            return validateImageOptions(options, operation).map(() => undefined)
+            return mapPure(validateImageOptions(options, operation), () => undefined)
         if (resolvedMember.value.asset !== null)
             return ownerAsset(
                 resolvedMember.value.userId,
@@ -787,7 +793,7 @@ const assetUrls = Object.freeze({
                 operation,
             )
         return accountBanner.value === null
-            ? validateImageOptions(options, operation).map(() => null)
+            ? mapPure(validateImageOptions(options, operation), () => null)
             : ownerAsset(
                   userId.value,
                   accountBanner.value,
@@ -799,32 +805,32 @@ const assetUrls = Object.freeze({
     directMessageIcon(
         channel: Pick<DirectMessageChannel, "id" | "icon">,
         options?: AssetUrlOptions,
-    ): Result<string | null, AssetUrlError> {
+    ): PureResult<string | null, AssetUrlError> {
         const operation = "assets.directMessageIcon"
         const resolved = target(channel, operation)
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         const channelId = id(resolved.value.id, operation)
-        if (channelId.isErr()) return err(channelId.error)
-        if (resolved.value.icon === null) return validateImageOptions(options, operation).map(() => null)
-        return hash(resolved.value.icon, operation).andThen((icon) =>
-            ownerAsset(
-                channelId.value,
-                icon,
-                (id, hash, format) => `/icons/${id}/${hash}.${format}`,
-                options,
-                operation,
-            ),
+        if (!channelId.ok) return channelId
+        if (resolved.value.icon === null) return mapPure(validateImageOptions(options, operation), () => null)
+        const icon = hash(resolved.value.icon, operation)
+        if (!icon.ok) return icon
+        return ownerAsset(
+            channelId.value,
+            icon.value,
+            (id, hash, format) => `/icons/${id}/${hash}.${format}`,
+            options,
+            operation,
         )
     },
     webhookAvatar(
         webhook: Pick<Webhook, "id" | "avatar">,
         options?: AssetUrlOptions,
-    ): Result<string | null, AssetUrlError> {
+    ): PureResult<string | null, AssetUrlError> {
         const operation = "assets.webhookAvatar"
         const resolved = userTarget(webhook, operation)
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return resolved.value.avatar === null
-            ? validateImageOptions(options, operation).map(() => null)
+            ? mapPure(validateImageOptions(options, operation), () => null)
             : ownerAsset(
                   resolved.value.id,
                   resolved.value.avatar,
@@ -836,31 +842,33 @@ const assetUrls = Object.freeze({
     profileBadge(
         badge: Pick<ProfileBadge, "asset" | "assetUrl" | "smallAsset">,
         options?: ProfileBadgeAssetUrlOptions,
-    ): Result<string | null, AssetUrlError> {
+    ): PureResult<string | null, AssetUrlError> {
         const operation = "assets.profileBadge"
         const resolved = target(badge, operation)
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         const rawAssetUrl = resolved.value.assetUrl
         if (rawAssetUrl !== null && (typeof rawAssetUrl !== "string" || rawAssetUrl.length === 0))
-            return err(assetError(operation, "target"))
+            return pureErr(assetError(operation, "target"))
         const rawAsset = resolved.value.asset
-        const parsedAsset = rawAsset === null ? ok(null) : hash(rawAsset, operation)
-        if (parsedAsset.isErr()) return err(parsedAsset.error)
+        const parsedAsset = rawAsset === null ? pureOk(null) : hash(rawAsset, operation)
+        if (!parsedAsset.ok) return parsedAsset
         const rawSmall = resolved.value.smallAsset
-        const parsedSmall = rawSmall === undefined ? ok(undefined) : hash(rawSmall, operation)
-        if (parsedSmall.isErr()) return err(parsedSmall.error)
+        const parsedSmall = rawSmall === undefined ? pureOk(undefined) : hash(rawSmall, operation)
+        if (!parsedSmall.ok) return parsedSmall
         const parsedOptions = badgeOptions(options, operation)
-        if (parsedOptions.isErr()) return err(parsedOptions.error)
-        if (rawAssetUrl !== null) return ok(rawAssetUrl)
+        if (!parsedOptions.ok) return parsedOptions
+        if (rawAssetUrl !== null) return pureOk(rawAssetUrl)
         const selected = parsedOptions.value.small ? (parsedSmall.value ?? parsedAsset.value) : parsedAsset.value
-        return selected === null ? ok(null) : ok(`${staticOrigin}/badges/${selected}.${parsedOptions.value.format}`)
+        return selected === null
+            ? pureOk(null)
+            : pureOk(`${staticOrigin}/badges/${selected}.${parsedOptions.value.format}`)
     },
     roleIcon(
         role: Pick<GuildRole, "id" | "icon">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = guildTarget(role, "icon", "assets.roleIcon")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.id,
             resolved.value.asset,
@@ -872,9 +880,9 @@ const assetUrls = Object.freeze({
     guildIcon(
         guild: Pick<Guild, "id" | "icon">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = guildTarget(guild, "icon", "assets.guildIcon")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.id,
             resolved.value.asset,
@@ -886,9 +894,9 @@ const assetUrls = Object.freeze({
     guildBanner(
         guild: Pick<Guild, "id" | "banner">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = guildTarget(guild, "banner", "assets.guildBanner")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.id,
             resolved.value.asset,
@@ -900,9 +908,9 @@ const assetUrls = Object.freeze({
     guildSplash(
         guild: Pick<Guild, "id" | "splash">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = guildTarget(guild, "splash", "assets.guildSplash")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.id,
             resolved.value.asset,
@@ -914,9 +922,9 @@ const assetUrls = Object.freeze({
     guildEmbedSplash(
         guild: Pick<Guild, "id" | "embedSplash">,
         options?: AssetUrlOptions,
-    ): Result<string | null | undefined, AssetUrlError> {
+    ): PureResult<string | null | undefined, AssetUrlError> {
         const resolved = guildTarget(guild, "embedSplash", "assets.guildEmbedSplash")
-        if (resolved.isErr()) return err(resolved.error)
+        if (!resolved.ok) return resolved
         return absentOrOwnerAsset(
             resolved.value.id,
             resolved.value.asset,
@@ -925,20 +933,20 @@ const assetUrls = Object.freeze({
             "assets.guildEmbedSplash",
         )
     },
-    emoji(emoji: Pick<GuildEmoji, "id" | "animated">, options?: AssetUrlOptions): Result<string, AssetUrlError> {
+    emoji(emoji: Pick<GuildEmoji, "id" | "animated">, options?: AssetUrlOptions): PureResult<string, AssetUrlError> {
         const resolved = expressionTarget(emoji, "assets.emoji")
-        if (resolved.isErr()) return err(resolved.error)
-        return imageOptions(options, "assets.emoji", resolved.value.animated, true).map((assetOptions) =>
+        if (!resolved.ok) return resolved
+        return mapPure(imageOptions(options, "assets.emoji", resolved.value.animated, true), (assetOptions) =>
             mediaUrl(`/emojis/${resolved.value.id}.${assetOptions.format}`, assetOptions),
         )
     },
     sticker(
         sticker: Pick<GuildSticker, "id" | "animated">,
         options?: StickerAssetUrlOptions,
-    ): Result<string, AssetUrlError> {
+    ): PureResult<string, AssetUrlError> {
         const resolved = expressionTarget(sticker, "assets.sticker")
-        if (resolved.isErr()) return err(resolved.error)
-        return stickerOptions(options, "assets.sticker", resolved.value.animated).map((assetOptions) =>
+        if (!resolved.ok) return resolved
+        return mapPure(stickerOptions(options, "assets.sticker", resolved.value.animated), (assetOptions) =>
             mediaUrl(`/stickers/${resolved.value.id}.webp`, assetOptions),
         )
     },
@@ -964,6 +972,8 @@ const assetUrls = Object.freeze({
  *     return { avatar, memberAvatar, icon, emojiUrl, banner }
  * }
  * ```
+ *
+ * @category Builders and formatting
  */
 export const assets: AssetHelpers = Object.freeze({
     userBanner: (...input: Parameters<typeof assetUrls.userBanner>) => valueOrThrow(assetUrls.userBanner(...input)),
@@ -1000,6 +1010,8 @@ export const assets: AssetHelpers = Object.freeze({
  *
  * This keeps the hosted `assets` export stable while preserving its local input
  * validation, including thrown AssetUrlError, for a selected instance
+ *
+ * @category Builders and formatting
  */
 export function createInstanceAssets(media: string, staticCdn: string): AssetHelpers {
     const project = <A extends string | null | undefined>(url: A): A => {

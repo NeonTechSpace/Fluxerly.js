@@ -1,4 +1,3 @@
-import type { Result } from "neverthrow"
 import { assets as sharedAssets, type AssetHelpers } from "#sdk/assets"
 import { colors as sharedColors, type ColorInput, type RgbColor } from "#sdk/colors"
 import { text as sharedText, type TextHelpers } from "#sdk/text"
@@ -14,6 +13,7 @@ import {
     type LinkHelpers,
     type Mention,
     type PermissionBitHelpers,
+    type PureResult,
     type TimestampMarkup,
     type TimestampStyle,
 } from "#sdk/helpers"
@@ -21,11 +21,11 @@ import * as Effect from "effect/Effect"
 
 export type { AssetHelpers, LinkHelpers, PermissionBitHelpers, TextHelpers }
 
-/** Run a try-helper when the Effect executes, moving its Err into the typed error channel */
-function resultEffect<A>(create: () => Result<A, HelperError>): Effect.Effect<A, HelperError> {
+/** Run a try-helper when the Effect executes, moving its failure into the typed error channel */
+function pureResultEffect<A>(create: () => PureResult<A, HelperError>): Effect.Effect<A, HelperError> {
     return Effect.suspend(() => {
         const result = create()
-        return result.isOk() ? Effect.succeed(result.value) : Effect.fail(result.error)
+        return result.ok ? Effect.succeed(result.value) : Effect.fail(result.error)
     })
 }
 
@@ -43,6 +43,32 @@ export type FormatHelpers = Readonly<{
      * It does not change a message's `allowedMentions` or enable notifications
      */
     escapeMarkdown: (value: string) => string
+    /**
+     * Wrap text in a fenced Markdown code block whose opening and closing backtick fence is strictly longer than any
+     * backtick run inside the text (at least three backticks).
+     * Pass an optional language tag without backticks or line breaks.
+     * Throws HelperError for non-string text or an invalid language tag
+     */
+    codeBlock: (value: string, language?: string) => string
+    /**
+     * Wrap text in an inline Markdown code span using a backtick delimiter longer than any backtick run inside the text,
+     * adding single-space padding when needed so leading or trailing backticks and spaces stay intact.
+     * Throws HelperError for non-string input
+     */
+    inlineCode: (value: string) => string
+    /**
+     * Format a finite nonnegative duration in milliseconds as a concise human-readable string such as `"450ms"`,
+     * `"1.5s"`, `"2m 30s"` or `"1d 2h 3m 4s"`.
+     * Throws HelperError for negative, non-finite or non-number input
+     */
+    duration: (ms: number) => string
+    /**
+     * Remove user (`<@id>`, `<@!id>`), role (`<@&id>`) and mass (`@everyone`, `@here`) mention tokens from text,
+     * repeating until none remain so nested inputs cannot re-form a mention.
+     * Channel links (`<#id>`), surrounding whitespace and `allowedMentions` settings are unchanged.
+     * Throws HelperError for non-string input
+     */
+    stripMentions: (value: string) => string
     /**
      * Create `<@id>` text for a decimal user ID, such as `<@123>`, and return it directly.
      * Throws HelperError when the ID is not a valid decimal-string snowflake.
@@ -148,23 +174,27 @@ export type FormatHelpers = Readonly<{
  */
 export const format: FormatHelpers = Object.freeze({
     escapeMarkdown: sharedFormat.escapeMarkdown,
+    codeBlock: sharedFormat.codeBlock,
+    inlineCode: sharedFormat.inlineCode,
+    duration: sharedFormat.duration,
+    stripMentions: sharedFormat.stripMentions,
     userMention: sharedFormat.userMention,
     roleMention: sharedFormat.roleMention,
     channelMention: sharedFormat.channelMention,
     parseMention: sharedFormat.parseMention,
-    tryParseMention: (value: string) => resultEffect(() => sharedFormat.tryParseMention(value)),
+    tryParseMention: (value: string) => pureResultEffect(() => sharedFormat.tryParseMention(value)),
     timestamp: sharedFormat.timestamp,
     parseTimestamp: sharedFormat.parseTimestamp,
-    tryParseTimestamp: (value: string) => resultEffect(() => sharedFormat.tryParseTimestamp(value)),
+    tryParseTimestamp: (value: string) => pureResultEffect(() => sharedFormat.tryParseTimestamp(value)),
     customEmoji: sharedFormat.customEmoji,
     parseCustomEmoji: sharedFormat.parseCustomEmoji,
-    tryParseCustomEmoji: (value: string) => resultEffect(() => sharedFormat.tryParseCustomEmoji(value)),
+    tryParseCustomEmoji: (value: string) => pureResultEffect(() => sharedFormat.tryParseCustomEmoji(value)),
 })
 
 /**
  * Methods of the native snowflakes helper, which reads and converts decimal Fluxer IDs without losing precision.
  * Conversions return plain values and throw HelperError for invalid input, and such a throw inside Effect code becomes a defect.
- * The tryParse method returns an Effect that fails with HelperError in the error channel
+ * The tryParse and tryCreatedAt methods return Effects that fail with HelperError in the error channel
  *
  * @category Builders and formatting
  */
@@ -195,6 +225,13 @@ export type SnowflakeHelpers = Readonly<{
      */
     createdAt: (value: string) => Date
     /**
+     * Decode the UTC creation Date of a decimal-string ID with the same rules as createdAt, but report an invalid ID without throwing.
+     * The default API returns a Result holding the Date or HelperError.
+     * The native API returns an Effect that reads the ID when run and fails with HelperError.
+     * Use it for IDs received from users or other untrusted sources
+     */
+    tryCreatedAt: (value: string) => Effect.Effect<Date, HelperError, never>
+    /**
      * Make the smallest ID for a Date's exact UTC millisecond, useful as a time-based pagination boundary.
      * Throws HelperError for an invalid Date, a date before 2015-01-01 UTC or a result outside the ID range.
      * This does not create a resource.
@@ -215,15 +252,16 @@ export type SnowflakeHelpers = Readonly<{
 /** Validate Fluxer IDs, read their creation time or create pagination boundaries.
  * A snowflake is Fluxer's time-based decimal-string ID. Conversions use bigint to avoid Number precision loss.
  * They return plain values and throw HelperError for invalid input, which becomes a defect inside Effect code.
- * For IDs received from users, tryParse returns an Effect that fails with HelperError instead
+ * For IDs received from users, tryParse and tryCreatedAt return Effects that fail with HelperError instead
  *
  * @category Builders and formatting
  */
 export const snowflakes: SnowflakeHelpers = Object.freeze({
     isValid: sharedSnowflakes.isValid,
     parse: sharedSnowflakes.parse,
-    tryParse: (value: string) => resultEffect(() => sharedSnowflakes.tryParse(value)),
+    tryParse: (value: string) => pureResultEffect(() => sharedSnowflakes.tryParse(value)),
     createdAt: sharedSnowflakes.createdAt,
+    tryCreatedAt: (value: string) => pureResultEffect(() => sharedSnowflakes.tryCreatedAt(value)),
     boundary: sharedSnowflakes.boundary,
     shardFor: sharedSnowflakes.shardFor,
 })
@@ -290,13 +328,13 @@ export type ColorHelpers = Readonly<{
  */
 export const colors: ColorHelpers = Object.freeze({
     parse: sharedColors.parse,
-    tryParse: (value: ColorInput) => resultEffect(() => sharedColors.tryParse(value)),
+    tryParse: (value: ColorInput) => pureResultEffect(() => sharedColors.tryParse(value)),
     toHex: sharedColors.toHex,
     toRgb: sharedColors.toRgb,
 })
 
 /**
- * Split long text into length-bounded pieces without losing its contents, or truncate it to a length with a marker. Each lone surrogate becomes U+FFFD (�) first.
+ * Split long text into length-bounded pieces without losing its contents, or truncate it to a length with a marker. Each lone surrogate becomes U+FFFD first.
  * The caller chooses the length limit, how to send the result and any Markdown handling.
  * The maxLength option of split and truncate counts UTF-16 code units, and cuts fall between visible characters, so a result can be shorter. Only split cuts inside a single character, and only one longer than maxLength. Truncate returns the suffix alone when its first character does not fit before the suffix.
  * The split and truncate methods return their result directly, without sending it.

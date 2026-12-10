@@ -39,12 +39,31 @@ export interface ClientCaches<M extends MessageCore> {
     readonly botUser: User | undefined
 }
 
+const userCacheFlags = new WeakMap<UserCache, { readonly users: boolean; readonly directMessages: boolean }>()
+
+/** Cached per-client check of whether the users or directMessages caches are configured */
+function configuredUserKinds(userCache: UserCache): { readonly users: boolean; readonly directMessages: boolean } {
+    let flags = userCacheFlags.get(userCache)
+    if (flags === undefined) {
+        flags =
+            typeof userCache.diagnostics === "function"
+                ? {
+                      users: userCache.diagnostics("users").configured,
+                      directMessages: userCache.diagnostics("directMessages").configured,
+                  }
+                : { users: true, directMessages: true }
+        userCacheFlags.set(userCache, flags)
+    }
+    return flags
+}
+
 /** Clear every cache without closing it */
 export function clearCaches<M extends MessageCore>(caches: ClientCaches<M>) {
     caches.cache?.clear()
     caches.resources?.clear()
     caches.channelCache?.clear()
-    caches.userCache.clear()
+    const userKinds = configuredUserKinds(caches.userCache)
+    if (userKinds.users || userKinds.directMessages) caches.userCache.clear()
     caches.voiceStates?.clear()
 }
 
@@ -59,7 +78,7 @@ function previousSnapshot<M extends MessageCore, K extends EventName>(
     message: EventMap<M>[K],
     replacedGuild: Guild | undefined,
 ): PreviousSnapshot<K, M> {
-    const { cache, resources, channelCache } = caches
+    const { cache, resources, channelCache, voiceStates } = caches
     let previous: unknown
     if (event === "messageUpdate" || event === "messageDelete") previous = cache?.peek(message as MessageReference)
     else if (event === "messageDeleteBulk") {
@@ -82,6 +101,10 @@ function previousSnapshot<M extends MessageCore, K extends EventName>(
         replacedGuild?.id === (message as GuildDeletion).id
     )
         previous = replacedGuild
+    else if (event === "voiceStateUpdate") {
+        const state = message as EventMap["voiceStateUpdate"]
+        previous = voiceStates?.peek(state.guildId, state.connectionId)
+    }
     return previous as PreviousSnapshot<K, M>
 }
 
@@ -123,52 +146,59 @@ function applyEvent<M extends MessageCore, K extends EventName>(
     const { cache, resources, channelCache, userCache, voiceStates } = caches
     resources?.event(event, message)
     channelCache?.event(event, message)
-    if (event === "voiceStateSnapshot") {
-        const snapshot = message as EventMap["voiceStateSnapshot"]
-        voiceStates?.replaceGuild(snapshot.guildId, snapshot.voiceStates)
-    } else if (event === "voiceStateUpdate") {
-        voiceStates?.upsert(message as EventMap["voiceStateUpdate"])
-    } else if (event === "stageVoiceStatesSync") {
-        const sync = message as EventMap["stageVoiceStatesSync"]
-        voiceStates?.replaceChannel(sync.guildId, sync.channelId, sync.voiceStates, caches.botUserId)
-    } else if (event === "callCreate" || event === "callUpdate") {
-        const call = message as EventMap["callCreate"] | EventMap["callUpdate"]
-        voiceStates?.replaceChannel(null, call.channelId, call.voiceStates)
-    } else if (event === "callDelete") {
-        const deleted = message as EventMap["callDelete"]
-        voiceStates?.clearChannel(null, deleted.channelId)
-    } else if (event === "guildDelete") {
-        voiceStates?.clearGuild((message as GuildDeletion).id)
-    } else if (event === "guildSync") {
-        const sync = message as EventMap["guildSync"]
-        if (sync.unavailable) voiceStates?.clearGuild(sync.id)
-    } else if (event === "guildChannelDelete") {
-        const channel = message as GuildChannel
-        voiceStates?.clearChannel(channel.guildId, channel.id)
+    if (voiceStates !== undefined) {
+        if (event === "voiceStateSnapshot") {
+            const snapshot = message as EventMap["voiceStateSnapshot"]
+            voiceStates.replaceGuild(snapshot.guildId, snapshot.voiceStates)
+        } else if (event === "voiceStateUpdate") {
+            voiceStates.upsert(message as EventMap["voiceStateUpdate"])
+        } else if (event === "stageVoiceStatesSync") {
+            const sync = message as EventMap["stageVoiceStatesSync"]
+            voiceStates.replaceChannel(sync.guildId, sync.channelId, sync.voiceStates, caches.botUserId)
+        } else if (event === "callCreate" || event === "callUpdate") {
+            const call = message as EventMap["callCreate"] | EventMap["callUpdate"]
+            voiceStates.replaceChannel(null, call.channelId, call.voiceStates)
+        } else if (event === "callDelete") {
+            const deleted = message as EventMap["callDelete"]
+            voiceStates.clearChannel(null, deleted.channelId)
+        } else if (event === "guildDelete") {
+            voiceStates.clearGuild((message as GuildDeletion).id)
+        } else if (event === "guildSync") {
+            const sync = message as EventMap["guildSync"]
+            if (sync.unavailable) voiceStates.clearGuild(sync.id)
+        } else if (event === "guildChannelDelete") {
+            const channel = message as GuildChannel
+            voiceStates.clearChannel(channel.guildId, channel.id)
+        }
     }
-    if (event === "userUpdate" && "discriminator" in message) {
-        const guard = userCache.begin("users", { id: message.id })
-        userCache.complete(guard, [message])
-        userCache.invalidate("directMessages")
-    }
-    if (event === "guildMemberUpdate") {
-        const member = message as EventMap["guildMemberUpdate"]
-        // Member projections omit complete account fields, so evict rather than fabricate a User snapshot.
-        // A collection fence also covers pending DM reads whose recipients are not known until completion
-        userCache.invalidate("users", member.userId)
-        userCache.invalidate("directMessages")
-    }
-    if ((event === "directMessageCreate" || event === "directMessageUpdate") && "recipients" in message) {
-        const guard = userCache.begin("directMessages", { id: message.id })
-        userCache.complete(guard, [message])
-    }
-    if (
-        event === "directMessageRecipientAdd" ||
-        event === "directMessageRecipientRemove" ||
-        event === "directMessageDelete"
-    ) {
-        const id = "channelId" in message ? message.channelId : "id" in message ? message.id : undefined
-        userCache.invalidate("directMessages", typeof id === "string" ? id : undefined)
+    const userKinds = configuredUserKinds(userCache)
+    if (userKinds.users || userKinds.directMessages) {
+        if (event === "userUpdate" && "discriminator" in message) {
+            if (userKinds.users) {
+                const guard = userCache.begin("users", { id: message.id })
+                userCache.complete(guard, [message])
+            }
+            if (userKinds.directMessages) userCache.invalidate("directMessages")
+        } else if (event === "guildMemberUpdate") {
+            const member = message as EventMap["guildMemberUpdate"]
+            // Member projections omit complete account fields, so evict rather than fabricate a User snapshot.
+            // A collection fence also covers pending DM reads whose recipients are not known until completion
+            if (userKinds.users) userCache.invalidate("users", member.userId)
+            if (userKinds.directMessages) userCache.invalidate("directMessages")
+        } else if ((event === "directMessageCreate" || event === "directMessageUpdate") && "recipients" in message) {
+            if (userKinds.directMessages) {
+                const guard = userCache.begin("directMessages", { id: message.id })
+                userCache.complete(guard, [message])
+            }
+        } else if (
+            userKinds.directMessages &&
+            (event === "directMessageRecipientAdd" ||
+                event === "directMessageRecipientRemove" ||
+                event === "directMessageDelete")
+        ) {
+            const id = "channelId" in message ? message.channelId : "id" in message ? message.id : undefined
+            userCache.invalidate("directMessages", typeof id === "string" ? id : undefined)
+        }
     }
     if (event === "directMessageDelete" && "id" in message) cache?.deleteChannel(message.id)
     if (event === "guildChannelDelete" || event === "threadDelete" || event === "threadMembersUpdate")
@@ -176,10 +206,12 @@ function applyEvent<M extends MessageCore, K extends EventName>(
     // The cache keeps no member snapshot: It would go stale unseen, and REST copies of the message never carry it.
     // The member cache holds the current one. The fields only MESSAGE_CREATE carries stay out too, so a cached message
     // never mixes them with the update that follows
-    if (isMessageEvent<typeof event, M>(event, message)) cache?.observe(withoutMember(message))
-    else if ("ids" in message) {
-        for (const id of message.ids) cache?.delete({ id, channelId: message.channelId })
-    } else if (event === "messageDelete" && "id" in message && "channelId" in message) cache?.delete(message)
+    if (cache !== undefined) {
+        if (isMessageEvent<typeof event, M>(event, message)) cache.observe(withoutMember(message))
+        else if ("ids" in message) {
+            for (const id of message.ids) cache.delete({ id, channelId: message.channelId })
+        } else if (event === "messageDelete" && "id" in message && "channelId" in message) cache.delete(message)
+    }
 }
 
 /**
@@ -188,7 +220,13 @@ function applyEvent<M extends MessageCore, K extends EventName>(
  * update does not repeat
  */
 function withoutMember<M extends MessageCore>(message: M): M {
-    if (!gatewayOnlyFields.some((field) => field in message)) return message
+    if (
+        !("member" in message) &&
+        !("mentionedHere" in message) &&
+        !("channelType" in message) &&
+        !("nicknames" in message)
+    )
+        return message
     const {
         member: _member,
         mentionedHere: _here,
@@ -198,8 +236,6 @@ function withoutMember<M extends MessageCore>(message: M): M {
     } = message as M & Partial<Pick<Message, "member" | "mentionedHere" | "channelType" | "nicknames">>
     return Object.freeze(rest) as unknown as M
 }
-
-const gatewayOnlyFields = ["member", "mentionedHere", "channelType", "nicknames"] as const
 
 /** Apply a channel deletion's or thread event's effects on cached messages and on the bot's cached thread memberships */
 function applyThreadEffects<M extends MessageCore>(
@@ -285,6 +321,14 @@ function guildIntake<M extends MessageCore>(
         if (event === "GUILD_DELETE" || (event === "GUILD_SYNC" && record(value) && value.unavailable === true)) {
             cache?.gap((guildId) => guildId === undefined || (record(value) && value.id === guildId))
             if (record(value) && identifier(value.id)) voiceStates?.clearGuild(value.id)
+        } else if (
+            (event === "GUILD_CREATE" || event === "GUILD_SYNC") &&
+            record(value) &&
+            value.unavailable !== true &&
+            identifier(value.id) &&
+            !Array.isArray(value.voice_states)
+        ) {
+            voiceStates?.clearGuildSync(value.id)
         }
     }
 }
@@ -292,6 +336,7 @@ function guildIntake<M extends MessageCore>(
 /** Clear cached observations that a skipped malformed dispatch could have changed */
 export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M>, type: string, body: unknown) {
     const { cache, resources, channelCache, userCache, voiceStates } = caches
+    const userKinds = configuredUserKinds(userCache)
     const value = record(body) ? body : undefined
     if (memberDecoratedDispatches.has(type)) {
         if (type === "MESSAGE_REACTION_ADD_MANY") evictRejectedReactionBatchMembers(resources, value)
@@ -303,8 +348,8 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
     }
     if (feedsNoCache(type)) return
     if (type === "USER_UPDATE") {
-        userCache.invalidate("users")
-        userCache.invalidate("directMessages")
+        if (userKinds.users) userCache.invalidate("users")
+        if (userKinds.directMessages) userCache.invalidate("directMessages")
         return
     }
     if (type.startsWith("THREAD_")) {
@@ -312,9 +357,11 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
         return
     }
     if (type === "GUILD_MEMBER_UPDATE") {
-        const userId = value && record(value.user) && identifier(value.user.id) ? value.user.id : undefined
-        userCache.invalidate("users", userId)
-        userCache.invalidate("directMessages")
+        if (userKinds.users) {
+            const userId = value && record(value.user) && identifier(value.user.id) ? value.user.id : undefined
+            userCache.invalidate("users", userId)
+        }
+        if (userKinds.directMessages) userCache.invalidate("directMessages")
     }
     const guildId =
         value && identifier(value.guild_id)
@@ -344,7 +391,7 @@ export function invalidateDispatch<M extends MessageCore>(caches: ClientCaches<M
         return
     }
     if (type.startsWith("CHANNEL_")) {
-        userCache.invalidate("directMessages")
+        if (userKinds.directMessages) userCache.invalidate("directMessages")
         // Without a usable guild ID the affected guild is unknown, and a category change can reorder its siblings,
         // so the channel cache is cleared entirely
         channelCache?.gap()

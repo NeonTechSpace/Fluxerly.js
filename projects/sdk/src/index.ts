@@ -69,30 +69,41 @@ import "./internal/node-version.js"
 // ---------------------------------------------------------------------------
 export { defineBot, runBot } from "./api/default/bot.js"
 export type {
+    BotCommandRouter,
     BotCommandsOptions,
     BotEventContext,
     BotEventHandler,
     BotEventOptions,
     BotEvents,
+    BotGuardNarrow,
     BotOptions,
+    BotStateGuard,
+    WithBotState,
 } from "./api/default/bot.js"
 export { CriticalWorkerStoppedError } from "./bot-runner.js"
 export type { RunBotOptions } from "./bot-runner.js"
-export { createClient } from "./api/default/client.js"
+export { createClient, onReactionAdd } from "./api/default/client.js"
 export type { Client, ScheduledTask } from "./api/default/client.js"
 export type {
+    AuthoritySnapshot,
+    AuthoritySnapshotInput,
     CacheDiagnostic,
     CacheEntriesOptions,
     CachedResources,
     CacheKind,
+    CanManageBothInput,
+    CanManageBothResult,
+    ClientCacheOptions,
     ClientDiagnostics,
     RestRateLimitHold,
     ClientOptions,
     ConnectionRecoveryOptions,
     ConnectionState,
     GatewayOptions,
+    OnReactionAddOptions,
     OperationSignal,
     OperationOptions,
+    PresenceSetOptions,
     ScheduleOptions,
     ShutdownOptions,
 } from "./client.js"
@@ -166,9 +177,15 @@ export type {
     CommandArgumentParseOptions,
     CommandArgumentRejectionReason,
 } from "./command-arguments.js"
-export type { CommandContextHelpOptions, CommandHelpOptions } from "./command-help.js"
+export type {
+    AsyncCommandContextHelpOptions,
+    AsyncCommandHelpOptions,
+    CommandContextHelpOptions,
+    CommandHelpOptions,
+} from "./command-help.js"
 export type {
     CanManageGuardOptions,
+    ChannelOnlyOptions,
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
@@ -179,6 +196,7 @@ export type {
     GuildMessageRefinement,
     NarrowedCommandContext,
     NarrowedMessage,
+    ParseQuotedOptions,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -220,7 +238,14 @@ export type {
 // Errors, logging and observability
 // ---------------------------------------------------------------------------
 export { describeError, errors } from "./error-tools.js"
-export type { DescribeErrorOptions, ErrorMatchHandlers, ErrorTools, NotFoundResource } from "./error-tools.js"
+export type {
+    DescribeErrorOptions,
+    ErrorMatchHandlers,
+    ErrorSummary,
+    ErrorTools,
+    NotFoundResource,
+    WriteClassification,
+} from "./error-tools.js"
 export {
     ApplicationError,
     AuthenticationError,
@@ -418,7 +443,7 @@ export type {
 // Messages, embeds, attachments, reactions, pins and collectors
 // ---------------------------------------------------------------------------
 export type { Messages } from "./api/default/messages.js"
-export { MessageFlags, MessageReferenceTypes, MessageType } from "./messages.js"
+export { AllowedMentions, MessageFlags, MessageLimits, MessageReferenceTypes, MessageType } from "./messages.js"
 export type {
     Message,
     MessageBody,
@@ -448,7 +473,6 @@ export type {
     MessageInput,
     MessageNonce,
     ReplyInput,
-    AllowedMentions,
     EditMessageInput,
     EditMessageOptions,
 } from "./messages.js"
@@ -473,7 +497,7 @@ export type {
     MessageCleanupSelection,
     MessageCleanupStopReason,
 } from "./message-cleanup.js"
-export { EmbedMediaFlags, MessageEmbedTypes } from "./embeds.js"
+export { EmbedLimits, EmbedMediaFlags, MessageEmbedTypes } from "./embeds.js"
 export type {
     EmbedInput,
     EmbedAuthorInput,
@@ -511,8 +535,11 @@ export type {
     MessageAttachmentFlag,
     RefreshedAttachmentUrl,
 } from "./attachments.js"
+export { reactions } from "./reactions.js"
 export type {
+    ParsedReactionEmoji,
     ReactionEmojiInput,
+    ReactionHelpers,
     ReactionUsersQuery,
     ReactionUsersPage,
     ReactionUser,
@@ -547,9 +574,12 @@ export {
     ForumTagSettings,
     ThreadAutoArchiveMinutes,
     ThreadMemberFlags,
+    groupChannelsByCategory,
     isThreadChannel,
+    sortChannels,
 } from "./channels.js"
 export type {
+    ChannelCategoryGroup,
     PermissionOverwrite,
     GuildChannel,
     GuildChannelBase,
@@ -665,6 +695,7 @@ export {
     GuildSplashCardAlignments,
     GuildFeatures,
     GuildFeatureToggles,
+    guildFeatures,
     GuildMemberProfileFlags,
     MemberMentionPreferences,
 } from "./guilds.js"
@@ -686,6 +717,8 @@ export type {
     GuildContentWarningLevel,
     GuildSplashCardAlignment,
     GuildFeature,
+    GuildFeatureHelpers,
+    GuildFeaturePatch,
     GuildFeatureToggle,
     GuildRole,
     GuildRoleUpdateBulk,
@@ -711,9 +744,16 @@ export type {
     GuildOperation,
     GuildOperationFailure,
 } from "./guilds.js"
-export type { ChannelPermissions, PermissionInput, PermissionTarget } from "./permissions.js"
+export { calculatePermissionsForRoles } from "./permissions.js"
+export type { ChannelPermissions, PermissionInput, PermissionTarget, RolePermissionInput } from "./permissions.js"
 export { hierarchy } from "./role-hierarchy.js"
-export type { HierarchyHelpers, RoleHierarchyInput, RoleManagementInput } from "./role-hierarchy.js"
+export type {
+    HierarchyHelpers,
+    RoleHierarchyInput,
+    RoleManagementInput,
+    RolePartitionInput,
+    RolePartitionResult,
+} from "./role-hierarchy.js"
 export { MemberChunkError } from "./member-chunks.js"
 export type { MemberChunk, MemberChunkQuery, MemberChunkFailure } from "./member-chunks.js"
 export { GuildMemberJoinSourceTypes } from "./member-search.js"
@@ -767,17 +807,21 @@ export type {
     DiscoveryStatus,
 } from "./discovery.js"
 export type { AuditLogs } from "./api/default/audit-logs.js"
-export { AuditLogActions } from "./audit-logs.js"
+export { AuditLogActions, auditLogChanges } from "./audit-logs.js"
 export type {
     AuditLogActionType,
+    AuditLogChangeHelpers,
     AuditLogEntry,
     AuditLogFilter,
     AuditLogIterationQuery,
     AuditLogIterationQueryBase,
+    AuditLogOverwriteTarget,
     AuditLogPage,
+    AuditLogPermissionDiffResult,
     AuditLogPermissionsDiff,
     AuditLogQuery,
     AuditLogQueryBase,
+    AuditLogRoleDiff,
     AuditLogChangeValue,
     AuditLogChange,
     AuditLogOptions,
@@ -950,12 +994,12 @@ export type {
 // Pure helpers: Formatting, snowflakes, permissions, colors, text, links and assets
 // ---------------------------------------------------------------------------
 export { format, snowflakes, display, permissionBits, colors, text, links, assets } from "./api/default/helpers.js"
+export type { ColorHelpers, FormatHelpers, SnowflakeHelpers } from "./api/default/helpers.js"
 export { HelperError, TimestampStyles } from "./helpers.js"
 export type {
     ChannelLinkTarget,
     CustomEmojiMarkup,
     DisplayHelpers,
-    FormatHelpers,
     InstallationLinkOptions,
     LinkHelpers,
     Mention,
@@ -965,7 +1009,6 @@ export type {
     PermissionOverwriteBits,
     PermissionOverwriteInput,
     OverwritePatch,
-    SnowflakeHelpers,
     TimestampMarkup,
     TimestampStyle,
 } from "./helpers.js"
@@ -978,7 +1021,7 @@ export type {
     ProfileBadgeAssetUrlOptions,
     StickerAssetUrlOptions,
 } from "./assets.js"
-export type { ColorHelpers, ColorInput, RgbColor } from "./colors.js"
+export type { ColorInput, RgbColor } from "./colors.js"
 export type { TextHelpers, TextSplitOptions, TextTruncateOptions } from "./text.js"
 export { voiceWaveform } from "./voice-notes.js"
 export type { VoiceWaveform, VoiceWaveformOptions } from "./voice-notes.js"
@@ -1041,6 +1084,7 @@ export type {
     CacheSnapshot,
     CacheSnapshotEntries,
     CacheSnapshotEntry,
+    CacheSnapshotExportOptions,
     CacheSnapshotImportOptions,
     CacheSnapshotImportReport,
     CacheSnapshotScope,
@@ -1052,6 +1096,7 @@ export type { CacheObserver, ClientCache } from "./api/default/cache.js"
 export type {
     CacheChange,
     CacheObserverOptions,
+    CacheProfile,
     MessageCacheOptions,
     MessageCacheSettings,
     ResourceCacheSettings,

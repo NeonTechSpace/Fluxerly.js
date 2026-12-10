@@ -281,14 +281,18 @@ function startPeriodicSnapshotPersist<M extends MessageCore>(
         if (plan === undefined || state.closingOrClosed()) return Effect.void
         const clientFingerprint = host.clientFingerprint ?? state.clientFingerprint
         const shardSessions = captureShardSessions(state)
-        const snapshot = exportClientSnapshot(caches, {
-            totalShards: plan.totalShards,
-            shardIds: plan.shardIds,
-            messageFields: host.messageFields ?? null,
-            ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
-            ...(shardSessions === undefined ? {} : { shardSessions }),
-            closingOrClosed: () => state.closingOrClosed(),
-        })
+        const snapshot = exportClientSnapshot(
+            caches,
+            {
+                totalShards: plan.totalShards,
+                shardIds: plan.shardIds,
+                messageFields: host.messageFields ?? null,
+                ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+                ...(shardSessions === undefined ? {} : { shardSessions }),
+                closingOrClosed: () => state.closingOrClosed(),
+            },
+            snapshotSync.kinds === undefined ? undefined : { kinds: snapshotSync.kinds },
+        )
         return persistClientSnapshot({
             store: trackedStore,
             scope: snapshotScopeForPlan(plan, clientFingerprint),
@@ -550,14 +554,18 @@ function closeClientAfterDrain<M extends MessageCore>(
             state.plan !== undefined
                 ? {
                       scope: snapshotScopeForPlan(state.plan, clientFingerprint),
-                      snapshot: exportClientSnapshot(host.caches, {
-                          totalShards: state.plan.totalShards,
-                          shardIds: state.plan.shardIds,
-                          messageFields: host.messageFields ?? null,
-                          ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
-                          ...(shutdownShardSessions === undefined ? {} : { shardSessions: shutdownShardSessions }),
-                          closingOrClosed: () => false,
-                      }),
+                      snapshot: exportClientSnapshot(
+                          host.caches,
+                          {
+                              totalShards: state.plan.totalShards,
+                              shardIds: state.plan.shardIds,
+                              messageFields: host.messageFields ?? null,
+                              ...(clientFingerprint === undefined ? {} : { clientFingerprint }),
+                              ...(shutdownShardSessions === undefined ? {} : { shardSessions: shutdownShardSessions }),
+                              closingOrClosed: () => false,
+                          },
+                          host.snapshotSync.kinds === undefined ? undefined : { kinds: host.snapshotSync.kinds },
+                      ),
                   }
                 : undefined
         // Only sessions that are live now are worth resuming later

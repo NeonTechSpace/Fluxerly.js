@@ -3,8 +3,14 @@
  * Invariant: Rendering reads only snapshotted metadata and never runs command handlers or sends messages.
  * Implements [SDK contracts: User-handler failures](/docs/SDK-CONTRACTS.md#user-handler-failures)
  */
+import * as Effect from "effect/Effect"
 import type { CommandArgumentMetadata } from "#sdk/command-arguments"
-import type { CommandContextHelpOptions, CommandHelpOptions } from "#sdk/command-help"
+import type {
+    AsyncCommandContextHelpOptions,
+    AsyncCommandHelpOptions,
+    CommandContextHelpOptions,
+    CommandHelpOptions,
+} from "#sdk/command-help"
 import type { PrefixCommandMetadata } from "#sdk/commands"
 import { ConfigurationError } from "#sdk/errors"
 import { readCaller } from "./defects.js"
@@ -21,6 +27,20 @@ const contextHelpLength = 2_000
  * Getters defer each read to commandHelp, so a throwing caller getter is still marked as application input there
  */
 export function contextHelpOptions(options: CommandContextHelpOptions | undefined, prefix: string): CommandHelpOptions {
+    return buildContextHelpOptions(options, prefix) as CommandHelpOptions
+}
+
+/** Help options for async or Effect context `sendHelp`, filling the matched prefix and one message's length */
+export function asyncContextHelpOptions<O extends AsyncCommandContextHelpOptions | { readonly include?: unknown }>(
+    options: O | undefined,
+    prefix: string,
+): Omit<CommandHelpOptions, "include"> & {
+    readonly include?: O extends { readonly include?: infer I } ? I : undefined
+} {
+    return buildContextHelpOptions(options, prefix) as never
+}
+
+function buildContextHelpOptions(options: unknown, prefix: string): unknown {
     // Malformed options and unknown fields go to commandHelp unchanged, which rejects them as router.help does
     if (
         options !== undefined &&
@@ -28,24 +48,162 @@ export function contextHelpOptions(options: CommandContextHelpOptions | undefine
             options === null ||
             Reflect.ownKeys(options).some((key) => typeof key !== "string" || !helpKeys.includes(key)))
     )
-        return options as never
+        return options
+    const record = options as Record<string, unknown> | undefined
     return {
         get prefix() {
-            return options?.prefix ?? displayPrefix(prefix)
+            return record?.prefix ?? displayPrefix(prefix)
         },
         get maxLength() {
-            return options?.maxLength ?? contextHelpLength
+            return record?.maxLength ?? contextHelpLength
         },
         get group() {
-            return options?.group
+            return record?.group
         },
         get command() {
-            return options?.command
+            return record?.command
         },
         get include() {
-            return options?.include
+            return record?.include
         },
-    } as CommandHelpOptions
+    }
+}
+
+/** Render snapshotted metadata using an optional synchronous or Promise-returning `include` predicate */
+export async function commandHelpAsync(
+    commands: readonly PrefixCommandMetadata[],
+    options: AsyncCommandHelpOptions,
+    caseSensitive = false,
+): Promise<readonly string[]> {
+    const { prefix, maxLength, include, parent, command } = readCaller(() =>
+        helpOptions(options as unknown as CommandHelpOptions),
+    )
+    const asyncInclude = include as AsyncCommandHelpOptions["include"]
+    if (command !== undefined) {
+        const resolved = resolveCommand(commands, command, caseSensitive)
+        if (resolved === undefined) return Object.freeze([])
+        for (const ancestor of resolved.ancestors)
+            if (asyncInclude !== undefined && !(await includedAsync(asyncInclude, ancestor))) return Object.freeze([])
+        if (asyncInclude !== undefined && !(await includedAsync(asyncInclude, resolved.command)))
+            return Object.freeze([])
+        return paginateHelp(formatSingleCommand(resolved.command, prefix), maxLength)
+    }
+    const selected: PrefixCommandMetadata[] = []
+    for (let depth = 1; depth <= parent.length; depth += 1) {
+        const path = parent.slice(0, depth)
+        const group = commands.find(
+            (entry) => entry.kind === "group" && entry.path !== undefined && sameCommandPath(entry.path, path),
+        )
+        if (group === undefined)
+            throw new ConfigurationError(
+                "help",
+                'The help option "group" must be the path of a registered group, using group names rather than aliases',
+            )
+        if (asyncInclude !== undefined && !(await includedAsync(asyncInclude, group))) return Object.freeze([])
+        if (depth === parent.length) selected.push(group)
+    }
+    for (const entry of commands) {
+        const path = entry.path ?? [entry.name]
+        if (!sameCommandPath(path.slice(0, -1), parent)) continue
+        if (asyncInclude === undefined || (await includedAsync(asyncInclude, entry))) selected.push(entry)
+    }
+    const entries = selected.map((entry) => formatEntry(entry, prefix))
+    return paginateHelp(entries.join("\n\n"), maxLength)
+}
+
+/** Render snapshotted metadata using an optional synchronous or Effect-returning `include` predicate */
+export function commandHelpEffect<E = never, R = never>(
+    commands: readonly PrefixCommandMetadata[],
+    options: Omit<CommandHelpOptions, "include"> & {
+        readonly include?: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>
+    },
+    caseSensitive?: boolean,
+    failOnMisuse?: false,
+): Effect.Effect<readonly string[], E, R>
+export function commandHelpEffect<E = never, R = never>(
+    commands: readonly PrefixCommandMetadata[],
+    options: Omit<CommandHelpOptions, "include"> & {
+        readonly include?: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>
+    },
+    caseSensitive: boolean,
+    failOnMisuse: true,
+): Effect.Effect<readonly string[], ConfigurationError | E, R>
+export function commandHelpEffect<E = never, R = never>(
+    commands: readonly PrefixCommandMetadata[],
+    options: Omit<CommandHelpOptions, "include"> & {
+        readonly include?: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>
+    },
+    caseSensitive = false,
+    failOnMisuse = false,
+): Effect.Effect<readonly string[], ConfigurationError | E, R> {
+    const misuse = (error: ConfigurationError) => (failOnMisuse ? Effect.fail(error) : Effect.die(error))
+    return Effect.suspend(() => {
+        let parsed: ReturnType<typeof helpOptions>
+        try {
+            parsed = readCaller(() => helpOptions(options as unknown as CommandHelpOptions))
+        } catch (error) {
+            if (error instanceof ConfigurationError) return misuse(error)
+            throw error
+        }
+        const { prefix, maxLength, parent, command } = parsed
+        const effectInclude = parsed.include as
+            ((command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>) | undefined
+        return Effect.gen(function* () {
+            if (command !== undefined) {
+                const resolved = resolveCommand(commands, command, caseSensitive)
+                if (resolved === undefined) return Object.freeze([])
+                for (const ancestor of resolved.ancestors)
+                    if (effectInclude !== undefined && !(yield* includedEffect(effectInclude, ancestor, failOnMisuse)))
+                        return Object.freeze([])
+                if (
+                    effectInclude !== undefined &&
+                    !(yield* includedEffect(effectInclude, resolved.command, failOnMisuse))
+                )
+                    return Object.freeze([])
+                return yield* paginateHelpEffect(formatSingleCommand(resolved.command, prefix), maxLength, failOnMisuse)
+            }
+            const selected: PrefixCommandMetadata[] = []
+            for (let depth = 1; depth <= parent.length; depth += 1) {
+                const path = parent.slice(0, depth)
+                const group = commands.find(
+                    (entry) => entry.kind === "group" && entry.path !== undefined && sameCommandPath(entry.path, path),
+                )
+                if (group === undefined)
+                    return yield* misuse(
+                        new ConfigurationError(
+                            "help",
+                            'The help option "group" must be the path of a registered group, using group names rather than aliases',
+                        ),
+                    )
+                if (effectInclude !== undefined && !(yield* includedEffect(effectInclude, group, failOnMisuse)))
+                    return Object.freeze([])
+                if (depth === parent.length) selected.push(group)
+            }
+            for (const entry of commands) {
+                const path = entry.path ?? [entry.name]
+                if (!sameCommandPath(path.slice(0, -1), parent)) continue
+                if (effectInclude === undefined || (yield* includedEffect(effectInclude, entry, failOnMisuse)))
+                    selected.push(entry)
+            }
+            const entries = selected.map((entry) => formatEntry(entry, prefix))
+            return yield* paginateHelpEffect(entries.join("\n\n"), maxLength, failOnMisuse)
+        })
+    })
+}
+
+function paginateHelpEffect(
+    help: string,
+    maxLength: number,
+    failOnMisuse: boolean,
+): Effect.Effect<readonly string[], ConfigurationError> {
+    return Effect.suspend(() => {
+        try {
+            return Effect.succeed(paginateHelp(help, maxLength))
+        } catch (error) {
+            if (error instanceof ConfigurationError) return failOnMisuse ? Effect.fail(error) : Effect.die(error)
+            throw error
+        }
+    })
 }
 
 /** Render only snapshotted metadata. Facades own immediate versus lazy execution and defect translation */
@@ -157,7 +315,7 @@ function argumentKind(argument: CommandArgumentMetadata): string {
         case "duration":
             return `duration${argument.wholeSeconds === true ? " in whole seconds" : ""}${range(argument.min, argument.max, durationText)}`
         case "boolean":
-            return "true or false"
+            return argument.aliases === "toggle" ? "true, false, on, off, yes or no" : "true or false"
         case "id":
             return argument.mention === undefined ? "ID" : `ID or ${argument.mention} mention`
         case "choice":
@@ -317,4 +475,66 @@ function included(include: NonNullable<CommandHelpOptions["include"]>, command: 
     // allow-silent: The invalid asynchronous result already produced a ConfigurationError
     void Promise.resolve(accepted).catch(() => undefined)
     throw new ConfigurationError("help", 'The help option "include" must return true or false synchronously')
+}
+
+async function includedAsync(
+    include: NonNullable<AsyncCommandHelpOptions["include"]>,
+    command: PrefixCommandMetadata,
+): Promise<boolean> {
+    let accepted: unknown
+    try {
+        accepted = await include(command)
+    } catch (error) {
+        throw new ConfigurationError(
+            "help",
+            'The help option "include" threw. The thrown value is this error\'s cause',
+            { cause: error },
+        )
+    }
+    if (typeof accepted === "boolean") return accepted
+    throw new ConfigurationError("help", 'The help option "include" must return true or false')
+}
+
+function includedEffect<E, R>(
+    include: (command: PrefixCommandMetadata) => boolean | Effect.Effect<boolean, E, R>,
+    command: PrefixCommandMetadata,
+    failOnMisuse: boolean,
+): Effect.Effect<boolean, ConfigurationError | E, R> {
+    const misuse = (error: ConfigurationError) => (failOnMisuse ? Effect.fail(error) : Effect.die(error))
+    return Effect.suspend(() => {
+        let accepted: unknown
+        try {
+            accepted = include(command)
+        } catch (error) {
+            return misuse(
+                new ConfigurationError(
+                    "help",
+                    'The help option "include" threw. The thrown value is this error\'s cause',
+                    { cause: error },
+                ),
+            )
+        }
+        if (typeof accepted === "boolean") return Effect.succeed(accepted)
+        if (Effect.isEffect(accepted))
+            return (accepted as Effect.Effect<unknown, E, R>).pipe(
+                Effect.flatMap((value) =>
+                    typeof value === "boolean"
+                        ? Effect.succeed(value)
+                        : misuse(
+                              new ConfigurationError(
+                                  "help",
+                                  'The help option "include" must return true or false or an Effect producing one',
+                              ),
+                          ),
+                ),
+            )
+        // allow-silent: The invalid result already produced a ConfigurationError
+        void Promise.resolve(accepted).catch(() => undefined)
+        return misuse(
+            new ConfigurationError(
+                "help",
+                'The help option "include" must return true or false or an Effect producing one',
+            ),
+        )
+    })
 }

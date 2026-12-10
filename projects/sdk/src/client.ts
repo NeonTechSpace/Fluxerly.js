@@ -1,4 +1,4 @@
-import type { MessageCacheOptions, ResourceCacheSettings } from "./cache.js"
+import type { CacheProfile, MessageCacheOptions, ResourceCacheSettings } from "./cache.js"
 import type { CacheSnapshotSyncOptions } from "./cache-snapshot.js"
 import type { GuildChannel } from "./channels.js"
 import type { VoiceState } from "./events.js"
@@ -13,6 +13,145 @@ import type { DirectMessageChannel, User } from "./users.js"
 import type { InstanceOptions } from "./instance.js"
 import type { PresenceInput } from "./presence.js"
 import type { RestOptions, TransportOptions } from "./rest.js"
+
+/**
+ * Object settings for `ClientOptions.cache`, selecting an optional preset profile, combined byte ceiling, per-category
+ * bounds and optional snapshot store
+ *
+ * @category Caching
+ */
+export interface ClientCacheOptions<F extends MessageFields | undefined = undefined> {
+    /**
+     * Apply a preset cache bundle as the baseline before applying category overrides.
+     * Pass false for a category to disable one enabled by the profile, or pass a settings object to override
+     * specific bounds while keeping the profile's remaining defaults for that category
+     *
+     * - "minimal": Structural community metadata only for constrained hosts (8 MiB accounted total). Enables
+     *   guilds (500 entries, 2 MiB, no age expiry), channels (2,000 entries, 4 MiB, no age expiry) and roles
+     *   (2,000 entries, 2 MiB, no age expiry)
+     * - "balanced": Structural metadata plus bounded volatile caches (30 MiB accounted total). Enables guilds
+     *   (1,000 entries, 4 MiB, no age expiry), channels (4,000 entries, 8 MiB, no age expiry), roles (4,000
+     *   entries, 4 MiB, no age expiry), members (5,000 entries, 8 MiB, 15-minute age limit), users (5,000 entries,
+     *   4 MiB, 15-minute age limit) and voiceStates (2,000 entries, 2 MiB, 15-minute age limit)
+     * - "full": All ten categories enabled with age expiry on high-churn caches (88 MiB accounted total). Enables
+     *   guilds (2,000 entries, 8 MiB, no age expiry), channels (10,000 entries, 16 MiB, no age expiry), roles
+     *   (10,000 entries, 8 MiB, no age expiry), members (10,000 entries, 16 MiB, 30-minute age limit), users
+     *   (10,000 entries, 8 MiB, 30-minute age limit), messages (2,000 entries, 16 MiB, 10-minute age limit),
+     *   directMessages (1,000 entries, 4 MiB, 30-minute age limit), emojis (2,000 entries, 4 MiB, no age expiry),
+     *   stickers (1,000 entries, 4 MiB, no age expiry) and voiceStates (4,000 entries, 4 MiB, 15-minute age limit)
+     */
+    readonly profile?: CacheProfile
+    /**
+     * Combined accounted UTF-8 JSON byte ceiling across all enabled cache categories, as a positive safe integer.
+     * When the sum of enabled categories' maxBytes exceeds this ceiling, each enabled category's maxBytes is scaled
+     * proportionally so the combined budget never exceeds totalMaxBytes. Must be at least the number of enabled
+     * categories. When enabled categories already fit within this ceiling, their budgets stay unchanged.
+     * As with per-category maxBytes, this bounds accounted snapshot bytes rather than JavaScript heap or process RSS
+     */
+    readonly totalMaxBytes?: number
+    /** Cache public account profiles from explicit reads and complete user events, not partial message authors.
+     * A local lookup makes the item less likely to be removed for capacity, but does not extend its age limit.
+     * Targeted reads conflict only with later observations of the same account, so unrelated IDs can both populate.
+     * Reads without a target ID, lost gateway connections, clear and shutdown can prevent older responses from restoring the whole category
+     */
+    readonly users?: boolean | ResourceCacheSettings<User>
+    /** Cache private conversations from explicit reads, READY private_channels and complete channel events, without automatically listing them.
+     * A local lookup makes the item less likely to be removed for capacity, but does not extend its age limit.
+     * Targeted reads, mutations and channel events conflict only for the same conversation.
+     * Full-list reads, opening by user ID, account updates, connection gaps, clear and shutdown can prevent older responses from restoring the whole category
+     */
+    readonly directMessages?: boolean | ResourceCacheSettings<DirectMessageChannel>
+    /** Cache community details from explicit reads and guild create or update events, without preloading members.
+     * Community removal or unavailability clears this community's cached resources, including channels
+     */
+    readonly guilds?: boolean | ResourceCacheSettings<Guild>
+    /** Cache individual memberships from explicit reads, REST pages, member add or update events and the members a guild create
+     * event lists, which are the bot's own and those in voice channels. The guild create events sent while a session starts
+     * list member accounts by ID only, so only the bot's own member, completed from READY's account, is stored from them.
+     * The member that Fluxer attaches to message create and update, reaction add and remove, and typing events refreshes
+     * it too, because Fluxer reads that member from the community's current state when it dispatches the event. It is stored
+     * whatever messageFields selects. A reaction or typing member that arrives without the user's name is completed from
+     * the member already cached before it is stored. When the member of such an event does not decode, or the whole event
+     * is rejected as malformed, the account's cached member is removed because the cached copy may now be stale. When a
+     * rejected event does not identify the account, the community's cached members are removed, and when it does not
+     * identify the community either, every cached member is. A member that fails to decode logs gateway.memberSkipped.
+     * A voice state's member is never stored, because it can lag behind role edits.
+     * The cache only receives these when Fluxer sends the events, so enabling it requests no extra dispatches
+     * and a bot that receives no such events fills it from reads alone.
+     * Member removal clears that membership.
+     * Successful or uncertain role assignment clears the target
+     */
+    readonly members?: boolean | ResourceCacheSettings<GuildMember>
+    /** Cache role definitions from explicit list, create or edit results and role events.
+     * Successful or uncertain creation or reordering clears this community's cached roles.
+     * Edits clear their target, or all this community's roles when changing hoistPosition.
+     * Role deletion also clears cached memberships because assignments can change without individual member events.
+     * A full list removes missing roles only when no conflicting observation overlaps the read.
+     * Partial bulk events replace only the roles they supply.
+     * A guild create event replaces this community's cached roles with its complete role list.
+     * The roles.getAll method returns a community's roles only while that list is known complete, which a full list read
+     * establishes only while the community's shard is connected.
+     * The entry limit counts the roles of every community together, so complete lists for many communities need a larger maxEntries.
+     * The cache counts bigint permission fields as decimal strings when measuring bytes
+     */
+    readonly roles?: boolean | ResourceCacheSettings<GuildRole>
+    /** Cache emoji metadata from REST reads and writes, not image bytes or creator accounts.
+     * A guild create event replaces this community's cached emojis with its complete list, and other community expression
+     * events clear observations.
+     * ResourceCacheSettings controls bounds and expiry, while gaps and shutdown release snapshots
+     */
+    readonly emojis?: boolean | ResourceCacheSettings<GuildEmoji>
+    /** Cache sticker metadata, with the same bounds, expiry and invalidation rules as emojis */
+    readonly stickers?: boolean | ResourceCacheSettings<GuildSticker>
+    /** Cache community channels and threads from explicit reads and channel and thread events, without automatically listing them.
+     * A guild create event replaces this community's cached channels and threads with the channels and active threads the bot can view.
+     * Once a channel mutation is dispatched, the SDK removes the cached channels it can affect and prevents pending reads from restoring them.
+     * That is the written channel, with its threads when the mutation deletes the channel or converts its type, and with the
+     * forum posts that apply a tag it removes, as deleteForumTag and an edit with availableTags can, because Fluxer drops
+     * removed tags from posts without a thread update, or this community's channels for a category or a community-wide
+     * mutation such as create or reorder, or every cached channel when the cache does not hold the written channel.
+     * An operation confined to one thread removes only that thread.
+     * Bulk ordering events clear this community's cached channels because permission updates may still be in progress.
+     * Category updates or deletions also clear this community's channels because children can inherit changed permissions.
+     * Visibility loss clears the affected channel, and for a text, announcement, forum or media channel also its threads,
+     * because Fluxer deletes them without thread deletion events.
+     * A text or announcement channel update clears that channel's cached threads whose type its type cannot hold, because
+     * Fluxer retypes a converted channel's threads without thread events for archived ones. A forum or media channel update
+     * clears that channel's cached posts that apply a tag missing from the update, because Fluxer removes a tag through the
+     * channel update alone. Either update also stops pending reads from storing that channel's threads. Other pending
+     * reads by ID, and reads of other communities, still store what they return, while a pending read of the channel's own
+     * community stores nothing, as after any channel update.
+     * Thread create and update events store the thread, a thread deletion clears it, and a thread list replaces the cached
+     * threads of its community or of its listed parent channels. A change to the bot's own membership of a thread clears
+     * that thread, because its membership field is then out of date.
+     * A full list removes missing channels, never threads, only when no conflicting observation overlaps the read.
+     * These snapshots are not a complete copy of the community's channels or threads
+     */
+    readonly channels?: boolean | ResourceCacheSettings<GuildChannel>
+    /**
+     * Cache messages encountered in eligible REST results and gateway events, without automatically requesting history.
+     * Omission or false disables this category, while true or an options object enables it.
+     * Updates replace snapshots, while deletions and uncertain mutations remove them.
+     * A thread deletion removes the thread's messages. Deleting a text, announcement, forum or media channel also deletes its
+     * threads without thread events, so it removes the messages of every channel in that community, or without community
+     * context, that the channel cache does not hold, and every such message when the channel cache is off.
+     * Lost gateway connections clear affected entries even when the session resumes successfully.
+     * Overlapping reads and events can cause cache misses.
+     * A response that differs from an overlapping event only by lacking its community ID keeps the event snapshot.
+     * Shutdown releases this client's references, not messages still held by the application
+     */
+    readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
+    /** Cache community and private-call voice states keyed by guildId:connectionId (or dm:connectionId for private calls) from guild create or guild sync snapshots, private call events and voice state updates.
+     * One user can hold multiple simultaneous connections in the same community or private call, so keys use connectionId rather than userId.
+     * Starting a new session on shard 0 clears cached private-call voice states, and starting a new session on any shard clears the communities owned by that shard.
+     * Omission or false disables this category
+     */
+    readonly voiceStates?: boolean | ResourceCacheSettings<VoiceState>
+    /** Persist and hydrate enabled local caches across process restarts using a conflict-fenced snapshot store.
+     * Live gateway observations and REST writes always override older snapshots unless overwritten explicitly
+     */
+    readonly snapshotStore?: CacheSnapshotSyncOptions
+}
 
 /**
  * Configure a bot client before connecting or making requests.
@@ -162,113 +301,12 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
      * Resume sends no community snapshots, so a process that resumes a session from sharding.sessions refills the enabled
      * community, role and channel caches through REST once every shard is ready, unless sharding.refillCaches is false.
      * When a snapshot lacks enough community context to identify its shard, the SDK clears it conservatively.
-     * Enabled message, member, role, channel and community caches also give update and delete events the snapshot they
-     * replaced, as EventContext.previous
+     * Enabled message, member, role, channel, community and voice-state caches also give update and delete events the
+     * snapshot they replaced, as EventContext.previous.
+     * Set profile or pass a preset name ("minimal", "balanced" or "full") directly to apply a preset bundle before
+     * category overrides, and optionally set totalMaxBytes to cap the combined accounted bytes across all enabled categories
      */
-    readonly cache?: {
-        /** Cache public account profiles from explicit reads and complete user events, not partial message authors.
-         * A local lookup makes the item less likely to be removed for capacity, but does not extend its age limit.
-         * Targeted reads conflict only with later observations of the same account, so unrelated IDs can both populate.
-         * Reads without a target ID, lost gateway connections, clear and shutdown can prevent older responses from restoring the whole category
-         */
-        readonly users?: boolean | ResourceCacheSettings<User>
-        /** Cache private conversations from explicit reads, READY private_channels and complete channel events, without automatically listing them.
-         * A local lookup makes the item less likely to be removed for capacity, but does not extend its age limit.
-         * Targeted reads, mutations and channel events conflict only for the same conversation.
-         * Full-list reads, opening by user ID, account updates, connection gaps, clear and shutdown can prevent older responses from restoring the whole category
-         */
-        readonly directMessages?: boolean | ResourceCacheSettings<DirectMessageChannel>
-        /** Cache community details from explicit reads and guild create or update events, without preloading members.
-         * Community removal or unavailability clears this community's cached resources, including channels
-         */
-        readonly guilds?: boolean | ResourceCacheSettings<Guild>
-        /** Cache individual memberships from explicit reads, REST pages, member add or update events and the members a guild create
-         * event lists, which are the bot's own and those in voice channels. The guild create events sent while a session starts
-         * list member accounts by ID only, so only the bot's own member, completed from READY's account, is stored from them.
-         * The member that Fluxer attaches to message create and update, reaction add and remove, and typing events refreshes
-         * it too, because Fluxer reads that member from the community's current state when it dispatches the event. It is stored
-         * whatever messageFields selects. A reaction or typing member that arrives without the user's name is completed from
-         * the member already cached before it is stored. When the member of such an event does not decode, or the whole event
-         * is rejected as malformed, the account's cached member is removed because the cached copy may now be stale. When a
-         * rejected event does not identify the account, the community's cached members are removed, and when it does not
-         * identify the community either, every cached member is. A member that fails to decode logs gateway.memberSkipped.
-         * A voice state's member is never stored, because it can lag behind role edits.
-         * The cache only receives these when Fluxer sends the events, so enabling it requests no extra dispatches
-         * and a bot that receives no such events fills it from reads alone.
-         * Member removal clears that membership.
-         * Successful or uncertain role assignment clears the target
-         */
-        readonly members?: boolean | ResourceCacheSettings<GuildMember>
-        /** Cache role definitions from explicit list, create or edit results and role events.
-         * Successful or uncertain creation or reordering clears this community's cached roles.
-         * Edits clear their target, or all this community's roles when changing hoistPosition.
-         * Role deletion also clears cached memberships because assignments can change without individual member events.
-         * A full list removes missing roles only when no conflicting observation overlaps the read.
-         * Partial bulk events replace only the roles they supply.
-         * A guild create event replaces this community's cached roles with its complete role list.
-         * The roles.getAll method returns a community's roles only while that list is known complete, which a full list read
-         * establishes only while the community's shard is connected.
-         * The entry limit counts the roles of every community together, so complete lists for many communities need a larger maxEntries.
-         * The cache counts bigint permission fields as decimal strings when measuring bytes
-         */
-        readonly roles?: boolean | ResourceCacheSettings<GuildRole>
-        /** Cache emoji metadata from REST reads and writes, not image bytes or creator accounts.
-         * A guild create event replaces this community's cached emojis with its complete list, and other community expression
-         * events clear observations.
-         * ResourceCacheSettings controls bounds and expiry, while gaps and shutdown release snapshots
-         */
-        readonly emojis?: boolean | ResourceCacheSettings<GuildEmoji>
-        /** Cache sticker metadata, with the same bounds, expiry and invalidation rules as emojis */
-        readonly stickers?: boolean | ResourceCacheSettings<GuildSticker>
-        /** Cache community channels and threads from explicit reads and channel and thread events, without automatically listing them.
-         * A guild create event replaces this community's cached channels and threads with the channels and active threads the bot can view.
-         * Once a channel mutation is dispatched, the SDK removes the cached channels it can affect and prevents pending reads from restoring them.
-         * That is the written channel, with its threads when the mutation deletes the channel or converts its type, and with the
-         * forum posts that apply a tag it removes, as deleteForumTag and an edit with availableTags can, because Fluxer drops
-         * removed tags from posts without a thread update, or this community's channels for a category or a community-wide
-         * mutation such as create or reorder, or every cached channel when the cache does not hold the written channel.
-         * An operation confined to one thread removes only that thread.
-         * Bulk ordering events clear this community's cached channels because permission updates may still be in progress.
-         * Category updates or deletions also clear this community's channels because children can inherit changed permissions.
-         * Visibility loss clears the affected channel, and for a text, announcement, forum or media channel also its threads,
-         * because Fluxer deletes them without thread deletion events.
-         * A text or announcement channel update clears that channel's cached threads whose type its type cannot hold, because
-         * Fluxer retypes a converted channel's threads without thread events for archived ones. A forum or media channel update
-         * clears that channel's cached posts that apply a tag missing from the update, because Fluxer removes a tag through the
-         * channel update alone. Either update also stops pending reads from storing that channel's threads. Other pending
-         * reads by ID, and reads of other communities, still store what they return, while a pending read of the channel's own
-         * community stores nothing, as after any channel update.
-         * Thread create and update events store the thread, a thread deletion clears it, and a thread list replaces the cached
-         * threads of its community or of its listed parent channels. A change to the bot's own membership of a thread clears
-         * that thread, because its membership field is then out of date.
-         * A full list removes missing channels, never threads, only when no conflicting observation overlaps the read.
-         * These snapshots are not a complete copy of the community's channels or threads
-         */
-        readonly channels?: boolean | ResourceCacheSettings<GuildChannel>
-        /**
-         * Cache messages encountered in eligible REST results and gateway events, without automatically requesting history.
-         * Omission or false disables this category, while true or an options object enables it.
-         * Updates replace snapshots, while deletions and uncertain mutations remove them.
-         * A thread deletion removes the thread's messages. Deleting a text, announcement, forum or media channel also deletes its
-         * threads without thread events, so it removes the messages of every channel in that community, or without community
-         * context, that the channel cache does not hold, and every such message when the channel cache is off.
-         * Lost gateway connections clear affected entries even when the session resumes successfully.
-         * Overlapping reads and events can cause cache misses.
-         * A response that differs from an overlapping event only by lacking its community ID keeps the event snapshot.
-         * Shutdown releases this client's references, not messages still held by the application
-         */
-        readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
-        /** Cache community and private-call voice states keyed by guildId:connectionId (or dm:connectionId for private calls) from guild create or guild sync snapshots, private call events and voice state updates.
-         * One user can hold multiple simultaneous connections in the same community or private call, so keys use connectionId rather than userId.
-         * Starting a new session on shard 0 clears cached private-call voice states, and starting a new session on any shard clears the communities owned by that shard.
-         * Omission or false disables this category
-         */
-        readonly voiceStates?: boolean | ResourceCacheSettings<VoiceState>
-        /** Persist and hydrate enabled local caches across process restarts using a conflict-fenced snapshot store.
-         * Live gateway observations and REST writes always override older snapshots unless overwritten explicitly
-         */
-        readonly snapshotStore?: CacheSnapshotSyncOptions
-    }
+    readonly cache?: CacheProfile | ClientCacheOptions<F>
     /** Set the startup deadline and retry limit used by both connect and run, and the recovery timing after readiness */
     readonly connection?: {
         /**
@@ -842,4 +880,117 @@ export interface OperationSignal {
     ): void
     /** Remove the operation's callback when its observation ends */
     removeEventListener(type: "abort", listener: () => void): void
+}
+
+/**
+ * Options for `client.presence.set` controlling whether an identical outgoing presence payload is resent
+ *
+ * @category Client and lifecycle
+ */
+export interface PresenceSetOptions {
+    /**
+     * Send the gateway presence update even when it matches the last requested status and custom status.
+     * Defaults to false, which skips redundant gateway frames when the requested payload is unchanged
+     */
+    readonly force?: boolean
+}
+
+/**
+ * Input selecting the community, acting member and optional target member or channel for `permissions.fetchSnapshot`
+ *
+ * @category Roles and permissions
+ */
+export interface AuthoritySnapshotInput {
+    /** Decimal community ID to inspect */
+    readonly guildId: string
+    /** Decimal user ID of the acting member, such as the command author */
+    readonly actorId: string
+    /** Optional decimal user ID of a target member to evaluate permissions and role hierarchy against */
+    readonly targetId?: string
+    /** Optional decimal channel or thread ID to evaluate channel-scoped permission bits in */
+    readonly channelId?: string
+    /**
+     * Read guild, member, role and channel snapshots from enabled caches before fetching missing observations remotely.
+     * When cached roles omit any role held by the actor, bot or target member, the loader refreshes the community role
+     * list once. Defaults to false, which fetches every required snapshot fresh
+     */
+    readonly preferCache?: boolean
+}
+
+/**
+ * Frozen single-pass authority snapshot returned by `permissions.fetchSnapshot`, combining guild, role, member and
+ * optional channel snapshots with computed permission bits and optional role-hierarchy verdicts
+ *
+ * @category Roles and permissions
+ */
+export interface AuthoritySnapshot {
+    /** Community snapshot used for ownership and permission calculations */
+    readonly guild: Guild
+    /** Frozen community role list used for permission and hierarchy calculations */
+    readonly roles: readonly GuildRole[]
+    /** Acting member snapshot */
+    readonly actor: GuildMember
+    /** Bot member snapshot in this community */
+    readonly bot: GuildMember
+    /** Target member snapshot when `targetId` was supplied */
+    readonly target?: GuildMember
+    /** Channel or thread snapshot when `channelId` was supplied */
+    readonly channel?: GuildChannel
+    /** Parent channel snapshot when `channel` is a thread */
+    readonly parentChannel?: GuildChannel
+    /** Calculated permission flags for `actor`, scoped to `channel` when supplied */
+    readonly actorBits: bigint
+    /** Calculated permission flags for `bot`, scoped to `channel` when supplied */
+    readonly botBits: bigint
+    /** Calculated permission flags for `target` when `targetId` was supplied */
+    readonly targetBits?: bigint
+    /** Whether `actor` outranks `target` in role hierarchy when `targetId` was supplied */
+    readonly actorCanManageTarget?: boolean
+    /** Whether `bot` outranks `target` in role hierarchy when `targetId` was supplied */
+    readonly botCanManageTarget?: boolean
+}
+
+/**
+ * Input for `members.fetchCanManageBoth`, checking both an acting member and the bot against a target member under one
+ * shared set of guild, role and member reads
+ *
+ * @category Guilds and members
+ */
+export interface CanManageBothInput {
+    /** Decimal community ID containing the actor, bot and target members */
+    readonly guildId: string
+    /** Decimal user ID of the acting member, such as the moderator who ran a command */
+    readonly actorId: string
+    /** Decimal user ID of the target member */
+    readonly targetId: string
+    /**
+     * Read guild, member and role snapshots from enabled caches before fetching missing observations remotely.
+     * Defaults to false, which fetches every observation fresh
+     */
+    readonly preferCache?: boolean
+}
+
+/**
+ * Combined actor and bot role-hierarchy results returned by `members.fetchCanManageBoth`
+ *
+ * @category Guilds and members
+ */
+export interface CanManageBothResult {
+    /** Whether the acting member outranks the target member in community role hierarchy */
+    readonly actorCanManage: boolean
+    /** Whether the bot member outranks the target member in community role hierarchy */
+    readonly botCanManage: boolean
+}
+
+/**
+ * Options for the unified reaction addition helper `onReactionAdd`
+ *
+ * @category Events and collectors
+ */
+export interface OnReactionAddOptions {
+    /**
+     * Skip reaction additions authored by this bot once the bot's own account ID is known from READY.
+     * Defaults to false
+     */
+    readonly ignoreSelf?: boolean
 }

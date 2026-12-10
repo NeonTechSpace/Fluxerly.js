@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { ResultAsync } from "neverthrow"
 import type { OperationOptions } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"

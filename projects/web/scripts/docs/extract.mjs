@@ -18,6 +18,13 @@ const entryPoints = [
     { module: "effect", key: "effect", old: "Effect", title: "Effect API", importPath: "@neontechspace/fluxerly/effect" },
     { module: "testing", key: "testing", old: "testing", title: "Testing", importPath: "@neontechspace/fluxerly/testing" },
     { module: "effect-testing", key: "effect-testing", old: "Effect-testing", title: "Effect Testing", importPath: "@neontechspace/fluxerly/effect/testing" },
+    { module: "core", key: "core", title: "Universal Core", importPath: "@neontechspace/fluxerly/core" },
+    { module: "edge", key: "edge", title: "Edge Client", importPath: "@neontechspace/fluxerly/edge" },
+    { module: "preflight", key: "preflight", title: "Permission Preflight", importPath: "@neontechspace/fluxerly/preflight" },
+    { module: "panels", key: "panels", title: "Reaction Panels", importPath: "@neontechspace/fluxerly/panels" },
+    { module: "bulk", key: "bulk", title: "Bulk Operations", importPath: "@neontechspace/fluxerly/bulk" },
+    { module: "health", key: "health", title: "Health Probes", importPath: "@neontechspace/fluxerly/health" },
+    { module: "otel", key: "otel", title: "OpenTelemetry & Metrics", importPath: "@neontechspace/fluxerly/otel" },
 ]
 
 // Effect modules whose types link to Effect's own reference
@@ -764,6 +771,7 @@ const model = {
 function legacyLinks() {
     const links = { api: "/docs/api/", "api/tasks": "/docs/api/tasks/", "error-and-log-codes": "/docs/codes/" }
     for (const { module, base, categories, slugs, uncategorized } of plan) {
+        if (!module.old) continue
         const modulePath = `api/modules/${module.old}`
         links[modulePath] = base
         for (const [title, children] of categories) {

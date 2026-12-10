@@ -36,6 +36,7 @@ import type { Configuration } from "../configuration.js"
 import type { CountOwner } from "../counts.js"
 import { failures, mapCause, mapFailureCause, withDeadline } from "../effect-failures.js"
 import type { EventBus } from "../events.js"
+import { dispatchEvent, skippedEventPlaceholder, withDispatchFilter } from "../gateway/dispatch-table.js"
 import { documentedDispatchTypes } from "../gateway/documented-dispatches.js"
 import { primaryFault } from "../failures.js"
 import { AttemptFailure, resumableSession, runGatewaySession, type Session } from "../gateway.js"
@@ -234,6 +235,112 @@ function failureClassification(failure: AttemptFailure): string {
     return failure.failure instanceof ConnectionError ? failure.failure.reason : failure.failure._tag
 }
 
+/** Dispatch types that at least one enabled cache category reads, fixed for the lifetime of the client */
+function enabledCacheDispatches<M extends MessageCore>(caches: ClientCaches<M>): ReadonlySet<string> {
+    const needed = new Set<string>()
+    const add = (types: readonly string[]) => {
+        for (const type of types) needed.add(type)
+    }
+    if (caches.cache !== undefined) {
+        add([
+            "MESSAGE_CREATE",
+            "MESSAGE_UPDATE",
+            "MESSAGE_DELETE",
+            "MESSAGE_DELETE_BULK",
+            "CHANNEL_DELETE",
+            "THREAD_DELETE",
+            "GUILD_DELETE",
+            "GUILD_SYNC",
+        ])
+    }
+    if (caches.resources !== undefined) {
+        if (caches.resources.diagnostics("guilds").configured) {
+            add(["GUILD_CREATE", "GUILD_SYNC", "GUILD_UPDATE", "GUILD_DELETE"])
+        }
+        if (caches.resources.diagnostics("members").configured) {
+            add([
+                "GUILD_CREATE",
+                "GUILD_SYNC",
+                "GUILD_DELETE",
+                "GUILD_MEMBER_ADD",
+                "GUILD_MEMBER_UPDATE",
+                "GUILD_MEMBER_REMOVE",
+                "GUILD_BAN_ADD",
+                "GUILD_BAN_REMOVE",
+                "GUILD_ROLE_DELETE",
+                "MESSAGE_CREATE",
+                "MESSAGE_UPDATE",
+                "MESSAGE_REACTION_ADD",
+                "MESSAGE_REACTION_ADD_MANY",
+                "MESSAGE_REACTION_REMOVE",
+                "TYPING_START",
+            ])
+        }
+        if (caches.resources.diagnostics("roles").configured) {
+            add([
+                "GUILD_CREATE",
+                "GUILD_SYNC",
+                "GUILD_DELETE",
+                "GUILD_ROLE_CREATE",
+                "GUILD_ROLE_UPDATE",
+                "GUILD_ROLE_UPDATE_BULK",
+                "GUILD_ROLE_DELETE",
+            ])
+        }
+        if (caches.resources.diagnostics("emojis").configured) {
+            add(["GUILD_CREATE", "GUILD_SYNC", "GUILD_DELETE", "GUILD_EMOJIS_UPDATE"])
+        }
+        if (caches.resources.diagnostics("stickers").configured) {
+            add(["GUILD_CREATE", "GUILD_SYNC", "GUILD_DELETE", "GUILD_STICKERS_UPDATE"])
+        }
+    }
+    if (caches.channelCache !== undefined) {
+        add([
+            "GUILD_CREATE",
+            "GUILD_SYNC",
+            "GUILD_DELETE",
+            "CHANNEL_CREATE",
+            "CHANNEL_UPDATE",
+            "CHANNEL_DELETE",
+            "CHANNEL_UPDATE_BULK",
+            "THREAD_CREATE",
+            "THREAD_UPDATE",
+            "THREAD_DELETE",
+            "THREAD_LIST_SYNC",
+            "THREAD_MEMBERS_UPDATE",
+            "THREAD_MEMBER_UPDATE",
+        ])
+    }
+    if (caches.userCache.diagnostics("users").configured) {
+        add(["USER_UPDATE", "GUILD_MEMBER_UPDATE"])
+    }
+    if (caches.userCache.diagnostics("directMessages").configured) {
+        add([
+            "USER_UPDATE",
+            "GUILD_MEMBER_UPDATE",
+            "CHANNEL_CREATE",
+            "CHANNEL_UPDATE",
+            "CHANNEL_DELETE",
+            "CHANNEL_RECIPIENT_ADD",
+            "CHANNEL_RECIPIENT_REMOVE",
+        ])
+    }
+    if (caches.voiceStates !== undefined) {
+        add([
+            "GUILD_CREATE",
+            "GUILD_SYNC",
+            "GUILD_DELETE",
+            "CHANNEL_DELETE",
+            "VOICE_STATE_UPDATE",
+            "STAGE_VOICE_STATES_SYNC",
+            "CALL_CREATE",
+            "CALL_UPDATE",
+            "CALL_DELETE",
+        ])
+    }
+    return needed
+}
+
 /** Run one shard until its connection fails permanently. The loop never succeeds */
 export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>) {
     const { host, configuration, startup, shard, plan, deadline } = options
@@ -246,6 +353,21 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
         const clock = yield* Clock.Clock
         const now = () => nowMs(clock)
         const intake = shardIntake(host.caches)
+        const cachedDispatches = enabledCacheDispatches(host.caches)
+        const messageDecoder =
+            configuration.onMalformedDispatch === "terminate"
+                ? configuration.decodeGatewayMessage
+                : withDispatchFilter(configuration.decodeGatewayMessage, (type) => {
+                      if (host.events.hasSources("raw") || cachedDispatches.has(type)) return true
+                      const event = dispatchEvent(type)
+                      if (event === undefined) return true
+                      if (host.events.hasSources(event)) return true
+                      if (type === "MESSAGE_CREATE") return host.events.hasMessageCollectors()
+                      if (type === "MESSAGE_REACTION_ADD" || type === "MESSAGE_REACTION_ADD_MANY")
+                          return host.events.hasReactionCollectors()
+                      if (type === "MESSAGE_REACTION_REMOVE") return host.events.hasReactionCollectors(true)
+                      return false
+                  })
         let established = options.established ?? false
         /** Startup attempts that ended because discovery was rate-limited with a wait */
         let limitedDiscoveries = 0
@@ -444,7 +566,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     fields: { phase, mode },
                 })
                 return yield* runGatewaySession({
-                    messageDecoder: configuration.decodeGatewayMessage,
+                    messageDecoder,
                     url,
                     compress: configuration.gateway.compress,
                     onPendingFrame: host.onPendingGatewayFrame,
@@ -507,6 +629,10 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                         host.setShardState(shard, "Recovering")
                     },
                     onDispatch: (event, message, bytes) => {
+                        if ((message as unknown) === skippedEventPlaceholder) {
+                            host.events.offer(event, message, 0, shard.shardId, shard.sessionEpoch)
+                            return
+                        }
                         const previous = intake.event(event, message)
                         host.events.offer(event, message, bytes, shard.shardId, shard.sessionEpoch, previous)
                     },

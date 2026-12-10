@@ -25,15 +25,25 @@ import type {
     RefreshedAttachmentUrl,
 } from "#sdk/attachments"
 import type { MessageBuilder } from "#sdk/builders"
-import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
+import type {
+    CacheSnapshot,
+    CacheSnapshotExportOptions,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+} from "#sdk/cache-snapshot"
 import { ChannelOperationError, type ChannelOperation, type GuildChannel } from "#sdk/channels"
 import type {
     AuditedRequestOptions,
+    AuthoritySnapshot,
+    AuthoritySnapshotInput,
     CacheEntriesOptions,
     CachedResources,
     CacheKind,
+    CanManageBothInput,
+    CanManageBothResult,
     ClientDiagnostics,
     ConnectionState,
+    PresenceSetOptions,
     RequestOptions,
 } from "#sdk/client"
 import { ClientClosedError, ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
@@ -78,7 +88,7 @@ import type { MessageCache } from "./cache.js"
 import { CacheChangeHub } from "./cache-changes.js"
 import { exportClientSnapshot, importClientSnapshot } from "./cache-snapshot.js"
 import type { ChannelCache } from "./channel-cache.js"
-import { channelFetch, type ChannelRequest } from "./channels.js"
+import { channelFetch, channelList, type ChannelRequest } from "./channels.js"
 import type { MessageCollector } from "./collector.js"
 import { clientServices } from "./client-registry.js"
 import type { Configuration } from "./configuration.js"
@@ -292,8 +302,8 @@ export class ClientOwner<M extends MessageCore = Message> {
         this.#lifecycleHost = wired.lifecycleHost
     }
 
-    setPresence(input: PresenceInput) {
-        return ops.setPresenceOperation(this.#operations, input)
+    setPresence(input: PresenceInput, options?: PresenceSetOptions) {
+        return ops.setPresenceOperation(this.#operations, input, options)
     }
     setPresenceMembers(guildId: string, memberIds: readonly string[]) {
         return ops.setPresenceMembersOperation(this.#operations, guildId, memberIds)
@@ -351,17 +361,21 @@ export class ClientOwner<M extends MessageCore = Message> {
     deleteCacheEntry(kind: CacheKind, key: string) {
         deleteClientCacheEntry(this, kind, key)
     }
-    /** Export a frozen conflict-fenced snapshot of every enabled cache */
-    exportCacheSnapshot(): CacheSnapshot<M> {
+    /** Export a frozen conflict-fenced snapshot of every enabled cache, or only the selected kinds */
+    exportCacheSnapshot(options?: CacheSnapshotExportOptions): CacheSnapshot<M> {
         const shardSessions = captureShardSessions(this.#state)
-        return exportClientSnapshot(this, {
-            totalShards: this.#state.plan?.totalShards ?? null,
-            shardIds: this.#state.plan?.shardIds ?? [],
-            messageFields: this.#messageFields,
-            clientFingerprint: this.#clientFingerprint,
-            ...(shardSessions === undefined ? {} : { shardSessions }),
-            closingOrClosed: () => this.#state.closingOrClosed(),
-        })
+        return exportClientSnapshot(
+            this,
+            {
+                totalShards: this.#state.plan?.totalShards ?? null,
+                shardIds: this.#state.plan?.shardIds ?? [],
+                messageFields: this.#messageFields,
+                clientFingerprint: this.#clientFingerprint,
+                ...(shardSessions === undefined ? {} : { shardSessions }),
+                closingOrClosed: () => this.#state.closingOrClosed(),
+            },
+            options,
+        )
     }
     /** Hydrate enabled caches from a conflict-fenced snapshot */
     importCacheSnapshot(snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport {
@@ -544,6 +558,10 @@ export class ClientOwner<M extends MessageCore = Message> {
     /** Look up all cached voice states for a user in a community or in private calls */
     voiceGetUserStates(guildId: string | null, userId: string) {
         return getCachedUserVoiceStates({ state: this.#state, voiceStates: this.voiceStates }, guildId, userId)
+    }
+    /** Return whether a community's voice states have been synced into the enabled cache */
+    voiceIsGuildSynced(guildId: string) {
+        return ops.voiceIsGuildSyncedOperation(this.#state, this.voiceStates, guildId)
     }
     /** Request leaving voice in a community by sending opcode 4 with channel_id null on the owning shard */
     voiceLeave(guildId: string, options?: unknown): Effect.Effect<void, VoiceFailure> {
@@ -730,6 +748,45 @@ export class ClientOwner<M extends MessageCore = Message> {
         })
     }
 
+    getAllOrFetchChannels(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<readonly GuildChannel[], ChannelOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = channelList(guildId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new ChannelOperationError({
+                        operation: "channels.fetchAll",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(guildId)!
+            return this.#coalesceRead(
+                "channels",
+                id,
+                options,
+                (failure) =>
+                    new ChannelOperationError({
+                        operation: "channels.fetchAll",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new ChannelOperationError({
+                        operation: "channels.fetchAll",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => this.channelCache?.getGuild(id),
+                (remoteOptions) => this.channel("channels.fetchAll", () => request, remoteOptions),
+            )
+        })
+    }
+
     getOrFetchMember(
         member: MemberReference,
         options?: RequestOptions,
@@ -767,6 +824,48 @@ export class ClientOwner<M extends MessageCore = Message> {
                     }),
                 () => this.resources?.get("members", guildId, userId),
                 (remoteOptions) => this.guild("members.getOrFetch", () => request, remoteOptions),
+            )
+        })
+    }
+
+    getOrFetchSelfMember(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<GuildMember, GuildOperationError | ClientClosedError> {
+        return suspendInput(() => {
+            const request = memberSelf(guildId)
+            if (request instanceof InputValidationFailure)
+                return Effect.fail(
+                    new GuildOperationError({
+                        operation: "members.fetchSelf",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: request.detail,
+                    }),
+                )
+            const id = inputId(guildId)!
+            return this.#coalesceRead(
+                "memberSelf",
+                id,
+                options,
+                (failure) =>
+                    new GuildOperationError({
+                        operation: "members.fetchSelf",
+                        reason: "input",
+                        outcome: "notDispatched",
+                        inputValidation: failure.detail,
+                    }),
+                () =>
+                    new GuildOperationError({
+                        operation: "members.fetchSelf",
+                        reason: "timeout",
+                        outcome: "notDispatched",
+                    }),
+                () => {
+                    const self = this.#identity.selfMemberUserId
+                    return self === undefined ? undefined : this.resources?.get("members", id, self)
+                },
+                (remoteOptions) => this.fetchSelfMember(id, remoteOptions),
             )
         })
     }
@@ -864,6 +963,41 @@ export class ClientOwner<M extends MessageCore = Message> {
                 },
             )
         })
+    }
+
+    getOrFetchSelfUser(options?: RequestOptions): Effect.Effect<User, UserOperationError | ClientClosedError> {
+        return this.#coalesceRead(
+            "user",
+            "@me",
+            options,
+            (failure) =>
+                new UserOperationError({
+                    operation: "users.fetchSelf",
+                    reason: "input",
+                    outcome: "notDispatched",
+                    inputValidation: failure.detail,
+                }),
+            () =>
+                new UserOperationError({
+                    operation: "users.fetchSelf",
+                    reason: "timeout",
+                    outcome: "notDispatched",
+                }),
+            () => {
+                const selfId = this.#identity.botUserId ?? this.#selfUserCacheId
+                return (
+                    (selfId === undefined ? undefined : this.userCache.get("users", selfId)) ?? this.#identity.botUser
+                )
+            },
+            (remoteOptions) =>
+                this.user("users.fetchSelf", () => userFetchSelf(), remoteOptions).pipe(
+                    Effect.tap((user) =>
+                        Effect.sync(() => {
+                            this.#selfUserCacheId = user.id
+                        }),
+                    ),
+                ),
+        )
     }
 
     getOrFetchDirectMessage(
@@ -1010,6 +1144,21 @@ export class ClientOwner<M extends MessageCore = Message> {
     }
     getChannel(rawId: string) {
         return ops.getCachedChannel(this.#operations, rawId)
+    }
+    getChildThreads(parentId: string) {
+        return ops.getCachedChildThreads(this.#operations, parentId)
+    }
+    fetchPermissionSnapshot(
+        input: AuthoritySnapshotInput,
+        options?: RequestOptions,
+    ): Effect.Effect<AuthoritySnapshot, GuildOperationError | ChannelOperationError | ClientClosedError> {
+        return ops.fetchAuthoritySnapshot(this, input, options)
+    }
+    fetchCanManageBoth(
+        input: CanManageBothInput,
+        options?: RequestOptions,
+    ): Effect.Effect<CanManageBothResult, GuildOperationError | ClientClosedError> {
+        return ops.fetchCanManageBothOperation(this, input, options)
     }
     getResource<K extends ResourceKind>(kind: K, target: string | MemberReference | RoleReference) {
         return ops.getCachedGuildResource(this.#operations, kind, target)

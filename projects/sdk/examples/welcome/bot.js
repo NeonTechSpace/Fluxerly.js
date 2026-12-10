@@ -6,38 +6,33 @@ function requiredEnv(name) {
     return value
 }
 
-// Optional role that every new member receives
-const roleId = process.env.WELCOME_ROLE_ID || undefined
-// Setup reads the channel, so a test can import this file without the setting
-let channelId = ""
-let guildId = ""
-
 export const bot = defineBot({
     onError: (report) => console.error(report.describe()),
-    // Setup runs before the bot connects, so a missing or wrong channel ID stops the bot at startup
+    // Setup runs before the bot connects, returning typed state for handlers and stopping the bot on a missing or wrong channel ID
     setup: async (client) => {
-        channelId = requiredEnv("WELCOME_CHANNEL_ID")
-        guildId = orThrow(await client.channels.fetch(channelId)).guildId
+        const channelId = requiredEnv("WELCOME_CHANNEL_ID")
+        const { guildId } = orThrow(await client.channels.fetch(channelId))
+        return { channelId, guildId, roleId: process.env.WELCOME_ROLE_ID || undefined }
     },
     events: {
-        guildMemberAdd: async ({ event: member, client }) => {
-            if (member.guildId !== guildId || member.isBot) return
+        guildMemberAdd: async ({ event: member, client, state }) => {
+            if (member.guildId !== state.guildId || member.isBot) return
             const embed = builders
                 .embed()
                 .title("Welcome!")
                 .description("Read the rules, pick a nickname and say hello")
                 .color(0x8b7cf8)
             orThrow(
-                await client.messages.send(channelId, {
+                await client.messages.send(state.channelId, {
                     content: `Welcome, ${format.userMention(member.userId)}!`,
                     embeds: [embed],
                     // Mentions notify nobody unless allowed explicitly
                     allowedMentions: { users: [member.userId] },
                 }),
             )
-            if (roleId === undefined) return
+            if (state.roleId === undefined) return
             // Returning the Result reports a failed role grant to onError
-            return client.members.addRole({ guildId, userId: member.userId }, roleId)
+            return client.members.addRole({ guildId: state.guildId, userId: member.userId }, state.roleId)
         },
     },
 })

@@ -80,14 +80,202 @@ function nestedCauseJson(error: Error, depth: number): { readonly cause?: Fluxer
 }
 
 function errorJson(error: FluxerlyError, depth: number): FluxerlyErrorJson {
+    let tag = "FluxerlyError"
+    try {
+        if (typeof error._tag === "string" && error._tag.length > 0) tag = error._tag
+    } catch {
+        // allow-silent: A throwing _tag getter falls back to the generic SDK error tag
+    }
+    let name = tag
+    try {
+        name = maskText(String(error.name))
+    } catch {
+        // allow-silent: A throwing name getter falls back to the safe tag
+    }
+    let code = "sdk.unknown"
+    try {
+        if (typeof error.code === "string") code = error.code
+    } catch {
+        // allow-silent: A throwing code getter falls back to a safe placeholder code
+    }
+    let message = ""
+    try {
+        message = maskText(String(error.message))
+    } catch {
+        // allow-silent: A throwing message getter falls back to an empty message
+    }
+    let hint: string | undefined
+    try {
+        if (typeof error.hint === "string") hint = maskText(error.hint)
+    } catch {
+        // allow-silent: A throwing hint getter omits hint while keeping the rest of the JSON summary intact
+    }
+    let details: Readonly<Record<string, unknown>> = Object.freeze({})
+    try {
+        details = maskDetails(error.details)
+    } catch {
+        // allow-silent: A throwing details getter falls back to an empty details record
+    }
+    let cause: unknown
+    try {
+        cause = error.cause
+    } catch {
+        // allow-silent: A throwing cause getter omits cause while keeping the rest of the JSON summary intact
+    }
     return {
-        _tag: error._tag,
-        name: maskText(error.name),
-        code: error.code,
-        message: maskText(error.message),
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
-        details: maskDetails(error.details),
-        ...(error.cause === undefined ? {} : { cause: causeJson(error.cause, depth) }),
+        _tag: tag,
+        name,
+        code,
+        message,
+        ...(hint === undefined ? {} : { hint }),
+        details,
+        ...(cause === undefined ? {} : { cause: causeJson(cause, depth) }),
+    }
+}
+
+const customInspectSymbol = Symbol.for("nodejs.util.inspect.custom")
+
+const inspectLocalMisuseTags = new Set([
+    "ConfigurationError",
+    "HelperError",
+    "AssetUrlError",
+    "ApplicationError",
+    "SdkDefect",
+])
+
+function inspectConnectionRetryLine(
+    tag: string,
+    fields: { readonly phase?: unknown; readonly closeCode?: unknown; readonly status?: unknown },
+    wait: number | undefined,
+): string | undefined {
+    if (tag === "RateLimitError")
+        return wait !== undefined ? `Safe to retry after ${wait} ms` : "Safe to retry after waiting"
+    if (tag === "ConnectionTimeoutError") return "Safe to retry (create a new client if run ended)"
+    if (tag === "AuthenticationError") return "Do not retry unchanged"
+    if (tag !== "ConnectionError") return undefined
+    const retryable =
+        fields.phase === "gateway" && typeof fields.closeCode === "number"
+            ? closeCodeInfo(fields.closeCode).action !== "fatal"
+            : fields.phase === "rest" && typeof fields.status === "number"
+              ? fields.status === 429 || fields.status >= 500
+              : true
+    return retryable ? "Safe to retry (create a new client if run ended)" : "Do not retry unchanged"
+}
+
+function inspectOperationRetryLine(
+    details: Readonly<Record<string, unknown>>,
+    fields: { readonly outcome?: unknown; readonly reason?: unknown },
+    wait: number | undefined,
+): string | undefined {
+    const outcome = fields.outcome
+    const read = details.read === true
+    if (details.streamUsed === true)
+        return wait !== undefined
+            ? `Wait ${wait} ms, then retry with a new stream or bytes`
+            : "Do not retry with the same stream (create a new stream or pass bytes)"
+    if (details.uploadSlotsBusy === true || fields.reason === "rateLimit")
+        return wait !== undefined ? `Safe to retry after ${wait} ms` : "Safe to retry after waiting"
+    if (
+        fields.reason === "busy" ||
+        ((fields.reason === "network" || fields.reason === "timeout") && (outcome !== "unknown" || read))
+    )
+        return "Safe to retry"
+    if (outcome === "unknown" && !read)
+        return "Do not retry blindly (outcome is unknown and the change may have been applied)"
+    return outcome === "rejected" || outcome === "notDispatched" ? "Do not retry unchanged" : undefined
+}
+
+/** Build a crisp masked retry guidance line for custom Node inspection, without importing internal/logging */
+function inspectRetryLine(error: FluxerlyError, seen = new Set<object>(), depth = 0): string | undefined {
+    if (depth > 8 || seen.has(error)) return undefined
+    seen.add(error)
+    if (inspectLocalMisuseTags.has(error._tag)) return undefined
+    const fields = error as unknown as {
+        readonly outcome?: unknown
+        readonly reason?: unknown
+        readonly phase?: unknown
+        readonly retryAfterMs?: unknown
+        readonly closeCode?: unknown
+        readonly status?: unknown
+        readonly failure?: unknown
+    }
+    if (error._tag === "ShardConnectionError" && fields.failure instanceof FluxerlyError)
+        return inspectRetryLine(fields.failure, seen, depth + 1)
+    const outcome = fields.outcome
+    const read = error.details.read === true
+    const wait =
+        typeof fields.retryAfterMs === "number" && Number.isFinite(fields.retryAfterMs) && fields.retryAfterMs >= 0
+            ? fields.retryAfterMs
+            : undefined
+    if (error._tag === "MessageCleanupError" && fields.phase === "cleanup")
+        return outcome === "unknown"
+            ? "Do not retry blindly (outcome is unknown and this preview plan is single-use)"
+            : "Do not retry unchanged (this preview plan is single-use)"
+    if (error._tag === "ClientClosedError")
+        return outcome === "unknown" && !read
+            ? "Do not retry blindly (outcome is unknown and the change may have been applied)"
+            : "Do not retry on this client (create a new client)"
+    if (error._tag === "CancelledError") return "Do not retry blindly if a write was already sent"
+    return (
+        inspectConnectionRetryLine(error._tag, fields, wait) ?? inspectOperationRetryLine(error.details, fields, wait)
+    )
+}
+
+/** Format validation items from apiError.validationErrors or inputValidation for custom Node inspection */
+function inspectValidationLines(error: FluxerlyError): readonly string[] {
+    const fields = error as unknown as {
+        readonly apiError?: ApiErrorDetail | null
+        readonly inputValidation?: InputValidationDetail | null
+    }
+    const lines: string[] = []
+    const apiItems = fields.apiError?.validationErrors
+    if (Array.isArray(apiItems) && apiItems.length > 0) {
+        for (const item of apiItems) {
+            const path = typeof item.path === "string" && item.path.length > 0 ? maskText(item.path) : "input"
+            const explanation = typeof item.explanation === "string" ? maskText(item.explanation) : ""
+            const code =
+                typeof item.providerCode === "string" && item.providerCode.length > 0
+                    ? ` (${maskText(item.providerCode)})`
+                    : ""
+            lines.push(`    - ${path}: ${explanation}${code}`)
+        }
+        return lines
+    }
+    const input = fields.inputValidation
+    if (input !== null && input !== undefined) {
+        const path = typeof input.path === "string" && input.path.length > 0 ? maskText(input.path) : "input"
+        const explanation = typeof input.explanation === "string" ? maskText(input.explanation) : ""
+        const constraint =
+            typeof input.constraint === "string" && input.constraint.length > 0
+                ? ` (${maskText(input.constraint)})`
+                : ""
+        lines.push(`    - ${path}: ${explanation}${constraint}`)
+    }
+    return lines
+}
+
+/** Crisp masked multi-line summary for Node's util.inspect and console.error */
+function formatErrorInspect(error: FluxerlyError): string {
+    try {
+        const lines = [`${maskText(error.name)} [${error.code}]: ${maskText(error.message)}`]
+        if (typeof error.hint === "string" && error.hint.length > 0) lines.push(`  Hint: ${maskText(error.hint)}`)
+        const retry = inspectRetryLine(error)
+        if (retry !== undefined) lines.push(`  Retry: ${retry}`)
+        const validation = inspectValidationLines(error)
+        if (validation.length > 0) {
+            lines.push("  Validation:")
+            lines.push(...validation)
+        }
+        return lines.join("\n")
+    } catch {
+        // allow-silent: Hostile getters or proxies on an SDK error fall back to a safe non-throwing summary
+        let tag = "FluxerlyError"
+        try {
+            if (typeof error._tag === "string" && error._tag.length > 0) tag = maskText(error._tag)
+        } catch {
+            // allow-silent: Throwing _tag getter keeps the generic fallback label
+        }
+        return `${tag}: [uninspectable error]`
     }
 }
 
@@ -127,6 +315,14 @@ export abstract class FluxerlyError extends Error {
         return errorJson(this, 0)
     }
 }
+
+Object.defineProperty(FluxerlyError.prototype, customInspectSymbol, {
+    value(this: FluxerlyError): string {
+        return formatErrorInspect(this)
+    },
+    configurable: true,
+    writable: true,
+})
 
 /**
  * Whether a request may have reached Fluxer.

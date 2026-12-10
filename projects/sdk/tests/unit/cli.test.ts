@@ -26,7 +26,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(code).toBe(0)
         expect(streams.stderr()).toBe("")
         const out = streams.stdout()
-        for (const command of ["init", "agents", "doctor", "verify", "simulate", "triage", "invite"])
+        for (const command of ["init", "agents", "doctor", "verify", "simulate", "dev", "codes", "triage", "invite"])
             expect(out).toContain(command)
         expect(out).toContain("--dir")
         expect(out).toContain("--instance")
@@ -70,8 +70,10 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ["doctor", "--dir"],
         ["verify", "--instance"],
         ["simulate", "--persona"],
+        ["dev", "--port"],
+        ["codes", "--json"],
         ["triage", "--print"],
-        ["invite", "--instance"],
+        ["invite", "--from"],
     ] as const)("subcommand %s supports --help and -h on stdout with exit 0 without side effects", async (cmd, opt) => {
         for (const flag of ["--help", "-h"]) {
             const project = temporaryDir()
@@ -128,6 +130,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(existsSync(join(agentsDir, ".cursor/rules/fluxerly.mdc"))).toBe(true)
         expect(existsSync(join(agentsDir, "CLAUDE.md"))).toBe(true)
         expect(existsSync(join(agentsDir, "GEMINI.md"))).toBe(true)
+        expect(existsSync(join(agentsDir, ".github/copilot-instructions.md"))).toBe(true)
 
         // doctor --dir=bot-eq --json checks the targeted folder, not root
         writeFileSync(
@@ -220,6 +223,14 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ["simulate", "--script="],
         ["simulate", "--export="],
         ["simulate", "--debug=true"],
+        ["dev", "--dir="],
+        ["dev", "--port="],
+        ["dev", "--mode="],
+        ["dev", "--persona="],
+        ["dev", "--debug=true"],
+        ["dev", "--no-open=true"],
+        ["codes", "--kind="],
+        ["codes", "--json=true"],
         ["triage", "--agent="],
         ["triage", "--model="],
         ["triage", "--dir="],
@@ -227,6 +238,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ["triage", "--run="],
         ["triage", "--print=true"],
         ["invite", "123456789012345678", "--permissions="],
+        ["invite", "123456789012345678", "--from="],
         ["invite", "123456789012345678", "--instance="],
     ])("rejects empty or invalid inline option %s %s with exit 1", async (...argv) => {
         const project = temporaryDir()
@@ -373,18 +385,36 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ).toBe(0)
         expect(initHelpStreams.stdout()).toContain("fluxerly init")
 
+        const codesStreams = captureStreams()
+        expect(
+            await runCliOnOldNode(["codes", "guild.rejected", "--json"], {
+                ...codesStreams,
+                project: root,
+                packageRoot: sdkRoot,
+                env: {},
+                platform: "linux",
+            }),
+        ).toBe(0)
+        expect(codesStreams.stderr()).toBe("")
+        expect(JSON.parse(codesStreams.stdout())).toMatchObject({
+            errors: [expect.objectContaining({ code: "guild.<reason>" })],
+            reasons: [expect.objectContaining({ reason: "rejected" })],
+        })
+
         const initStreams = captureStreams()
         expect(
-            await runCliOnOldNode(["init", "--template=js", "--no-install"], {
+            await runCliOnOldNode(["init", "--template=js", "--dir=old-node-bot", "--no-install"], {
                 ...initStreams,
                 project: root,
                 packageRoot: sdkRoot,
                 env: {},
                 platform: "linux",
             }),
-        ).toBe(1)
-        expect(initStreams.stderr()).toContain("Node.js 26.13 or newer")
-        expect(initStreams.stderr()).toContain("22.12.0")
+        ).toBe(0)
+        expect(initStreams.stderr()).toBe("")
+        expect(existsSync(join(root, "old-node-bot/bot.js"))).toBe(true)
+        expect(initStreams.stdout()).toContain("Node.js 26.13 or newer")
+        expect(initStreams.stdout()).toContain("22.12.0")
     })
 
     test("invite --instance rejects URLs with credentials without echoing the raw URL or password", async () => {

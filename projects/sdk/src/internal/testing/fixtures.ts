@@ -4,6 +4,9 @@
  * real decoders without overrides, and one fixture set always produces the same IDs in the same call order.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import { buildModelFixtures, type ModelFixtureIds, type ModelFixtures } from "./model-fixtures.js"
+
+export type { ModelFixtureIds, ModelFixtures }
 
 /**
  * A token-shaped value used by test clients by default. It is not a credential, and the fake transport never sends it anywhere
@@ -470,6 +473,306 @@ export interface WireVoiceSignal {
 }
 
 /**
+ * A direct-message or group direct-message channel in the wire shape of DM reads and channel events
+ *
+ * @category Testing
+ */
+export interface WireDmChannel {
+    /** Channel snowflake ID */
+    readonly id: string
+    /** Channel type: 1 for a direct message or 3 for a group direct message */
+    readonly type: 1 | 3
+    /** Participating recipient accounts */
+    readonly recipients: readonly WireUser[]
+    /** Channel name, null for a one-to-one direct message */
+    readonly name: string | null
+    /** Icon hash, or null when unset */
+    readonly icon: string | null
+    /** Group owner account ID, or null for a one-to-one direct message */
+    readonly owner_id: string | null
+    /** Latest message ID, or null when none is known */
+    readonly last_message_id: string | null
+    /** Optional per-user nicknames for a group direct message */
+    readonly nicks?: Readonly<Record<string, string>>
+}
+
+/**
+ * A channel role or member permission overwrite in the wire shape of channel payloads
+ *
+ * @category Testing
+ */
+export interface WirePermissionOverwrite {
+    /** Target role or member snowflake ID */
+    readonly id: string
+    /** Target kind: 0 for a role or 1 for a member */
+    readonly type: 0 | 1
+    /** Explicitly granted permission bits as a decimal string */
+    readonly allow: string
+    /** Explicitly denied permission bits as a decimal string */
+    readonly deny: string
+}
+
+/**
+ * One field diff inside a wire audit-log entry
+ *
+ * @category Testing
+ */
+export interface WireAuditLogChange {
+    /** Provider field name */
+    readonly key: string
+    /** Recorded value before the change */
+    readonly old_value?: unknown
+    /** Recorded value after the change */
+    readonly new_value?: unknown
+}
+
+/**
+ * An audit-log record in the wire shape of GET /guilds/:id/audit-logs and GUILD_AUDIT_LOG_ENTRY_CREATE
+ *
+ * @category Testing
+ */
+export interface WireAuditLogEntry {
+    /** Audit entry snowflake ID */
+    readonly id: string
+    /** Numeric Fluxer audit-log action type */
+    readonly action_type: number
+    /** Acting account ID, or null when unset */
+    readonly user_id?: string | null
+    /** Affected entity ID or invite code, or null when unset */
+    readonly target_id?: string | null
+    /** Recorded audit reason when present */
+    readonly reason?: string
+    /** Optional action-specific context fields */
+    readonly options?: Readonly<Record<string, unknown>>
+    /** Optional changed field diffs */
+    readonly changes?: readonly WireAuditLogChange[]
+}
+
+/**
+ * A voice connection state in the wire shape of VOICE_STATE_UPDATE and voice-state reads
+ *
+ * @category Testing
+ */
+export interface WireVoiceState {
+    /** Community ID, or null for a private call */
+    readonly guild_id?: string | null
+    /** Voice or stage channel ID, or null when disconnected */
+    readonly channel_id: string | null
+    /** Participating account snowflake ID */
+    readonly user_id: string
+    /** Voice connection identifier */
+    readonly connection_id: string
+    /** Optional voice session identifier */
+    readonly session_id?: string | null
+    /** Whether the member is community-deafened */
+    readonly deaf: boolean
+    /** Whether the member is community-muted */
+    readonly mute: boolean
+    /** Whether the participant self-deafened */
+    readonly self_deaf: boolean
+    /** Whether the participant self-muted */
+    readonly self_mute: boolean
+    /** Whether the participant is connected from a mobile client */
+    readonly is_mobile: boolean
+    /** Whether the participant is suppressed from speaking */
+    readonly suppress: boolean
+    /** ISO 8601 timestamp when the participant requested to speak, or null */
+    readonly request_to_speak_timestamp?: string | null
+    /** Whether camera video is enabled */
+    readonly self_video?: boolean
+    /** Whether screen streaming is enabled */
+    readonly self_stream?: boolean
+    /** Whether the connection supports encrypted media */
+    readonly e2ee_capable?: boolean
+    /** Whether the connection uses peer-to-peer routing */
+    readonly p2p?: boolean
+    /** Monotonic state version */
+    readonly version?: number
+    /** Screen-share stream keys watched by this participant */
+    readonly viewer_stream_keys?: readonly string[]
+    /** Optional community membership attached to guild voice states */
+    readonly member?: Omit<WireMember, "guild_id"> | WireMember | null
+}
+
+/**
+ * A live stage instance in the wire shape of stage REST routes and STAGE_INSTANCE_* dispatches
+ *
+ * @category Testing
+ */
+export interface WireStageInstance {
+    /** Stage instance snowflake ID */
+    readonly id: string
+    /** Owning community snowflake ID */
+    readonly guild_id: string
+    /** Stage channel snowflake ID */
+    readonly channel_id: string
+    /** Stage topic text */
+    readonly topic: string
+    /** Privacy level: 1 for public or 2 for guild only */
+    readonly privacy_level: number
+    /** Whether discovery is disabled for this stage */
+    readonly discoverable_disabled: boolean
+    /** Linked scheduled event ID, or null when unset */
+    readonly guild_scheduled_event_id: string | null
+}
+
+/**
+ * Embedded channel summary inside a wire invite payload
+ *
+ * @category Testing
+ */
+export interface WireInviteChannel {
+    /** Channel snowflake ID */
+    readonly id: string
+    /** Numeric channel type */
+    readonly type: number
+    /** Channel name, or null when unset */
+    readonly name: string | null
+}
+
+/**
+ * Embedded community summary inside a wire guild invite payload
+ *
+ * @category Testing
+ */
+export interface WireInviteGuild {
+    /** Guild snowflake ID */
+    readonly id: string
+    /** Community name */
+    readonly name: string
+    /** Icon hash, or null when unset */
+    readonly icon: string | null
+    /** Enabled community feature names */
+    readonly features: readonly string[]
+}
+
+/**
+ * An invite record in the wire shape of invite reads, creations and INVITE_CREATE dispatches
+ *
+ * @category Testing
+ */
+export interface WireInvite {
+    /** Invite code string */
+    readonly code: string
+    /** Invite type: 0 for guild or 1 for group */
+    readonly type: 0 | 1
+    /** Community summary for guild invites */
+    readonly guild?: WireInviteGuild
+    /** Destination channel summary */
+    readonly channel: WireInviteChannel
+    /** Inviting account, or null when unavailable */
+    readonly inviter?: WireUser | null
+    /** Approximate community or group member count */
+    readonly member_count: number
+    /** Approximate online count for guild invites */
+    readonly presence_count?: number
+    /** Whether joining grants temporary membership */
+    readonly temporary: boolean
+    /** ISO 8601 expiry time, or null when permanent */
+    readonly expires_at: string | null
+    /** ISO 8601 creation time */
+    readonly created_at: string
+    /** Times the invite has been used */
+    readonly uses: number
+    /** Maximum allowed uses, 0 for unlimited */
+    readonly max_uses: number
+    /** Maximum lifetime in seconds for guild invites, 0 for unlimited */
+    readonly max_age?: number
+}
+
+/**
+ * A GUILD_MEMBERS_CHUNK dispatch payload answering opcode 8 Request Guild Members
+ *
+ * @category Testing
+ */
+export interface WireMemberChunk {
+    /** Community snowflake ID */
+    readonly guild_id: string
+    /** Members delivered in this chunk, without guild_id */
+    readonly members: readonly Omit<WireMember, "guild_id">[]
+    /** Zero-based index of this chunk */
+    readonly chunk_index: number
+    /** Total number of chunks for this request */
+    readonly chunk_count: number
+    /** Optional presence snapshots when presences were requested */
+    readonly presences?: readonly unknown[]
+    /** Optional correlation nonce echoed from the opcode 8 command */
+    readonly nonce?: string
+}
+
+/**
+ * A message attachment in the wire shape of received message payloads
+ *
+ * @category Testing
+ */
+export interface WireAttachment {
+    /** Attachment snowflake ID */
+    readonly id: string
+    /** Original file name */
+    readonly filename: string
+    /** File size in bytes */
+    readonly size: number
+    /** Attachment flag bits */
+    readonly flags: number
+    /** Optional media MIME type */
+    readonly content_type?: string
+    /** Optional media CDN download URL */
+    readonly url?: string
+    /** Optional media proxy URL */
+    readonly proxy_url?: string
+    /** Optional image or video width in pixels */
+    readonly width?: number | null
+    /** Optional image or video height in pixels */
+    readonly height?: number | null
+    /** Optional audio duration in seconds */
+    readonly duration?: number | null
+    /** Optional voice-note waveform string */
+    readonly waveform?: string | null
+    /** Optional attachment description */
+    readonly description?: string | null
+    /** Optional attachment title */
+    readonly title?: string | null
+    /** Whether the attachment is flagged NSFW */
+    readonly nsfw?: boolean
+}
+
+/**
+ * Emoji identity inside a wire reaction dispatch
+ *
+ * @category Testing
+ */
+export interface WireReactionEmoji {
+    /** Unicode character or custom emoji name */
+    readonly name: string
+    /** Custom emoji snowflake ID, omitted for Unicode emoji */
+    readonly id?: string
+    /** Whether a custom emoji is animated */
+    readonly animated?: boolean
+}
+
+/**
+ * A MESSAGE_REACTION_ADD dispatch payload in Fluxer wire shape
+ *
+ * @category Testing
+ */
+export interface WireReactionAdd {
+    /** Reacting account snowflake ID */
+    readonly user_id: string
+    /** Target channel snowflake ID */
+    readonly channel_id: string
+    /** Target message snowflake ID */
+    readonly message_id: string
+    /** Community snowflake ID, omitted in direct messages */
+    readonly guild_id?: string
+    /** Emoji added by the reaction */
+    readonly emoji: WireReactionEmoji
+    /** Optional reacting member snapshot in a community */
+    readonly member?: WireMember
+    /** Optional gateway session identifier */
+    readonly session_id?: string
+}
+
+/**
  * Overrides for a GUILD_CREATE fixture. The guild field merges into the default community record, and the other fields
  * replace the default body fields
  *
@@ -538,6 +841,26 @@ export interface Fixtures {
     voiceServerUpdate(overrides?: WireOverrides<WireVoiceServerUpdate>): WireVoiceServerUpdate
     /** Build a VOICE_SIGNAL relay from the default author in the default channel and community */
     voiceSignal(overrides?: WireOverrides<WireVoiceSignal>): WireVoiceSignal
+    /** Build a direct-message channel with a new ID and the default author as recipient */
+    dmChannel(overrides?: WireOverrides<WireDmChannel>): WireDmChannel
+    /** Build a channel permission overwrite targeting the default community everyone role */
+    overwrite(overrides?: WireOverrides<WirePermissionOverwrite>): WirePermissionOverwrite
+    /** Build an audit-log entry with a new ID acted by the default author on the default community */
+    auditLogEntry(overrides?: WireOverrides<WireAuditLogEntry>): WireAuditLogEntry
+    /** Build a VOICE_STATE_UPDATE payload for the default author in the default channel and community */
+    voiceState(overrides?: WireOverrides<WireVoiceState>): WireVoiceState
+    /** Build a live stage instance with a new ID in the default channel and community */
+    stageInstance(overrides?: WireOverrides<WireStageInstance>): WireStageInstance
+    /** Build a guild invite with metadata targeting the default channel and community */
+    invite(overrides?: WireOverrides<WireInvite>): WireInvite
+    /** Build a GUILD_MEMBERS_CHUNK payload for the default community containing the default author */
+    memberChunk(overrides?: WireOverrides<WireMemberChunk>): WireMemberChunk
+    /** Build a received message attachment with a new ID */
+    attachment(overrides?: WireOverrides<WireAttachment>): WireAttachment
+    /** Build a MESSAGE_REACTION_ADD payload from the default author in the default channel and community */
+    reactionAdd(overrides?: WireOverrides<WireReactionAdd>): WireReactionAdd
+    /** Decoded camelCase SDK model fixture builders sharing this set's deterministic ID sequence */
+    readonly decoded: ModelFixtures
 }
 
 function merge<T>(defaults: T, overrides: WireOverrides<T> | undefined): T {
@@ -784,6 +1107,143 @@ export function createFixtures(): Fixtures {
             },
             overrides,
         )
+    const dmChannel = (overrides?: WireOverrides<WireDmChannel>): WireDmChannel =>
+        merge<WireDmChannel>(
+            {
+                id: nextId(),
+                type: 1,
+                recipients: [user()],
+                name: null,
+                icon: null,
+                owner_id: null,
+                last_message_id: null,
+            },
+            overrides,
+        )
+    const overwrite = (overrides?: WireOverrides<WirePermissionOverwrite>): WirePermissionOverwrite =>
+        merge<WirePermissionOverwrite>(
+            {
+                id: ids.guild,
+                type: 0,
+                allow: "0",
+                deny: "0",
+            },
+            overrides,
+        )
+    const auditLogEntry = (overrides?: WireOverrides<WireAuditLogEntry>): WireAuditLogEntry =>
+        merge<WireAuditLogEntry>(
+            {
+                id: nextId(),
+                action_type: 1,
+                user_id: ids.user,
+                target_id: ids.guild,
+            },
+            overrides,
+        )
+    const voiceState = (overrides?: WireOverrides<WireVoiceState>): WireVoiceState =>
+        merge<WireVoiceState>(
+            {
+                guild_id: ids.guild,
+                channel_id: ids.channel,
+                user_id: ids.user,
+                connection_id: "fixture-voice-connection",
+                session_id: "fixture-voice-session",
+                deaf: false,
+                mute: false,
+                self_deaf: false,
+                self_mute: false,
+                is_mobile: false,
+                suppress: false,
+                request_to_speak_timestamp: null,
+                self_video: false,
+                self_stream: false,
+                e2ee_capable: false,
+                p2p: false,
+                version: 0,
+                viewer_stream_keys: [],
+            },
+            overrides,
+        )
+    const stageInstance = (overrides?: WireOverrides<WireStageInstance>): WireStageInstance =>
+        merge<WireStageInstance>(
+            {
+                id: nextId(),
+                guild_id: ids.guild,
+                channel_id: ids.channel,
+                topic: "Fixture Stage",
+                privacy_level: 2,
+                discoverable_disabled: false,
+                guild_scheduled_event_id: null,
+            },
+            overrides,
+        )
+    const invite = (overrides?: WireOverrides<WireInvite>): WireInvite =>
+        merge<WireInvite>(
+            {
+                code: "fixture-invite",
+                type: 0,
+                guild: {
+                    id: ids.guild,
+                    name: "Fixture Guild",
+                    icon: null,
+                    features: [],
+                },
+                channel: {
+                    id: ids.channel,
+                    type: 0,
+                    name: "general",
+                },
+                inviter: user(),
+                member_count: 2,
+                presence_count: 1,
+                temporary: false,
+                expires_at: null,
+                created_at: fixtureTimestamp,
+                uses: 0,
+                max_uses: 0,
+                max_age: 86_400,
+            },
+            overrides,
+        )
+    const memberChunk = (overrides?: WireOverrides<WireMemberChunk>): WireMemberChunk => {
+        const { guild_id: _, ...chunkMember } = member()
+        return merge<WireMemberChunk>(
+            {
+                guild_id: ids.guild,
+                members: [chunkMember],
+                chunk_index: 0,
+                chunk_count: 1,
+            },
+            overrides,
+        )
+    }
+    const attachment = (overrides?: WireOverrides<WireAttachment>): WireAttachment => {
+        const id = nextId()
+        return merge<WireAttachment>(
+            {
+                id,
+                filename: "fixture.txt",
+                size: 12,
+                flags: 0,
+                content_type: "text/plain",
+                url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
+                proxy_url: `https://fluxerusercontent.com/attachments/${ids.channel}/${id}/fixture.txt`,
+            },
+            overrides,
+        )
+    }
+    const reactionAdd = (overrides?: WireOverrides<WireReactionAdd>): WireReactionAdd =>
+        merge<WireReactionAdd>(
+            {
+                user_id: ids.user,
+                channel_id: ids.channel,
+                message_id: nextId(),
+                guild_id: ids.guild,
+                emoji: { name: "👍" },
+            },
+            overrides,
+        )
+    const decoded = buildModelFixtures({ ids, nextId, timestamp: fixtureTimestamp })
     return Object.freeze({
         ids,
         nextId,
@@ -799,7 +1259,40 @@ export function createFixtures(): Fixtures {
         message,
         voiceServerUpdate,
         voiceSignal,
+        dmChannel,
+        overwrite,
+        auditLogEntry,
+        voiceState,
+        stageInstance,
+        invite,
+        memberChunk,
+        attachment,
+        reactionAdd,
+        decoded,
     })
+}
+
+/**
+ * Create a set of typed decoded camelCase SDK model fixture builders (User, Guild, GuildChannel, GuildThreadChannel,
+ * GuildRole, GuildMember, Message and GuildVoiceState) so unit tests need no type casts.
+ * Pass an existing {@link Fixtures} set to share its deterministic snowflake IDs, or omit it to start a fresh sequence
+ *
+ * @example
+ * ```ts
+ * import { createModelFixtures } from "@neontechspace/fluxerly/testing"
+ * const models = createModelFixtures()
+ * export const member = models.member({ nickname: "Moderator" })
+ * ```
+ *
+ * @category Testing
+ */
+export function createModelFixtures(base?: Fixtures): ModelFixtures {
+    if (base !== undefined) {
+        if (typeof base !== "object" || base === null || !("decoded" in base))
+            throw new TypeError("Base fixtures must be created with createFixtures()")
+        return base.decoded
+    }
+    return createFixtures().decoded
 }
 
 /**

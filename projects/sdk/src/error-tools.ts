@@ -1,5 +1,16 @@
 import * as Cause from "effect/Cause"
-import { ConnectionError, FluxerlyError, ShardConnectionError, type OperationOutcome } from "./errors.js"
+import {
+    ApplicationError,
+    ConfigurationError,
+    ConnectionError,
+    FluxerlyError,
+    RateLimitError,
+    SdkDefect,
+    ShardConnectionError,
+    expectedSdkError,
+    type OperationOutcome,
+} from "./errors.js"
+import { AssetUrlError } from "./assets.js"
 import { HelperError, type PermissionName } from "./helpers.js"
 import type { ApiErrorCode, ApiErrorDetail, ApiProviderCode } from "./api-errors.js"
 import { supportsTerminalColor } from "#sdk/internal/cli-theme"
@@ -54,10 +65,10 @@ export interface DescribeErrorOptions {
 export function describeError(error: unknown, options?: DescribeErrorOptions): string {
     const stack = options?.stack !== false
     const color = options?.color === "auto" ? supportsTerminalColor(process.stderr) : options?.color === true
-    const cause = causeOf(error)
-    if (!cause) return describeOne(error, "", stack, color)
+    const reasons = causeOf(error)
+    if (!reasons) return describeOne(error, "", stack, color)
     // Each reason of an Effect Cause is described in order, so a cleanup defect is not lost behind the first failure
-    const reasons = cause.reasons.map((reason) =>
+    const rendered = reasons.map((reason) =>
         reason._tag === "Interrupt"
             ? color
                 ? "\u001b[1;33mInterrupted\u001b[0m"
@@ -66,7 +77,7 @@ export function describeError(error: unknown, options?: DescribeErrorOptions): s
               ? `${color ? "\u001b[1;31mFailure:\u001b[0m" : "Failure:"}\n${describeOne(reason.error, "  ", stack, color)}`
               : `${color ? "\u001b[1;35mDefect:\u001b[0m" : "Defect:"}\n${describeOne(reason.defect, "  ", stack, color)}`,
     )
-    return reasons.length ? reasons.join("\n") : "Empty Cause with no failure, defect or interruption"
+    return rendered.length ? rendered.join("\n") : "Empty Cause with no failure, defect or interruption"
 }
 
 /** Describe one failure or defect value with masked text, indented for a Cause reason */
@@ -74,12 +85,31 @@ function describeOne(error: unknown, indent: string, stack: boolean, color: bool
     return errorText(errorInfo(error, sdkErrorOf(error) ? "sdk" : "application"), indent, stack, "", color)
 }
 
-/** The Effect Cause a value is, or undefined for any other value, including a proxy that rejects inspection */
-function causeOf(value: unknown): Cause.Cause<unknown> | undefined {
+type SafeCauseReason =
+    | { readonly _tag: "Fail"; readonly error: unknown }
+    | { readonly _tag: "Die"; readonly defect: unknown }
+    | { readonly _tag: "Interrupt" }
+
+/** Snapshot the reasons of an Effect Cause safely, or undefined for any other or unreadable value */
+function causeOf(value: unknown): readonly SafeCauseReason[] | undefined {
     try {
-        return Cause.isCause(value) ? (value as Cause.Cause<unknown>) : undefined
+        if (!Cause.isCause(value)) return undefined
+        const raw = (value as { readonly reasons?: unknown }).reasons
+        if (raw === null || raw === undefined || typeof (raw as Iterable<unknown>)[Symbol.iterator] !== "function") {
+            return undefined
+        }
+        const copy: SafeCauseReason[] = []
+        for (const item of raw as Iterable<unknown>) {
+            if (typeof item !== "object" || item === null) return undefined
+            const tag = (item as { readonly _tag?: unknown })._tag
+            if (tag === "Fail") copy.push({ _tag: "Fail", error: (item as { readonly error?: unknown }).error })
+            else if (tag === "Die") copy.push({ _tag: "Die", defect: (item as { readonly defect?: unknown }).defect })
+            else if (tag === "Interrupt") copy.push({ _tag: "Interrupt" })
+            else return undefined
+        }
+        return copy
     } catch {
-        // allow-silent: a proxy that rejects inspection is read as a plain value
+        // allow-silent: A proxy or malformed Cause that rejects inspection is read as a plain value
         return undefined
     }
 }
@@ -104,46 +134,63 @@ function sdkErrorOf(value: unknown): FluxerlyError | undefined {
  * because its plan works only once. A retryable failure from run needs a new client, because run always closes the
  * client when it ends. Create a new client and call run on it instead of repeating run on the same client
  */
-function isRetryable(error: unknown): boolean {
-    const cause = causeOf(error)
-    if (cause === undefined) return isRetryableSdkError(error)
-    const reasons = cause.reasons
+function isRetryableFromReasons(reasons: readonly SafeCauseReason[]): boolean {
     return reasons.length > 0 && reasons.every((reason) => reason._tag === "Fail" && isRetryableSdkError(reason.error))
 }
 
-/** The wait of an error, or the largest wait among the failures of an Effect Cause */
-function retryAfterMs(error: unknown): number | undefined {
-    const cause = causeOf(error)
-    if (cause === undefined) return ownRetryAfterMs(error)
+function isRetryable(error: unknown): boolean {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return isRetryableSdkError(error)
+    return isRetryableFromReasons(reasons)
+}
+
+function retryAfterMsFromReasons(reasons: readonly SafeCauseReason[]): number | undefined {
     let longest: number | undefined
-    for (const reason of cause.reasons) {
+    for (const reason of reasons) {
         const wait = reason._tag === "Fail" ? ownRetryAfterMs(reason.error) : undefined
         if (wait !== undefined && (longest === undefined || wait > longest)) longest = wait
     }
     return longest
 }
 
+/** The wait of an error, or the largest wait among the failures of an Effect Cause */
+function retryAfterMs(error: unknown): number | undefined {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownRetryAfterMs(error)
+    return retryAfterMsFromReasons(reasons)
+}
+
 const outcomeRank = { notDispatched: 0, rejected: 1, unknown: 2 } as const
 
 /** The SDK error's own outcome, or undefined for any other value or an error without one */
 function ownOutcome(error: unknown): OperationOutcome | undefined {
-    if (!(error instanceof FluxerlyError)) return undefined
-    const outcome = (error as { readonly outcome?: unknown }).outcome
-    return outcome === "notDispatched" || outcome === "rejected" || outcome === "unknown" ? outcome : undefined
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined) return undefined
+    try {
+        const value = (sdk as { readonly outcome?: unknown }).outcome
+        return value === "notDispatched" || value === "rejected" || value === "unknown" ? value : undefined
+    } catch {
+        // allow-silent: A proxy or error whose outcome getter throws carries no readable outcome
+        return undefined
+    }
 }
 
-/** The outcome of an error, or the least certain outcome across every failure of an Effect Cause */
-function outcome(error: unknown): OperationOutcome | undefined {
-    const cause = causeOf(error)
-    if (cause === undefined) return ownOutcome(error)
+function outcomeFromReasons(reasons: readonly SafeCauseReason[]): OperationOutcome | undefined {
     let result: OperationOutcome | undefined
-    for (const reason of cause.reasons) {
+    for (const reason of reasons) {
         // A defect or interruption can hide any progress, and a failure without an outcome says nothing about progress
         const own = reason._tag === "Fail" ? ownOutcome(reason.error) : undefined
         if (own === undefined) return undefined
         if (result === undefined || outcomeRank[own] > outcomeRank[result]) result = own
     }
     return result
+}
+
+/** The outcome of an error, or the least certain outcome across every failure of an Effect Cause */
+function outcome(error: unknown): OperationOutcome | undefined {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownOutcome(error)
+    return outcomeFromReasons(reasons)
 }
 
 /**
@@ -207,9 +254,9 @@ function ownIsNotFound(error: unknown, resource?: NotFoundResource): boolean {
 function isNotFound(error: unknown, resource?: NotFoundResource): boolean {
     if (resource !== undefined && (typeof resource !== "string" || !Object.hasOwn(notFoundCodes, resource)))
         throw new HelperError("errors.isNotFound", "resource")
-    const cause = causeOf(error)
-    if (cause === undefined) return ownIsNotFound(error, resource)
-    return cause.reasons.some((reason) => reason._tag === "Fail" && ownIsNotFound(reason.error, resource))
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownIsNotFound(error, resource)
+    return reasons.some((reason) => reason._tag === "Fail" && ownIsNotFound(reason.error, resource))
 }
 
 /** Recognized Fluxer rejection category of one SDK operation error, or undefined for any other value */
@@ -224,16 +271,20 @@ function ownApiCode(error: unknown): ApiErrorCode | undefined {
     }
 }
 
-/** Recognized Fluxer rejection category of an SDK operation error or Effect Cause, or undefined for any other value */
-function apiCode(error: unknown): ApiErrorCode | undefined {
-    const cause = causeOf(error)
-    if (cause === undefined) return ownApiCode(error)
-    for (const reason of cause.reasons) {
+function apiCodeFromReasons(reasons: readonly SafeCauseReason[]): ApiErrorCode | undefined {
+    for (const reason of reasons) {
         if (reason._tag !== "Fail") continue
         const code = ownApiCode(reason.error)
         if (code !== undefined) return code
     }
     return undefined
+}
+
+/** Recognized Fluxer rejection category of an SDK operation error or Effect Cause, or undefined for any other value */
+function apiCode(error: unknown): ApiErrorCode | undefined {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownApiCode(error)
+    return apiCodeFromReasons(reasons)
 }
 
 /** Required permissions listed in one SDK error's details.requiredPermissions, or undefined when none are recorded */
@@ -259,9 +310,9 @@ function ownRequiredPermissions(error: unknown): readonly PermissionName[] | und
 
 /** Required permissions of an SDK error or Effect Cause, or undefined for any other value */
 function requiredPermissions(error: unknown): readonly PermissionName[] | undefined {
-    const cause = causeOf(error)
-    if (cause === undefined) return ownRequiredPermissions(error)
-    for (const reason of cause.reasons) {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownRequiredPermissions(error)
+    for (const reason of reasons) {
         if (reason._tag !== "Fail") continue
         const permissions = ownRequiredPermissions(reason.error)
         if (permissions !== undefined) return permissions
@@ -270,11 +321,13 @@ function requiredPermissions(error: unknown): readonly PermissionName[] | undefi
 }
 
 /** HTTP status carried by one SDK error, excluding gateway ConnectionError close codes */
-function ownStatus(error: unknown): number | undefined {
+function ownStatus(error: unknown, seen = new Set<object>(), depth = 0): number | undefined {
+    if (depth > 8) return undefined
     const sdk = sdkErrorOf(error)
-    if (sdk === undefined) return undefined
+    if (sdk === undefined || seen.has(sdk)) return undefined
+    seen.add(sdk)
     try {
-        if (sdk instanceof ShardConnectionError) return ownStatus(sdk.failure)
+        if (sdk instanceof ShardConnectionError) return ownStatus(sdk.failure, seen, depth + 1)
         if (sdk instanceof ConnectionError && sdk.phase === "gateway") return undefined
         const code = (sdk as { readonly status?: unknown }).status
         return typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined
@@ -284,16 +337,238 @@ function ownStatus(error: unknown): number | undefined {
     }
 }
 
-/** HTTP status of an SDK error or Effect Cause, or undefined when unavailable */
-function status(error: unknown): number | undefined {
-    const cause = causeOf(error)
-    if (cause === undefined) return ownStatus(error)
-    for (const reason of cause.reasons) {
+function statusFromReasons(reasons: readonly SafeCauseReason[]): number | undefined {
+    for (const reason of reasons) {
         if (reason._tag !== "Fail") continue
         const code = ownStatus(reason.error)
         if (code !== undefined) return code
     }
     return undefined
+}
+
+/** HTTP status of an SDK error or Effect Cause, or undefined when unavailable */
+function status(error: unknown): number | undefined {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownStatus(error)
+    return statusFromReasons(reasons)
+}
+
+/** Failure reason string carried by one SDK error, unwrapping ShardConnectionError */
+function ownReason(error: unknown, seen = new Set<object>(), depth = 0): string | undefined {
+    if (depth > 8) return undefined
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined || seen.has(sdk)) return undefined
+    seen.add(sdk)
+    try {
+        if (sdk instanceof ShardConnectionError) return ownReason(sdk.failure, seen, depth + 1)
+        const value = (sdk as { readonly reason?: unknown }).reason
+        return typeof value === "string" && value.length > 0 ? value : undefined
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads carries no readable reason
+        return undefined
+    }
+}
+
+function reasonFromReasons(reasons: readonly SafeCauseReason[]): string | undefined {
+    for (const item of reasons) {
+        if (item._tag !== "Fail") continue
+        const extracted = ownReason(item.error)
+        if (extracted !== undefined) return extracted
+    }
+    return undefined
+}
+
+/** Failure reason string of an SDK error or Effect Cause, or undefined when unavailable */
+function reason(error: unknown): string | undefined {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownReason(error)
+    return reasonFromReasons(reasons)
+}
+
+const permissionApiCodes: ReadonlySet<ApiErrorCode> = new Set([
+    "missingPermissions",
+    "missingAccess",
+    "twoFactorRequired",
+])
+
+/** Whether one error value represents a missing-permissions or missing-access rejection */
+function ownIsMissingPermissions(error: unknown, seen = new Set<object>(), depth = 0): boolean {
+    if (depth > 8) return false
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined || seen.has(sdk)) return false
+    seen.add(sdk)
+    try {
+        if (sdk instanceof ShardConnectionError) return ownIsMissingPermissions(sdk.failure, seen, depth + 1)
+        const code = ownApiCode(sdk)
+        if (code !== undefined && permissionApiCodes.has(code)) return true
+        if (ownStatus(sdk) === 403) return true
+        return ownRequiredPermissions(sdk) !== undefined
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads does not match missing permissions
+        return false
+    }
+}
+
+/** Whether an SDK error or Effect Cause represents a missing-permissions, missing-access, two-factor or HTTP 403 rejection */
+function isMissingPermissions(error: unknown): boolean {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownIsMissingPermissions(error)
+    return reasons.some((item) => item._tag === "Fail" && ownIsMissingPermissions(item.error))
+}
+
+/** Whether one error value represents a local or remote rate limit */
+function ownIsRateLimited(error: unknown, seen = new Set<object>(), depth = 0): boolean {
+    if (depth > 8) return false
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined || seen.has(sdk)) return false
+    seen.add(sdk)
+    try {
+        if (sdk instanceof ShardConnectionError) return ownIsRateLimited(sdk.failure, seen, depth + 1)
+        if (sdk instanceof RateLimitError) return true
+        if (ownStatus(sdk) === 429) return true
+        if (ownReason(sdk) === "rateLimit") return true
+        return ownApiCode(sdk) === "rateLimited"
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads does not match rate limiting
+        return false
+    }
+}
+
+/** Whether an SDK error or Effect Cause represents a rate limit, including HTTP 429, RateLimitError and MemberChunkError */
+function isRateLimited(error: unknown): boolean {
+    const reasons = causeOf(error)
+    if (reasons === undefined) return ownIsRateLimited(error)
+    return reasons.some((item) => item._tag === "Fail" && ownIsRateLimited(item.error))
+}
+
+/**
+ * Frozen, PII-free structured summary of any error or Effect Cause returned by errors.inspect.
+ * Contains only fixed tag, code, enum, numeric and boolean fields with no free-text messages, hints or stack traces,
+ * making it safe for structured logs, metrics and alerts
+ *
+ * @category Errors
+ */
+export interface ErrorSummary {
+    /** SDK error class tag such as `"MessageError"`, `"RateLimitError"` or `"SdkDefect"`, or undefined for non-SDK values */
+    readonly tag: string | undefined
+    /** Stable dotted SDK failure code such as `"message.rateLimit"` or `"sdk.defect"`, or undefined for non-SDK values */
+    readonly code: string | undefined
+    /** SDK failure reason such as `"rateLimit"`, `"notFound"` or `"input"`, or undefined when unavailable */
+    readonly reason: string | undefined
+    /** Whether a remote request may have reached Fluxer, or undefined when unavailable */
+    readonly outcome: OperationOutcome | undefined
+    /** HTTP status code from 100 through 599 when available, excluding gateway WebSocket close codes */
+    readonly status: number | undefined
+    /** Recognized Fluxer rejection category such as `"missingPermissions"`, or undefined when unavailable */
+    readonly apiCode: ApiErrorCode | undefined
+    /** Whether repeating the same call is safe and may succeed */
+    readonly retryable: boolean
+    /** Required retry delay in milliseconds when known, or undefined */
+    readonly retryAfterMs: number | undefined
+    /** Whether the value represents an unexpected defect, interruption, SdkDefect, ApplicationError or non-SDK fault */
+    readonly isDefect: boolean
+}
+
+/**
+ * Action classification for a failed write operation returned by errors.classifyWrite:
+ * `"retry"` when repeating the same call is safe, `"rejected"` when the write definitely did not apply and should not
+ * be repeated unchanged, and `"uncertain"` when the write may have applied and remote state must be checked first
+ *
+ * @category Errors
+ */
+export type WriteClassification = "retry" | "rejected" | "uncertain"
+
+/** Extract fixed SDK tag and dotted code safely from an SDK error */
+function ownTagAndCode(error: FluxerlyError): { readonly tag: string | undefined; readonly code: string | undefined } {
+    try {
+        const tag = typeof error._tag === "string" ? error._tag : undefined
+        const code = typeof error.code === "string" ? error.code : undefined
+        return { tag, code }
+    } catch {
+        // allow-silent: A proxy of an SDK error whose properties reject reads exposes no tag or code
+        return { tag: undefined, code: undefined }
+    }
+}
+
+/** Build a frozen, PII-free structured summary for any error value or Effect Cause */
+function inspect(error: unknown): ErrorSummary {
+    const reasons = causeOf(error)
+    if (reasons !== undefined) {
+        let firstFailSdk: FluxerlyError | undefined
+        let hasDefectOrInterrupt = reasons.length === 0
+        for (const item of reasons) {
+            if (item._tag !== "Fail") {
+                hasDefectOrInterrupt = true
+                continue
+            }
+            const sdk = sdkErrorOf(item.error)
+            if (firstFailSdk === undefined && sdk !== undefined) firstFailSdk = sdk
+            if (!expectedSdkError(item.error)) hasDefectOrInterrupt = true
+        }
+        const identity = firstFailSdk === undefined ? { tag: undefined, code: undefined } : ownTagAndCode(firstFailSdk)
+        return Object.freeze({
+            tag: identity.tag,
+            code: identity.code,
+            reason: reasonFromReasons(reasons),
+            outcome: outcomeFromReasons(reasons),
+            status: statusFromReasons(reasons),
+            apiCode: apiCodeFromReasons(reasons),
+            retryable: isRetryableFromReasons(reasons),
+            retryAfterMs: retryAfterMsFromReasons(reasons),
+            isDefect: hasDefectOrInterrupt,
+        })
+    }
+    const sdk = sdkErrorOf(error)
+    if (sdk === undefined)
+        return Object.freeze({
+            tag: undefined,
+            code: undefined,
+            reason: undefined,
+            outcome: undefined,
+            status: undefined,
+            apiCode: undefined,
+            retryable: false,
+            retryAfterMs: undefined,
+            isDefect: true,
+        })
+    const identity = ownTagAndCode(sdk)
+    let isDefect = true
+    try {
+        isDefect = sdk instanceof SdkDefect || sdk instanceof ApplicationError
+    } catch {
+        // allow-silent: A proxy whose prototype check throws is classified as a defect
+        isDefect = true
+    }
+    return Object.freeze({
+        tag: identity.tag,
+        code: identity.code,
+        reason: ownReason(sdk),
+        outcome: ownOutcome(sdk),
+        status: ownStatus(sdk),
+        apiCode: ownApiCode(sdk),
+        retryable: isRetryableSdkError(sdk),
+        retryAfterMs: ownRetryAfterMs(sdk),
+        isDefect,
+    })
+}
+
+/** Classify a failed write operation into safe retry, definite rejection or uncertain state */
+function classifyWrite(error: unknown): WriteClassification {
+    if (isRetryable(error)) return "retry"
+    const resolvedOutcome = outcome(error)
+    if (resolvedOutcome === "notDispatched" || resolvedOutcome === "rejected") return "rejected"
+    if (resolvedOutcome === "unknown") return "uncertain"
+    const cause = causeOf(error)
+    if (cause === undefined) {
+        const sdk = sdkErrorOf(error)
+        try {
+            if (sdk instanceof ConfigurationError || sdk instanceof HelperError || sdk instanceof AssetUrlError)
+                return "rejected"
+        } catch {
+            // allow-silent: A proxy whose prototype check throws falls back to uncertain
+        }
+    }
+    return "uncertain"
 }
 
 /**
@@ -325,10 +600,15 @@ export type ErrorMatchHandlers<E, R> = {
 
 /** Call the handler named by the error's _tag, or the _ fallback. Returns the matched handler result when _ is supplied, or the result or undefined otherwise */
 const match: ErrorTools["match"] = ((error: unknown, handlers: ErrorMatchHandlers<unknown, unknown>): unknown => {
-    const tag =
-        typeof error === "object" && error !== null && typeof (error as { _tag?: unknown })._tag === "string"
-            ? (error as unknown as { readonly _tag: string })._tag
-            : undefined
+    let tag: string | undefined
+    try {
+        if (typeof error === "object" && error !== null) {
+            const rawTag = (error as { readonly _tag?: unknown })._tag
+            if (typeof rawTag === "string") tag = rawTag
+        }
+    } catch {
+        // allow-silent: A proxy or error whose _tag getter throws falls back to the _ handler
+    }
     const handler =
         tag !== undefined && tag !== "_" && Object.hasOwn(handlers, tag)
             ? (handlers as Record<string, ((error: unknown) => unknown) | undefined>)[tag]
@@ -471,11 +751,38 @@ export interface ErrorTools {
      * interruptions. Returns undefined for any other value and never throws
      */
     readonly status: (error: unknown) => number | undefined
+    /** Return a frozen, PII-free structured summary of any error value or Effect Cause, containing only fixed tag, code,
+     * reason, outcome, HTTP status, recognized API code, retryable flag, retry delay and defect flag with no free-text
+     * messages, hints or stack traces. Never throws
+     */
+    readonly inspect: (error: unknown) => ErrorSummary
+    /** Whether the value is an SDK error or Effect Cause representing a permission or access refusal: Recognized API code
+     * `missingPermissions`, `missingAccess` or `twoFactorRequired`, HTTP status 403, or a local pre-dispatch refusal
+     * listing `requiredPermissions`. For an Effect Cause, returns true when any Fail reason matches, ignoring defects and
+     * interruptions. Never throws
+     */
+    readonly isMissingPermissions: (error: unknown) => boolean
+    /** Whether the value is an SDK error or Effect Cause representing a rate limit: HTTP status 429, local
+     * RateLimitError, recognized API code `rateLimited`, or an operation or member-chunk failure with reason
+     * `"rateLimit"`. For an Effect Cause, returns true when any Fail reason matches, ignoring defects and interruptions.
+     * Never throws
+     */
+    readonly isRateLimited: (error: unknown) => boolean
+    /** Extract the string failure reason recorded on an SDK error (such as `"rateLimit"`, `"notFound"` or `"input"`),
+     * unwrapping ShardConnectionError. For an Effect Cause, returns the first reason among its Fail reasons, ignoring
+     * defects and interruptions. Returns undefined for any other value and never throws
+     */
+    readonly reason: (error: unknown) => string | undefined
+    /** Classify a failed write operation as `"retry"` when repeating the call is safe, `"rejected"` when the write
+     * definitely did not apply and should not be repeated unchanged, or `"uncertain"` when the write may have applied
+     * and remote state must be checked first. Never throws
+     */
+    readonly classifyWrite: (error: unknown) => WriteClassification
 }
 
 /**
- * Error helpers that classify and match errors through apiCode, isNotFound, isRetryable, retryAfterMs, outcome,
- * requiredPermissions, status and match.
+ * Error helpers that classify, inspect and match errors through apiCode, classifyWrite, inspect, isMissingPermissions,
+ * isNotFound, isRateLimited, isRetryable, outcome, reason, requiredPermissions, retryAfterMs, status and match.
  * To print an error, use describeError
  *
  * @example
@@ -509,10 +816,15 @@ export interface ErrorTools {
  */
 export const errors: ErrorTools = Object.freeze({
     apiCode,
+    classifyWrite,
+    inspect,
+    isMissingPermissions,
     isNotFound,
+    isRateLimited,
     isRetryable,
     match,
     outcome,
+    reason,
     requiredPermissions,
     retryAfterMs,
     status,

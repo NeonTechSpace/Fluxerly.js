@@ -247,7 +247,7 @@ test.each(modes.flatMap((mode) => [false, true].map((custom) => ({ mode, custom 
         const selected = custom ? { name: "renamed", id: "50" } : { name: "👍" }
         const excluded = custom
             ? [{ name: "party", id: "51" }, { name: "party" }]
-            : [{ name: "👍🏽" }, { name: "👍", id: "50" }, { name: "👍️" }]
+            : [{ name: "👍🏽" }, { name: "👍", id: "50" }, { name: "👎" }]
         const filterCalls: string[] = [],
             progressCalls: string[] = []
         const callback = (reaction: import("../../../src/index.js").MessageReaction) => {

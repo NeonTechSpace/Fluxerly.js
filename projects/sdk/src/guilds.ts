@@ -1358,9 +1358,11 @@ export interface RoleHoistPosition {
  */
 export type GuildOperation =
     | "permissions.calculate"
+    | "permissions.calculateForRoles"
     | "permissions.fetch"
     | "permissions.fetchChannels"
-    | `hierarchy.${"compare" | "isAbove" | "canManage" | "highestRole" | "canManageRole"}`
+    | `hierarchy.${"compare" | "compareDisplay" | "isAbove" | "canManage" | "highestRole" | "canManageRole" | "sort" | "isEveryoneRole" | "partitionManageableRoles"}`
+    | `guildFeatures.${"toggles" | "patch"}`
     | "members.search"
     | `discovery.${"search" | "fetchStatus" | "fetchCategories" | "apply" | "edit" | "withdraw"}`
     | `invites.${"fetch" | "create" | "fetchForChannel" | "fetchForGuild" | "delete"}`
@@ -1468,3 +1470,147 @@ export class GuildOperationError extends FluxerlyError {
  * @category Errors
  */
 export type GuildOperationFailure = GuildOperationError | ClientClosedError
+
+/**
+ * Toggle changes applied by guildFeatures.patch to a community's current feature list without dropping unrelated toggles
+ *
+ * @category Guilds and members
+ */
+export interface GuildFeaturePatch {
+    /** Bot-toggleable features to turn on */
+    readonly enable?: readonly GuildFeatureToggle[]
+    /** Bot-toggleable features to turn off */
+    readonly disable?: readonly GuildFeatureToggle[]
+}
+
+/**
+ * Pure helpers for reading and updating bot-toggleable community features safely for guilds.edit
+ *
+ * @category Guilds and members
+ */
+export type GuildFeatureHelpers = Readonly<{
+    /**
+     * Filter an observed community feature list (such as `guild.features`) to the bot-toggleable subset defined in
+     * GuildFeatureToggles, preserving first-seen order without duplicates.
+     * Throws GuildOperationError guildFeatures.toggles/input when features is not an array of strings
+     */
+    toggles(features: readonly string[]): readonly GuildFeatureToggle[]
+    /**
+     * Produce a complete `featureToggles` array for `guilds.edit` by keeping every existing bot-toggleable feature in
+     * `features`, turning off those in `changes.disable` and turning on those in `changes.enable`.
+     * Server-managed and unknown features in `features` are filtered out automatically, while unrelated toggles such as
+     * `VisitsEnabled` or cloning flags stay preserved.
+     * Throws GuildOperationError guildFeatures.patch/input for invalid lists, unsupported keys, unknown toggle names or
+     * a toggle listed in both `enable` and `disable`
+     */
+    patch(features: readonly string[], changes: GuildFeaturePatch): readonly GuildFeatureToggle[]
+}>
+
+const validFeatureToggles: ReadonlySet<string> = new Set(Object.values(GuildFeatureToggles))
+
+function featureInputError(
+    operation: "guildFeatures.toggles" | "guildFeatures.patch",
+    path: string,
+    constraint: InputValidationDetail["constraint"],
+    explanation: string,
+): GuildOperationError {
+    return new GuildOperationError({
+        operation,
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: { path, constraint, explanation },
+    })
+}
+
+function extractFeatureToggles(
+    features: unknown,
+    operation: "guildFeatures.toggles" | "guildFeatures.patch",
+): readonly GuildFeatureToggle[] {
+    if (!Array.isArray(features))
+        throw featureInputError(operation, "features", "type", "Guild features must be an array of strings")
+    const result: GuildFeatureToggle[] = []
+    const seen = new Set<string>()
+    for (let index = 0; index < features.length; index++) {
+        const entry: unknown = features[index]
+        if (typeof entry !== "string")
+            throw featureInputError(operation, "features[]", "type", "Every guild feature entry must be a string")
+        if (validFeatureToggles.has(entry) && !seen.has(entry)) {
+            seen.add(entry)
+            result.push(entry as GuildFeatureToggle)
+        }
+    }
+    return Object.freeze(result)
+}
+
+function validateToggleList(value: unknown, path: string): readonly GuildFeatureToggle[] {
+    if (!Array.isArray(value))
+        throw featureInputError("guildFeatures.patch", path, "type", "Feature toggle updates must be arrays")
+    const result: GuildFeatureToggle[] = []
+    const seen = new Set<string>()
+    for (let index = 0; index < value.length; index++) {
+        const entry: unknown = value[index]
+        if (typeof entry !== "string" || !validFeatureToggles.has(entry))
+            throw featureInputError(
+                "guildFeatures.patch",
+                `${path}[]`,
+                "allowedValue",
+                "Feature toggle entries must be values from GuildFeatureToggles",
+            )
+        if (!seen.has(entry)) {
+            seen.add(entry)
+            result.push(entry as GuildFeatureToggle)
+        }
+    }
+    return result
+}
+
+/**
+ * Pure helpers for extracting and patching bot-toggleable features from `guild.features` so `guilds.edit` preserves
+ * unrelated toggles
+ *
+ * @category Guilds and members
+ */
+export const guildFeatures: GuildFeatureHelpers = Object.freeze({
+    toggles(features: readonly string[]): readonly GuildFeatureToggle[] {
+        return extractFeatureToggles(features, "guildFeatures.toggles")
+    },
+    patch(features: readonly string[], changes: GuildFeaturePatch): readonly GuildFeatureToggle[] {
+        const current = extractFeatureToggles(features, "guildFeatures.patch")
+        if (typeof changes !== "object" || changes === null || Array.isArray(changes))
+            throw featureInputError("guildFeatures.patch", "changes", "type", "Feature patch must be an object")
+        for (const key of Object.keys(changes))
+            if (key !== "enable" && key !== "disable")
+                throw featureInputError(
+                    "guildFeatures.patch",
+                    `changes.${key}`,
+                    "allowedFields",
+                    'Feature patch supports only "enable" and "disable"',
+                )
+        const toEnable = changes.enable === undefined ? [] : validateToggleList(changes.enable, "changes.enable")
+        const toDisable = changes.disable === undefined ? [] : validateToggleList(changes.disable, "changes.disable")
+        const disableSet = new Set<string>(toDisable)
+        for (const toggle of toEnable)
+            if (disableSet.has(toggle))
+                throw featureInputError(
+                    "guildFeatures.patch",
+                    "changes",
+                    "relationship",
+                    "A feature toggle cannot be both enabled and disabled in the same patch",
+                )
+        const next: GuildFeatureToggle[] = []
+        const seen = new Set<string>()
+        for (const toggle of current) {
+            if (!disableSet.has(toggle) && !seen.has(toggle)) {
+                seen.add(toggle)
+                next.push(toggle)
+            }
+        }
+        for (const toggle of toEnable) {
+            if (!seen.has(toggle)) {
+                seen.add(toggle)
+                next.push(toggle)
+            }
+        }
+        return Object.freeze(next)
+    },
+})

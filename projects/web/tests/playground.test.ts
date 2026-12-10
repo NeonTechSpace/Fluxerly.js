@@ -205,7 +205,7 @@ test("real browser Fluxerly SDK runtime boots and executes every playground pres
                     }[]
                 )[0]
                 assert.ok(guideMsg && guideMsg.content === "Page 1 of 3")
-                assert.ok((guideMsg.reactions ?? []).some((item) => item.emoji === "▶️"))
+                assert.ok((guideMsg.reactions ?? []).some((item) => item.emoji === "▶"))
                 sandbox.send({
                     type: "react",
                     requestId: reqSeq++,
@@ -1166,7 +1166,7 @@ export default defineBot({
             pageSay.replies as { id: string; channelId?: string; content: string; reactions?: { emoji: string }[] }[]
         )[0]
         assert.ok(pageMsg && pageMsg.content === "Page 1")
-        assert.ok((pageMsg.reactions ?? []).some((item) => item.emoji === "▶️"))
+        assert.ok((pageMsg.reactions ?? []).some((item) => item.emoji === "▶"))
 
         sandbox.send({
             type: "react",

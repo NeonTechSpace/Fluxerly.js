@@ -349,12 +349,19 @@ export function gapShardResources<M extends MessageCore>(options: {
 const refillGuildPageSize = 200
 /** Communities whose cache refill may fail before the refill stops */
 const refillFailureLimit = 10
+/** Upper bound on concurrent guild refills so restored caches warm up quickly without starving live REST traffic */
+const maxRefillConcurrency = 4
+
+class RefillStop {
+    readonly _tag = "RefillStop"
+}
 
 /**
  * Refill the enabled guild, role and channel caches for the guilds of shards that resumed a stored session, since a
- * resumed session receives no guild data. Guilds are fetched one request at a time through the REST scheduler, so
- * the refill holds at most one REST slot and waits out rate limits. It stops after refillFailureLimit failed guilds,
- * when a guild-list page does not move past the previous one and when the client closes
+ * resumed session receives no guild data. Guilds are fetched with bounded concurrency (at most four guilds at a time)
+ * through the REST scheduler so refill work waits out rate limits and yields promptly on cancellation or closure. It
+ * stops after refillFailureLimit failed guilds, when a guild-list page does not move past the previous one and when
+ * the client closes
  */
 export function refillRestoredCaches(options: {
     readonly shards: ReadonlySet<number>
@@ -363,6 +370,7 @@ export function refillRestoredCaches(options: {
     readonly channelCache: ChannelCache | undefined
     readonly logical: LogicalScheduler
     readonly logging: ClientLogger
+    readonly concurrency?: number | undefined
     readonly skipGuild?: ((guildId: string) => boolean) | undefined
     readonly guild: <A>(
         operation: GuildOperation,
@@ -375,11 +383,12 @@ export function refillRestoredCaches(options: {
         options?: RequestOptions,
     ) => Effect.Effect<A, ChannelOperationError | ClientClosedError>
 }): Effect.Effect<void> {
-    const { shards, plan, resources, channelCache, logical, logging, skipGuild, guild, channel } = options
+    const { shards, plan, resources, channelCache, logical, logging, concurrency, skipGuild, guild, channel } = options
     const guildsEnabled = resources?.diagnostics("guilds").configured === true
     const rolesEnabled = resources?.diagnostics("roles").configured === true
     const channelsEnabled = channelCache !== undefined
     if (shards.size === 0 || (!guildsEnabled && !rolesEnabled && !channelsEnabled)) return Effect.void
+    const maxWorkers = Math.min(maxRefillConcurrency, Math.max(1, Math.floor(concurrency ?? maxRefillConcurrency)))
     return Effect.gen(function* () {
         const startedAt = logical.now()
         const guildIds: string[] = []
@@ -418,29 +427,52 @@ export function refillRestoredCaches(options: {
             after = page.success.at(-1)!.id
         }
         let refilled = 0
-        for (const guildId of stopped === undefined ? guildIds : []) {
-            const reads: Effect.Effect<unknown, unknown>[] = [
-                ...(guildsEnabled ? [guild("guilds.fetch", () => guildFetch(guildId))] : []),
-                ...(rolesEnabled ? [guild("roles.fetchAll", () => roleList(guildId))] : []),
-                ...(channelsEnabled ? [channel("channels.fetchAll", () => channelList(guildId))] : []),
-            ]
-            let failure: unknown
-            for (const read of reads) {
-                const result = yield* Effect.result(read)
-                if (result._tag === "Success") continue
-                if (result.failure instanceof ClientClosedError) return
-                failure ??= result.failure
-            }
-            if (failure === undefined) {
-                refilled += 1
-                continue
-            }
-            failed += 1
-            firstError ??= failure
-            if (failed >= refillFailureLimit) {
-                stopped = `${failed} communities failed`
-                break
-            }
+        let closed = false
+        if (stopped === undefined && guildIds.length > 0) {
+            let nextIndex = 0
+            const workerCount = Math.min(maxWorkers, guildIds.length)
+            const worker: Effect.Effect<void, RefillStop> = Effect.gen(function* () {
+                while (!closed && stopped === undefined && nextIndex < guildIds.length) {
+                    const guildId = guildIds[nextIndex++]!
+                    const reads: Effect.Effect<unknown, unknown>[] = [
+                        ...(guildsEnabled ? [guild("guilds.fetch", () => guildFetch(guildId))] : []),
+                        ...(rolesEnabled ? [guild("roles.fetchAll", () => roleList(guildId))] : []),
+                        ...(channelsEnabled ? [channel("channels.fetchAll", () => channelList(guildId))] : []),
+                    ]
+                    let failure: unknown
+                    for (const read of reads) {
+                        if (closed || stopped !== undefined) return
+                        const result = yield* Effect.result(read)
+                        if (result._tag === "Success") continue
+                        if (result.failure instanceof ClientClosedError) {
+                            closed = true
+                            return yield* Effect.fail(new RefillStop())
+                        }
+                        failure ??= result.failure
+                    }
+                    if (closed) return yield* Effect.fail(new RefillStop())
+                    if (failure === undefined) {
+                        refilled += 1
+                        continue
+                    }
+                    failed += 1
+                    firstError ??= failure
+                    if (failed >= refillFailureLimit && stopped === undefined) {
+                        stopped = `${failed} communities failed`
+                        return yield* Effect.fail(new RefillStop())
+                    }
+                }
+            })
+            yield* Effect.all(
+                Array.from({ length: workerCount }, () => worker),
+                { concurrency: workerCount, discard: true },
+            ).pipe(
+                Effect.catch(() => {
+                    // allow-silent: RefillStop only aborts sibling refill workers after ClientClosedError or refillFailureLimit is recorded above
+                    return Effect.void
+                }),
+            )
+            if (closed) return
         }
         const durationMs = Math.round(logical.now() - startedAt)
         const shardText = `${shards.size} shard${shards.size === 1 ? "" : "s"}`

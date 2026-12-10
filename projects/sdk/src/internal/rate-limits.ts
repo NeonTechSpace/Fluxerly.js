@@ -6,7 +6,6 @@
  * no learning crosses REST owners, credentials or instance selections. History and single-message fetches use separate
  * provisional groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
-import { createHash } from "node:crypto"
 import { rateLimitParameters } from "./rate-limit-templates.js"
 
 const capacity = 2048
@@ -66,8 +65,79 @@ export interface RateRoute {
 }
 export type RateAttempt = { readonly route: RateRoute; readonly sequence: number }
 
-const digest = (value: string) => createHash("sha256").update(value).digest("hex")
+const maxCanonicalKeyLength = 240
+const routeParameterNames: ReadonlyMap<string, string> = new Map([
+    ["channels", "channel_id"],
+    ["guilds", "guild_id"],
+    ["users", "user_id"],
+    ["webhooks", "webhook_id"],
+    ["invites", "invite_code"],
+    ["streams", "stream_key"],
+    ["stage-instances", "channel_id"],
+])
+
+/** Fast 128-bit non-cryptographic digest for opaque internal map keys (never used for authentication) */
+function hash128(value: string): string {
+    let h1 = 1779033703
+    let h2 = 3144134277
+    let h3 = 1013904242
+    let h4 = 2773480762
+    for (let index = 0; index < value.length; index++) {
+        const ch = value.charCodeAt(index)
+        h1 = h2 ^ Math.imul(h1 ^ ch, 597399067)
+        h2 = h3 ^ Math.imul(h2 ^ ch, 2869860233)
+        h3 = h4 ^ Math.imul(h3 ^ ch, 951274213)
+        h4 = h1 ^ Math.imul(h4 ^ ch, 2716044179)
+    }
+    h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067)
+    h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233)
+    h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213)
+    h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044179)
+    h1 ^= h2 ^ h3 ^ h4
+    h2 ^= h1
+    h3 ^= h1
+    h4 ^= h1
+    return (
+        (h1 >>> 0).toString(16).padStart(8, "0") +
+        (h2 >>> 0).toString(16).padStart(8, "0") +
+        (h3 >>> 0).toString(16).padStart(8, "0") +
+        (h4 >>> 0).toString(16).padStart(8, "0")
+    )
+}
+
+/** Length-prefix a string field while escaping the route-key separator so composite keys stay unique and pipe-free */
+function encodeField(value: string | undefined): string {
+    if (value === undefined) return "-"
+    const safe =
+        value.includes("|") || value.includes("%") ? value.replaceAll("%", "%25").replaceAll("|", "%7C") : value
+    return `${safe.length}:${safe}`
+}
+
+/** Hash sensitive path parameters such as invite codes and stream keys so they never appear verbatim in retained keys */
+function encodeParameterValue(name: string, value: string): string {
+    return name === "invite_code" || name === "stream_key" ? `h:${hash128(value)}` : encodeField(value)
+}
+
+/** Return route parameters with sensitive invite codes and stream keys hashed for external coordinator RPCs and logs */
+export function coordinatorRouteParameters(
+    parameters: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+    let changed = false
+    const sanitized: Record<string, string> = {}
+    for (const [name, value] of Object.entries(parameters)) {
+        if (name === "invite_code" || name === "stream_key") {
+            sanitized[name] = `h:${hash128(value)}`
+            changed = true
+        } else {
+            sanitized[name] = value
+        }
+    }
+    return changed ? Object.freeze(sanitized) : parameters
+}
+
 const bucketKey = (value: string) => value as RateBucketKey
+const boundedKey = (prefix: "r" | "p", canonical: string): RateBucketKey =>
+    bucketKey(canonical.length <= maxCanonicalKeyLength ? `${prefix}:${canonical}` : `${prefix}h:${hash128(canonical)}`)
 const formatRouteKey = (endpoint: RateBucketKey, fallback: RateBucketKey) =>
     `${endpoint}${provisionalSeparator}${fallback}` as RateRouteKey
 
@@ -86,28 +156,22 @@ function parseTarget(target: RateTarget | RateRouteKey): ParsedTarget {
     return target === overflowTarget ? { kind: "overflow" } : { kind: "bucket", key: target as RateBucketKey }
 }
 
-/** Request paths are SDK-built. Retained keys exclude queries, invite codes and webhook credentials */
+/** Request paths are SDK-built. Retained keys exclude queries, invite codes, gift codes and webhook credentials */
 export function rateRoute(
     method: string,
     path: string,
     major: string,
     operation?: string,
     webhookId?: string,
+    sanitizedTemplate?: string,
 ): RateRoute {
-    const pathname = `${webhookId ? `/webhooks/${webhookId}` : ""}${path.split("?")[0]}`
+    const queryIndex = path.indexOf("?")
+    const cleanPath = queryIndex === -1 ? path : path.slice(0, queryIndex)
+    const pathname = webhookId ? `/webhooks/${webhookId}/:token${cleanPath}` : cleanPath
     const parts = pathname.split("/")
     const parameters: Record<string, string> = {}
-    const names: Record<string, string> = {
-        channels: "channel_id",
-        guilds: "guild_id",
-        users: "user_id",
-        webhooks: "webhook_id",
-        invites: "invite_code",
-        streams: "stream_key",
-        "stage-instances": "channel_id",
-    }
     for (let index = 1; index < parts.length - 1; index++) {
-        const parameter = names[parts[index]!]
+        const parameter = routeParameterNames.get(parts[index]!)
         if (!parameter || !parts[index + 1]) continue
         const raw = parts[index + 1]!
         let value = raw
@@ -121,17 +185,36 @@ export function rateRoute(
         parameters[parameter] = value
         if (parameter === "user_id") parameters.target_id = value
     }
-    // Message, member, role and emoji identifiers do not partition these learned
+    // Message, member, role, emoji, gift code and webhook token segments do not partition these learned
     // provider templates. Distinct endpoint shapes still get separate provisional keys
-    const normalized = parts
-        .map((part, index) =>
-            /^\d+$/.test(part) || names[parts[index - 1] ?? ""] || parts[index - 1] === "reactions" ? ":id" : part,
-        )
-        .join("/")
-    const endpoint = bucketKey(`r:${digest(JSON.stringify([method, normalized, major, operation, parameters]))}`)
+    let normalized: string
+    if (sanitizedTemplate !== undefined) {
+        normalized = sanitizedTemplate
+    } else {
+        normalized = /^\d+$/.test(parts[0]!) ? ":id" : parts[0]!
+        for (let index = 1; index < parts.length; index++) {
+            const part = parts[index]!
+            const previous = parts[index - 1]!
+            normalized +=
+                /^\d+$/.test(part) ||
+                routeParameterNames.has(previous) ||
+                previous === "reactions" ||
+                previous === "gifts" ||
+                previous === "vanity-url" ||
+                (index > 1 && parts[index - 2] === "webhooks" && /^\d+$/.test(previous))
+                    ? "/:id"
+                    : `/${part}`
+        }
+    }
+    let endpointCanonical = `${encodeField(method)},${encodeField(normalized)},${encodeField(major)},${encodeField(operation)}`
+    for (const name in parameters) {
+        if (!Object.hasOwn(parameters, name)) continue
+        endpointCanonical += `,${name.length}:${name}=${encodeParameterValue(name, parameters[name]!)}`
+    }
+    const endpoint = boundedKey("r", endpointCanonical)
     // Retain explicitly shared SDK operation groups before the provider supplies
     // an identity. Learning is still per endpoint, so distinct server buckets split
-    const provisional = operation ? bucketKey(`r:${digest(JSON.stringify([operation, major]))}`) : endpoint
+    const provisional = operation ? boundedKey("p", `${encodeField(operation)},${encodeField(major)}`) : endpoint
     return { key: formatRouteKey(endpoint, provisional), endpoint, provisional, parameters }
 }
 
@@ -272,6 +355,7 @@ export class RateLimits {
      * of an outstanding refill probe, whose answer can reopen the bucket early, so the route cannot send before it
      */
     wait(route: RateRoute | string, now: number, firm = false): number {
+        if (this.#overflowUntil <= now && this.#buckets.size === 0 && this.#aliases.size === 0) return 0
         const resolved = resolveRoute(route)
         const alias = this.#alias(resolved.key, now)
         const until = Math.max(
@@ -282,21 +366,24 @@ export class RateLimits {
         return until > now ? until : 0
     }
 
-    reserve(route: RateRoute | string, now: number) {
+    reserve(route: RateRoute | string, now: number): boolean {
+        if (this.#buckets.size === 0 && this.#aliases.size === 0) return false
         const resolved = resolveRoute(route)
         const alias = this.#alias(resolved.key, now)
         const bucket = this.#buckets.get(alias?.key ?? resolved.provisional)
-        if (!bucket || bucket.until <= now) return
+        if (!bucket || bucket.until <= now) return false
         if (bucket.remaining > 0) {
             bucket.remaining--
-            return
+            return bucket.remaining === 0
         }
         if (bucket.next !== undefined && bucket.next <= now && bucket.probe.kind === "none") {
             // Once integer remaining reaches zero, only one request may test the
             // next refill. Its response must refresh the schedule before another
             // request can use the same bucket
             bucket.probe = { kind: "reserved", route: resolved.key, remaining: undefined, incomplete: false }
+            return true
         }
+        return true
     }
 
     #store(key: RateBucketKey, observation: BucketObservation, now: number) {
@@ -332,10 +419,19 @@ export class RateLimits {
     #learnBucket(attempt: RateAttempt, header: string, previous: Alias | undefined, now: number) {
         const { route, sequence } = attempt
         const parameters = rateLimitParameters.get(header) ?? []
-        let missingParameters = parameters.some((name) => route.parameters[name] === undefined)
-        const key = bucketKey(
-            `b:${header}:${digest(JSON.stringify(parameters.map((name) => route.parameters[name] ?? "")))}`,
-        )
+        let missingParameters = false
+        let encodedParams = ""
+        for (let index = 0; index < parameters.length; index++) {
+            const name = parameters[index]!
+            const raw = route.parameters[name]
+            if (raw === undefined) {
+                missingParameters = true
+                encodedParams += ",-"
+            } else {
+                encodedParams += `,${encodeParameterValue(name, raw)}`
+            }
+        }
+        const key = bucketKey(`b:${header}:${encodedParams}`)
         // A response from an older dispatched attempt must not undo a newer mapping
         if (!previous || sequence >= previous.sequence) {
             if (!previous && this.#aliases.size >= capacity) {
@@ -502,7 +598,7 @@ export function callerRouteTemplate(path: string): string {
         .join("/")
 }
 
-/** A log-safe route template: IDs, invite codes, emoji and webhook tokens become placeholders and the query is removed */
+/** A log-safe route template: IDs, invite codes, stream keys, emoji and webhook tokens become placeholders and the query is removed */
 export function routeTemplate(path: string, webhookId?: string): string {
     const pathname = `${webhookId === undefined ? "" : "/webhooks/:id/:token"}${path.split("?")[0]}`
     const parts = pathname.split("/")
@@ -510,11 +606,12 @@ export function routeTemplate(path: string, webhookId?: string): string {
         .map((part, index) => {
             const previous = parts[index - 1]
             if (part === "" || part.startsWith(":")) return part
-            if (/^\d+$/.test(part)) return ":id"
+            if (previous === "streams") return ":stream"
             if (previous === "invites" || previous === "vanity-url" || previous === "gifts") return ":code"
-            if (previous === "reactions") return ":emoji"
             if (index > 1 && parts[index - 2] === "webhooks" && previous !== undefined && /^\d+$/.test(previous))
                 return ":token"
+            if (/^\d+$/.test(part)) return ":id"
+            if (previous === "reactions") return ":emoji"
             return /^[a-z@][a-z0-9@._-]*$/i.test(part) ? part : ":value"
         })
         .join("/")

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -7,9 +7,11 @@ import { afterEach, expect, test } from "vitest"
 import { stripAnsi, visibleLength } from "../../src/internal/cli-theme.js"
 import {
     detectPackageManager,
+    exampleQuestion,
     parseInitArguments,
     runCommand,
     runInit,
+    selectStarterExample,
     selectStarterTemplate,
     starterExamples,
     templateQuestion,
@@ -601,4 +603,62 @@ test("init handles AgentsSectionError and --dir targeting a regular file cleanly
     )
     expect(nestedUnderFile.outcome).toBe(1)
     expect(nestedUnderFile.errors).toContain("not a directory")
+})
+
+test("selectStarterExample prompts interactively in TTY (raw menu and numbered) and defaults to starter when piped", async () => {
+    const piped = streams(false)
+    await expect(selectStarterExample(undefined, piped)).resolves.toBe("starter")
+    expect(piped.printed()).toBe("")
+
+    await expect(selectStarterExample("moderation", streams(true))).resolves.toBe("moderation")
+
+    const menu = menuTerminal()
+    const pickedMenu = selectStarterExample(undefined, menu)
+    menu.input.write("\x1b[B\x1b[B\r")
+    await expect(pickedMenu).resolves.toBe("moderation")
+
+    const numbered = streams(true)
+    const pickedNumbered = selectStarterExample(undefined, numbered)
+    await new Promise<void>((resolve) => {
+        const check = () => {
+            if (!numbered.printed().includes(exampleQuestion)) return
+            numbered.output.off("data", check)
+            resolve()
+        }
+        numbered.output.on("data", check)
+        check()
+    })
+    numbered.input.write("5\n")
+    await expect(pickedNumbered).resolves.toBe("tickets")
+})
+
+test("init warns on Node below 26.13 without blocking scaffolding, detects existing agent tools and mentions CLI workflows", async () => {
+    const project = mkdtempSync(join(tmpdir(), "fluxerly-init-old-node-"))
+    directories.push(project)
+    writeFileSync(join(project, "CLAUDE.md"), "# Team Claude rules\n")
+    mkdirSync(join(project, ".cursor"))
+
+    const io = streams(false)
+    const errors = streams(false)
+    const outcome = await runInit(["--template", "ts", "--no-install"], {
+        input: io.input,
+        output: io.output,
+        errorOutput: errors.output,
+        project,
+        packageRoot: sdk,
+        userAgent: userAgents.pnpm,
+        nodeVersion: "22.14.0",
+    })
+    expect(outcome).toBe(0)
+    expect(errors.printed()).toBe("")
+    expect(existsSync(join(project, "bot.ts"))).toBe(true)
+    const out = io.printed()
+    expect(out).toContain("Warning: Node.js 22.14.0 is older than Node.js 26.13")
+    expect(out).toContain("Upgrade to Node.js 26.13 or newer before running the bot")
+    expect(out).toContain("Detected CLAUDE.md and .cursor/")
+    expect(out).toContain("pnpm exec fluxerly agents --target all")
+    expect(out).toContain("pnpm exec fluxerly invite")
+    expect(out).toContain("pnpm exec fluxerly verify")
+    expect(out).toContain("pnpm exec fluxerly simulate")
+    expect(out).toContain("pnpm exec fluxerly dev")
 })

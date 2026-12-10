@@ -42,13 +42,11 @@ import { failures, mapFailureCause, TransportError, withDeadline } from "#sdk/in
 import { nowMs } from "#sdk/internal/clock"
 import {
     defaultHttpTransport,
-    defaultUserAgent,
     platformHttpTransport,
-    userAgentMaxLength,
-    validUserAgent,
     withUserAgent,
     type HttpTransport,
-} from "#sdk/internal/transport/index"
+} from "#sdk/internal/transport/http"
+import { defaultUserAgent, userAgentMaxLength, validUserAgent } from "#sdk/internal/transport/user-agent"
 import { InstanceResolver, instanceConfiguration } from "#sdk/internal/instance"
 import { decodeGuild, decodeRoles } from "#sdk/internal/guilds"
 import { guildList } from "#sdk/internal/guild-lifecycle"

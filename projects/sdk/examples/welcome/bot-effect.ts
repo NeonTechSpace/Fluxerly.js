@@ -10,38 +10,33 @@ const requiredEnv = (name: string) =>
         return value ? Effect.succeed(value) : new SettingError({ message: `Set the ${name} environment variable` })
     })
 
-// Optional role that every new member receives
-const roleId = process.env.WELCOME_ROLE_ID || undefined
-// Setup reads the channel, so a test can import this file without the setting
-let channelId = ""
-let guildId = ""
-
 export const bot = defineBot({
     onError: (report) => Effect.logError(report.describe()),
-    // Setup runs before the bot connects, so a missing or wrong channel ID stops the bot at startup
+    // Setup runs before the bot connects, returning typed state for handlers and stopping the bot on a missing or wrong channel ID
     setup: (client) =>
         Effect.gen(function* () {
-            channelId = yield* requiredEnv("WELCOME_CHANNEL_ID")
-            guildId = (yield* client.channels.fetch(channelId)).guildId
+            const channelId = yield* requiredEnv("WELCOME_CHANNEL_ID")
+            const { guildId } = yield* client.channels.fetch(channelId)
+            return { channelId, guildId, roleId: process.env.WELCOME_ROLE_ID || undefined }
         }),
     events: {
-        guildMemberAdd: ({ event: member, client }) =>
+        guildMemberAdd: ({ event: member, client, state }) =>
             Effect.gen(function* () {
-                if (member.guildId !== guildId || member.isBot) return
+                if (member.guildId !== state.guildId || member.isBot) return
                 const embed = builders
                     .embed()
                     .title("Welcome!")
                     .description("Read the rules, pick a nickname and say hello")
                     .color(0x8b7cf8)
-                yield* client.messages.send(channelId, {
+                yield* client.messages.send(state.channelId, {
                     content: `Welcome, ${format.userMention(member.userId)}!`,
                     embeds: [embed],
                     // Mentions notify nobody unless allowed explicitly
                     allowedMentions: { users: [member.userId] },
                 })
-                if (roleId === undefined) return
+                if (state.roleId === undefined) return
                 // A failed role grant fails the handler, which reports it to onError
-                yield* client.members.addRole({ guildId, userId: member.userId }, roleId)
+                yield* client.members.addRole({ guildId: state.guildId, userId: member.userId }, state.roleId)
             }),
     },
 })

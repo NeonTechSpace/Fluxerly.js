@@ -1154,6 +1154,8 @@ export type ChannelOperation =
     | "stages.fetch"
     | "stages.edit"
     | "stages.delete"
+    | "channels.sort"
+    | "channels.groupByCategory"
 
 /** Expected failure when reading or changing community channels, threads and forum tags.
  * Check reason to identify the failure. Check outcome before retrying a change because an uncertain write may have happened.
@@ -1202,3 +1204,173 @@ export class ChannelOperationError extends FluxerlyError {
  * @category Errors
  */
 export type ChannelOperationFailure = ChannelOperationError | ClientClosedError
+
+/**
+ * One category and its sorted child channels returned by groupChannelsByCategory, or the top-level and orphaned
+ * uncategorized channels when `category` is null
+ *
+ * @category Channels and threads
+ */
+export interface ChannelCategoryGroup {
+    /** Owning category channel, or null for top-level channels and orphaned children whose parentId is not in the supplied list */
+    readonly category: GuildCategoryChannel | null
+    /** Channels in this group, sorted in canonical Fluxer `(position, BigInt(id))` order */
+    readonly channels: readonly GuildChannel[]
+}
+
+const channelIdPattern = /^(?:0|[1-9][0-9]{0,18})$/
+const maxChannelSnowflake = (1n << 63n) - 1n
+
+function channelSortKey(
+    value: unknown,
+    operation: "channels.sort" | "channels.groupByCategory",
+): { readonly position: number; readonly id: bigint; readonly channel: GuildChannel } {
+    if (typeof value !== "object" || value === null)
+        throw new ChannelOperationError({
+            operation,
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "channels[]", constraint: "type", explanation: "Each channel must be an object" },
+        })
+    const candidate = value as { readonly id?: unknown; readonly position?: unknown }
+    const rawId = typeof candidate.id === "string" ? candidate.id.trim() : undefined
+    if (rawId === undefined || !channelIdPattern.test(rawId))
+        throw new ChannelOperationError({
+            operation,
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: {
+                path: "channels[].id",
+                constraint: "format",
+                explanation:
+                    "Channel IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            },
+        })
+    const id = BigInt(rawId)
+    if (id > maxChannelSnowflake)
+        throw new ChannelOperationError({
+            operation,
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: {
+                path: "channels[].id",
+                constraint: "format",
+                explanation: "Channel IDs must be decimal strings from 0 through 9,223,372,036,854,775,807",
+            },
+        })
+    const rawPosition = candidate.position
+    if (
+        rawPosition !== undefined &&
+        (typeof rawPosition !== "number" ||
+            !Number.isInteger(rawPosition) ||
+            rawPosition < -2_147_483_648 ||
+            rawPosition > 2_147_483_647)
+    )
+        throw new ChannelOperationError({
+            operation,
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: {
+                path: "channels[].position",
+                constraint: "range",
+                explanation: "Channel position must be omitted or a signed 32-bit integer",
+            },
+        })
+    return { position: rawPosition ?? 0, id, channel: value as GuildChannel }
+}
+
+function compareChannelSortKeys(
+    left: { readonly position: number; readonly id: bigint },
+    right: { readonly position: number; readonly id: bigint },
+): number {
+    if (left.position !== right.position) return left.position - right.position
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+}
+
+/**
+ * Return a new frozen array of community channels sorted in canonical Fluxer order: Ascending `position` (defaulting
+ * omitted positions to 0), with ties broken by ascending numeric `BigInt(id)`.
+ * The input array is not mutated.
+ * Throws ChannelOperationError channels.sort/input when channels is not an array or contains a malformed channel
+ *
+ * @category Channels and threads
+ */
+export function sortChannels<T extends GuildChannel>(channels: readonly T[]): readonly T[] {
+    if (!Array.isArray(channels))
+        throw new ChannelOperationError({
+            operation: "channels.sort",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "channels", constraint: "type", explanation: "Channels must be an array" },
+        })
+    const keyed = channels.map((item) => channelSortKey(item, "channels.sort"))
+    keyed.sort(compareChannelSortKeys)
+    return Object.freeze(keyed.map((item) => item.channel as T))
+}
+
+/**
+ * Group community channels by their parent category in canonical Fluxer `(position, BigInt(id))` order.
+ * Top-level channels with no `parentId` and orphaned children whose `parentId` does not match any supplied category are
+ * placed first in a group with `category: null` when any exist, followed by each category in sorted order with its own
+ * sorted children (including empty categories).
+ * Throws ChannelOperationError channels.groupByCategory/input when channels is not an array or contains a malformed
+ * channel
+ *
+ * @category Channels and threads
+ */
+export function groupChannelsByCategory(channels: readonly GuildChannel[]): readonly ChannelCategoryGroup[] {
+    if (!Array.isArray(channels))
+        throw new ChannelOperationError({
+            operation: "channels.groupByCategory",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { path: "channels", constraint: "type", explanation: "Channels must be an array" },
+        })
+    const keyed = channels.map((item) => channelSortKey(item, "channels.groupByCategory"))
+    const categories: { readonly position: number; readonly id: bigint; readonly channel: GuildCategoryChannel }[] = []
+    const categoryBuckets = new Map<
+        string,
+        { readonly position: number; readonly id: bigint; readonly channel: GuildChannel }[]
+    >()
+    for (const item of keyed) {
+        if (item.channel.type === ChannelType.Category) {
+            const category = item.channel as GuildCategoryChannel
+            categories.push({ position: item.position, id: item.id, channel: category })
+            if (!categoryBuckets.has(category.id)) categoryBuckets.set(category.id, [])
+        }
+    }
+    const uncategorized: { readonly position: number; readonly id: bigint; readonly channel: GuildChannel }[] = []
+    for (const item of keyed) {
+        if (item.channel.type === ChannelType.Category) continue
+        const parentId =
+            "parentId" in item.channel && typeof item.channel.parentId === "string" ? item.channel.parentId : undefined
+        const bucket = parentId !== undefined ? categoryBuckets.get(parentId) : undefined
+        if (bucket !== undefined) bucket.push(item)
+        else uncategorized.push(item)
+    }
+    const groups: ChannelCategoryGroup[] = []
+    if (uncategorized.length > 0) {
+        uncategorized.sort(compareChannelSortKeys)
+        groups.push(
+            Object.freeze({
+                category: null,
+                channels: Object.freeze(uncategorized.map((item) => item.channel)),
+            }),
+        )
+    }
+    categories.sort(compareChannelSortKeys)
+    const emittedCategories = new Set<string>()
+    for (const entry of categories) {
+        if (emittedCategories.has(entry.channel.id)) continue
+        emittedCategories.add(entry.channel.id)
+        const bucket = categoryBuckets.get(entry.channel.id) ?? []
+        bucket.sort(compareChannelSortKeys)
+        groups.push(
+            Object.freeze({
+                category: entry.channel,
+                channels: Object.freeze(bucket.map((item) => item.channel)),
+            }),
+        )
+    }
+    return Object.freeze(groups)
+}

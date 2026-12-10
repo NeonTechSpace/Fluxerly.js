@@ -15,6 +15,8 @@ operation|default|Channels.fetchFollowerStats|(channelId: string, options?: Requ
 operation|default|Channels.fetchMemberCounts|(guildId: string, channelIds: readonly string[], options?: RequestOptions | undefined) => ResultAsync<ChannelMemberCountsResult, CancelledError | ConfigurationError | CountOperationFailure>
 operation|default|Channels.follow|(channelId: string, input: ChannelFollowInput, options?: AuditedRequestOptions | undefined) => ResultAsync<FollowedChannel, CancelledError | ConfigurationError | ChannelOperationFailure>
 operation|default|Channels.get|(channelId: string) => GuildChannel | undefined
+operation|default|Channels.getAllOrFetch|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<readonly GuildChannel[], CancelledError | ConfigurationError | ChannelOperationFailure>
+operation|default|Channels.getChildThreads|(parentId: string) => readonly GuildThreadChannel[]
 operation|default|Channels.getOrFetch|(channelId: string, options?: RequestOptions | undefined) => ResultAsync<GuildChannel, CancelledError | ConfigurationError | ChannelOperationFailure>
 operation|default|Channels.removePermissionOverwrite|(channelId: string, targetId: string, options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | ChannelOperationFailure>
 operation|default|Channels.reorder|(guildId: string, positions: readonly ChannelPosition[], options?: AuditedRequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | ChannelOperationFailure>
@@ -35,7 +37,7 @@ operation|default|Client.waitForClose|(options?: OperationOptions | undefined) =
 operation|default|ClientCache.clear|(kind?: CacheKind | undefined) => void
 operation|default|ClientCache.delete|(kind: CacheKind, key: string) => void
 operation|default|ClientCache.entries|<K extends CacheKind>(kind: K, options?: CacheEntriesOptions | undefined) => readonly CachedResources<M>[K][]
-operation|default|ClientCache.exportSnapshot|() => CacheSnapshot<M>
+operation|default|ClientCache.exportSnapshot|(options?: CacheSnapshotExportOptions | undefined) => CacheSnapshot<M>
 operation|default|ClientCache.importSnapshot|(snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions | undefined) => CacheSnapshotImportReport
 operation|default|ClientCache.onChange|(listener: (change: CacheChange) => unknown, options?: CacheObserverOptions | undefined) => CacheObserver
 operation|default|ClientLogging.configure|(settings: LogLevelSettings) => void
@@ -103,10 +105,12 @@ operation|default|Members.fetch|(member: MemberReference, options?: RequestOptio
 operation|default|Members.fetchBan|(target: MemberReference, options?: RequestOptions | undefined) => ResultAsync<GuildBan, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.fetchBans|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<readonly GuildBan[], CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.fetchCanManage|(target: MemberReference, options?: CanManageOptions | undefined) => ResultAsync<boolean, CancelledError | ConfigurationError | GuildOperationFailure>
+operation|default|Members.fetchCanManageBoth|(input: CanManageBothInput, options?: RequestOptions | undefined) => ResultAsync<CanManageBothResult, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.fetchPage|(guildId: string, query?: MemberQuery | undefined, options?: RequestOptions | undefined) => ResultAsync<readonly GuildMember[], CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.fetchSelf|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<GuildMember, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.get|(member: MemberReference) => GuildMember | undefined
 operation|default|Members.getOrFetch|(member: MemberReference, options?: RequestOptions | undefined) => ResultAsync<GuildMember, CancelledError | ConfigurationError | GuildOperationFailure>
+operation|default|Members.getOrFetchSelf|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<GuildMember, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Members.getSelf|(guildId: string) => GuildMember | undefined
 operation|default|Members.iterate|(guildId: string, query: UserIterationQuery, options?: RequestOptions | undefined) => AsyncIterable<Result<GuildMember, CancelledError | ConfigurationError | PaginationError | GuildOperationFailure>>
 operation|default|Members.iterateChunks|(guildId: string, query: MemberChunkQuery, options?: MemberChunkOptions | undefined) => AsyncIterable<Result<MemberChunk, CancelledError | ConfigurationError | MemberChunkFailure>>
@@ -175,9 +179,11 @@ operation|default|OAuthClient.request|<T = unknown>(accessToken: string, input: 
 operation|default|OAuthClient.revoke|(input: { readonly token: string; readonly tokenTypeHint?: "access_token" | "refresh_token"; }, options?: RequestOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | OAuthOperationFailure>
 operation|default|OAuthClient.shutdown|() => ResultAsync<void, never>
 operation|default|PermissionHelpers.calculate|(input: PermissionInput) => bigint
+operation|default|PermissionHelpers.calculateForRoles|(input: RolePermissionInput) => bigint
 operation|default|PermissionHelpers.fetch|(target: PermissionTarget, options?: PermissionFetchOptions | undefined) => ResultAsync<bigint, CancelledError | ChannelOperationError | ClientClosedError | ConfigurationError | GuildOperationError>
 operation|default|PermissionHelpers.fetchChannels|(target: MemberReference, options?: RequestOptions | undefined) => ResultAsync<readonly ChannelPermissions[], CancelledError | ChannelOperationError | ClientClosedError | ConfigurationError | GuildOperationError>
-operation|default|Presence.set|(input: PresenceInput) => Result<void, PresenceFailure>
+operation|default|PermissionHelpers.fetchSnapshot|(input: AuthoritySnapshotInput, options?: RequestOptions | undefined) => ResultAsync<AuthoritySnapshot, CancelledError | ChannelOperationError | ClientClosedError | ConfigurationError | GuildOperationError>
+operation|default|Presence.set|(input: PresenceInput, options?: PresenceSetOptions | undefined) => Result<void, PresenceFailure>
 operation|default|Presence.setMembers|(guildId: string, memberIds: readonly string[]) => Result<void, PresenceFailure>
 operation|default|RestRequests.call|<R extends RestRoute>(route: R, ...input: RestCallArguments<R, RestCallInput<R>>) => ResultAsync<RestResponse<RestRouteResponse<R>>, CancelledError | ConfigurationError | RestRequestFailure>
 operation|default|RestRequests.request|<T = unknown>(input: RestRequest) => ResultAsync<RestResponse<T>, CancelledError | ConfigurationError | RestRequestFailure>
@@ -227,6 +233,7 @@ operation|default|Users.fetchProfile|(id: string, query?: UserProfileQuery | und
 operation|default|Users.fetchSelf|(options?: RequestOptions | undefined) => ResultAsync<SelfUser, CancelledError | ConfigurationError | UserOperationFailure>
 operation|default|Users.get|(id: string) => User | undefined
 operation|default|Users.getOrFetch|(id: string, options?: RequestOptions | undefined) => ResultAsync<User, CancelledError | ConfigurationError | UserOperationFailure>
+operation|default|Users.getOrFetchSelf|(options?: RequestOptions | undefined) => ResultAsync<User, CancelledError | ConfigurationError | UserOperationFailure>
 operation|default|Users.getSelf|() => User | undefined
 operation|default|Voice.disconnectAll|(options?: VoiceDisconnectAllOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | VoiceFailure>
 operation|default|Voice.fetchSelfState|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<GuildVoiceState, CancelledError | ConfigurationError | GuildOperationFailure>
@@ -236,6 +243,7 @@ operation|default|Voice.getGuildStates|(guildId: string) => readonly GuildVoiceS
 operation|default|Voice.getRegions|() => readonly RtcRegion[]
 operation|default|Voice.getState|(guildId: string | null, connectionId: string) => VoiceState | undefined
 operation|default|Voice.getUserStates|(guildId: string | null, userId: string) => readonly VoiceState[]
+operation|default|Voice.isGuildSynced|(guildId: string) => boolean
 operation|default|Voice.join|(input: VoiceJoinInput, options?: OperationOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | VoiceFailure>
 operation|default|Voice.joinAndWait|(input: VoiceJoinInput, options?: VoiceJoinWaitOptions | undefined) => ResultAsync<VoiceServerUpdate, CancelledError | ConfigurationError | VoiceFailure>
 operation|default|Voice.leave|(guildId: string, options?: OperationOptions | undefined) => ResultAsync<void, CancelledError | ConfigurationError | VoiceFailure>
@@ -275,6 +283,8 @@ operation|native|Channels.fetchFollowerStats|(channelId: string, options?: Reque
 operation|native|Channels.fetchMemberCounts|(guildId: string, channelIds: readonly string[], options?: RequestOptions | undefined) => Effect<ChannelMemberCountsResult, CountOperationFailure, never>
 operation|native|Channels.follow|(channelId: string, input: ChannelFollowInput, options?: AuditedRequestOptions | undefined) => Effect<FollowedChannel, ChannelOperationFailure, never>
 operation|native|Channels.get|(channelId: string) => Effect<GuildChannel | undefined, never, never>
+operation|native|Channels.getAllOrFetch|(guildId: string, options?: RequestOptions | undefined) => Effect<readonly GuildChannel[], ChannelOperationFailure, never>
+operation|native|Channels.getChildThreads|(parentId: string) => Effect<readonly GuildThreadChannel[], never, never>
 operation|native|Channels.getOrFetch|(channelId: string, options?: RequestOptions | undefined) => Effect<GuildChannel, ChannelOperationFailure, never>
 operation|native|Channels.removePermissionOverwrite|(channelId: string, targetId: string, options?: AuditedRequestOptions | undefined) => Effect<void, ChannelOperationFailure, never>
 operation|native|Channels.reorder|(guildId: string, positions: readonly ChannelPosition[], options?: AuditedRequestOptions | undefined) => Effect<void, ChannelOperationFailure, never>
@@ -295,7 +305,7 @@ operation|native|Client.waitForClose|() => Effect<void, ConnectionFailure, never
 operation|native|ClientCache.clear|(kind?: CacheKind | undefined) => void
 operation|native|ClientCache.delete|(kind: CacheKind, key: string) => void
 operation|native|ClientCache.entries|<K extends CacheKind>(kind: K, options?: CacheEntriesOptions | undefined) => Effect<readonly CachedResources<M>[K][], never, never>
-operation|native|ClientCache.exportSnapshot|() => CacheSnapshot<M>
+operation|native|ClientCache.exportSnapshot|(options?: CacheSnapshotExportOptions | undefined) => CacheSnapshot<M>
 operation|native|ClientCache.importSnapshot|(snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions | undefined) => CacheSnapshotImportReport
 operation|native|ClientCache.onChange|<E = never, R = never>(listener: (change: CacheChange) => Effect<unknown, E, R>, options?: CacheObserverOptions | undefined) => Effect<CacheObserver, never, R | Scope>
 operation|native|ClientLogging.configure|(settings: LogLevelSettings) => void
@@ -363,10 +373,12 @@ operation|native|Members.fetch|(member: MemberReference, options?: RequestOption
 operation|native|Members.fetchBan|(target: MemberReference, options?: RequestOptions | undefined) => Effect<GuildBan, GuildOperationFailure, never>
 operation|native|Members.fetchBans|(guildId: string, options?: RequestOptions | undefined) => Effect<readonly GuildBan[], GuildOperationFailure, never>
 operation|native|Members.fetchCanManage|(target: MemberReference, options?: CanManageOptions | undefined) => Effect<boolean, GuildOperationFailure, never>
+operation|native|Members.fetchCanManageBoth|(input: CanManageBothInput, options?: RequestOptions | undefined) => Effect<CanManageBothResult, GuildOperationFailure, never>
 operation|native|Members.fetchPage|(guildId: string, query?: MemberQuery | undefined, options?: RequestOptions | undefined) => Effect<readonly GuildMember[], GuildOperationFailure, never>
 operation|native|Members.fetchSelf|(guildId: string, options?: RequestOptions | undefined) => Effect<GuildMember, GuildOperationFailure, never>
 operation|native|Members.get|(member: MemberReference) => Effect<GuildMember | undefined, never, never>
 operation|native|Members.getOrFetch|(member: MemberReference, options?: RequestOptions | undefined) => Effect<GuildMember, GuildOperationFailure, never>
+operation|native|Members.getOrFetchSelf|(guildId: string, options?: RequestOptions | undefined) => Effect<GuildMember, GuildOperationFailure, never>
 operation|native|Members.getSelf|(guildId: string) => Effect<GuildMember | undefined, never, never>
 operation|native|Members.iterate|(guildId: string, query: UserIterationQuery, options?: RequestOptions | undefined) => Stream<GuildMember, PaginationError | GuildOperationFailure, never>
 operation|native|Members.iterateChunks|(guildId: string, query: MemberChunkQuery, options?: MemberChunkOptions | undefined) => Stream<MemberChunk, MemberChunkFailure, never>
@@ -435,9 +447,11 @@ operation|native|OAuthClient.request|<T = unknown>(accessToken: string, input: O
 operation|native|OAuthClient.revoke|(input: { readonly token: string; readonly tokenTypeHint?: "access_token" | "refresh_token"; }, options?: RequestOptions | undefined) => Effect<void, OAuthOperationFailure, never>
 operation|native|OAuthClient.shutdown|() => Effect<void, never, never>
 operation|native|PermissionHelpers.calculate|(input: PermissionInput) => bigint
+operation|native|PermissionHelpers.calculateForRoles|(input: RolePermissionInput) => bigint
 operation|native|PermissionHelpers.fetch|(target: PermissionTarget, options?: PermissionFetchOptions | undefined) => Effect<bigint, ChannelOperationError | ClientClosedError | GuildOperationError, never>
 operation|native|PermissionHelpers.fetchChannels|(target: MemberReference, options?: RequestOptions | undefined) => Effect<readonly ChannelPermissions[], ChannelOperationError | ClientClosedError | GuildOperationError, never>
-operation|native|Presence.set|(input: PresenceInput) => Effect<void, PresenceFailure, never>
+operation|native|PermissionHelpers.fetchSnapshot|(input: AuthoritySnapshotInput, options?: RequestOptions | undefined) => Effect<AuthoritySnapshot, ChannelOperationError | ClientClosedError | GuildOperationError, never>
+operation|native|Presence.set|(input: PresenceInput, options?: PresenceSetOptions | undefined) => Effect<void, PresenceFailure, never>
 operation|native|Presence.setMembers|(guildId: string, memberIds: readonly string[]) => Effect<void, PresenceFailure, never>
 operation|native|RestRequests.call|<R extends RestRoute>(route: R, ...input: RestCallArguments<R, RestCallInput<R>>) => Effect<RestResponse<RestRouteResponse<R>>, RestRequestFailure, never>
 operation|native|RestRequests.request|<T = unknown>(input: RestRequest) => Effect<RestResponse<T>, RestRequestFailure, never>
@@ -487,6 +501,7 @@ operation|native|Users.fetchProfile|(id: string, query?: UserProfileQuery | unde
 operation|native|Users.fetchSelf|(options?: RequestOptions | undefined) => Effect<SelfUser, UserOperationFailure, never>
 operation|native|Users.get|(id: string) => Effect<User | undefined, never, never>
 operation|native|Users.getOrFetch|(id: string, options?: RequestOptions | undefined) => Effect<User, UserOperationFailure, never>
+operation|native|Users.getOrFetchSelf|(options?: RequestOptions | undefined) => Effect<User, UserOperationFailure, never>
 operation|native|Users.getSelf|() => Effect<User | undefined, never, never>
 operation|native|Voice.disconnectAll|(options?: VoiceDisconnectAllOptions | undefined) => Effect<void, VoiceFailure, never>
 operation|native|Voice.fetchSelfState|(guildId: string, options?: RequestOptions | undefined) => Effect<GuildVoiceState, GuildOperationFailure, never>
@@ -496,6 +511,7 @@ operation|native|Voice.getGuildStates|(guildId: string) => Effect<readonly Guild
 operation|native|Voice.getRegions|() => Effect<readonly RtcRegion[], never, never>
 operation|native|Voice.getState|(guildId: string | null, connectionId: string) => Effect<VoiceState | undefined, never, never>
 operation|native|Voice.getUserStates|(guildId: string | null, userId: string) => Effect<readonly VoiceState[], never, never>
+operation|native|Voice.isGuildSynced|(guildId: string) => Effect<boolean, never, never>
 operation|native|Voice.join|(input: VoiceJoinInput) => Effect<void, VoiceFailure, never>
 operation|native|Voice.joinAndWait|(input: VoiceJoinInput, options?: VoiceJoinWaitOptions | undefined) => Effect<VoiceServerUpdate, VoiceFailure, never>
 operation|native|Voice.leave|(guildId: string) => Effect<void, VoiceFailure, never>
@@ -962,6 +978,23 @@ field|shared|AuthenticationError.code|string|optional=false|nullable=false
 field|shared|AuthenticationError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
 field|shared|AuthenticationError.hint|string | undefined|optional=true|nullable=false
 field|shared|AuthenticationError.toJSON|() => FluxerlyErrorJson|optional=false|nullable=false
+field|shared|AuthoritySnapshot.actor|GuildMember|optional=false|nullable=false
+field|shared|AuthoritySnapshot.actorBits|bigint|optional=false|nullable=false
+field|shared|AuthoritySnapshot.actorCanManageTarget|boolean | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshot.bot|GuildMember|optional=false|nullable=false
+field|shared|AuthoritySnapshot.botBits|bigint|optional=false|nullable=false
+field|shared|AuthoritySnapshot.botCanManageTarget|boolean | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshot.channel|GuildChannel | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshot.guild|Guild|optional=false|nullable=false
+field|shared|AuthoritySnapshot.parentChannel|GuildChannel | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshot.roles|readonly GuildRole[]|optional=false|nullable=false
+field|shared|AuthoritySnapshot.target|GuildMember | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshot.targetBits|bigint | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshotInput.actorId|string|optional=false|nullable=false
+field|shared|AuthoritySnapshotInput.channelId|string | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshotInput.guildId|string|optional=false|nullable=false
+field|shared|AuthoritySnapshotInput.preferCache|boolean | undefined|optional=true|nullable=false
+field|shared|AuthoritySnapshotInput.targetId|string | undefined|optional=true|nullable=false
 field|shared|BanInput.deleteMessagesMs|number | undefined|optional=true|nullable=false
 field|shared|BanInput.durationMs|number | undefined|optional=true|nullable=false
 field|shared|BanInput.reason|string | undefined|optional=true|nullable=false
@@ -1049,6 +1082,7 @@ field|shared|CacheSnapshotEntries.voiceStates|readonly CacheSnapshotEntry<VoiceS
 field|shared|CacheSnapshotEntry.expiresAt|null | number|optional=false|nullable=true
 field|shared|CacheSnapshotEntry.key|string|optional=false|nullable=false
 field|shared|CacheSnapshotEntry.value|T|optional=false|nullable=false
+field|shared|CacheSnapshotExportOptions.kinds|readonly CacheKind[] | undefined|optional=true|nullable=false
 field|shared|CacheSnapshotImportOptions.maxAgeMs|number | undefined|optional=true|nullable=false
 field|shared|CacheSnapshotImportOptions.overwriteExisting|boolean | undefined|optional=true|nullable=false
 field|shared|CacheSnapshotImportReport.imported|number|optional=false|nullable=false
@@ -1100,6 +1134,12 @@ field|shared|CallVoiceState.sessionId|string | undefined|optional=true|nullable=
 field|shared|CallVoiceState.userId|string|optional=false|nullable=false
 field|shared|CallVoiceState.version|number | undefined|optional=true|nullable=false
 field|shared|CallVoiceState.viewerStreamKeys|readonly string[]|optional=false|nullable=false
+field|shared|CanManageBothInput.actorId|string|optional=false|nullable=false
+field|shared|CanManageBothInput.guildId|string|optional=false|nullable=false
+field|shared|CanManageBothInput.preferCache|boolean | undefined|optional=true|nullable=false
+field|shared|CanManageBothInput.targetId|string|optional=false|nullable=false
+field|shared|CanManageBothResult.actorCanManage|boolean|optional=false|nullable=false
+field|shared|CanManageBothResult.botCanManage|boolean|optional=false|nullable=false
 field|shared|CanManageOptions.actorUserId|string | undefined|optional=true|nullable=false
 field|shared|CanManageOptions.preferCache|boolean | undefined|optional=true|nullable=false
 field|default|CanManageOptions.signal|OperationSignal | undefined|optional=true|nullable=false
@@ -3187,6 +3227,7 @@ field|shared|MessageBuilder.addStickers|{ (first: string, ...rest: string[]): Me
 field|shared|MessageBuilder.allowedMentions|(value: AllowedMentions) => MessageBuilder<HasBody>|optional=false|nullable=false
 field|shared|MessageBuilder.attachment|(value: AttachmentInput) => MessageBuilder<true>|optional=false|nullable=false
 field|shared|MessageBuilder.build|[HasBody] extends [true] ? [true] extends [HasBody] ? () => MessageInput : MissingMessageBody : MissingMessageBody|optional=false|nullable=false
+field|shared|MessageBuilder.clone|() => MessageBuilder<HasBody>|optional=false|nullable=false
 field|shared|MessageBuilder.content|(value: string) => MessageBuilder<true>|optional=false|nullable=false
 field|shared|MessageBuilder.embed|(value: EmbedBuilder | EmbedInput) => MessageBuilder<true>|optional=false|nullable=false
 field|shared|MessageBuilder.flags|(value: number) => MessageBuilder<HasBody>|optional=false|nullable=false
@@ -3601,6 +3642,7 @@ field|shared|PresenceInput.afk|boolean | undefined|optional=true|nullable=false
 field|shared|PresenceInput.customStatus|CustomStatusInput | null | undefined|optional=true|nullable=true
 field|shared|PresenceInput.mobile|boolean | undefined|optional=true|nullable=false
 field|shared|PresenceInput.status|PresenceStatus|optional=false|nullable=false
+field|shared|PresenceSetOptions.force|boolean | undefined|optional=true|nullable=false
 field|shared|PresenceUpdate.afk|boolean|optional=false|nullable=false
 field|shared|PresenceUpdate.customStatus|ObservedCustomStatus | null|optional=false|nullable=true
 field|shared|PresenceUpdate.guildId|string | undefined|optional=true|nullable=false
@@ -3620,6 +3662,7 @@ field|shared|PreviousSnapshots.messageDeleteBulk|readonly M[]|optional=false|nul
 field|shared|PreviousSnapshots.messageUpdate|M|optional=false|nullable=false
 field|shared|PreviousSnapshots.threadDelete|GuildThreadChannel|optional=false|nullable=false
 field|shared|PreviousSnapshots.threadUpdate|GuildThreadChannel|optional=false|nullable=false
+field|shared|PreviousSnapshots.voiceStateUpdate|VoiceState|optional=false|nullable=false
 field|shared|ProfileBadge.accessibleLabel|string | undefined|optional=true|nullable=false
 field|shared|ProfileBadge.aspectRatio|null | number|optional=false|nullable=true
 field|shared|ProfileBadge.asset|null | string|optional=false|nullable=true
@@ -3987,6 +4030,11 @@ field|shared|RoleEdit.permissions|bigint | undefined|optional=true|nullable=fals
 field|shared|RoleEdit.unicodeEmoji|null | string | undefined|optional=true|nullable=true
 field|shared|RoleHoistPosition.hoistPosition|number|optional=false|nullable=false
 field|shared|RoleHoistPosition.id|string|optional=false|nullable=false
+field|shared|RolePermissionInput.channel|GuildChannel | undefined|optional=true|nullable=false
+field|shared|RolePermissionInput.guild|Pick<Guild, "id">|optional=false|nullable=false
+field|shared|RolePermissionInput.parentChannel|GuildChannel | undefined|optional=true|nullable=false
+field|shared|RolePermissionInput.roleIds|readonly string[]|optional=false|nullable=false
+field|shared|RolePermissionInput.roles|readonly GuildRole[]|optional=false|nullable=false
 field|shared|RolePosition.id|string|optional=false|nullable=false
 field|shared|RolePosition.position|number|optional=false|nullable=false
 field|shared|RoleReference.guildId|string|optional=false|nullable=false

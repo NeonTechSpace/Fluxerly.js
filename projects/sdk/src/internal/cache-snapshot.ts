@@ -6,16 +6,19 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { createHash } from "node:crypto"
+import * as Effect from "effect/Effect"
 import type {
     CacheSnapshot,
     CacheSnapshotEntries,
     CacheSnapshotEntry,
+    CacheSnapshotExportOptions,
     CacheSnapshotImportOptions,
     CacheSnapshotImportReport,
     CacheSnapshotShardSession,
     CacheSnapshotStore,
     CacheSnapshotSyncOptions,
 } from "#sdk/cache-snapshot"
+import type { CacheKind } from "#sdk/client"
 import { ConfigurationError } from "#sdk/errors"
 import type { VoiceState } from "#sdk/events"
 import { ChannelType, type GuildChannel } from "#sdk/channels"
@@ -32,7 +35,28 @@ import { guildShardId, maximumShardCount } from "./sharding.js"
 import { unsupportedKeyHint } from "./suggest.js"
 
 const importOptionKeys = ["overwriteExisting", "maxAgeMs"] as const
-const syncOptionKeys = ["store", "hydrateOnConnect", "persistOnShutdown", "intervalMs", "maxSnapshotAgeMs"] as const
+const exportOptionKeys = ["kinds"] as const
+const syncOptionKeys = [
+    "store",
+    "hydrateOnConnect",
+    "persistOnShutdown",
+    "intervalMs",
+    "maxSnapshotAgeMs",
+    "kinds",
+] as const
+const allCacheKinds: readonly CacheKind[] = [
+    "messages",
+    "guilds",
+    "members",
+    "roles",
+    "channels",
+    "users",
+    "directMessages",
+    "emojis",
+    "stickers",
+    "voiceStates",
+]
+const allCacheKindSet: ReadonlySet<string> = new Set(allCacheKinds)
 const guildKinds: readonly ResourceKind[] = ["guilds", "members", "roles", "emojis", "stickers"]
 
 /** Derive a canonical instance key from a configured instance bootstrap URL */
@@ -65,6 +89,7 @@ export interface ClientSnapshotMetadata {
     readonly messageFields: readonly MessageField[] | null
     readonly clientFingerprint?: string
     readonly shardSessions?: Readonly<Record<string, CacheSnapshotShardSession>>
+    readonly kinds?: readonly CacheKind[]
     readonly closingOrClosed: () => boolean
     readonly wallNow?: () => number
 }
@@ -172,6 +197,133 @@ function validateImportOptions(options: unknown): CacheSnapshotImportOptions {
     }
 }
 
+function parseSnapshotKinds(
+    raw: unknown,
+    field: "snapshotStore" | "kind",
+    optionName: string,
+): readonly CacheKind[] | ConfigurationError | undefined {
+    if (raw === undefined) return undefined
+    if (!Array.isArray(raw))
+        return new ConfigurationError(field, `The option ${JSON.stringify(optionName)} must be an array of cache kinds`)
+    const deduped: CacheKind[] = []
+    const seen = new Set<CacheKind>()
+    for (let index = 0; index < raw.length; index += 1) {
+        if (!Object.hasOwn(raw, index))
+            return new ConfigurationError(field, `The option ${JSON.stringify(optionName)} must not be sparse`)
+        const item: unknown = raw[index]
+        if (typeof item !== "string" || !allCacheKindSet.has(item))
+            return new ConfigurationError(
+                field,
+                typeof item === "string" && item.length <= 64
+                    ? `Unknown cache kind ${JSON.stringify(item)} in ${optionName}`
+                    : `The option ${JSON.stringify(optionName)} must contain only supported cache kinds`,
+                {
+                    hint:
+                        typeof item === "string"
+                            ? unsupportedKeyHint(item, allCacheKinds, "cache kinds")
+                            : `Supported cache kinds are ${allCacheKinds.join(", ")}`,
+                },
+            )
+        const kind = item as CacheKind
+        if (!seen.has(kind)) {
+            seen.add(kind)
+            deduped.push(kind)
+        }
+    }
+    return Object.freeze(deduped)
+}
+
+/** Validate caller options for cache.exportSnapshot, throwing ConfigurationError on misuse */
+function validateExportOptions(options: unknown): ReadonlySet<CacheKind> | undefined {
+    if (options === undefined) return undefined
+    if (!record(options))
+        throw new ConfigurationError("configuration", "Cache snapshot export options must be an object")
+    const unsupported = Object.keys(options).find((key) => !(exportOptionKeys as readonly string[]).includes(key))
+    if (unsupported !== undefined)
+        throw new ConfigurationError(
+            "configuration",
+            `Unsupported cache snapshot export option ${JSON.stringify(unsupported)}`,
+            { hint: unsupportedKeyHint(unsupported, exportOptionKeys) },
+        )
+    const parsed = parseSnapshotKinds(options.kinds, "kind", "kinds")
+    if (parsed instanceof ConfigurationError) throw parsed
+    return parsed === undefined ? undefined : new Set(parsed)
+}
+
+function validSnapshotEnvelope(snapshot: unknown): snapshot is CacheSnapshot<MessageCore> {
+    if (!record(snapshot)) return false
+    if (snapshot.version !== 1) return false
+    if (
+        typeof snapshot.exportedAt !== "number" ||
+        !Number.isSafeInteger(snapshot.exportedAt) ||
+        snapshot.exportedAt < 0
+    )
+        return false
+    const totalShards = snapshot.totalShards
+    if (
+        totalShards !== null &&
+        (typeof totalShards !== "number" ||
+            !Number.isSafeInteger(totalShards) ||
+            totalShards < 1 ||
+            totalShards > maximumShardCount)
+    )
+        return false
+    if (
+        !Array.isArray(snapshot.shardIds) ||
+        !snapshot.shardIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id >= 0)
+    )
+        return false
+    const messageFields = snapshot.messageFields
+    if (
+        messageFields !== null &&
+        (!Array.isArray(messageFields) || !messageFields.every((field) => typeof field === "string"))
+    )
+        return false
+    const clientFingerprint = snapshot.clientFingerprint
+    if (clientFingerprint !== undefined && (typeof clientFingerprint !== "string" || clientFingerprint.length === 0))
+        return false
+    if ("invalid" in parseShardSessions(snapshot.shardSessions)) return false
+    if (
+        !Array.isArray(snapshot.completeRoleGuildIds) ||
+        !snapshot.completeRoleGuildIds.every((guildId) => typeof guildId === "string")
+    )
+        return false
+    const rawCompleteChannelGuildIds = snapshot.completeChannelGuildIds
+    if (
+        rawCompleteChannelGuildIds !== undefined &&
+        (!Array.isArray(rawCompleteChannelGuildIds) ||
+            !rawCompleteChannelGuildIds.every((guildId) => typeof guildId === "string"))
+    )
+        return false
+    return record(snapshot.entries)
+}
+
+/** Filter a CacheSnapshot to retain only entries whose categories are in allowed, preserving invalid envelopes for import rejection */
+function filterSnapshotByKinds<M extends MessageCore = Message>(
+    snapshot: CacheSnapshot<M>,
+    allowed: ReadonlySet<CacheKind>,
+): CacheSnapshot<M> {
+    if (!validSnapshotEnvelope(snapshot)) return snapshot
+    const sourceEntries = snapshot.entries as Record<string, unknown>
+    const filteredEntries: Record<string, unknown> = {}
+    for (const kind of allCacheKinds) {
+        if (allowed.has(kind) && Object.hasOwn(sourceEntries, kind) && sourceEntries[kind] !== undefined)
+            filteredEntries[kind] = sourceEntries[kind]
+    }
+    return Object.freeze({
+        ...snapshot,
+        completeRoleGuildIds: allowed.has("roles") ? snapshot.completeRoleGuildIds : Object.freeze([]),
+        ...(snapshot.completeChannelGuildIds === undefined
+            ? {}
+            : {
+                  completeChannelGuildIds: allowed.has("channels")
+                      ? snapshot.completeChannelGuildIds
+                      : Object.freeze([]),
+              }),
+        entries: Object.freeze(filteredEntries) as CacheSnapshotEntries<M>,
+    })
+}
+
 /** Validate a CacheSnapshotSyncOptions configuration object */
 export function cacheSnapshotSyncConfiguration(
     value: unknown,
@@ -179,7 +331,7 @@ export function cacheSnapshotSyncConfiguration(
     if (value === undefined) return undefined
     if (!record(value))
         return new ConfigurationError("snapshotStore", 'The option "cache.snapshotStore" must be an object', {
-            hint: "Pass { store, hydrateOnConnect, persistOnShutdown, intervalMs, maxSnapshotAgeMs }",
+            hint: "Pass { store, hydrateOnConnect, persistOnShutdown, intervalMs, maxSnapshotAgeMs, kinds }",
         })
     const unsupported = Object.keys(value).find((key) => !(syncOptionKeys as readonly string[]).includes(key))
     if (unsupported !== undefined)
@@ -195,10 +347,6 @@ export function cacheSnapshotSyncConfiguration(
             'The option "cache.snapshotStore.store" must be an object with load and save functions',
             { hint: "Pass createFileCacheSnapshotStore(directory) or a custom CacheSnapshotStore" },
         )
-    const store: CacheSnapshotStore = Object.freeze({
-        load: (rawStore.load as CacheSnapshotStore["load"]).bind(rawStore),
-        save: (rawStore.save as CacheSnapshotStore["save"]).bind(rawStore),
-    })
     const hydrateOnConnect = value.hydrateOnConnect ?? true
     if (typeof hydrateOnConnect !== "boolean")
         return new ConfigurationError(
@@ -232,20 +380,61 @@ export function cacheSnapshotSyncConfiguration(
             "maxAgeMs",
             'The option "cache.snapshotStore.maxSnapshotAgeMs" must be a non-negative safe integer of milliseconds',
         )
+    const kinds = parseSnapshotKinds(value.kinds, "snapshotStore", "cache.snapshotStore.kinds")
+    if (kinds instanceof ConfigurationError) return kinds
+    const allowedKinds = kinds === undefined ? undefined : new Set<CacheKind>(kinds)
+    const rawLoad = (rawStore.load as CacheSnapshotStore["load"]).bind(rawStore)
+    const rawSave = (rawStore.save as CacheSnapshotStore["save"]).bind(rawStore)
+    const store: CacheSnapshotStore = Object.freeze({
+        load:
+            allowedKinds === undefined
+                ? rawLoad
+                : (scope) => {
+                      const result: unknown = rawLoad(scope)
+                      if (Effect.isEffect(result)) {
+                          return (result as Effect.Effect<CacheSnapshot<MessageCore> | undefined, unknown, never>).pipe(
+                              Effect.map((loaded) =>
+                                  loaded === undefined ? undefined : filterSnapshotByKinds(loaded, allowedKinds),
+                              ),
+                          ) as unknown as Promise<CacheSnapshot<MessageCore> | undefined>
+                      }
+                      return Promise.resolve(
+                          result as
+                              | CacheSnapshot<MessageCore>
+                              | undefined
+                              | PromiseLike<CacheSnapshot<MessageCore> | undefined>,
+                      ).then((loaded) =>
+                          loaded === undefined ? undefined : filterSnapshotByKinds(loaded, allowedKinds),
+                      )
+                  },
+        save:
+            allowedKinds === undefined
+                ? rawSave
+                : (scope, snapshot) => rawSave(scope, filterSnapshotByKinds(snapshot, allowedKinds)),
+    })
     return Object.freeze({
         store,
         hydrateOnConnect,
         persistOnShutdown,
         ...(intervalMs === undefined ? {} : { intervalMs }),
         ...(maxSnapshotAgeMs === undefined ? {} : { maxSnapshotAgeMs }),
+        ...(kinds === undefined ? {} : { kinds }),
     })
 }
 
-/** Export a frozen point-in-time snapshot of every enabled client cache */
+/** Export a frozen point-in-time snapshot of every enabled client cache, or only the categories selected in options.kinds */
 export function exportClientSnapshot<M extends MessageCore = Message>(
     caches: ClientCacheStores<M>,
     meta: ClientSnapshotMetadata,
+    options?: CacheSnapshotExportOptions,
 ): CacheSnapshot<M> {
+    let allowed = validateExportOptions(options)
+    if (allowed === undefined && meta.kinds !== undefined) {
+        const parsed = parseSnapshotKinds(meta.kinds, "kind", "kinds")
+        if (parsed instanceof ConfigurationError) throw parsed
+        if (parsed !== undefined) allowed = new Set(parsed)
+    }
+    const include = (kind: CacheKind): boolean => allowed === undefined || allowed.has(kind)
     const exportedAt = Math.floor(meta.wallNow?.() ?? Date.now())
     const shardIds = Object.freeze([...meta.shardIds])
     const messageFields = meta.messageFields === null ? null : Object.freeze([...meta.messageFields])
@@ -262,22 +451,33 @@ export function exportClientSnapshot<M extends MessageCore = Message>(
             entries: Object.freeze({}),
         })
     }
-    const guildData = caches.resources?.exportEntries(exportedAt)
-    const usersConfigured = caches.userCache.diagnostics("users").configured
-    const dmsConfigured = caches.userCache.diagnostics("directMessages").configured
-    const exportedChannels = caches.channelCache?.exportEntries(exportedAt)
-    const completeChannelGuildIds = caches.channelCache ? caches.channelCache.completeGuildIds() : Object.freeze([])
+    const includeAnyGuild = guildKinds.some(include)
+    const guildData = includeAnyGuild ? caches.resources?.exportEntries(exportedAt, allowed) : undefined
+    const usersConfigured = include("users") && caches.userCache.diagnostics("users").configured
+    const dmsConfigured = include("directMessages") && caches.userCache.diagnostics("directMessages").configured
+    const includeChannels = include("channels")
+    const exportedChannels = includeChannels ? caches.channelCache?.exportEntries(exportedAt) : undefined
+    const completeChannelGuildIds =
+        includeChannels && caches.channelCache ? caches.channelCache.completeGuildIds() : Object.freeze([])
     const entries: CacheSnapshotEntries<M> = Object.freeze({
-        ...(caches.cache === undefined ? {} : { messages: caches.cache.exportEntries(exportedAt) }),
-        ...(guildData?.entries.guilds === undefined ? {} : { guilds: guildData.entries.guilds }),
-        ...(guildData?.entries.members === undefined ? {} : { members: guildData.entries.members }),
-        ...(guildData?.entries.roles === undefined ? {} : { roles: guildData.entries.roles }),
+        ...(include("messages") && caches.cache !== undefined
+            ? { messages: caches.cache.exportEntries(exportedAt) }
+            : {}),
+        ...(include("guilds") && guildData?.entries.guilds !== undefined ? { guilds: guildData.entries.guilds } : {}),
+        ...(include("members") && guildData?.entries.members !== undefined
+            ? { members: guildData.entries.members }
+            : {}),
+        ...(include("roles") && guildData?.entries.roles !== undefined ? { roles: guildData.entries.roles } : {}),
         ...(exportedChannels === undefined ? {} : { channels: exportedChannels }),
         ...(usersConfigured ? { users: caches.userCache.exportEntries("users", exportedAt) } : {}),
         ...(dmsConfigured ? { directMessages: caches.userCache.exportEntries("directMessages", exportedAt) } : {}),
-        ...(guildData?.entries.emojis === undefined ? {} : { emojis: guildData.entries.emojis }),
-        ...(guildData?.entries.stickers === undefined ? {} : { stickers: guildData.entries.stickers }),
-        ...(caches.voiceStates === undefined ? {} : { voiceStates: caches.voiceStates.exportEntries(exportedAt) }),
+        ...(include("emojis") && guildData?.entries.emojis !== undefined ? { emojis: guildData.entries.emojis } : {}),
+        ...(include("stickers") && guildData?.entries.stickers !== undefined
+            ? { stickers: guildData.entries.stickers }
+            : {}),
+        ...(include("voiceStates") && caches.voiceStates !== undefined
+            ? { voiceStates: caches.voiceStates.exportEntries(exportedAt) }
+            : {}),
     })
     const shardSessions = freezeShardSessions(meta.shardSessions)
     return Object.freeze({
@@ -288,7 +488,8 @@ export function exportClientSnapshot<M extends MessageCore = Message>(
         messageFields,
         ...(meta.clientFingerprint === undefined ? {} : { clientFingerprint: meta.clientFingerprint }),
         ...(shardSessions === undefined ? {} : { shardSessions }),
-        completeRoleGuildIds: guildData?.completeRoleGuildIds ?? Object.freeze([]),
+        completeRoleGuildIds:
+            include("roles") && guildData !== undefined ? guildData.completeRoleGuildIds : Object.freeze([]),
         completeChannelGuildIds,
         entries,
     })
@@ -460,6 +661,7 @@ const isIdValue = <T extends { readonly id: string }>(value: unknown): value is 
 const isVoiceStateValue = (value: unknown): value is VoiceState =>
     record(value) &&
     (value.guildId === null || nonEmptyString(value.guildId)) &&
+    nonEmptyString(value.channelId) &&
     nonEmptyString(value.userId) &&
     nonEmptyString(value.connectionId)
 
@@ -555,6 +757,12 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     rawOptions?: CacheSnapshotImportOptions,
 ): DetailedSnapshotImportResult {
     const options = validateImportOptions(rawOptions)
+    let allowedKinds: ReadonlySet<CacheKind> | undefined
+    if (meta.kinds !== undefined) {
+        const parsed = parseSnapshotKinds(meta.kinds, "kind", "kinds")
+        if (parsed instanceof ConfigurationError) throw parsed
+        if (parsed !== undefined) allowedKinds = new Set(parsed)
+    }
     if (meta.closingOrClosed()) return reject("The client is closing or closed")
     if (!record(snapshot)) return reject("The cache snapshot must be an object")
     if (snapshot.version !== 1) return reject("Unsupported cache snapshot version")
@@ -612,6 +820,13 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         return reject("Invalid cache snapshot completeChannelGuildIds")
     if (!record(snapshot.entries)) return reject("Invalid cache snapshot entries")
 
+    const validatedSnapshot = snapshot as unknown as CacheSnapshot<M>
+    const activeSnapshot =
+        allowedKinds === undefined ? validatedSnapshot : filterSnapshotByKinds(validatedSnapshot, allowedKinds)
+    const activeEntries = activeSnapshot.entries
+    const activeCompleteRoleGuildIds = activeSnapshot.completeRoleGuildIds
+    const activeCompleteChannelGuildIds = activeSnapshot.completeChannelGuildIds
+
     const ownedShards = new Set(meta.shardIds)
     const ownsGuild = (guildId: string): boolean => {
         if (meta.totalShards === null || meta.totalShards <= 1 || ownedShards.size === 0) return true
@@ -627,7 +842,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     let skipped = 0
 
     const parsedMessages = parseEntryList<M>(
-        snapshot.entries.messages,
+        activeEntries.messages,
         isMessageValue<M>,
         (message) => message.guildId === undefined || ownsGuild(message.guildId),
     )
@@ -643,12 +858,12 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     }
 
     const parsedGuildEntries: Partial<{ [K in ResourceKind]: readonly CacheSnapshotEntry<Resources[K]>[] }> = {}
-    const parsedGuilds = parseEntryList<Guild>(snapshot.entries.guilds, isGuildValue, (guild) => ownsGuild(guild.id))
+    const parsedGuilds = parseEntryList<Guild>(activeEntries.guilds, isGuildValue, (guild) => ownsGuild(guild.id))
     if (parsedGuilds !== undefined) {
         skipped += parsedGuilds.skipped
         parsedGuildEntries.guilds = parsedGuilds.entries
     }
-    const parsedMembers = parseEntryList<GuildMember>(snapshot.entries.members, isMemberValue, (member) =>
+    const parsedMembers = parseEntryList<GuildMember>(activeEntries.members, isMemberValue, (member) =>
         ownsGuild(member.guildId),
     )
     if (parsedMembers !== undefined) {
@@ -658,7 +873,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     let rolesAllIncomplete = false
     const incompleteRoleGuildIds = new Set<string>()
     const parsedRoles = parseEntryList<GuildRole>(
-        snapshot.entries.roles,
+        activeEntries.roles,
         isRoleValue,
         (role) => ownsGuild(role.guildId),
         (item) => {
@@ -684,17 +899,15 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         if (parsedRoles.malformedList) rolesAllIncomplete = true
         else parsedGuildEntries.roles = parsedRoles.entries
     }
-    const parsedEmojis = parseEntryList<GuildEmoji>(
-        snapshot.entries.emojis,
-        isGuildResourceValue<GuildEmoji>,
-        (emoji) => ownsGuild(emoji.guildId),
+    const parsedEmojis = parseEntryList<GuildEmoji>(activeEntries.emojis, isGuildResourceValue<GuildEmoji>, (emoji) =>
+        ownsGuild(emoji.guildId),
     )
     if (parsedEmojis !== undefined) {
         skipped += parsedEmojis.skipped
         parsedGuildEntries.emojis = parsedEmojis.entries
     }
     const parsedStickers = parseEntryList<GuildSticker>(
-        snapshot.entries.stickers,
+        activeEntries.stickers,
         isGuildResourceValue<GuildSticker>,
         (sticker) => ownsGuild(sticker.guildId),
     )
@@ -709,7 +922,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         if (caches.resources) {
             const completeRoleGuildIds = rolesAllIncomplete
                 ? []
-                : (snapshot.completeRoleGuildIds as readonly string[]).filter(
+                : activeCompleteRoleGuildIds.filter(
                       (guildId) => ownsGuild(guildId) && !incompleteRoleGuildIds.has(guildId),
                   )
             const result = caches.resources.importEntries(
@@ -726,10 +939,10 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
 
     let hydratedChannelGuildIds: ReadonlySet<string> = new Set()
     const incompleteChannelGuildIds = new Set<string>()
-    const channelConflicts = findConflictingChannelIds(snapshot.entries.channels, incompleteChannelGuildIds)
+    const channelConflicts = findConflictingChannelIds(activeEntries.channels, incompleteChannelGuildIds)
     let channelsAllIncomplete = channelConflicts.hasUnknownGuildConflict
     const parsedChannels = parseEntryList<GuildChannel>(
-        snapshot.entries.channels,
+        activeEntries.channels,
         isChannelValue,
         (channel, key) => {
             if (channelConflicts.conflictingIds.has(key) || channelConflicts.conflictingIds.has(channel.id)) {
@@ -757,7 +970,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         if (caches.channelCache) {
             const completeChannelGuildIds = channelsAllIncomplete
                 ? []
-                : ((rawCompleteChannelGuildIds as readonly string[] | undefined) ?? []).filter(
+                : (activeCompleteChannelGuildIds ?? []).filter(
                       (guildId) => ownsGuild(guildId) && !incompleteChannelGuildIds.has(guildId),
                   )
             const result = caches.channelCache.importEntries(
@@ -773,7 +986,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         }
     }
 
-    const parsedUsers = parseEntryList<User>(snapshot.entries.users, isIdValue<User>)
+    const parsedUsers = parseEntryList<User>(activeEntries.users, isIdValue<User>)
     if (parsedUsers !== undefined) {
         skipped += parsedUsers.skipped
         const result = caches.userCache.importEntries("users", parsedUsers.entries, importOptions)
@@ -782,7 +995,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     }
 
     const parsedDms = parseEntryList<DirectMessageChannel>(
-        snapshot.entries.directMessages,
+        activeEntries.directMessages,
         isIdValue<DirectMessageChannel>,
     )
     if (parsedDms !== undefined) {
@@ -792,7 +1005,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
         skipped += result.skipped
     }
 
-    const parsedVoiceStates = parseEntryList<VoiceState>(snapshot.entries.voiceStates, isVoiceStateValue, (state) =>
+    const parsedVoiceStates = parseEntryList<VoiceState>(activeEntries.voiceStates, isVoiceStateValue, (state) =>
         state.guildId === null
             ? meta.totalShards === null || meta.totalShards <= 1 || ownedShards.size === 0 || ownedShards.has(0)
             : ownsGuild(state.guildId),

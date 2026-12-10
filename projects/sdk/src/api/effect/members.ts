@@ -25,7 +25,7 @@ import type {
 import type * as Effect from "effect/Effect"
 import type * as Stream from "effect/Stream"
 import type { PaginationError, UserIterationQuery } from "#sdk/pagination"
-import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
+import type { RequestOptions, AuditedRequestOptions, CanManageBothInput, CanManageBothResult } from "#sdk/client"
 
 /** Read community members, change their roles and nicknames, or perform moderation actions including bans.
  * HTTP methods return Effects and use the same concurrency limits, deadlines and error rules as Guilds.
@@ -521,6 +521,14 @@ export interface Members {
      */
     fetchSelf(guildId: string, options?: RequestOptions): Effect.Effect<GuildMember, GuildOperationFailure>
     /**
+     * Return this bot's community membership from the enabled member cache when present, or fetch it remotely while
+     * coalescing concurrent misses for the same community onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetchSelf(guildId: string, options?: RequestOptions): Effect.Effect<GuildMember, GuildOperationFailure>
+    /**
      * Check whether the bot, or the member named by options.actorUserId, is above a target member in the community's role hierarchy.
      * Pass actorUserId to check a moderator who ran a command, such as `{ actorUserId: message.author.id }`.
      * By default the helper fetches fresh guild, actor member, target member and role data in parallel, then applies hierarchy.canManage.
@@ -539,6 +547,20 @@ export interface Members {
      * ```
      */
     fetchCanManage(target: MemberReference, options?: CanManageOptions): Effect.Effect<boolean, GuildOperationFailure>
+    /**
+     * Check whether both an acting member and this bot outrank a target member in the community's role hierarchy under
+     * one shared set of guild, role and member reads.
+     * By default the helper fetches fresh observations in parallel. Pass `preferCache: true` in the input to reuse
+     * enabled guild, member and role caches when every required snapshot is present.
+     * One default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers any remote reads.
+     * Failure or cancellation waits for sibling request cleanup.
+     * Results cover only role hierarchy using point-in-time observations that may change before an action. They do not
+     * check permission bits or MFA, authorize an action or perform it
+     */
+    fetchCanManageBoth(
+        input: CanManageBothInput,
+        options?: RequestOptions,
+    ): Effect.Effect<CanManageBothResult, GuildOperationFailure>
     /**
      * Fetch one page of members ordered by ascending user ID.
      * The limit option defaults to 100 and accepts 1–1,000.

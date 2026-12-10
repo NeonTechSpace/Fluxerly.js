@@ -80,6 +80,9 @@ export function decodeCrosspostSource(value: unknown): CrosspostSource | undefin
     })
 }
 
+const allSelected = () => true
+const noneSelected = () => false
+
 export function decodeMessage(value: unknown): Message | undefined
 export function decodeMessage(
     value: unknown,
@@ -88,7 +91,18 @@ export function decodeMessage(
 /** Selection changes construction only. Every recognized wire field keeps the full decoder's validation rules */
 export function decodeMessage(value: unknown, fields?: ReadonlySet<MessageField>): MessageObservation | undefined {
     const decoded = decodeMessageValue(value, fields, true, true)
-    return decoded === true ? undefined : decoded
+    return decoded === undefined || decoded === true
+        ? undefined
+        : (Object.freeze(decoded) as unknown as MessageObservation)
+}
+
+/**
+ * Validate a MESSAGE_CREATE or MESSAGE_UPDATE body with the full decoder's rules without allocating or freezing
+ * message objects, used when no subscriber, collector or cache consumes the event
+ */
+export function validateGatewayMessage(value: unknown, type: GatewayMessageDispatch): boolean {
+    if (decodeMessageValue(value, undefined, true, false) === undefined) return false
+    return type === "MESSAGE_CREATE" ? applyCreatedFields(undefined, value, undefined) : true
 }
 
 /**
@@ -102,42 +116,47 @@ export function decodeGatewayMessage(
     fields: ReadonlySet<MessageField> | undefined,
     type: GatewayMessageDispatch,
 ): MessageObservation | undefined {
-    const decoded = decodeMessage(value, fields)
-    if (decoded === undefined) return decoded
-    const created = type === "MESSAGE_CREATE" ? decodeCreatedFields(value, fields) : {}
-    if (created === undefined) return undefined
-    const member = fields !== undefined && !fields.has("member") ? undefined : decodeDispatchMember(type, value)
-    return Object.freeze({ ...decoded, ...created, ...(member === undefined ? {} : { member }) })
+    const decoded = decodeMessageValue(value, fields, true, true)
+    if (decoded === undefined || decoded === true) return undefined
+    if (type === "MESSAGE_CREATE" && !applyCreatedFields(decoded, value, fields)) return undefined
+    if (fields === undefined || fields.has("member")) {
+        const member = decodeDispatchMember(type, value)
+        if (member !== undefined) decoded.member = member
+    }
+    return Object.freeze(decoded) as unknown as MessageObservation
 }
 
-/** The fields only a created message carries, left out when absent or not selected */
-function decodeCreatedFields(
+/** Validate and optionally assign the fields only a created message carries, returning false on malformed wire data */
+function applyCreatedFields(
+    target: Record<string, unknown> | undefined,
     value: unknown,
     fields: ReadonlySet<MessageField> | undefined,
-): Pick<Message, "mentionedHere" | "channelType" | "nicknames"> | undefined {
-    if (!record(value)) return undefined
+): boolean {
+    if (!record(value)) return false
     if (
         (value.mention_here !== undefined && typeof value.mention_here !== "boolean") ||
         (value.channel_type !== undefined && !int32(value.channel_type))
     )
-        return undefined
+        return false
+    const wantNicknames = target !== undefined && (fields === undefined || fields.has("nicknames"))
     let nicknames: Record<string, string> | undefined
     if (value.nicks !== undefined) {
-        if (!record(value.nicks)) return undefined
-        nicknames = {}
-        for (const [id, nick] of Object.entries(value.nicks)) {
-            if (!identifier(id) || typeof nick !== "string") return undefined
-            nicknames[id] = nick
+        if (!record(value.nicks)) return false
+        if (wantNicknames) nicknames = {}
+        for (const id in value.nicks) {
+            if (!Object.hasOwn(value.nicks, id)) continue
+            const nick = value.nicks[id]
+            if (!identifier(id) || typeof nick !== "string") return false
+            if (nicknames !== undefined) nicknames[id] = nick
         }
     }
-    const selected = (field: MessageField) => fields === undefined || fields.has(field)
-    return {
-        ...(!selected("mentionedHere") || value.mention_here === undefined
-            ? {}
-            : { mentionedHere: value.mention_here }),
-        ...(!selected("channelType") || value.channel_type === undefined ? {} : { channelType: value.channel_type }),
-        ...(!selected("nicknames") || nicknames === undefined ? {} : { nicknames: Object.freeze(nicknames) }),
-    }
+    if (target === undefined) return true
+    if (value.mention_here !== undefined && (fields === undefined || fields.has("mentionedHere")))
+        target.mentionedHere = value.mention_here
+    if (value.channel_type !== undefined && (fields === undefined || fields.has("channelType")))
+        target.channelType = value.channel_type
+    if (nicknames !== undefined) target.nicknames = Object.freeze(nicknames)
+    return true
 }
 
 /** The wire fields a message's scalar checks establish */
@@ -235,47 +254,45 @@ function decodeMessageParts(
     }
 }
 
-/** The selected scalar fields of a validated message */
-function messageScalarFields(value: MessageWire, selected: (field: MessageField) => boolean) {
-    return {
-        ...(!selected("nonce") || value.nonce === undefined ? {} : { nonce: value.nonce }),
-        ...(!selected("webhookId") || value.webhook_id == null ? {} : { webhookId: value.webhook_id }),
-        ...(!selected("pinned") || value.pinned === undefined ? {} : { pinned: value.pinned }),
-        ...(!selected("tts") || value.tts === undefined ? {} : { tts: value.tts }),
-        ...(!selected("createdAt") || value.timestamp === undefined ? {} : { createdAt: value.timestamp }),
-        ...(!selected("editedAt") || value.edited_timestamp === undefined ? {} : { editedAt: value.edited_timestamp }),
-        ...(value.type === undefined ? {} : { type: value.type }),
-        ...(!selected("flags") || value.flags === undefined ? {} : { flags: value.flags }),
-        ...(value.guild_id === undefined ? {} : { guildId: value.guild_id }),
-        ...(!selected("mentionedEveryone") || value.mention_everyone === undefined
-            ? {}
-            : { mentionedEveryone: value.mention_everyone }),
-    }
+/** Assign the selected scalar fields of a validated message directly onto one object */
+function assignMessageScalarFields(
+    target: Record<string, unknown>,
+    value: MessageWire,
+    selected: (field: MessageField) => boolean,
+): void {
+    if (value.nonce !== undefined && selected("nonce")) target.nonce = value.nonce
+    if (value.webhook_id != null && selected("webhookId")) target.webhookId = value.webhook_id
+    if (value.pinned !== undefined && selected("pinned")) target.pinned = value.pinned
+    if (value.tts !== undefined && selected("tts")) target.tts = value.tts
+    if (value.timestamp !== undefined && selected("createdAt")) target.createdAt = value.timestamp
+    if (value.edited_timestamp !== undefined && selected("editedAt")) target.editedAt = value.edited_timestamp
+    if (value.type !== undefined) target.type = value.type
+    if (value.flags !== undefined && selected("flags")) target.flags = value.flags
+    if (value.guild_id !== undefined) target.guildId = value.guild_id
+    if (value.mention_everyone !== undefined && selected("mentionedEveryone"))
+        target.mentionedEveryone = value.mention_everyone
 }
 
-/** The selected nested objects of a validated message */
-function messagePartFields(
+/** Assign the selected nested objects of a validated message directly onto one object */
+function assignMessagePartFields(
+    target: Record<string, unknown>,
     parts: NonNullable<ReturnType<typeof decodeMessageParts>>,
     selected: (field: MessageField) => boolean,
-) {
-    const { embeds, attachments, stickers, mentions, referencedUsers, mentionRoles, nsfwEmojiIds } = parts
-    const { mentionChannels, reactions, messageReference, messageSnapshots, referencedMessage, thread, call } = parts
-    return {
-        ...(embeds === true ? {} : { embeds }),
-        ...(attachments === true ? {} : { attachments }),
-        ...(stickers === true ? {} : { stickers }),
-        ...(mentions.value === undefined ? {} : { mentions: mentions.value }),
-        ...(referencedUsers.value === undefined ? {} : { referencedUsers: referencedUsers.value }),
-        ...(mentionRoles.value === undefined ? {} : { mentionRoleIds: mentionRoles.value }),
-        ...(nsfwEmojiIds.value === undefined ? {} : { nsfwEmojiIds: nsfwEmojiIds.value }),
-        ...(mentionChannels.value === undefined ? {} : { mentionChannels: mentionChannels.value }),
-        ...(reactions.value === undefined ? {} : { reactions: reactions.value }),
-        ...(messageReference.value === undefined ? {} : { messageReference: messageReference.value }),
-        ...(messageSnapshots.value === undefined ? {} : { messageSnapshots: messageSnapshots.value }),
-        ...(referencedMessage.value === undefined ? {} : { referencedMessage: referencedMessage.value }),
-        ...(!selected("thread") || thread === undefined ? {} : { thread }),
-        ...(call.value === undefined ? {} : { call: call.value }),
-    }
+): void {
+    if (parts.embeds !== true) target.embeds = parts.embeds
+    if (parts.attachments !== true) target.attachments = parts.attachments
+    if (parts.stickers !== true) target.stickers = parts.stickers
+    if (parts.mentions.value !== undefined) target.mentions = parts.mentions.value
+    if (parts.referencedUsers.value !== undefined) target.referencedUsers = parts.referencedUsers.value
+    if (parts.mentionRoles.value !== undefined) target.mentionRoleIds = parts.mentionRoles.value
+    if (parts.nsfwEmojiIds.value !== undefined) target.nsfwEmojiIds = parts.nsfwEmojiIds.value
+    if (parts.mentionChannels.value !== undefined) target.mentionChannels = parts.mentionChannels.value
+    if (parts.reactions.value !== undefined) target.reactions = parts.reactions.value
+    if (parts.messageReference.value !== undefined) target.messageReference = parts.messageReference.value
+    if (parts.messageSnapshots.value !== undefined) target.messageSnapshots = parts.messageSnapshots.value
+    if (parts.referencedMessage.value !== undefined) target.referencedMessage = parts.referencedMessage.value
+    if (parts.thread !== undefined && selected("thread")) target.thread = parts.thread
+    if (parts.call.value !== undefined) target.call = parts.call.value
 }
 
 function decodeMessageValue(
@@ -283,22 +300,27 @@ function decodeMessageValue(
     fields: ReadonlySet<MessageField> | undefined,
     allowReferencedMessage: boolean,
     construct: boolean,
-): MessageObservation | true | undefined {
+): Record<string, unknown> | true | undefined {
     if (!validMessageFields(value)) return undefined
     const author = decodeMessageUser(value.author, construct)
     if (!author) return undefined
-    const selected = (field: MessageField) => construct && (fields === undefined || fields.has(field))
+    const selected = !construct
+        ? noneSelected
+        : fields === undefined
+          ? allSelected
+          : (field: MessageField) => fields.has(field)
     const parts = decodeMessageParts(value, selected, allowReferencedMessage)
     if (!parts) return undefined
     if (!construct) return true
-    return Object.freeze({
+    const message: Record<string, unknown> = {
         id: value.id,
         channelId: value.channel_id,
         content: value.content,
-        ...messageScalarFields(value, selected),
-        ...messagePartFields(parts, selected),
-        author: author as MessageUser,
-    })
+    }
+    assignMessageScalarFields(message, value, selected)
+    assignMessagePartFields(message, parts, selected)
+    message.author = author as MessageUser
+    return message
 }
 
 type Observed<A> = { readonly value: A | undefined }
@@ -343,18 +365,19 @@ export function decodeMessageUser(value: unknown, construct = true): MessageUser
     )
         return undefined
     if (!construct) return true
-    return Object.freeze({
+    const user: Record<string, unknown> = {
         id: value.id,
         username: value.username,
         isBot: value.bot === true,
-        ...(value.discriminator === undefined ? {} : { discriminator: value.discriminator }),
-        ...(value.global_name === undefined ? {} : { displayName: value.global_name }),
-        ...(value.avatar === undefined ? {} : { avatar: value.avatar }),
-        ...(value.avatar_color === undefined ? {} : { avatarColor: value.avatar_color }),
-        ...(value.system === undefined ? {} : { isSystem: value.system }),
-        ...(value.flags === undefined ? {} : { flags: value.flags }),
-        ...(mentionPreferenceKnown(value.mention_flags) ? { mentionFlags: value.mention_flags } : {}),
-    })
+    }
+    if (value.discriminator !== undefined) user.discriminator = value.discriminator
+    if (value.global_name !== undefined) user.displayName = value.global_name
+    if (value.avatar !== undefined) user.avatar = value.avatar
+    if (value.avatar_color !== undefined) user.avatarColor = value.avatar_color
+    if (value.system !== undefined) user.isSystem = value.system
+    if (value.flags !== undefined) user.flags = value.flags
+    if (mentionPreferenceKnown(value.mention_flags)) user.mentionFlags = value.mention_flags
+    return Object.freeze(user) as unknown as MessageUser
 }
 
 function decodeMessageUsers(value: unknown, construct = true): Observed<readonly MessageUser[]> | undefined {
@@ -468,14 +491,12 @@ function decodeMessageReference(
     )
         return undefined
     if (!construct) return unobserved
-    return {
-        value: Object.freeze({
-            ...(value.message_id == null ? {} : { id: value.message_id }),
-            channelId: value.channel_id,
-            ...(value.guild_id === undefined ? {} : { guildId: value.guild_id }),
-            ...(value.type === undefined ? {} : { type: value.type }),
-        }),
-    }
+    const reference: Record<string, unknown> = {}
+    if (value.message_id != null) reference.id = value.message_id
+    reference.channelId = value.channel_id
+    if (value.guild_id !== undefined) reference.guildId = value.guild_id
+    if (value.type !== undefined) reference.type = value.type
+    return { value: Object.freeze(reference) as unknown as MessageContextReference }
 }
 
 function decodeMessageSnapshots(
@@ -518,19 +539,19 @@ function decodeMessageSnapshot(value: unknown, construct = true): MessageSnapsho
     const stickers = decodeSnapshotField(value.stickers, decodeStickers, construct)
     if (stickers === undefined) return undefined
     if (!construct) return true
-    return Object.freeze({
-        ...(value.content === undefined ? {} : { content: value.content }),
-        createdAt: value.timestamp,
-        ...(value.edited_timestamp === undefined ? {} : { editedAt: value.edited_timestamp }),
-        ...(mentionUserIds.value === undefined ? {} : { mentionUserIds: mentionUserIds.value }),
-        ...(mentionRoleIds.value === undefined ? {} : { mentionRoleIds: mentionRoleIds.value }),
-        ...(mentionChannels.value === undefined ? {} : { mentionChannels: mentionChannels.value }),
-        ...(embeds.value === undefined ? {} : { embeds: embeds.value }),
-        ...(attachments.value === undefined ? {} : { attachments: attachments.value }),
-        ...(stickers.value === undefined ? {} : { stickers: stickers.value }),
-        type: value.type,
-        flags: value.flags,
-    })
+    const snapshot: Record<string, unknown> = {}
+    if (value.content !== undefined) snapshot.content = value.content
+    snapshot.createdAt = value.timestamp
+    if (value.edited_timestamp !== undefined) snapshot.editedAt = value.edited_timestamp
+    if (mentionUserIds.value !== undefined) snapshot.mentionUserIds = mentionUserIds.value
+    if (mentionRoleIds.value !== undefined) snapshot.mentionRoleIds = mentionRoleIds.value
+    if (mentionChannels.value !== undefined) snapshot.mentionChannels = mentionChannels.value
+    if (embeds.value !== undefined) snapshot.embeds = embeds.value
+    if (attachments.value !== undefined) snapshot.attachments = attachments.value
+    if (stickers.value !== undefined) snapshot.stickers = stickers.value
+    snapshot.type = value.type
+    snapshot.flags = value.flags
+    return Object.freeze(snapshot) as unknown as MessageSnapshot
 }
 
 function decodeSnapshotField<A>(
@@ -563,7 +584,9 @@ function decodeReferencedMessage(value: unknown, construct = true): Observed<Ref
     if (value === null) return construct ? { value: null } : unobserved
     const message = decodeMessageValue(value, undefined, false, construct)
     if (!message) return undefined
-    return construct && message !== true ? { value: message as ReferencedMessage } : unobserved
+    return construct && message !== true
+        ? { value: Object.freeze(message) as unknown as ReferencedMessage }
+        : unobserved
 }
 
 /** Read one message target without retaining a caller-controlled object across validation and dispatch */
@@ -618,36 +641,47 @@ export function encodeHistory(rawChannelId: unknown, query: unknown) {
     return { channelId, limit, params }
 }
 
+/** Validate a MESSAGE_DELETE body without allocating a deletion snapshot or decoding member decorations */
+export function validateDeletion(value: unknown): boolean {
+    if (!record(value) || !identifier(value.id) || !identifier(value.channel_id)) return false
+    if (value.guild_id !== undefined && !identifier(value.guild_id)) return false
+    if ("content" in value && value.content !== null && typeof value.content !== "string") return false
+    if ("author_id" in value && !identifier(value.author_id)) return false
+    return true
+}
+
 export function decodeDeletion(value: unknown): MessageDeletion | undefined {
-    if (!record(value) || !identifier(value.id) || !identifier(value.channel_id)) return undefined
-    if (value.guild_id !== undefined && !identifier(value.guild_id)) return undefined
-    if ("content" in value && value.content !== null && typeof value.content !== "string") return undefined
-    if ("author_id" in value && !identifier(value.author_id)) return undefined
-    const member = decodeDeletionMember(value)
-    return Object.freeze({
-        id: value.id,
-        channelId: value.channel_id,
-        ...(value.guild_id === undefined ? {} : { guildId: value.guild_id as string }),
-        ...(value.content === null || typeof value.content === "string" ? { content: value.content } : {}),
-        ...(identifier(value.author_id) ? { authorId: value.author_id } : {}),
-        ...(member === undefined ? {} : { member }),
-    })
+    if (!validateDeletion(value)) return undefined
+    const wire = value as Record<string, unknown> & { readonly id: string; readonly channel_id: string }
+    const deletion: Record<string, unknown> = { id: wire.id, channelId: wire.channel_id }
+    if (wire.guild_id !== undefined) deletion.guildId = wire.guild_id
+    if (wire.content === null || typeof wire.content === "string") deletion.content = wire.content
+    if (identifier(wire.author_id)) deletion.authorId = wire.author_id
+    const member = decodeDeletionMember(wire)
+    if (member !== undefined) deletion.member = member
+    return Object.freeze(deletion) as unknown as MessageDeletion
+}
+
+/** Validate a MESSAGE_DELETE_BULK body without copying the IDs array or freezing a snapshot */
+export function validateBulkDeletion(value: unknown): boolean {
+    return (
+        record(value) &&
+        identifier(value.channel_id) &&
+        Array.isArray(value.ids) &&
+        value.ids.every(identifier) &&
+        (value.guild_id === undefined || identifier(value.guild_id))
+    )
 }
 
 export function decodeBulkDeletion(value: unknown): MessageBulkDeletion | undefined {
-    if (
-        !record(value) ||
-        !identifier(value.channel_id) ||
-        !Array.isArray(value.ids) ||
-        !value.ids.every(identifier) ||
-        (value.guild_id !== undefined && !identifier(value.guild_id))
-    )
-        return undefined
-    return Object.freeze({
-        channelId: value.channel_id,
-        ids: Object.freeze([...value.ids]),
-        ...(value.guild_id === undefined ? {} : { guildId: value.guild_id as string }),
-    })
+    if (!validateBulkDeletion(value)) return undefined
+    const wire = value as Record<string, unknown> & { readonly channel_id: string; readonly ids: string[] }
+    const deletion: Record<string, unknown> = {
+        channelId: wire.channel_id,
+        ids: Object.freeze([...wire.ids]),
+    }
+    if (wire.guild_id !== undefined) deletion.guildId = wire.guild_id
+    return Object.freeze(deletion) as unknown as MessageBulkDeletion
 }
 
 /**

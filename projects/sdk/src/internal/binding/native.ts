@@ -11,10 +11,20 @@ import type { PaginationError } from "#sdk/pagination"
 import type { ClientOwner } from "#sdk/internal/client"
 import { withInstanceUrlRule } from "#sdk/internal/field-text"
 import { paginationStream, type Pagination } from "#sdk/internal/pagination"
-import { isClientClosed, localValue } from "./execute.js"
-import { eachEntry, operationTable, type OperationTable } from "./operations.js"
+import { nativeCustomAdapterMap } from "./native-adapters.js"
+import {
+    eachEntry,
+    operationTable,
+    type CustomAdapterKey,
+    type CustomEntry,
+    type OperationTable,
+} from "./operations.js"
+import { isClientClosed, localValue } from "./shared.js"
 
 type Run<E> = E extends { readonly run: (owner: never, ...args: infer P) => infer R } ? [P, R] : never
+type NativeCustomMember<M extends MessageCore, K extends CustomAdapterKey> = ReturnType<
+    ReturnType<typeof nativeCustomAdapterMap<M>>[K]
+>
 
 /** The native API member built from one table entry */
 export type NativeMember<E> = E extends { readonly kind: "op" | "lookup" }
@@ -36,8 +46,8 @@ export type NativeMember<E> = E extends { readonly kind: "op" | "lookup" }
             ]
               ? (...args: P) => ReturnType<typeof paginationStream<A, F>>
               : never
-          : E extends { readonly native: (owner: never) => infer N }
-            ? N
+          : E extends CustomEntry<infer M, infer K>
+            ? NativeCustomMember<M, K>
             : never
 
 /** The native namespaces derived from the operation table */
@@ -47,6 +57,7 @@ export type NativeNamespaces<T> = {
 
 /** Build every native namespace object for one client from the operation table */
 export function bindNative<M extends MessageCore>(owner: ClientOwner<M>): NativeNamespaces<OperationTable<M>> {
+    const customAdapters = nativeCustomAdapterMap<M>()
     const namespaces = eachEntry(operationTable<M>(), (entry, id) => {
         switch (entry.kind) {
             case "op":
@@ -66,7 +77,7 @@ export function bindNative<M extends MessageCore>(owner: ClientOwner<M>): Native
             case "page":
                 return (...args: readonly unknown[]) => paginationStream(entry.run(owner, ...args))
             case "custom":
-                return entry.native(owner)
+                return customAdapters[entry.adapter](owner)
         }
     })
     // The table's derived member types are checked against the public interfaces by tests/types/binding-parity.ts

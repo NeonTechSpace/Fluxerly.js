@@ -11,11 +11,28 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import type { MessageBuilder } from "#sdk/builders"
-import { ChannelOperationError, type GuildChannel } from "#sdk/channels"
-import type { RequestOptions } from "#sdk/client"
+import { ChannelOperationError, isThreadChannel, type GuildChannel, type GuildThreadChannel } from "#sdk/channels"
+import type {
+    AuthoritySnapshot,
+    AuthoritySnapshotInput,
+    CanManageBothInput,
+    CanManageBothResult,
+    PresenceSetOptions,
+    RequestOptions,
+} from "#sdk/client"
 import { ClientClosedError } from "#sdk/errors"
 import { GatewaySendError, type GatewaySendFailure } from "#sdk/gateway"
-import { GuildOperationError, type GuildOperation, type MemberReference, type RoleReference } from "#sdk/guilds"
+import {
+    GuildOperationError,
+    type Guild,
+    type GuildMember,
+    type GuildOperation,
+    type GuildOperationFailure,
+    type GuildRole,
+    type MemberReference,
+    type RoleReference,
+} from "#sdk/guilds"
+import type { ChannelOperationFailure } from "#sdk/channels"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { MessageError, MessageOperationError, type MessageOperationFailure, type SendError } from "#sdk/message-errors"
 import type { MessageCore, MessageInput, MessageReference } from "#sdk/messages"
@@ -28,7 +45,14 @@ import { maximumTimerMs } from "../clock.js"
 import { inputId, record } from "../decode/primitives.js"
 import { validateVoiceDisconnectAll, validateVoiceOptions, type GatewayVoiceStateUpdate } from "../decode/voice.js"
 import { readCaller, suspendInput, suspendMarked } from "../defects.js"
-import { mapFailureCause } from "../effect-failures.js"
+import { failures, mapFailureCause } from "../effect-failures.js"
+import { channelFetch, type ChannelRequest } from "../channels.js"
+import { guildFetch, memberFetch, roleList, type GuildRequest } from "../guilds.js"
+import { calculatePermissions } from "../permissions.js"
+import { evaluateMemberHierarchy } from "../role-hierarchy.js"
+import { fetchCanManageBoth, type HierarchyOwner } from "../role-hierarchy-workflow.js"
+import { validateRequestOptions } from "../request-options.js"
+import type { VoiceStateCache } from "../voice-cache.js"
 import { isSubmitFailure, type SubmitFailure } from "../gateway/commands.js"
 import type { GuildCache, ResourceKind, Resources } from "../guild-cache.js"
 import { ownDeletionOptions } from "../guild-lifecycle.js"
@@ -63,11 +87,31 @@ export interface ClientOperationHost<M extends MessageCore> {
     readonly typing: Map<symbol, Fiber.Fiber<never, MessageOperationFailure>>
 }
 
-export function setPresenceOperation<M extends MessageCore>(host: ClientOperationHost<M>, input: PresenceInput) {
+export function setPresenceOperation<M extends MessageCore>(
+    host: ClientOperationHost<M>,
+    input: PresenceInput,
+    options?: PresenceSetOptions,
+) {
     // The presence owner marks its reads of the caller input, so its own faults stay SDK faults
     return suspendMarked((): Effect.Effect<void, PresenceFailure> => {
         if (host.state.closingOrClosed()) return Effect.fail(new ClientClosedError())
-        const failure = host.presence.set(input)
+        let validatedOptions: PresenceSetOptions | undefined
+        if (options !== undefined) {
+            const invalid = readCaller((): InputValidationFailure | PresenceSetOptions => {
+                if (!record(options))
+                    return inputValidationFailure("options", "type", "Presence set options must be an object")
+                const unsupported = unsupportedKeyFailure(options, ["force"], "options", "the presence set options")
+                if (unsupported) return unsupported
+                const force = options.force
+                if (force !== undefined && typeof force !== "boolean")
+                    return inputValidationFailure("options.force", "type", "Presence set force must be a boolean")
+                return force === undefined ? {} : { force }
+            })
+            if (invalid instanceof InputValidationFailure)
+                return Effect.fail(new PresenceError({ reason: "input", inputValidation: invalid.detail }))
+            validatedOptions = invalid
+        }
+        const failure = host.presence.set(input, validatedOptions)
         if (failure === undefined) return Effect.void
         if (failure === false) return Effect.fail(new ClientClosedError())
         return Effect.fail(new PresenceError({ reason: "input", inputValidation: failure.detail }))
@@ -277,6 +321,53 @@ export function getCachedChannel<M extends MessageCore>(host: ClientOperationHos
                 }),
             )
         return Effect.succeed(host.channelCache?.get(id))
+    })
+}
+
+const emptyChildThreads: readonly GuildThreadChannel[] = Object.freeze([])
+
+export function getCachedChildThreads<M extends MessageCore>(host: ClientOperationHost<M>, rawParentId: string) {
+    return Effect.suspend((): Effect.Effect<readonly GuildThreadChannel[], ChannelOperationError> => {
+        const parentId = inputId(rawParentId)
+        if (parentId === undefined)
+            return Effect.fail(
+                new ChannelOperationError({
+                    operation: "channels.get",
+                    reason: "input",
+                    outcome: "notDispatched",
+                    inputValidation: inputValidationFailure(
+                        "parentId",
+                        "format",
+                        "Channel IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ).detail,
+                }),
+            )
+        if (host.state.closingOrClosed() || host.channelCache === undefined) return Effect.succeed(emptyChildThreads)
+        return Effect.succeed(host.channelCache.getChildThreads(parentId))
+    })
+}
+
+export function voiceIsGuildSyncedOperation<M extends MessageCore>(
+    state: ClientState<M>,
+    voiceStates: VoiceStateCache | undefined,
+    rawGuildId: string,
+): Effect.Effect<boolean, VoiceError> {
+    return Effect.suspend(() => {
+        const guildId = inputId(rawGuildId)
+        if (guildId === undefined)
+            return Effect.fail(
+                new VoiceError({
+                    operation: "voice.getGuildStates",
+                    reason: "input",
+                    inputValidation: inputValidationFailure(
+                        "guildId",
+                        "format",
+                        "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ).detail,
+                }),
+            )
+        if (state.closingOrClosed() || voiceStates === undefined) return Effect.succeed(false)
+        return Effect.succeed(voiceStates.isGuildSynced(guildId))
     })
 }
 
@@ -698,6 +789,419 @@ export function submitGatewayCommand<M extends MessageCore>(
                     ? new ClientClosedError()
                     : new GatewaySendError({ reason: "notReady", shardId, opcode: op })
             }),
+        )
+    })
+}
+
+/** Minimal client capabilities required to execute permissions.fetchSnapshot */
+export interface AuthoritySnapshotOwner {
+    readonly logical: LogicalScheduler
+    readonly defaultTimeoutMs: number
+    readonly botUserId: string | undefined
+    guild<A>(
+        operation: GuildOperation,
+        build: () => GuildRequest<A> | InputValidationFailure,
+        options?: RequestOptions,
+    ): Effect.Effect<A, GuildOperationFailure>
+    channel<A>(
+        operation: "channels.fetch",
+        build: () => ChannelRequest<A> | InputValidationFailure,
+        options?: RequestOptions,
+    ): Effect.Effect<A, ChannelOperationFailure>
+    fetchSelfMember(guildId: string, options?: RequestOptions): Effect.Effect<GuildMember, GuildOperationFailure>
+    getResource(
+        kind: "guilds",
+        target: string,
+    ): Effect.Effect<Guild | undefined, ClientClosedError | GuildOperationError>
+    getResource(
+        kind: "members",
+        target: MemberReference,
+    ): Effect.Effect<GuildMember | undefined, ClientClosedError | GuildOperationError>
+    getRoleList(
+        guildId: string,
+    ): Effect.Effect<readonly GuildRole[] | undefined, ClientClosedError | GuildOperationError>
+    getSelfMember(guildId: string): Effect.Effect<GuildMember | undefined, ClientClosedError | GuildOperationError>
+    getChannel(rawId: string): Effect.Effect<GuildChannel | undefined, ClientClosedError | ChannelOperationError>
+}
+
+const snapshotClosedBeforeRead = <A>(
+    lookup: Effect.Effect<A, ClientClosedError | GuildOperationError | ChannelOperationError>,
+) =>
+    lookup.pipe(
+        mapFailureCause(failures(ClientClosedError, GuildOperationError, ChannelOperationError), (error) =>
+            error instanceof ClientClosedError ? closedBeforeSend() : error,
+        ),
+    )
+
+const snapshotInputError = (
+    operation: "permissions.fetch" | "members.fetchCanManage",
+    failure: InputValidationFailure,
+) =>
+    new GuildOperationError({
+        operation,
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: failure.detail,
+    })
+
+const snapshotResponseError = (
+    operation: "permissions.fetch" | "members.fetchCanManage",
+    responseField?: string,
+    status?: number,
+) =>
+    new GuildOperationError({
+        operation,
+        reason: "response",
+        outcome: "unknown",
+        ...(status === undefined ? {} : { status }),
+        ...(responseField === undefined ? {} : { responseField }),
+        read: true,
+    })
+
+/**
+ * Single-pass authority snapshot loader computing guild, roles, actor, bot, optional target, optional channel/parent,
+ * permission bits and optional role-hierarchy verdicts under one shared deadline, with stale-role refresh when preferCache is true
+ */
+export function fetchAuthoritySnapshot(
+    owner: AuthoritySnapshotOwner,
+    rawInput: AuthoritySnapshotInput,
+    rawOptions?: RequestOptions,
+): Effect.Effect<AuthoritySnapshot, GuildOperationFailure | ChannelOperationFailure> {
+    return suspendInput(() => {
+        if (!record(rawInput))
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure("input", "type", "Authority snapshot input must be an object"),
+                ),
+            )
+        const unsupported = unsupportedKeyFailure(
+            rawInput,
+            ["guildId", "actorId", "targetId", "channelId", "preferCache"],
+            "input",
+            "the authority snapshot input",
+        )
+        if (unsupported) return Effect.fail(snapshotInputError("permissions.fetch", unsupported))
+        const guildId = inputId(rawInput.guildId)
+        if (guildId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure(
+                        "input.guildId",
+                        "format",
+                        "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const actorId = inputId(rawInput.actorId)
+        if (actorId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure(
+                        "input.actorId",
+                        "format",
+                        "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const targetId = rawInput.targetId === undefined ? undefined : inputId(rawInput.targetId)
+        if (rawInput.targetId !== undefined && targetId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure(
+                        "input.targetId",
+                        "format",
+                        "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const channelId = rawInput.channelId === undefined ? undefined : inputId(rawInput.channelId)
+        if (rawInput.channelId !== undefined && channelId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure(
+                        "input.channelId",
+                        "format",
+                        "Channel IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const preferCacheInput = rawInput.preferCache
+        if (preferCacheInput !== undefined && typeof preferCacheInput !== "boolean")
+            return Effect.fail(
+                snapshotInputError(
+                    "permissions.fetch",
+                    inputValidationFailure(
+                        "input.preferCache",
+                        "type",
+                        "Authority snapshot preferCache must be a boolean",
+                    ),
+                ),
+            )
+        const validOptions = validateRequestOptions(rawOptions, {
+            keys: ["timeoutMs", "signal"],
+            validateSignal: true,
+            label: "the authority snapshot options",
+            objectMessage: "Authority snapshot options must be an object",
+            signalMessage: "Authority snapshot signal must be an AbortSignal",
+            timeoutMessage: "Authority snapshot timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validOptions instanceof InputValidationFailure)
+            return Effect.fail(snapshotInputError("permissions.fetch", validOptions))
+        const preferCache = preferCacheInput === true
+        return Effect.gen(function* () {
+            const now = () => owner.logical.now()
+            const deadline = now() + (validOptions.timeoutMs ?? owner.defaultTimeoutMs)
+            const remote = <A, E>(run: (budget: RequestOptions) => Effect.Effect<A, E>) =>
+                Effect.suspend((): Effect.Effect<A, E | GuildOperationError> => {
+                    const remaining = Math.floor(deadline - now())
+                    return remaining > 0
+                        ? run({ timeoutMs: remaining })
+                        : Effect.fail(
+                              new GuildOperationError({
+                                  operation: "permissions.fetch",
+                                  reason: "timeout",
+                                  outcome: "notDispatched",
+                              }),
+                          )
+                })
+            const readGuild = Effect.gen(function* () {
+                return (
+                    (preferCache ? yield* snapshotClosedBeforeRead(owner.getResource("guilds", guildId)) : undefined) ??
+                    (yield* remote((budget) => owner.guild("guilds.fetch", () => guildFetch(guildId), budget)))
+                )
+            })
+            const readMember = (userId: string) =>
+                Effect.gen(function* () {
+                    const target = { guildId, userId }
+                    return (
+                        (preferCache
+                            ? yield* snapshotClosedBeforeRead(owner.getResource("members", target))
+                            : undefined) ??
+                        (yield* remote((budget) => owner.guild("members.fetch", () => memberFetch(target), budget)))
+                    )
+                })
+            const readBot = Effect.gen(function* () {
+                return (
+                    (preferCache ? yield* snapshotClosedBeforeRead(owner.getSelfMember(guildId)) : undefined) ??
+                    (yield* remote((budget) => owner.fetchSelfMember(guildId, budget)))
+                )
+            })
+            const readChannel = (id: string) =>
+                Effect.gen(function* () {
+                    const cached = preferCache ? yield* snapshotClosedBeforeRead(owner.getChannel(id)) : undefined
+                    const usable =
+                        cached !== undefined && (isThreadChannel(cached) || cached.permissionOverwrites !== undefined)
+                            ? cached
+                            : undefined
+                    if (usable !== undefined) return usable
+                    const fetched = yield* remote((budget) =>
+                        owner.channel("channels.fetch", () => channelFetch(id), budget),
+                    )
+                    if (!isThreadChannel(fetched) && fetched.permissionOverwrites === undefined)
+                        return yield* Effect.fail(
+                            snapshotResponseError("permissions.fetch", "permissionOverwrites", 200),
+                        )
+                    return fetched
+                })
+            const readChannelTree =
+                channelId === undefined
+                    ? Effect.succeed([undefined, undefined] as const)
+                    : Effect.gen(function* () {
+                          const channel = yield* readChannel(channelId)
+                          const parentChannel = isThreadChannel(channel)
+                              ? yield* readChannel(channel.parentId)
+                              : undefined
+                          return [channel, parentChannel] as const
+                      })
+            const readInitialRoles = Effect.gen(function* () {
+                if (preferCache) {
+                    const cached = yield* snapshotClosedBeforeRead(owner.getRoleList(guildId))
+                    if (cached !== undefined) return { roles: cached, fromCache: true } as const
+                }
+                const fetched = yield* remote((budget) =>
+                    owner.guild("roles.fetchAll", () => roleList(guildId), budget),
+                )
+                return { roles: fetched, fromCache: false } as const
+            })
+
+            const actorIsBot = owner.botUserId !== undefined && actorId === owner.botUserId
+            const targetIsActor = targetId !== undefined && targetId === actorId
+            const targetIsBot = targetId !== undefined && owner.botUserId !== undefined && targetId === owner.botUserId
+
+            const readMembers = Effect.gen(function* () {
+                if (actorIsBot) {
+                    if (targetId === undefined || targetIsActor) {
+                        const bot = yield* readBot
+                        return [bot, bot, targetId === undefined ? undefined : bot] as const
+                    }
+                    const [bot, target] = yield* Effect.all([readBot, readMember(targetId)], { concurrency: 2 })
+                    return [bot, bot, target] as const
+                }
+                if (targetId === undefined || targetIsActor) {
+                    const [actor, bot] = yield* Effect.all([readMember(actorId), readBot], { concurrency: 2 })
+                    return [actor, bot, targetId === undefined ? undefined : actor] as const
+                }
+                if (targetIsBot) {
+                    const [actor, bot] = yield* Effect.all([readMember(actorId), readBot], { concurrency: 2 })
+                    return [actor, bot, bot] as const
+                }
+                const [actor, bot, target] = yield* Effect.all([readMember(actorId), readBot, readMember(targetId)], {
+                    concurrency: 3,
+                })
+                return [actor, bot, target] as const
+            })
+
+            const [guild, [actor, bot, target], initialRoles, [channel, parentChannel]] = yield* Effect.all(
+                [readGuild, readMembers, readInitialRoles, readChannelTree],
+                { concurrency: 4 },
+            )
+
+            let roles = initialRoles.roles
+            if (initialRoles.fromCache) {
+                const knownRoleIds = new Set(roles.map((role) => role.id))
+                const neededRoleIds = [
+                    guildId,
+                    ...actor.roleIds,
+                    ...bot.roleIds,
+                    ...(target === undefined ? [] : target.roleIds),
+                ]
+                if (!neededRoleIds.every((id) => knownRoleIds.has(id))) {
+                    roles = yield* remote((budget) => owner.guild("roles.fetchAll", () => roleList(guildId), budget))
+                }
+            }
+
+            const computeBits = (member: GuildMember) =>
+                calculatePermissions({
+                    guild,
+                    member,
+                    roles,
+                    ...(channel === undefined ? {} : { channel }),
+                    ...(parentChannel === undefined ? {} : { parentChannel }),
+                }).pipe(
+                    mapFailureCause(failures(GuildOperationError), (error) =>
+                        error.reason === "input" ? snapshotResponseError("permissions.fetch") : error,
+                    ),
+                )
+
+            const actorBits = yield* computeBits(actor)
+            const botBits = yield* computeBits(bot)
+            let targetBits: bigint | undefined
+            let actorCanManageTarget: boolean | undefined
+            let botCanManageTarget: boolean | undefined
+            if (target !== undefined) {
+                targetBits = yield* computeBits(target)
+                actorCanManageTarget = evaluateMemberHierarchy({ guild, actor, target, roles })
+                if (actorCanManageTarget === undefined)
+                    return yield* Effect.fail(snapshotResponseError("permissions.fetch"))
+                botCanManageTarget = evaluateMemberHierarchy({ guild, actor: bot, target, roles })
+                if (botCanManageTarget === undefined)
+                    return yield* Effect.fail(snapshotResponseError("permissions.fetch"))
+            }
+
+            return Object.freeze({
+                guild,
+                roles: Object.freeze([...roles]),
+                actor,
+                bot,
+                ...(target === undefined ? {} : { target }),
+                ...(channel === undefined ? {} : { channel }),
+                ...(parentChannel === undefined ? {} : { parentChannel }),
+                actorBits,
+                botBits,
+                ...(targetBits === undefined ? {} : { targetBits }),
+                ...(actorCanManageTarget === undefined ? {} : { actorCanManageTarget }),
+                ...(botCanManageTarget === undefined ? {} : { botCanManageTarget }),
+            })
+        })
+    })
+}
+
+/** Validate CanManageBothInput and optional RequestOptions, then delegate to the shared fetchCanManageBoth workflow */
+export function fetchCanManageBothOperation(
+    owner: HierarchyOwner,
+    rawInput: CanManageBothInput,
+    rawOptions?: RequestOptions,
+): Effect.Effect<CanManageBothResult, GuildOperationFailure> {
+    return suspendInput(() => {
+        if (!record(rawInput))
+            return Effect.fail(
+                snapshotInputError(
+                    "members.fetchCanManage",
+                    inputValidationFailure("input", "type", "Role-hierarchy input must be an object"),
+                ),
+            )
+        const unsupported = unsupportedKeyFailure(
+            rawInput,
+            ["guildId", "actorId", "targetId", "preferCache"],
+            "input",
+            "the role-hierarchy input",
+        )
+        if (unsupported) return Effect.fail(snapshotInputError("members.fetchCanManage", unsupported))
+        const guildId = inputId(rawInput.guildId)
+        if (guildId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "members.fetchCanManage",
+                    inputValidationFailure(
+                        "input.guildId",
+                        "format",
+                        "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const actorId = inputId(rawInput.actorId)
+        if (actorId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "members.fetchCanManage",
+                    inputValidationFailure(
+                        "input.actorId",
+                        "format",
+                        "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const targetId = inputId(rawInput.targetId)
+        if (targetId === undefined)
+            return Effect.fail(
+                snapshotInputError(
+                    "members.fetchCanManage",
+                    inputValidationFailure(
+                        "input.targetId",
+                        "format",
+                        "User IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+                    ),
+                ),
+            )
+        const preferCache = rawInput.preferCache
+        if (preferCache !== undefined && typeof preferCache !== "boolean")
+            return Effect.fail(
+                snapshotInputError(
+                    "members.fetchCanManage",
+                    inputValidationFailure("input.preferCache", "type", "Role-hierarchy preferCache must be a boolean"),
+                ),
+            )
+        const validOptions = validateRequestOptions(rawOptions, {
+            keys: ["timeoutMs", "signal"],
+            validateSignal: true,
+            label: "the role-hierarchy options",
+            objectMessage: "Role-hierarchy options must be an object",
+            signalMessage: "Role-hierarchy signal must be an AbortSignal",
+            timeoutMessage: "Role-hierarchy timeout must be an integer from 1 through 2,147,483,647 ms",
+        })
+        if (validOptions instanceof InputValidationFailure)
+            return Effect.fail(snapshotInputError("members.fetchCanManage", validOptions))
+        const mergedOptions = {
+            ...(preferCache === undefined ? {} : { preferCache }),
+            ...(validOptions.timeoutMs === undefined ? {} : { timeoutMs: validOptions.timeoutMs }),
+        }
+        return fetchCanManageBoth(owner, { guildId, userId: targetId }, actorId, mergedOptions).pipe(
+            Effect.map((result) => Object.freeze(result)),
         )
     })
 }

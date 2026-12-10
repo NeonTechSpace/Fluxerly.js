@@ -26,11 +26,11 @@ import type { ResourceGuard, ResourceRequest } from "../guild-cache.js"
 import type { InstanceEndpointContext } from "../instance.js"
 import type { LogicalTimer } from "../logical-scheduler.js"
 import { metrics } from "../metrics.js"
-import { emitObservation } from "../observer.js"
+import { emitObservation, observing } from "../observer.js"
 import type { LogInput } from "../logging.js"
 import { fiberRejectionScope } from "../rejection-scope.js"
 import { multipart } from "../multipart.js"
-import { routeTemplate, type RateRoute } from "../rate-limits.js"
+import { coordinatorRouteParameters, routeTemplate, type RateRoute } from "../rate-limits.js"
 import { readBoundedText, ResponseJsonCleanupError } from "../response-json.js"
 import {
     AttachmentTransferCleanupError,
@@ -161,6 +161,8 @@ export interface AttemptContext<A, M extends MessageCore = MessageCore> {
     readonly requestId?: number | undefined
     /** Release function of this attempt's admission, which identifies it to the client's rate-limit recovery */
     readonly admission?: AdmissionRelease
+    /** Milliseconds this attempt waited in admission or rate-limit queues before sending */
+    readonly queuedMs?: number | undefined
 }
 
 /** A decoded value, or a confirmed rate limit that the operation waits out before sending again */
@@ -285,7 +287,7 @@ function reportToCoordinator<M extends MessageCore>(
         routeKey: route.key,
         routeTemplate: template,
         provisionalBucket: route.provisional,
-        parameters: route.parameters,
+        parameters: coordinatorRouteParameters(route.parameters),
         status: response.status,
         ...(bucket === undefined ? {} : { bucket }),
         ...(limit === undefined ? {} : { limit }),
@@ -342,7 +344,7 @@ function reportToCoordinator<M extends MessageCore>(
 export function runAttempt<A, M extends MessageCore>(
     context: AttemptContext<A, M>,
 ): Effect.Effect<AttemptResult<A>, RestFailure | ClientClosedError> {
-    const { runtime, request, route, progress, generation, fiber, retryCount, requestId } = context
+    const { runtime, request, route, progress, generation, fiber, retryCount, requestId, queuedMs } = context
     const rateAttempt = runtime.admission.rates.begin(route)
     const template =
         request.template ?? routeTemplate(request.put ? "/attachments/upload" : request.path, request.webhookId)
@@ -431,13 +433,25 @@ export function runAttempt<A, M extends MessageCore>(
                         const durationMs = Math.round(runtime.logical.now() - startedAt)
                         state.requestMs = durationMs
                         metrics.rest(template, state.response?.status ?? null, durationMs, fiber.context)
+                        if (!observing(runtime.logging)) return
+                        const response = state.response
+                        const headroom = response !== undefined && request.put === undefined
+                        const remaining = headroom ? parseHeaderInt(response, "x-ratelimit-remaining") : undefined
+                        const limit = headroom ? parseHeaderInt(response, "x-ratelimit-limit") : undefined
+                        const resetAfterMs = headroom
+                            ? parseHeaderSecondsMs(response, "x-ratelimit-reset-after")
+                            : undefined
                         emitObservation(runtime.logging, {
                             type: "rest",
                             method: request.method,
                             route: template,
-                            status: state.response?.status ?? null,
+                            status: response?.status ?? null,
                             durationMs,
                             attempt: retryCount + 1,
+                            ...(queuedMs === undefined ? {} : { queuedMs }),
+                            ...(remaining === undefined ? {} : { remaining }),
+                            ...(limit === undefined ? {} : { limit }),
+                            ...(resetAfterMs === undefined ? {} : { resetAfterMs }),
                         })
                     }),
                 ),
@@ -564,110 +578,114 @@ export function runAttempt<A, M extends MessageCore>(
             )
         })
     // The jitter of a grown client pause comes from the Effect Random service, so test services can fix it. Only a 429
-    // draws a value
+    // draws a value. Observe rate-limit headers synchronously before yielding to Random.next so bucket pauses record at
+    // the earliest possible tick
     const receive = (state: AttemptState, response: Response) =>
-        Effect.flatMap(response.status === 429 ? Random.next : Effect.succeed(0), (jitter) => {
+        Effect.suspend(() => {
             const bucket = request.put
                 ? route.key
                 : runtime.admission.rates.observe(rateAttempt, response, runtime.logical.now())
-            return Effect.tryPromise({
-                try: () => {
-                    const work = (async (): Promise<AttemptResult<A>> => {
-                        let classified: Awaited<ReturnType<typeof classifyResponse>>
-                        try {
-                            classified = await classifyResponse(response, {
-                                method: request.method,
-                                retriesAsRead: retriesAsRead(request),
-                                upload: request.put !== undefined,
-                                multipart: state.putUpload === undefined && state.upload !== undefined,
-                                preparation: request.preparation === true,
-                                hasFeatureFallback: request.featureDisabled !== undefined,
-                                allowNotModified: request.allowNotModified === true,
-                                progress,
-                                signal: state.controller.signal,
-                                cleanupDefects: state.cleanupDefects,
-                                now: () => runtime.logical.now(),
-                                pauseGlobal: (until) => runtime.admission.pauseGlobal(until),
-                                pauseClient: (until) => runtime.admission.pauseClient(until, jitter, context.admission),
-                                responded: () => runtime.admission.responded(context.admission),
-                                pauseBucket: (until) =>
-                                    runtime.admission.rates.pause(
-                                        bucket,
-                                        until,
-                                        runtime.logical.now(),
-                                        rateAttempt.sequence,
-                                    ),
-                                notFound: () => {
-                                    if (request.resourceGuard) runtime.resources!.missing(request.resourceGuard)
-                                    if (request.channelGuard) runtime.channels!.missing(request.channelGuard)
-                                    if (request.userGuard) runtime.users?.missing(request.userGuard)
-                                },
-                            })
-                        } catch (error) {
-                            if (request.put === undefined) {
-                                reportToCoordinator(runtime, request, route, template, response, fiber.context)
+            return Effect.flatMap(response.status === 429 ? Random.next : Effect.succeed(0), (jitter) =>
+                Effect.tryPromise({
+                    try: () => {
+                        const work = (async (): Promise<AttemptResult<A>> => {
+                            let classified: Awaited<ReturnType<typeof classifyResponse>>
+                            try {
+                                classified = await classifyResponse(response, {
+                                    method: request.method,
+                                    retriesAsRead: retriesAsRead(request),
+                                    upload: request.put !== undefined,
+                                    multipart: state.putUpload === undefined && state.upload !== undefined,
+                                    preparation: request.preparation === true,
+                                    hasFeatureFallback: request.featureDisabled !== undefined,
+                                    allowNotModified: request.allowNotModified === true,
+                                    progress,
+                                    signal: state.controller.signal,
+                                    cleanupDefects: state.cleanupDefects,
+                                    now: () => runtime.logical.now(),
+                                    pauseGlobal: (until) => runtime.admission.pauseGlobal(until),
+                                    pauseClient: (until) =>
+                                        runtime.admission.pauseClient(until, jitter, context.admission),
+                                    responded: () => runtime.admission.responded(context.admission),
+                                    pauseBucket: (until) =>
+                                        runtime.admission.rates.pause(
+                                            bucket,
+                                            until,
+                                            runtime.logical.now(),
+                                            rateAttempt.sequence,
+                                        ),
+                                    notFound: () => {
+                                        if (request.resourceGuard) runtime.resources!.missing(request.resourceGuard)
+                                        if (request.channelGuard) runtime.channels!.missing(request.channelGuard)
+                                        if (request.userGuard) runtime.users?.missing(request.userGuard)
+                                    },
+                                })
+                            } catch (error) {
+                                if (request.put === undefined) {
+                                    reportToCoordinator(runtime, request, route, template, response, fiber.context)
+                                }
+                                throw error
                             }
-                            throw error
-                        }
-                        if (request.put === undefined) {
-                            reportToCoordinator(
-                                runtime,
-                                request,
-                                route,
-                                template,
-                                response,
-                                fiber.context,
-                                classified.kind === "retry"
-                                    ? { retryAfterMs: classified.retry, global: classified.global }
-                                    : undefined,
+                            if (request.put === undefined) {
+                                reportToCoordinator(
+                                    runtime,
+                                    request,
+                                    route,
+                                    template,
+                                    response,
+                                    fiber.context,
+                                    classified.kind === "retry"
+                                        ? { retryAfterMs: classified.retry, global: classified.global }
+                                        : undefined,
+                                )
+                            }
+                            if (classified.kind === "retry") return { ...classified, bucket }
+                            if (classified.kind === "featureDisabled")
+                                return { kind: "success", value: request.featureDisabled!() }
+                            if (
+                                request.status !== undefined &&
+                                response.status !== request.status &&
+                                !(request.allowNotModified === true && response.status === 304)
                             )
-                        }
-                        if (classified.kind === "retry") return { ...classified, bucket }
-                        if (classified.kind === "featureDisabled")
-                            return { kind: "success", value: request.featureDisabled!() }
-                        if (
-                            request.status !== undefined &&
-                            response.status !== request.status &&
-                            !(request.allowNotModified === true && response.status === 304)
+                                throw new RestFailure({
+                                    reason: "response",
+                                    outcome: progress.outcome,
+                                    status: response.status,
+                                    responseField: "status",
+                                })
+                            if (runtime.logging?.unsafePayloads("rest")) {
+                                // Unsafe debugging reads a copy, so decoding keeps its own bounded stream
+                                void payloadText(response).then(
+                                    ({ text, truncated }) =>
+                                        runtime.logging?.payload(
+                                            "rest",
+                                            "rest.payloadReceived",
+                                            `${request.method} ${template} response body${truncated ? `, first ${payloadReadLimit} bytes` : ""}`,
+                                            truncated ? text : parsedPayload(text),
+                                            {
+                                                ...(requestId === undefined ? {} : { requestId }),
+                                                route: template,
+                                                status: response.status,
+                                                fields: { truncated },
+                                            },
+                                        ),
+                                    // allow-silent: A failed read of the logging copy leaves decoding to report the body
+                                    () => undefined,
+                                )
+                            }
+                            const value = await request.decode(response, request.instance!, state.controller.signal)
+                            return { kind: "success", value }
+                        })()
+                        // allow-silent: The work promise itself is returned and its rejection observed by the caller, so this only records settlement
+                        state.settled = work.then(
+                            () => undefined,
+                            () => undefined,
                         )
-                            throw new RestFailure({
-                                reason: "response",
-                                outcome: progress.outcome,
-                                status: response.status,
-                                responseField: "status",
-                            })
-                        if (runtime.logging?.unsafePayloads("rest")) {
-                            // Unsafe debugging reads a copy, so decoding keeps its own bounded stream
-                            void payloadText(response).then(
-                                ({ text, truncated }) =>
-                                    runtime.logging?.payload(
-                                        "rest",
-                                        "rest.payloadReceived",
-                                        `${request.method} ${template} response body${truncated ? `, first ${payloadReadLimit} bytes` : ""}`,
-                                        truncated ? text : parsedPayload(text),
-                                        {
-                                            ...(requestId === undefined ? {} : { requestId }),
-                                            route: template,
-                                            status: response.status,
-                                            fields: { truncated },
-                                        },
-                                    ),
-                                // allow-silent: A failed read of the logging copy leaves decoding to report the body
-                                () => undefined,
-                            )
-                        }
-                        const value = await request.decode(response, request.instance!, state.controller.signal)
-                        return { kind: "success", value }
-                    })()
-                    // allow-silent: The work promise itself is returned and its rejection observed by the caller, so this only records settlement
-                    state.settled = work.then(
-                        () => undefined,
-                        () => undefined,
-                    )
-                    return work
-                },
-                catch: (error) => failure(error, state),
-            })
+                        return work
+                    },
+                    catch: (error) => failure(error, state),
+                }),
+            )
         })
     return Effect.acquireUseRelease(
         Effect.sync((): AttemptState => {

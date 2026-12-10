@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import { errAsync, okAsync, ResultAsync, type Result } from "neverthrow"
+import { errAsync, Ok, okAsync, ResultAsync, type Result } from "neverthrow"
 import { CriticalWorkerStoppedError, type RunBotOptions } from "#sdk/bot-runner"
 import {
     readIgnoreBots,
@@ -19,9 +19,19 @@ import { throwIfErr } from "#sdk/internal/failures"
 import { defectReason } from "#sdk/internal/defects"
 import type { ClientOptions, ShutdownOptions } from "#sdk/client"
 import type { RequestOptions } from "./options.js"
-import type { CommandArgumentSchema } from "#sdk/command-arguments"
+import type { CommandArgumentDescriptor, CommandArgumentSchema } from "#sdk/command-arguments"
+import type {
+    NarrowedCommandContext,
+    PrefixCommandDefinition,
+    PrefixCommandGuardResult,
+    PrefixCommandParsing,
+    PrefixCommandPrefix,
+    PrefixCommandRegistrationOptions,
+    PrefixCommandRejection,
+    PrefixCommandUnmatched,
+} from "#sdk/commands"
 import { ApplicationError, CancelledError, ConfigurationError, SdkDefect, type ConnectError } from "#sdk/errors"
-import { EventOverflowError } from "#sdk/message-errors"
+import { EventOverflowError, type SendError } from "#sdk/message-errors"
 import { failures, mapFailureCause } from "#sdk/internal/effect-failures"
 import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, MessageFields, SelectedMessage, ReplyInput } from "#sdk/messages"
@@ -30,10 +40,15 @@ import type { FailureReport } from "#sdk/failures"
 import {
     botRouter,
     boundDefaultReply,
+    type CooldownStore,
     type PrefixCommand,
-    type PrefixCommandBatch,
+    type PrefixCommandContext,
+    type PrefixCommandCooldown,
+    type PrefixCommandExecutionContext,
+    type PrefixCommandGroup,
+    type PrefixCommandGroupCooldown,
     type PrefixCommandRouter,
-    type PrefixCommandsOptions,
+    type PrefixCommandUnmatchedContext,
 } from "#sdk/default-commands"
 import { type Subscription, type EventHandlerOptions } from "./events.js"
 import { type Client, createClient } from "./client.js"
@@ -113,7 +128,7 @@ function botOperation<A, E extends RunnerFailure>(
  *
  * @category Client and lifecycle
  */
-export type BotEventContext<K extends EventName, M extends MessageCore = Message> = {
+export type BotEventContext<K extends EventName, M extends MessageCore = Message, State = void> = {
     /** Frozen event payload, using this client's selected message fields where applicable */
     readonly event: EventMap<M>[K]
     /** Full client for operations beyond the event's convenience methods. The runner owns its lifetime */
@@ -125,29 +140,35 @@ export type BotEventContext<K extends EventName, M extends MessageCore = Message
      * cache's snapshot from before a change or removal
      */
     readonly context: EventContext<K, M>
-} & (K extends "messageCreate"
-    ? {
-          /** The same incoming message as event */
-          readonly message: M
-          /** Reply to this message with the handler's cancellation signal already applied. A string is sent as the content, and a ready MessageBuilder is built automatically.
-           * Uses client.messages.reply without extra retries. Returning the result from the handler reports an Err
-           * like a thrown error, so `({ reply }) => reply("Pong")` needs no further checks.
-           * An uncertain failure can leave a reply posted. Retaining this function does not extend the handler's lifetime
-           */
-          readonly reply: (
-              input: ReplyInput | MessageBuilder<true> | string,
-              options?: Omit<RequestOptions, "signal">,
-          ) => ReturnType<Client<M>["messages"]["reply"]>
-      }
-    : {})
+} & ([State] extends [void]
+    ? {}
+    : {
+          /** Value returned by the bot's setup callback before the gateway connected */
+          readonly state: State
+      }) &
+    (K extends "messageCreate"
+        ? {
+              /** The same incoming message as event */
+              readonly message: M
+              /** Reply to this message with the handler's cancellation signal already applied. A string is sent as the content, and a ready MessageBuilder is built automatically.
+               * Uses client.messages.reply without extra retries. Returning the result from the handler reports an Err
+               * like a thrown error, so `({ reply }) => reply("Pong")` needs no further checks.
+               * An uncertain failure can leave a reply posted. Retaining this function does not extend the handler's lifetime
+               */
+              readonly reply: (
+                  input: ReplyInput | MessageBuilder<true> | string,
+                  options?: Omit<RequestOptions, "signal">,
+              ) => ResultAsync<M, SendError | CancelledError | ConfigurationError>
+          }
+        : {})
 
 /**
  * A runBot event handler. A returned or resolved Err result is reported like a thrown error, and other return values are ignored
  *
  * @category Client and lifecycle
  */
-export type BotEventHandler<K extends EventName, M extends MessageCore = Message> = (
-    context: BotEventContext<K, M>,
+export type BotEventHandler<K extends EventName, M extends MessageCore = Message, State = void> = (
+    context: BotEventContext<K, M, State>,
 ) => unknown
 
 /** A runBot event handler with its own delivery settings.
@@ -156,11 +177,13 @@ export type BotEventHandler<K extends EventName, M extends MessageCore = Message
  *
  * @category Client and lifecycle
  */
-export interface BotEventOptions<K extends EventName, M extends MessageCore = Message> extends HandlerOptions<
-    EventMap<M>[K]
-> {
+export interface BotEventOptions<
+    K extends EventName,
+    M extends MessageCore = Message,
+    State = void,
+> extends HandlerOptions<EventMap<M>[K]> {
     /** Called for each event */
-    readonly handler: BotEventHandler<K, M>
+    readonly handler: BotEventHandler<K, M, State>
     /** Receive this handler's failures instead of the client-level onError */
     readonly onError?: (report: FailureReport) => unknown
     /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
@@ -180,9 +203,346 @@ export interface BotEventOptions<K extends EventName, M extends MessageCore = Me
  *
  * @category Client and lifecycle
  */
-export type BotEvents<M extends MessageCore = Message> = {
-    readonly [K in EventName]?: BotEventHandler<K, M> | BotEventOptions<K, M> | undefined
+export type BotEvents<M extends MessageCore = Message, State = void> = {
+    /** Handler for messageCreate events, receiving the incoming message and a cancellation-aware reply helper */
+    readonly messageCreate?:
+        | ((
+              context: {
+                  /** Frozen incoming message, using this client's selected message fields */
+                  readonly event: M
+                  /** Full client for operations beyond the event's convenience methods. The runner owns its lifetime */
+                  readonly client: Client<M>
+                  /** Cancels SDK operations passed this signal when the handler is stopped. It cannot stop arbitrary application Promises */
+                  readonly signal: AbortSignal
+                  /** How the client received this event, the EventContext a client.on handler receives */
+                  readonly context: EventContext<"messageCreate", M>
+                  /** The same incoming message as event */
+                  readonly message: M
+                  /** Reply to this message with the handler's cancellation signal already applied */
+                  readonly reply: (
+                      input: ReplyInput | MessageBuilder<true> | string,
+                      options?: Omit<RequestOptions, "signal">,
+                  ) => ResultAsync<M, SendError | CancelledError | ConfigurationError>
+              } & ([State] extends [void]
+                  ? {}
+                  : {
+                        /** Value returned by the bot's setup callback before the gateway connected */
+                        readonly state: State
+                    }),
+          ) => unknown)
+        | (HandlerOptions<M> & {
+              /** Called for each messageCreate event */
+              readonly handler: (
+                  context: {
+                      /** Frozen incoming message, using this client's selected message fields */
+                      readonly event: M
+                      /** Full client for operations beyond the event's convenience methods. The runner owns its lifetime */
+                      readonly client: Client<M>
+                      /** Cancels SDK operations passed this signal when the handler is stopped. It cannot stop arbitrary application Promises */
+                      readonly signal: AbortSignal
+                      /** How the client received this event, the EventContext a client.on handler receives */
+                      readonly context: EventContext<"messageCreate", M>
+                      /** The same incoming message as event */
+                      readonly message: M
+                      /** Reply to this message with the handler's cancellation signal already applied */
+                      readonly reply: (
+                          input: ReplyInput | MessageBuilder<true> | string,
+                          options?: Omit<RequestOptions, "signal">,
+                      ) => ResultAsync<M, SendError | CancelledError | ConfigurationError>
+                  } & ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value returned by the bot's setup callback before the gateway connected */
+                            readonly state: State
+                        }),
+              ) => unknown
+              /** Receive this handler's failures instead of the client-level onError */
+              readonly onError?: (report: FailureReport) => unknown
+              /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
+               * Valid only together with partition, otherwise runBot throws ConfigurationError before any client exists
+               */
+              readonly partitionReady?: (key: string, signal: AbortSignal) => unknown
+          })
+        | undefined
+} & {
+    readonly [K in Exclude<EventName, "messageCreate">]?:
+        | ((
+              context: {
+                  /** Frozen event payload, using this client's selected message fields where applicable */
+                  readonly event: EventMap<M>[K]
+                  /** Full client for operations beyond the event's convenience methods. The runner owns its lifetime */
+                  readonly client: Client<M>
+                  /** Cancels SDK operations passed this signal when the handler is stopped. It cannot stop arbitrary application Promises */
+                  readonly signal: AbortSignal
+                  /** How the client received this event, the EventContext a client.on handler receives */
+                  readonly context: EventContext<K, M>
+              } & ([State] extends [void]
+                  ? {}
+                  : {
+                        /** Value returned by the bot's setup callback before the gateway connected */
+                        readonly state: State
+                    }),
+          ) => unknown)
+        | (HandlerOptions<EventMap<M>[K]> & {
+              /** Called for each event */
+              readonly handler: (
+                  context: {
+                      /** Frozen event payload, using this client's selected message fields where applicable */
+                      readonly event: EventMap<M>[K]
+                      /** Full client for operations beyond the event's convenience methods. The runner owns its lifetime */
+                      readonly client: Client<M>
+                      /** Cancels SDK operations passed this signal when the handler is stopped. It cannot stop arbitrary application Promises */
+                      readonly signal: AbortSignal
+                      /** How the client received this event, the EventContext a client.on handler receives */
+                      readonly context: EventContext<K, M>
+                  } & ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value returned by the bot's setup callback before the gateway connected */
+                            readonly state: State
+                        }),
+              ) => unknown
+              /** Receive this handler's failures instead of the client-level onError */
+              readonly onError?: (report: FailureReport) => unknown
+              /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
+               * Valid only together with partition, otherwise runBot throws ConfigurationError before any client exists
+               */
+              readonly partitionReady?: (key: string, signal: AbortSignal) => unknown
+          })
+        | undefined
 }
+
+/**
+ * Command or event context extended with the typed `state` value returned by a bot's `setup` callback.
+ * When `State` is `void`, the context is unchanged
+ *
+ * @category Commands
+ */
+export type WithBotState<Context, State> = [State] extends [void]
+    ? Context
+    : Context & {
+          /** Value returned by the bot's setup callback before the gateway connected */
+          readonly state: State
+      }
+
+/**
+ * Intersect the non-`undefined` message refinements narrowed by one or more guards on a `defineBot` / `runBot` router
+ *
+ * @category Commands
+ */
+export type BotGuardNarrow<N> = [Exclude<N, undefined>] extends [never]
+    ? unknown
+    : unknown extends Exclude<N, undefined>
+      ? unknown
+      : (Exclude<N, undefined> extends unknown ? (value: Exclude<N, undefined>) => void : never) extends (
+              value: infer I,
+          ) => void
+        ? I
+        : never
+
+/**
+ * Prefix command guard used with `defineBot` / `runBot` whose context carries `context.state` from `setup`
+ *
+ * @category Commands
+ */
+export type BotStateGuard<M extends MessageCore, State, Narrow = unknown> = {
+    (
+        context: WithBotState<PrefixCommandContext<M>, State>,
+    ): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>
+    /** Type-only marker naming message properties guaranteed when this guard allows execution */
+    readonly __message?: Narrow
+}
+
+/**
+ * Prefix command router passed to a `defineBot` / `runBot` router-builder callback, carrying the inferred `setup`
+ * `State` onto `context.state` across command guards, cooldown keys, rejection handlers and execution callbacks
+ *
+ * @category Commands
+ */
+export type BotCommandRouter<M extends MessageCore = Message, State = void> = [State] extends [void]
+    ? PrefixCommandRouter<M>
+    : unknown extends State
+      ? PrefixCommandRouter<M>
+      : Omit<PrefixCommandRouter<M>, "register" | "registerMany" | "registerGroup"> & {
+            /** Validate and add one command whose guards, cooldown key, rejection handler and execute callback receive `context.state` */
+            register<const S extends CommandArgumentSchema = {}, N = unknown>(
+                command: Omit<
+                    PrefixCommand<S, M, { readonly __message?: BotGuardNarrow<NoInfer<N>> }>,
+                    "guard" | "afterParse" | "onReject" | "cooldown" | "execute"
+                > & {
+                    readonly guard?: BotStateGuard<M, State, N> | readonly BotStateGuard<M, State, N>[]
+                    readonly afterParse?:
+                        | ((
+                              context: WithBotState<
+                                  NarrowedCommandContext<
+                                      PrefixCommandExecutionContext<S, M>,
+                                      M,
+                                      { readonly __message?: BotGuardNarrow<NoInfer<N>> }
+                                  >,
+                                  State
+                              >,
+                          ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)
+                        | readonly ((
+                              context: WithBotState<
+                                  NarrowedCommandContext<
+                                      PrefixCommandExecutionContext<S, M>,
+                                      M,
+                                      { readonly __message?: BotGuardNarrow<NoInfer<N>> }
+                                  >,
+                                  State
+                              >,
+                          ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)[]
+                    readonly onReject?:
+                        | "reply"
+                        | "silent"
+                        | ((
+                              context: WithBotState<PrefixCommandContext<M>, State>,
+                              rejection: PrefixCommandRejection,
+                          ) => unknown)
+                    readonly cooldown?: Omit<
+                        PrefixCommandCooldown<S, M, { readonly __message?: BotGuardNarrow<NoInfer<N>> }>,
+                        "key"
+                    > & {
+                        readonly key?: (
+                            context: WithBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandExecutionContext<S, M>,
+                                    M,
+                                    { readonly __message?: BotGuardNarrow<NoInfer<N>> }
+                                >,
+                                State
+                            >,
+                        ) => string
+                    }
+                    readonly execute: (
+                        context: WithBotState<
+                            NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S, M>,
+                                M,
+                                { readonly __message?: BotGuardNarrow<NoInfer<N>> }
+                            >,
+                            State
+                        >,
+                    ) => unknown
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): BotCommandRouter<M, State>
+            /** Validate and add a record of commands keyed by name whose callbacks receive `context.state` */
+            registerMany<
+                const S extends Readonly<Record<string, unknown>>,
+                const G extends Readonly<Record<string, unknown>> = {},
+            >(
+                commands: {
+                    readonly [K in keyof S]: Omit<
+                        PrefixCommand<S[K] extends CommandArgumentSchema ? S[K] : {}, M, G[K & keyof G]>,
+                        "name" | "arguments" | "guard" | "afterParse" | "onReject" | "cooldown" | "execute"
+                    > & {
+                        readonly arguments?: {
+                            readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor
+                                ? S[K][A]
+                                : CommandArgumentDescriptor
+                        }
+                        readonly guard?: BotStateGuard<M, State> | readonly BotStateGuard<M, State>[]
+                        readonly afterParse?:
+                            | ((
+                                  context: WithBotState<
+                                      NarrowedCommandContext<
+                                          PrefixCommandExecutionContext<
+                                              S[K] extends CommandArgumentSchema ? S[K] : {},
+                                              M
+                                          >,
+                                          M,
+                                          { readonly __message?: BotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                      >,
+                                      State
+                                  >,
+                              ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)
+                            | readonly ((
+                                  context: WithBotState<
+                                      NarrowedCommandContext<
+                                          PrefixCommandExecutionContext<
+                                              S[K] extends CommandArgumentSchema ? S[K] : {},
+                                              M
+                                          >,
+                                          M,
+                                          { readonly __message?: BotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                      >,
+                                      State
+                                  >,
+                              ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)[]
+                        readonly onReject?:
+                            | "reply"
+                            | "silent"
+                            | ((
+                                  context: WithBotState<PrefixCommandContext<M>, State>,
+                                  rejection: PrefixCommandRejection,
+                              ) => unknown)
+                        readonly cooldown?: Omit<
+                            PrefixCommandCooldown<
+                                S[K] extends CommandArgumentSchema ? S[K] : {},
+                                M,
+                                { readonly __message?: BotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                            >,
+                            "key"
+                        > & {
+                            readonly key?: (
+                                context: WithBotState<
+                                    NarrowedCommandContext<
+                                        PrefixCommandExecutionContext<
+                                            S[K] extends CommandArgumentSchema ? S[K] : {},
+                                            M
+                                        >,
+                                        M,
+                                        { readonly __message?: BotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                    >,
+                                    State
+                                >,
+                            ) => string
+                        }
+                        readonly execute: (
+                            context: WithBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                    M,
+                                    { readonly __message?: BotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                >,
+                                State
+                            >,
+                        ) => unknown
+                    }
+                } & {
+                    readonly [K in keyof G]?: {
+                        readonly guard?: { readonly __message?: G[K] } | readonly { readonly __message?: G[K] }[]
+                    }
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): BotCommandRouter<M, State>
+            /** Validate and add a command group whose guards and cooldown key receive `context.state` */
+            registerGroup<N = unknown>(
+                group: Omit<
+                    PrefixCommandGroup<M, { readonly __message?: BotGuardNarrow<NoInfer<N>> }>,
+                    "guard" | "cooldown"
+                > & {
+                    readonly guard?: BotStateGuard<M, State, N> | readonly BotStateGuard<M, State, N>[]
+                    readonly cooldown?: Omit<
+                        PrefixCommandGroupCooldown<M, { readonly __message?: BotGuardNarrow<NoInfer<N>> }>,
+                        "key"
+                    > & {
+                        readonly key?: (
+                            context: WithBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandContext<M>,
+                                    M,
+                                    { readonly __message?: BotGuardNarrow<NoInfer<N>> }
+                                >,
+                                State
+                            >,
+                        ) => string
+                    }
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): BotCommandRouter<M, State>
+        }
 
 /**
  * Prefix commands for runBot: The router options of commands.create, the commands themselves, an optional failure hook
@@ -203,8 +563,58 @@ export interface BotCommandsOptions<
     M extends MessageCore = Message,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     G extends Readonly<Record<string, unknown>> = {},
+    State = void,
 >
-    extends PrefixCommandsOptions<M>, HandlerOptions<M> {
+    extends PrefixCommandParsing<M>, HandlerOptions<M> {
+    /** Prefix text, accepted-prefix list or per-message resolver, which may return a promise. If several prefixes match, the longest wins */
+    readonly prefix: PrefixCommandPrefix<M>
+    /**
+     * Handle parser declines, unknown names and groups without a subcommand, optionally sending feedback.
+     * Receives `state` when the bot's setup callback returns a value
+     */
+    readonly onUnmatched?: (
+        context: PrefixCommandUnmatchedContext<M> &
+            ([State] extends [void]
+                ? {}
+                : {
+                      /** Value returned by the bot's setup callback before the gateway connected */
+                      readonly state: State
+                  }),
+        unmatched: PrefixCommandUnmatched,
+    ) => unknown
+    /**
+     * Rejection feedback for commands that do not set their own `onReject`. Omit it to give no feedback, except in
+     * runBot, which replies by default. Guards returning false never send an automatic reply
+     */
+    readonly onReject?:
+        | "reply"
+        | "silent"
+        | ((
+              context: PrefixCommandContext<M> &
+                  ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value returned by the bot's setup callback before the gateway connected */
+                            readonly state: State
+                        }),
+              rejection: PrefixCommandRejection,
+          ) => unknown)
+    /** Middleware run around every matched command, in order. Receives `state` when the bot's setup callback returns a value */
+    readonly use?: readonly ((
+        context: PrefixCommandContext<M> &
+            ([State] extends [void]
+                ? {}
+                : {
+                      /** Value returned by the bot's setup callback before the gateway connected */
+                      readonly state: State
+                  }),
+        next: () => Promise<void>,
+    ) => unknown)[]
+    /**
+     * Default cooldown store used when a command or group cooldown omits its own store.
+     * Omit it to use the router's own in-memory store
+     */
+    readonly cooldownStore?: CooldownStore
     /**
      * Commands keyed by name, such as `{ ping: { execute: ({ reply }) => reply("Pong") } }`, or a callback that
      * receives the empty router and returns it with registrations, for groups or commands built elsewhere.
@@ -212,7 +622,129 @@ export interface BotCommandsOptions<
      * router throw ConfigurationError. Any other throw from the callback creates no client, and runBot returns an Err
      * ApplicationError whose source is "runBot commands" and whose cause is the thrown value
      */
-    readonly commands: PrefixCommandBatch<M, S, G> | ((router: PrefixCommandRouter<M>) => PrefixCommandRouter<M>)
+    readonly commands:
+        | ({
+              readonly [K in keyof S]: Omit<PrefixCommandDefinition, "name" | "arguments"> & {
+                  /** Argument schema for the command under this key. Omit it to leave positional arguments unrestricted.
+                   * Each descriptor is checked on its own, so a mistake such as an unknown type is reported on that descriptor
+                   */
+                  readonly arguments?: {
+                      readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor
+                          ? S[K][A]
+                          : CommandArgumentDescriptor
+                  }
+                  /** One guard or a list of guards, run in order before argument conversion, receiving setup state when present */
+                  readonly guard?:
+                      | {
+                            (
+                                context: PrefixCommandContext<M> &
+                                    ([State] extends [void]
+                                        ? {}
+                                        : {
+                                              /** Value returned by the bot's setup callback before the gateway connected */
+                                              readonly state: State
+                                          }),
+                            ): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>
+                            /** Type-only marker naming message properties guaranteed when this guard allows execution */
+                            readonly __message?: unknown
+                        }
+                      | readonly {
+                            (
+                                context: PrefixCommandContext<M> &
+                                    ([State] extends [void]
+                                        ? {}
+                                        : {
+                                              /** Value returned by the bot's setup callback before the gateway connected */
+                                              readonly state: State
+                                          }),
+                            ): PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>
+                            /** Type-only marker naming message properties guaranteed when this guard allows execution */
+                            readonly __message?: unknown
+                        }[]
+                  /** One post-parse guard or a list of post-parse guards, receiving converted values and setup state when present */
+                  readonly afterParse?:
+                      | ((
+                            context: NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                M,
+                                G[K & keyof G]
+                            > &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value returned by the bot's setup callback before the gateway connected */
+                                          readonly state: State
+                                      }),
+                        ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)
+                      | readonly ((
+                            context: NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                M,
+                                G[K & keyof G]
+                            > &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value returned by the bot's setup callback before the gateway connected */
+                                          readonly state: State
+                                      }),
+                        ) => PrefixCommandGuardResult | PromiseLike<PrefixCommandGuardResult>)[]
+                  /** Feedback after a denied guard, rejected arguments or a denied cooldown claim, receiving setup state when present */
+                  readonly onReject?:
+                      | "reply"
+                      | "silent"
+                      | ((
+                            context: PrefixCommandContext<M> &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value returned by the bot's setup callback before the gateway connected */
+                                          readonly state: State
+                                      }),
+                            rejection: PrefixCommandRejection,
+                        ) => unknown)
+                  /** Optional reservation required after the guards, arguments and post-parse guards succeed */
+                  readonly cooldown?: Omit<
+                      PrefixCommandCooldown<S[K] extends CommandArgumentSchema ? S[K] : {}, M, G[K & keyof G]>,
+                      "key"
+                  > & {
+                      /** Return a nonempty key suffix from the converted execution context and setup state when present */
+                      readonly key?: (
+                          context: NarrowedCommandContext<
+                              PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                              M,
+                              G[K & keyof G]
+                          > &
+                              ([State] extends [void]
+                                  ? {}
+                                  : {
+                                        /** Value returned by the bot's setup callback before the gateway connected */
+                                        readonly state: State
+                                    }),
+                      ) => string
+                  }
+                  /** Perform application work after the command is allowed and all arguments convert, receiving setup state when present */
+                  readonly execute: (
+                      context: NarrowedCommandContext<
+                          PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                          M,
+                          G[K & keyof G]
+                      > &
+                          ([State] extends [void]
+                              ? {}
+                              : {
+                                    /** Value returned by the bot's setup callback before the gateway connected */
+                                    readonly state: State
+                                }),
+                  ) => unknown
+              }
+          } & {
+              readonly [K in keyof G]?: {
+                  /** Guard or guard list captured with its literal type so built-in community guards narrow `context.message` */
+                  readonly guard?: G[K]
+              }
+          })
+        | ((router: BotCommandRouter<M, State>) => BotCommandRouter<M, State> | PrefixCommandRouter<M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
      * overflow that stops the router (overflow "stop"). With overflow dropOldest, a full queue only writes a Warn record
@@ -243,6 +775,7 @@ export interface BotOptions<
     F extends MessageFields | undefined = undefined,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     G extends Readonly<Record<string, unknown>> = {},
+    State = void,
 >
     extends ClientOptions<F>, RunBotOptions {
     /** Handlers registered before connecting and closed when the bot stops.
@@ -253,7 +786,7 @@ export interface BotOptions<
      * With a partition, the overflow option's rule decides which event is dropped.
      * Bot-authored messageCreate and messageUpdate events skip these handlers unless ignoreBots is false
      */
-    readonly events?: BotEvents<SelectedMessage<F>>
+    readonly events?: BotEvents<SelectedMessage<F>, State>
     /**
      * Skip messageCreate and messageUpdate events whose author is a bot, including this bot's own messages, before they
      * reach the events handlers or prefix commands. Defaults to true, so a reply cannot trigger its own handler.
@@ -263,10 +796,12 @@ export interface BotOptions<
      */
     readonly ignoreBots?: boolean
     /** Prefix commands registered and attached before connecting. See BotCommandsOptions */
-    readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, G>
+    readonly commands?: BotCommandsOptions<SelectedMessage<F>, S, G, State>
     /**
      * Startup work after events and commands are registered and before the gateway connects, such as extra subscriptions,
      * cache warm-up or scheduled tasks. The bot connects only after a returned promise settles, so no handler runs before setup finishes.
+     * A non-undefined value returned directly, resolved from a promise or unwrapped from an Ok Result or ResultAsync is
+     * exposed as `state` on event handler contexts, command contexts and the second argument to teardown.
      * Start timers and background work with client.schedule, whose tasks belong to the bot: A requested stop lets their
      * running work finish within drainMs, every stop cancels the rest, and a failure reaches onError or the log.
      * The signal aborts when the bot begins stopping for any reason, including a requested stop before its drain, a
@@ -277,15 +812,28 @@ export interface BotOptions<
      * GuildOperationError of a failed read. A thrown SdkDefect remains a defect and rejects with SdkDefect.
      * The Effect API runs setup in the bot's Scope instead, so its finalizers and scoped fibers end with the bot
      */
-    readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => unknown
+    readonly setup?: (
+        client: Client<SelectedMessage<F>>,
+        context: { readonly signal: AbortSignal },
+    ) => [State] extends [void]
+        ? unknown
+        : | State
+          | PromiseLike<State>
+          | Result<State, unknown>
+          | ResultAsync<State, unknown>
+          | PromiseLike<Result<State, unknown>>
     /**
      * Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created, even if setup or
      * client.run failed or stopped on a signal.
+     * When setup produces a state value, teardown receives it as its second argument, or undefined when setup failed or
+     * stopped before returning.
      * Use it to close databases, flush metrics or release external handles after every handler has finished or stopped.
      * A thrown error, rejected promise or Err result becomes ApplicationError with source `"runBot teardown"`,
      * without hiding an earlier fatal failure or defect. A thrown SdkDefect remains a defect
      */
-    readonly teardown?: (client: Client<SelectedMessage<F>>) => unknown
+    readonly teardown?: [State] extends [void]
+        ? (client: Client<SelectedMessage<F>>) => unknown
+        : (client: Client<SelectedMessage<F>>, state?: State) => unknown
 }
 
 /**
@@ -294,7 +842,8 @@ export interface BotOptions<
  * Returns the same object unchanged, without copying, reading or validating it. The runBot and createTestBot functions check the
  * options when they are called, as they do for an inline object.
  * The function exists for type inference: Command arguments keep their declared types, such as a text argument's value
- * as a string, which an object annotated with BotOptions loses. TypeScript rejects a token here, so the program passes
+ * as a string, and a non-void setup return value flows into event handlers, commands and teardown as typed `state`,
+ * which an object annotated with BotOptions loses. TypeScript rejects a token here, so the program passes
  * it to runBot, usually from an environment variable
  *
  * @example
@@ -325,8 +874,53 @@ export function defineBot<
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     const G extends Readonly<Record<string, unknown>> = {},
     const DefinedCommands = unknown,
+    SetupReturn = void,
 >(
-    options: Omit<BotOptions<F, S, G>, "token"> & {
+    options: Omit<
+        BotOptions<
+            F,
+            S,
+            G,
+            NoInfer<
+                SetupReturn extends ResultAsync<infer Value, unknown>
+                    ? Value
+                    : Awaited<SetupReturn> extends infer Resolved
+                      ? Resolved extends Result<infer Value, unknown>
+                          ? Value
+                          : Resolved
+                      : never
+            >
+        >,
+        "token" | "setup" | "teardown"
+    > & {
+        /** Startup work after events and commands are registered and before the gateway connects. A returned value, awaited promise or Ok result becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => SetupReturn
+        /** Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created */
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [
+                NoInfer<
+                    SetupReturn extends ResultAsync<infer Value, unknown>
+                        ? Value
+                        : Awaited<SetupReturn> extends infer Resolved
+                          ? Resolved extends Result<infer Value, unknown>
+                              ? Value
+                              : Resolved
+                          : never
+                >,
+            ] extends [void]
+                ? undefined
+                : NoInfer<
+                      SetupReturn extends ResultAsync<infer Value, unknown>
+                          ? Value
+                          : Awaited<SetupReturn> extends infer Resolved
+                            ? Resolved extends Result<infer Value, unknown>
+                                ? Value
+                                : Resolved
+                            : never
+                  >,
+        ) => unknown
+    } & {
         /** Prefix commands captured with their literal shape so guard narrowing and arguments survive spreading into runBot and createTestBot */
         readonly commands?: DefinedCommands
     } & ([
@@ -414,12 +1008,43 @@ export function defineBot<
                       }
                   }
               }),
-): unknown extends DefinedCommands
-    ? Omit<BotOptions<F, S, G>, "token">
-    : Omit<BotOptions<F, S, G>, "token" | "commands"> & {
+): (unknown extends DefinedCommands
+    ? Omit<
+          BotOptions<
+              F,
+              S,
+              G,
+              SetupReturn extends ResultAsync<infer Value, unknown>
+                  ? Value
+                  : Awaited<SetupReturn> extends infer Resolved
+                    ? Resolved extends Result<infer Value, unknown>
+                        ? Value
+                        : Resolved
+                    : never
+          >,
+          "token" | "setup"
+      >
+    : Omit<
+          BotOptions<
+              F,
+              S,
+              G,
+              SetupReturn extends ResultAsync<infer Value, unknown>
+                  ? Value
+                  : Awaited<SetupReturn> extends infer Resolved
+                    ? Resolved extends Result<infer Value, unknown>
+                        ? Value
+                        : Resolved
+                    : never
+          >,
+          "token" | "commands" | "setup"
+      > & {
           /** Prefix commands passed in, keeping their literal guard and argument types for runBot and createTestBot */
           readonly commands?: DefinedCommands
-      } {
+      }) & {
+    /** Startup callback passed in, keeping its inferred return type for runBot */
+    readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => SetupReturn
+} {
     return options as never
 }
 
@@ -486,19 +1111,229 @@ export function runBot<
     const F extends MessageFields | undefined = undefined,
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     const G extends Readonly<Record<string, unknown>> = {},
+    SetupReturn = void,
 >(
-    options: BotOptions<F, S, G>,
+    options: Omit<
+        BotOptions<
+            F,
+            S,
+            G,
+            NoInfer<
+                SetupReturn extends ResultAsync<infer Value, unknown>
+                    ? Value
+                    : Awaited<SetupReturn> extends infer Resolved
+                      ? Resolved extends Result<infer Value, unknown>
+                          ? Value
+                          : Resolved
+                      : never
+            >
+        >,
+        "setup" | "teardown"
+    > & {
+        /** Startup work after events and commands are registered and before the gateway connects. A returned value, awaited promise or Ok result becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => SetupReturn
+        /** Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created */
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [
+                NoInfer<
+                    SetupReturn extends ResultAsync<infer Value, unknown>
+                        ? Value
+                        : Awaited<SetupReturn> extends infer Resolved
+                          ? Resolved extends Result<infer Value, unknown>
+                              ? Value
+                              : Resolved
+                          : never
+                >,
+            ] extends [void]
+                ? undefined
+                : NoInfer<
+                      SetupReturn extends ResultAsync<infer Value, unknown>
+                          ? Value
+                          : Awaited<SetupReturn> extends infer Resolved
+                            ? Resolved extends Result<infer Value, unknown>
+                                ? Value
+                                : Resolved
+                            : never
+                  >,
+        ) => unknown
+    },
 ): ResultAsync<
     void,
     ConnectError | CancelledError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError
 > {
     try {
-        return startBot<F, S, G>(options)
+        return startBot(options as unknown as BotOptions<F, S, G>)
     } catch (error) {
         // Misuse is found inside validation, so the stack starts at the caller's line instead, as in createClient
         if (error instanceof ConfigurationError) Error.captureStackTrace(error, runBot)
         throw error
     }
+}
+
+interface SetupStateRef {
+    ready: boolean
+    value: unknown
+}
+
+function attachSetupState<T extends object>(context: T, stateRef: SetupStateRef): T {
+    return stateRef.ready && stateRef.value !== undefined
+        ? Object.freeze({ ...context, state: stateRef.value })
+        : context
+}
+
+function readOnlyProxy<T extends object>(source: T, get: (property: string | symbol) => unknown): T {
+    return new Proxy(Object.create(null) as T, {
+        get: (_target, property) => get(property),
+        ownKeys: () => Reflect.ownKeys(source),
+        has: (_target, property) => Reflect.has(source, property),
+        getPrototypeOf: () => Reflect.getPrototypeOf(source),
+        getOwnPropertyDescriptor: (_target, property) => {
+            const descriptor = Reflect.getOwnPropertyDescriptor(source, property)
+            return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+        },
+    })
+}
+
+function wrapFirstArgCallback(
+    fn: (...args: unknown[]) => unknown,
+    stateRef: SetupStateRef,
+): (...args: unknown[]) => unknown {
+    return (context: unknown, ...rest: unknown[]) =>
+        fn(typeof context === "object" && context !== null ? attachSetupState(context, stateRef) : context, ...rest)
+}
+
+function wrapCallbackOrList(value: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof value === "function") return wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+    if (!Array.isArray(value)) return value
+    const copy: unknown[] = []
+    copy.length = value.length
+    for (let index = 0; index < value.length; index += 1) {
+        if (!(index in value)) continue
+        const item: unknown = value[index]
+        copy[index] =
+            typeof item === "function" ? wrapFirstArgCallback(item as (...args: unknown[]) => unknown, stateRef) : item
+    }
+    return copy
+}
+
+function wrapCooldown(cooldown: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof cooldown !== "object" || cooldown === null || Array.isArray(cooldown)) return cooldown
+    return readOnlyProxy(cooldown, (property) => {
+        const value: unknown = Reflect.get(cooldown, property, cooldown)
+        if (property === "key" && typeof value === "function")
+            return wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+        return value
+    })
+}
+
+function wrapCommandEntry(entry: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry
+    return readOnlyProxy(entry, (property) => {
+        const value: unknown = Reflect.get(entry, property, entry)
+        if (property === "execute" || property === "onReject")
+            return typeof value === "function"
+                ? wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+                : value
+        if (property === "guard" || property === "afterParse") return wrapCallbackOrList(value, stateRef)
+        if (property === "cooldown") return wrapCooldown(value, stateRef)
+        return value
+    })
+}
+
+function wrapCommandGroup(group: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof group !== "object" || group === null || Array.isArray(group)) return group
+    return readOnlyProxy(group, (property) => {
+        const value: unknown = Reflect.get(group, property, group)
+        if (property === "guard") return wrapCallbackOrList(value, stateRef)
+        if (property === "cooldown") return wrapCooldown(value, stateRef)
+        return value
+    })
+}
+
+function wrapCommandBatch(batch: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof batch !== "object" || batch === null || Array.isArray(batch)) return batch
+    return readOnlyProxy(batch, (property) => wrapCommandEntry(Reflect.get(batch, property, batch), stateRef))
+}
+
+const unwrappedCommandRouters = new WeakMap<object, object>()
+
+function wrapCommandRouter(router: object, stateRef: SetupStateRef): object {
+    const proxy = readOnlyProxy(router, (property) => {
+        const value: unknown = Reflect.get(router, property, router)
+        if (typeof value !== "function") return value
+        if (property === "register")
+            return (command: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (c: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandEntry(command, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        if (property === "registerMany")
+            return (batch: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (b: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandBatch(batch, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        if (property === "registerGroup")
+            return (group: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (g: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandGroup(group, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        return (value as (...args: unknown[]) => unknown).bind(router)
+    })
+    unwrappedCommandRouters.set(proxy, router)
+    return proxy
+}
+
+function wrapBotCommands(commands: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof commands !== "object" || commands === null || Array.isArray(commands)) return commands
+    return readOnlyProxy(commands, (property) => {
+        const value: unknown = Reflect.get(commands, property, commands)
+        if (property === "use") return Array.isArray(value) ? wrapCallbackOrList(value, stateRef) : value
+        if (property === "onReject" || property === "onUnmatched")
+            return typeof value === "function"
+                ? wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+                : value
+        if (property === "commands") {
+            if (typeof value === "function")
+                return (router: object) => {
+                    const result: unknown = (value as (r: object) => unknown)(wrapCommandRouter(router, stateRef))
+                    return typeof result === "object" && result !== null
+                        ? (unwrappedCommandRouters.get(result) ?? result)
+                        : result
+                }
+            return wrapCommandBatch(value, stateRef)
+        }
+        return value
+    })
+}
+
+function unwrapSetupResult(value: unknown): unknown {
+    throwIfErr(value)
+    if (
+        value instanceof Ok ||
+        (typeof value === "object" &&
+            value !== null &&
+            typeof (value as { isOk?: unknown }).isOk === "function" &&
+            typeof (value as { isErr?: unknown }).isErr === "function" &&
+            "value" in value &&
+            (value as unknown as { isOk(): boolean }).isOk())
+    )
+        return (value as { readonly value: unknown }).value
+    return value
 }
 
 function startBot<
@@ -553,13 +1388,12 @@ function startBot<
         ...(reportFailure === undefined ? {} : { reportFailure }),
         ...(drainMs === undefined ? {} : { drainMs }),
     }
+    const stateRef: SetupStateRef = { ready: false, value: undefined }
     // All configuration is checked before any client, listener or request exists, so misuse has no side effects.
     // An already aborted signal still reports misuse rather than hiding it
     const { entries, skipBots, router, commandHook, commandDelivery, commandsFailure } = prepareBot<Message>(
-        events,
-        ignoreBots,
-        commands,
-        setup,
+        { events, ignoreBots, commands, setup },
+        stateRef,
     )
     // A missing token and the callback's failure are returned even when the signal is already aborted
     const failure = readBotOptions(() => validateBotClientOptions(clientOptions, false)) ?? commandsFailure
@@ -571,7 +1405,11 @@ function startBot<
     const client = createClient(clientOptions as ClientOptions)
     let subscriptions: readonly Subscription[]
     try {
-        subscriptions = registerBot<Message>(client, { entries, skipBots, router, commandHook, commandDelivery })
+        subscriptions = registerBot<Message>(
+            client,
+            { entries, skipBots, router, commandHook, commandDelivery },
+            stateRef,
+        )
     } catch (error) {
         // Validated registration cannot be misuse here, so this is a defect. The unused client owns no socket yet,
         // and its cleanup failure is logged by the client
@@ -613,6 +1451,7 @@ function startBot<
                               ) => unknown,
                               client,
                               stopping.signal,
+                              stateRef,
                           ),
                       catch: (error) => error,
                   }).pipe(
@@ -650,7 +1489,11 @@ function startBot<
                   // @effect-diagnostics-next-line unknownInEffectCatch:off
                   Effect.tryPromise({
                       try: () =>
-                          runBotTeardown<Message>(teardown as unknown as (client: Client<Message>) => unknown, client),
+                          runBotTeardown<Message>(
+                              teardown as unknown as (client: Client<Message>, state?: unknown) => unknown,
+                              client,
+                              stateRef,
+                          ),
                       catch: (error) => error,
                   }).pipe(
                       Effect.catch((error) =>
@@ -671,7 +1514,16 @@ function startBot<
  * ConfigurationError. A commands register callback's own failure is returned as commandsFailure, so the caller can
  * finish checking the other options first
  */
-function prepareBot<M extends MessageCore>(events: unknown, ignoreBots: unknown, commands: unknown, setup: unknown) {
+function prepareBot<M extends MessageCore>(
+    options: {
+        readonly events: unknown
+        readonly ignoreBots: unknown
+        readonly commands: unknown
+        readonly setup: unknown
+    },
+    stateRef: SetupStateRef,
+) {
+    const { events, ignoreBots, commands, setup } = options
     if (setup !== undefined && typeof setup !== "function")
         throw new ConfigurationError("configuration", 'The option "setup" must be a function')
     const entries = readBotOptions(() => snapshotBotEvents(events))
@@ -679,7 +1531,15 @@ function prepareBot<M extends MessageCore>(events: unknown, ignoreBots: unknown,
     let router: PrefixCommandRouter<M> | undefined
     let commandsFailure: ApplicationError | undefined
     try {
-        router = commands === undefined ? undefined : readBotOptions(() => botRouter<M>(commands as never, skipBots))
+        router =
+            commands === undefined
+                ? undefined
+                : readBotOptions(() =>
+                      botRouter<M>(
+                          (setup === undefined ? commands : wrapBotCommands(commands, stateRef)) as never,
+                          skipBots,
+                      ),
+                  )
     } catch (error) {
         // A register callback's own failure is an application outcome, returned once the other options are checked
         if (!(error instanceof ApplicationError)) throw error
@@ -704,9 +1564,12 @@ async function runBotSetup<M extends MessageCore>(
     setup: (client: Client<M>, context: { readonly signal: AbortSignal }) => unknown,
     client: Client<M>,
     signal: AbortSignal,
+    stateRef: SetupStateRef,
 ) {
     try {
-        throwIfErr(await setup(client, Object.freeze({ signal })))
+        const value = unwrapSetupResult(await setup(client, Object.freeze({ signal })))
+        stateRef.value = value
+        stateRef.ready = true
     } catch (error) {
         throw error instanceof SdkDefect ? error : new ApplicationError("runBot setup", error)
     }
@@ -716,9 +1579,17 @@ async function runBotSetup<M extends MessageCore>(
  * Run a bot's teardown callback once after client.shutdown finishes. A throw, rejection or returned Err rejects with
  * ApplicationError whose source is "runBot teardown" and whose cause is the original value. A thrown SdkDefect rejects unchanged
  */
-async function runBotTeardown<M extends MessageCore>(teardown: (client: Client<M>) => unknown, client: Client<M>) {
+async function runBotTeardown<M extends MessageCore>(
+    teardown: (client: Client<M>, state?: unknown) => unknown,
+    client: Client<M>,
+    stateRef: SetupStateRef,
+) {
     try {
-        throwIfErr(await teardown(client))
+        throwIfErr(
+            await (stateRef.ready && stateRef.value !== undefined
+                ? teardown(client, stateRef.value)
+                : teardown(client)),
+        )
     } catch (error) {
         throw error instanceof SdkDefect ? error : new ApplicationError("runBot teardown", error)
     }
@@ -740,9 +1611,10 @@ export function installTestBot<M extends MessageCore>(
         commands: options.commands,
         setup: options.setup,
     }))
-    const prepared = prepareBot<M>(events, ignoreBots, commands, setup)
+    const stateRef: SetupStateRef = { ready: false, value: undefined }
+    const prepared = prepareBot<M>({ events, ignoreBots, commands, setup }, stateRef)
     if (prepared.commandsFailure !== undefined) throw prepared.commandsFailure
-    registerBot<M>(client, prepared)
+    registerBot<M>(client, prepared, stateRef)
     return setup === undefined
         ? async () => undefined
         : (signal) =>
@@ -750,6 +1622,7 @@ export function installTestBot<M extends MessageCore>(
                   setup as unknown as (client: Client<M>, context: { readonly signal: AbortSignal }) => unknown,
                   client,
                   signal,
+                  stateRef,
               )
 }
 
@@ -763,6 +1636,7 @@ function registerBot<M extends MessageCore>(
         commandHook,
         commandDelivery,
     }: Pick<ReturnType<typeof prepareBot<M>>, "entries" | "skipBots" | "router" | "commandHook" | "commandDelivery">,
+    stateRef: SetupStateRef,
 ): readonly Subscription[] {
     const subscriptions: Subscription[] = []
     try {
@@ -781,6 +1655,9 @@ function registerBot<M extends MessageCore>(
                                       client,
                                       signal,
                                       context,
+                                      ...(stateRef.ready && stateRef.value !== undefined
+                                          ? { state: stateRef.value }
+                                          : {}),
                                       ...(event === "messageCreate"
                                           ? {
                                                 message: payload as M,

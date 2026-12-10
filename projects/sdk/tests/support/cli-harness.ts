@@ -11,6 +11,7 @@ export const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
 export const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string })
     .version
 const sdkAgentsGuide = readFileSync(join(sdkRoot, "agents/AGENTS.md"), "utf8")
+const sdkAgentsSkill = readFileSync(join(sdkRoot, "agents/SKILL.md"), "utf8")
 
 /** Register an `afterEach` cleanup hook and return a factory for temporary test directories */
 export function useTempDirs(defaultPrefix = "fluxerly-cli-test-"): (prefix?: string) => string {
@@ -85,6 +86,7 @@ export function captureCliStreams(overrides: CliStreamOverrides = {}): CapturedC
 export interface FakeInstalledSdkOptions {
     readonly peerEffect?: string
     readonly guide?: string
+    readonly skill?: string | null
     readonly fluxerCommit?: string
 }
 
@@ -108,6 +110,7 @@ export function createFakeInstalledSdk(
         }),
     )
     writeFileSync(join(dir, "agents/AGENTS.md"), options.guide ?? sdkAgentsGuide)
+    if (options.skill !== null) writeFileSync(join(dir, "agents/SKILL.md"), options.skill ?? sdkAgentsSkill)
     writeFileSync(
         join(dir, "src/internal/fluxer-pin.ts"),
         `export const pinnedFluxerCommit = "${options.fluxerCommit ?? pinnedFluxerCommit}" as const\n`,

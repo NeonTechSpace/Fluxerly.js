@@ -15,8 +15,9 @@ import type { RateLimitAcquireRequest, RateLimitCoordinator, RateLimitGrant } fr
 import type { LogicalTimer } from "#sdk/internal/logical-scheduler"
 import { maskText } from "#sdk/internal/masking"
 import { metrics } from "#sdk/internal/metrics"
-import { emitObservation } from "#sdk/internal/observer"
-import { rateRoute, routeTemplate } from "#sdk/internal/rate-limits"
+import { emitObservation, observing } from "#sdk/internal/observer"
+import { callerRouteTemplate, coordinatorRouteParameters, rateRoute, routeTemplate } from "#sdk/internal/rate-limits"
+import type { ProactiveRateLimitWait } from "./admission.js"
 import { retriesAsRead, runAttempt, type AttemptResult, type Request } from "./attempt.js"
 import { RestFailure, type Outcome } from "./classify.js"
 import { parseRateLimitGrant } from "./http-coordinator.js"
@@ -42,6 +43,8 @@ export interface ExchangeOptions<A> {
     readonly deadline: number
     /** Extra queued bytes charged while waiting, such as retained upload plans */
     readonly retainedBytes?: number
+    /** Precomputed UTF-8 byte length of request.body.json, avoiding a second scan when unchanged */
+    readonly bodyBytes?: number | undefined
 }
 
 /** Fluxer's code for the limit, recognized or not, so a crosspost limit differs from a route limit in the logs */
@@ -162,7 +165,13 @@ function acquireFromCoordinator<M extends MessageCore>(
     })
 }
 
-type SlotOutcome<A> = AttemptResult<A> | { readonly kind: "coordinatorWait"; readonly delayMs: number }
+type SlotOutcome<A> =
+    | AttemptResult<A>
+    | {
+          readonly kind: "coordinatorWait"
+          readonly delayMs: number
+          readonly scope: "global" | "bucket" | undefined
+      }
 
 /** Run attempts for one request until it succeeds, fails permanently, runs out of read retries or passes its deadline */
 export function runExchange<M extends MessageCore, A>(
@@ -182,16 +191,28 @@ export function runExchange<M extends MessageCore, A>(
         runtime.deadlineWarnedAt.set(template, now)
         return "warn"
     }
-    const route = rateRoute(request.method, request.path, request.channel, request.bucket, request.webhookId)
     const template =
-        request.template ?? routeTemplate(request.put ? "/attachments/upload" : request.path, request.webhookId)
-    const bytes = retainedBytes + Buffer.byteLength(request.body?.json ?? "")
+        request.template ??
+        (request.callerDescribed
+            ? callerRouteTemplate(request.path)
+            : routeTemplate(request.put ? "/attachments/upload" : request.path, request.webhookId))
+    const route = rateRoute(
+        request.method,
+        request.path,
+        request.channel,
+        request.bucket,
+        request.webhookId,
+        request.callerDescribed ? template : undefined,
+    )
+    const bytes = retainedBytes + (options.bodyBytes ?? Buffer.byteLength(request.body?.json ?? ""))
     return Effect.gen(function* () {
         const fiber = yield* Effect.withFiber((fiber) => Effect.succeed(fiber))
         const requestId = runtime.nextRequestId()
         let retries = 0
         let attempts = 0
         let until = 0
+        let reportedWaitUntil = 0
+        let attemptEnqueuedAt: number | undefined
         /** Log a failed attempt that the application should hear about whether or not the request retries */
         const logAttemptFailure = (error: unknown) => {
             // Admission fails a request whose learned wait outlasts its deadline. That is the only rate-limit
@@ -337,10 +358,23 @@ export function runExchange<M extends MessageCore, A>(
             routeKey: route.key,
             routeTemplate: template,
             provisionalBucket: route.provisional,
-            parameters: route.parameters,
+            parameters: coordinatorRouteParameters(route.parameters),
         }
         while (true) {
             const retryCount = attempts++
+            const enqueuedAt = (attemptEnqueuedAt ??= runtime.logical.now())
+            const onRateLimitWait = observing(runtime.logging)
+                ? (wait: ProactiveRateLimitWait) =>
+                      emitObservation(runtime.logging, {
+                          type: "rateLimit",
+                          method: request.method,
+                          route: template,
+                          waitMs: wait.waitMs,
+                          global: wait.global,
+                          pause: wait.pause,
+                          proactive: true,
+                      })
+                : undefined
             const attempt = yield* Effect.uninterruptibleMask((restore) =>
                 Effect.exit(
                     restore(
@@ -353,6 +387,8 @@ export function runExchange<M extends MessageCore, A>(
                                 deadline,
                                 // A signed storage PUT says nothing about Fluxer's API limit, so it never probes it
                                 probe: request.put === undefined,
+                                reportedWaitUntil,
+                                onRateLimitWait,
                             },
                             (admission): Effect.Effect<SlotOutcome<A>, RestFailure | ClientClosedError> =>
                                 Effect.gen(function* () {
@@ -391,13 +427,18 @@ export function runExchange<M extends MessageCore, A>(
                                                     afterAcquire,
                                                 )
                                             }
-                                            return { kind: "coordinatorWait", delayMs: grant.delayMs }
+                                            return {
+                                                kind: "coordinatorWait",
+                                                delayMs: grant.delayMs,
+                                                scope: grant.scope,
+                                            }
                                         }
                                         if (afterAcquire >= deadline)
                                             return yield* Effect.fail(
                                                 new RestFailure({ reason: "timeout", outcome: progress.outcome }),
                                             )
                                     }
+                                    const queuedMs = Math.max(0, Math.round(runtime.logical.now() - enqueuedAt))
                                     return yield* runAttempt({
                                         runtime,
                                         token,
@@ -409,6 +450,7 @@ export function runExchange<M extends MessageCore, A>(
                                         retryCount,
                                         requestId,
                                         admission,
+                                        queuedMs,
                                     })
                                 }),
                             {
@@ -442,6 +484,8 @@ export function runExchange<M extends MessageCore, A>(
                 // A retry that cannot start before the deadline would only end as a timeout, so the received failure is returned now
                 if (runtime.logical.now() + Math.ceil(delay) >= deadline) return yield* Effect.fail(error)
                 until = runtime.logical.now() + Math.ceil(delay)
+                reportedWaitUntil = 0
+                attemptEnqueuedAt = undefined
                 runtime.logging?.drop(
                     "restRetries",
                     {
@@ -474,6 +518,16 @@ export function runExchange<M extends MessageCore, A>(
                     logAttemptFailure(failure)
                     return yield* Effect.fail(failure)
                 }
+                reportedWaitUntil = until
+                emitObservation(runtime.logging, {
+                    type: "rateLimit",
+                    method: request.method,
+                    route: template,
+                    waitMs: response.delayMs,
+                    global: response.scope === "global",
+                    pause: response.scope === "global" ? "client" : "bucket",
+                    proactive: true,
+                })
                 continue
             }
             if (
@@ -491,6 +545,8 @@ export function runExchange<M extends MessageCore, A>(
                 logRateLimitDeadline(response)
                 return yield* Effect.fail(rateLimitFailure(response))
             }
+            reportedWaitUntil = until
+            attemptEnqueuedAt = undefined
             reportRateLimitWait(response)
         }
     })

@@ -109,10 +109,9 @@ import type { ExperimentFetchOptions, InstanceBadgeQuery } from "#sdk/instance"
 import { instanceBadges } from "#sdk/internal/instance-badges"
 import { instanceExperiments } from "#sdk/internal/instance-experiments"
 import { giftFetch } from "#sdk/internal/gifts"
-import type { PermissionFetchOptions, PermissionInput, PermissionTarget } from "#sdk/permissions"
+import type { PermissionFetchOptions, PermissionInput, PermissionTarget, RolePermissionInput } from "#sdk/permissions"
 import type { Attachment, AttachmentDownloadOptions } from "#sdk/attachments"
 import type { ClientOwner } from "#sdk/internal/client"
-import { defaultCacheOnChange, nativeCacheOnChange } from "#sdk/internal/cache-changes"
 import {
     auditLogPagination,
     guildPagination,
@@ -202,7 +201,12 @@ import {
     memberVoiceFlag,
     memberVoiceMove,
 } from "#sdk/internal/moderation"
-import { calculatePermissions, fetchChannelPermissions, fetchPermissions } from "#sdk/internal/permissions"
+import {
+    calculatePermissions,
+    calculatePermissionsForRolesEffect,
+    fetchChannelPermissions,
+    fetchPermissions,
+} from "#sdk/internal/permissions"
 import { memberTimeoutState } from "#sdk/internal/timeout-state"
 import { fetchCanManage, fetchCanManageRole } from "#sdk/internal/role-hierarchy-workflow"
 import {
@@ -237,38 +241,13 @@ import {
     webhookFetchCredentials,
     webhookList,
 } from "#sdk/internal/webhooks"
-import {
-    defaultAttachmentStream,
-    defaultCacheClear,
-    defaultCacheDelete,
-    defaultCacheEntries,
-    defaultCacheExportSnapshot,
-    defaultCacheImportSnapshot,
-    defaultCollect,
-    defaultCollectReactions,
-    defaultInstanceResolve,
-    defaultKeepTyping,
-    defaultMemberChunks,
-    defaultRestRequest,
-    defaultRestCall,
-} from "./default-adapters.js"
-import type { DefaultContext } from "./execute.js"
-import {
-    nativeAttachmentStream,
-    nativeCacheClear,
-    nativeCacheDelete,
-    nativeCacheEntries,
-    nativeCacheExportSnapshot,
-    nativeCacheImportSnapshot,
-    nativeCollect,
-    nativeCollectReactions,
-    nativeInstanceResolve,
-    nativeKeepTyping,
-    nativeMemberChunks,
-    nativeRestRequest,
-    nativeRestCall,
-} from "./native-adapters.js"
-import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
+import type {
+    AuditedRequestOptions,
+    AuthoritySnapshotInput,
+    CanManageBothInput,
+    PresenceSetOptions,
+    RequestOptions,
+} from "#sdk/client"
 
 /** An asynchronous remote operation. The default API executes it with the options argument at optionsAt */
 export interface OperationEntry<M extends MessageCore, Args extends readonly unknown[], A, E> {
@@ -306,11 +285,28 @@ export interface PageEntry<M extends MessageCore, Args extends readonly unknown[
     readonly run: (owner: ClientOwner<M>, ...args: Args) => Effect.Effect<Pagination<A, E>, PaginationError>
 }
 
+/** Identifiers for operation table members whose default and native adapters live in separate adapter tables */
+export type CustomAdapterKey =
+    | "instance.resolve"
+    | "cache.entries"
+    | "cache.clear"
+    | "cache.delete"
+    | "cache.onChange"
+    | "cache.exportSnapshot"
+    | "cache.importSnapshot"
+    | "rest.request"
+    | "rest.call"
+    | "members.iterateChunks"
+    | "attachments.stream"
+    | "messages.collect"
+    | "messages.collectReactions"
+    | "messages.keepTyping"
+
 /** A member whose two API styles need their own adapters, such as byte streams, collectors and callbacks */
-export interface CustomEntry<M extends MessageCore, D, N> {
+export interface CustomEntry<M extends MessageCore, K extends CustomAdapterKey> {
     readonly kind: "custom"
-    readonly default: (context: DefaultContext<M>) => D
-    readonly native: (owner: ClientOwner<M>) => N
+    readonly adapter: K
+    readonly _message?: (message: M) => M
 }
 
 /** Any table entry, as the binders read it */
@@ -320,7 +316,7 @@ export type BindableEntry<M extends MessageCore> =
     | GetEntry<M, readonly unknown[], unknown, unknown>
     | PureEntry<M, readonly unknown[], unknown, unknown>
     | PageEntry<M, readonly unknown[], unknown, unknown>
-    | CustomEntry<M, unknown, unknown>
+    | CustomEntry<M, CustomAdapterKey>
 
 type EntryId<NS extends string, K extends string, E> = E extends { readonly kind: "custom" }
     ? Operation
@@ -361,13 +357,11 @@ function defineOperations<M extends MessageCore>() {
         optionsAt: number,
         run: (owner: Owner, ...args: Args) => Effect.Effect<Pagination<A, E>, PaginationError>,
     ): PageEntry<M, Args, A, E> => Object.freeze({ kind: "page", optionsAt, run })
-    const custom = <D, N>(
-        defaultAdapter: (context: DefaultContext<M>) => D,
-        nativeAdapter: (owner: Owner) => N,
-    ): CustomEntry<M, D, N> => Object.freeze({ kind: "custom", default: defaultAdapter, native: nativeAdapter })
+    const custom = <const K extends CustomAdapterKey>(adapter: K): CustomEntry<M, K> =>
+        Object.freeze({ kind: "custom", adapter })
     return checked({
         instance: {
-            resolve: custom(defaultInstanceResolve<M>, nativeInstanceResolve<M>),
+            resolve: custom("instance.resolve"),
             fetchBadges: op(1, (owner: Owner, query?: InstanceBadgeQuery, options?: RequestOptions) =>
                 owner.guild("instance.fetchBadges", () => instanceBadges(query), options),
             ),
@@ -381,27 +375,29 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         presence: {
-            set: lookup((owner: Owner, input: PresenceInput) => owner.setPresence(input)),
+            set: lookup((owner: Owner, input: PresenceInput, options?: PresenceSetOptions) =>
+                owner.setPresence(input, options),
+            ),
             setMembers: lookup((owner: Owner, guildId: string, memberIds: readonly string[]) =>
                 owner.setPresenceMembers(guildId, memberIds),
             ),
         },
         cache: {
-            entries: custom(defaultCacheEntries<M>, nativeCacheEntries<M>),
-            clear: custom(defaultCacheClear<M>, nativeCacheClear<M>),
-            delete: custom(defaultCacheDelete<M>, nativeCacheDelete<M>),
-            onChange: custom(defaultCacheOnChange<M>, nativeCacheOnChange<M>),
-            exportSnapshot: custom(defaultCacheExportSnapshot<M>, nativeCacheExportSnapshot<M>),
-            importSnapshot: custom(defaultCacheImportSnapshot<M>, nativeCacheImportSnapshot<M>),
+            entries: custom("cache.entries"),
+            clear: custom("cache.clear"),
+            delete: custom("cache.delete"),
+            onChange: custom("cache.onChange"),
+            exportSnapshot: custom("cache.exportSnapshot"),
+            importSnapshot: custom("cache.importSnapshot"),
         },
         logging: {
             configure: pure((owner: Owner, settings: LogLevelSettings) => configureLogging(owner.logging, settings)),
         },
         rest: {
             // Generic in the response body and typed with each API's own request shape, so each API adapts it
-            request: custom(defaultRestRequest<M>, nativeRestRequest<M>),
+            request: custom("rest.request"),
             // Typed by each API's generic route signature, which the adapters erase to the shared route request
-            call: custom(defaultRestCall<M>, nativeRestCall<M>),
+            call: custom("rest.call"),
         },
         gateway: {
             fetchBot: op(0, (owner: Owner, options?: RequestOptions) => owner.gatewayBot(options)),
@@ -450,6 +446,10 @@ function defineOperations<M extends MessageCore>() {
             ),
             getUserStates: get((owner: Owner, guildId: string | null, userId: string) =>
                 owner.voiceGetUserStates(guildId, userId),
+            ),
+            isGuildSynced: named(
+                "voice.getGuildStates",
+                get((owner: Owner, guildId: string) => owner.voiceIsGuildSynced(guildId)),
             ),
             fetchSelfState: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.guild("voice.fetchSelfState", () => voiceStateFetchSelf(guildId), options),
@@ -501,6 +501,10 @@ function defineOperations<M extends MessageCore>() {
             ),
             fetchSelf: op(0, (owner: Owner, options?: RequestOptions) =>
                 owner.user("users.fetchSelf", () => userFetchSelf(), options),
+            ),
+            getOrFetchSelf: named(
+                "users.fetchSelf",
+                op(0, (owner: Owner, options?: RequestOptions) => owner.getOrFetchSelfUser(options)),
             ),
             fetchProfile: op(2, (owner: Owner, id: string, query?: UserProfileQuery, options?: RequestOptions) =>
                 owner.user("users.fetchProfile", () => userProfile(id, query), options),
@@ -736,6 +740,10 @@ function defineOperations<M extends MessageCore>() {
                     owner.counts.fetchChannels(guildId, channelIds, options),
             ),
             get: get((owner: Owner, channelId: string) => owner.getChannel(channelId)),
+            getChildThreads: named(
+                "channels.get",
+                get((owner: Owner, parentId: string) => owner.getChildThreads(parentId)),
+            ),
             fetch: op(1, (owner: Owner, channelId: string, options?: RequestOptions) =>
                 owner.channel("channels.fetch", () => channelFetch(channelId), options),
             ),
@@ -744,6 +752,12 @@ function defineOperations<M extends MessageCore>() {
             ),
             fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.channel("channels.fetchAll", () => channelList(guildId), options),
+            ),
+            getAllOrFetch: named(
+                "channels.fetchAll",
+                op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                    owner.getAllOrFetchChannels(guildId, options),
+                ),
             ),
             create: op(2, (owner: Owner, guildId: string, input: ChannelCreate, options?: AuditedRequestOptions) =>
                 owner.channel("channels.create", () => channelCreate(guildId, input), options),
@@ -797,7 +811,7 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         members: {
-            iterateChunks: custom(defaultMemberChunks<M>, nativeMemberChunks<M>),
+            iterateChunks: custom("members.iterateChunks"),
             setRoles: op(
                 2,
                 (owner: Owner, member: MemberReference, roleIds: readonly string[], options?: AuditedRequestOptions) =>
@@ -892,8 +906,20 @@ function defineOperations<M extends MessageCore>() {
             fetchSelf: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.fetchSelfMember(guildId, options),
             ),
+            getOrFetchSelf: named(
+                "members.fetchSelf",
+                op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                    owner.getOrFetchSelfMember(guildId, options),
+                ),
+            ),
             fetchCanManage: op(1, (owner: Owner, target: MemberReference, options?: CanManageOptions) =>
                 fetchCanManage(owner, target, options),
+            ),
+            fetchCanManageBoth: named(
+                "members.fetchCanManage",
+                op(1, (owner: Owner, input: CanManageBothInput, options?: RequestOptions) =>
+                    owner.fetchCanManageBoth(input, options),
+                ),
             ),
             fetchPage: op(2, (owner: Owner, guildId: string, query?: MemberQuery, options?: RequestOptions) =>
                 owner.guild("members.fetchPage", () => memberPage(guildId, query), options),
@@ -909,11 +935,20 @@ function defineOperations<M extends MessageCore>() {
         },
         permissions: {
             calculate: pure((_owner: Owner, input: PermissionInput) => calculatePermissions(input)),
+            calculateForRoles: pure((_owner: Owner, input: RolePermissionInput) =>
+                calculatePermissionsForRolesEffect(input),
+            ),
             fetch: op(1, (owner: Owner, target: PermissionTarget, options?: PermissionFetchOptions) =>
                 fetchPermissions(owner, target, options),
             ),
             fetchChannels: op(1, (owner: Owner, target: MemberReference, options?: RequestOptions) =>
                 fetchChannelPermissions(owner, target, options),
+            ),
+            fetchSnapshot: named(
+                "permissions.fetch",
+                op(1, (owner: Owner, input: AuthoritySnapshotInput, options?: RequestOptions) =>
+                    owner.fetchPermissionSnapshot(input, options),
+                ),
             ),
         },
         roles: {
@@ -1036,7 +1071,7 @@ function defineOperations<M extends MessageCore>() {
             download: op(1, (owner: Owner, attachment: Attachment, options: AttachmentDownloadOptions) =>
                 owner.downloadAttachment(attachment, options),
             ),
-            stream: custom(defaultAttachmentStream<M>, nativeAttachmentStream<M>),
+            stream: custom("attachments.stream"),
         },
         messages: {
             publish: named(
@@ -1198,8 +1233,8 @@ function defineOperations<M extends MessageCore>() {
                     ) => owner.reaction("removeReaction", message, emoji, options),
                 ),
             ),
-            collect: custom(defaultCollect<M>, nativeCollect<M>),
-            collectReactions: custom(defaultCollectReactions<M>, nativeCollectReactions<M>),
+            collect: custom("messages.collect"),
+            collectReactions: custom("messages.collectReactions"),
             paginate: named(
                 "paginate",
                 op(2, (owner: Owner, channelId: string, pages: readonly PageInput[], options: ChannelPaginateOptions) =>
@@ -1241,7 +1276,7 @@ function defineOperations<M extends MessageCore>() {
                 "typing",
                 op(1, (owner: Owner, channelId: string, options?: RequestOptions) => owner.typing(channelId, options)),
             ),
-            keepTyping: custom(defaultKeepTyping<M>, nativeKeepTyping<M>),
+            keepTyping: custom("messages.keepTyping"),
             reply: named(
                 "reply",
                 op(

@@ -83,3 +83,11 @@ test("channel-scoped webhook management operations use channel scope while guild
     })
     expect(permissionRequirement("channels.follow")?.scope).toBe("guildAndChannel")
 })
+
+test("every missing-permission hint stays concise at or under 60 words", () => {
+    for (const [operation, requirement] of Object.entries(permissionRequirements)) {
+        const hint = requiredPermissionsHint(requirement)
+        const words = hint.trim().split(/\s+/).length
+        expect(words, `${operation} (${words} words): ${hint}`).toBeLessThanOrEqual(60)
+    }
+})

@@ -161,6 +161,10 @@ try {
             kind === "default"
                 ? `import { createTestClient } from ${JSON.stringify(`${source.name}/testing`)}; const test = createTestClient(); await test.ready(); await test.shutdown(); if (test.client.state !== "Closed") throw Error("Test client stayed open")`
                 : `import { Effect } from "effect"; import { createTestClient } from ${JSON.stringify(`${source.name}/effect/testing`)}; const test = await Effect.runPromise(Effect.scoped(Effect.tap(createTestClient(), (test) => test.ready()))); if (test.client.state !== "Closed") throw Error("Test client stayed open")`
+        const subpathSpecifiers = ["core", "edge", "preflight", "panels", "bulk", "health", "otel"].map(
+            (name) => `${source.name}/${name}`,
+        )
+        const subpaths = `for (const specifier of ${JSON.stringify(subpathSpecifiers)}) { const mod = await import(specifier); if (!Object.values(mod).some((value) => typeof value === "function")) throw Error(specifier + " exports no functions") }`
         const verifyInstalledFiles = async () => {
             const stagedBuffers = await stagedBuffersPromise
             await runBounded(files, 64, async (file) => {
@@ -176,6 +180,7 @@ try {
             verifyInstalledFiles(),
             runAsync(["--input-type=module", "--eval", program], consumer, 10_000),
             runAsync(["--input-type=module", "--eval", testing], consumer, 10_000),
+            runAsync(["--input-type=module", "--eval", subpaths], consumer, 10_000),
         ])
         console.log(`npm ${kind} automatic/runtime peer consumer passed`)
     }

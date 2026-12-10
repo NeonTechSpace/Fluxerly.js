@@ -65,7 +65,7 @@ const accent = "cyan"
         <Fragment slot="title">Simulate Locally and Export Runnable Tests</Fragment>
         <Fragment slot="text">
             <p>Testing every permission edge case or rate-limit branch against a live community slows iteration and risks noisy channels. Running <code class="inline-code">fluxerly simulate</code> boots a JavaScript, TypeScript or Effect bot locally against a seeded in-memory community with persona switching, reaction triggers, custom dispatches and one-shot HTTP 429, HTTP 403 or disconnect faults</p>
-            <p>During a session, <code class="inline-code">:rest</code> and <code class="inline-code">:logs</code> expose exact wire traffic and structured records. Running <code class="inline-code">:export</code> (or passing <code class="inline-code flag">--script</code> and <code class="inline-code flag">--export</code>) freezes the interactive run into a standalone <code class="inline-code">node:test</code> regression file</p>
+            <p>During a session, <code class="inline-code">:rest</code> and <code class="inline-code">:logs</code> expose exact wire traffic and structured records, while <code class="inline-code">fluxerly dev</code> serves the same simulator in a live browser UI with hot reload and a REST cost profiler. Running <code class="inline-code">:export</code> (or passing <code class="inline-code flag">--script</code> and <code class="inline-code flag">--export</code>) freezes the interactive run into a standalone <code class="inline-code">node:test</code> regression file</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
         <CodePanel file="Simulator" label="Offline simulator session showing personas, reactions, fault injection and test export" code={cliSimulate} language="transcript" copyable={false} />
@@ -75,7 +75,7 @@ const accent = "cyan"
         <Fragment slot="title">Triage, Agent Rules and Invite Links</Fragment>
         <Fragment slot="text">
             <p>Pasting truncated stack traces into issues or coding agents omits version drift, SDK codes and upstream commit context. Running <code class="inline-code">fluxerly triage</code> assembles redacted project facts, doctor results, matched SDK error codes from attached logs or traces and the pinned Fluxer commit in one pass, with <code class="inline-code flag">--print</code>, <code class="inline-code flag">--out</code> or <code class="inline-code flag">--json</code> emitting the brief without launching an agent</p>
-            <p>Two companion utilities round out daily workflows: The <code class="inline-code">fluxerly agents</code> command syncs SDK rule files across <code class="inline-code">AGENTS.md</code>, skills, Cursor, Claude and Gemini, while <code class="inline-code">fluxerly invite</code> builds bot installation URLs offline with validated permission masks</p>
+            <p>Three companion utilities round out daily workflows: The <code class="inline-code">fluxerly codes</code> command looks up SDK, Fluxer API and gateway codes offline, <code class="inline-code">fluxerly agents</code> syncs SDK rule files across <code class="inline-code">AGENTS.md</code>, skills, Cursor, Claude, Gemini and Copilot, and <code class="inline-code">fluxerly invite</code> builds bot installation URLs offline with validated permission masks</p>
         </Fragment>
         <div class="cli-group">
             <CommandChip commands={execCommands("fluxerly triage --print")} />

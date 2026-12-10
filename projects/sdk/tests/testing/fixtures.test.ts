@@ -1,10 +1,31 @@
 import { expect, test } from "vitest"
-import { snowflakes } from "../../src/index.js"
-import { createFixtures, fixtures } from "../../src/testing.js"
-import { decodeChannelEvent, decodeThread } from "../../src/internal/channel-decode.js"
-import { decodeGuild, decodeGuildEvent, decodeGuildLifecycleEvent, decodeMember } from "../../src/internal/guilds.js"
+import {
+    snowflakes,
+    type Guild,
+    type GuildChannel,
+    type GuildMember,
+    type GuildRole,
+    type GuildThreadChannel,
+    type GuildVoiceState,
+    type Message,
+    type User,
+} from "../../src/index.js"
+import { createFixtures, createModelFixtures, fixtures } from "../../src/testing.js"
+import { decodeAttachments } from "../../src/internal/attachments.js"
+import { decodeAuditLogEntry } from "../../src/internal/audit-logs.js"
+import { decodeChannelEvent, decodeGuildChannel, decodeThread } from "../../src/internal/channel-decode.js"
+import {
+    decodeGuild,
+    decodeGuildEvent,
+    decodeGuildLifecycleEvent,
+    decodeMember,
+    decodeVoiceState,
+} from "../../src/internal/guilds.js"
+import { decodeInviteMetadata } from "../../src/internal/invites.js"
 import { decodeMessage } from "../../src/internal/message.js"
-import { decodeUser } from "../../src/internal/users.js"
+import { decodeReaction } from "../../src/internal/reactions.js"
+import { decodeStageInstance } from "../../src/internal/stages.js"
+import { decodeDirectMessage, decodeUser } from "../../src/internal/users.js"
 import { decodeVoiceServerUpdate, decodeVoiceSignal } from "../../src/internal/decode/voice.js"
 
 // Wire round trips through JSON, as the fake gateway and HTTP transport deliver them
@@ -91,6 +112,81 @@ test("every fixture builder produces a wire payload the SDK's real decoders acce
         userId: ids.user,
         data: { type: "offer", sdp: "v=0" },
     })
+    expect(decodeDirectMessage(wire(set.dmChannel()))).toMatchObject({
+        type: "dm",
+        recipients: [expect.objectContaining({ id: ids.user })],
+    })
+    const overwrite = set.overwrite({ id: ids.guild, type: 0, allow: "1024", deny: "2048" })
+    expect(decodeGuildChannel(wire(set.channel({ permission_overwrites: [overwrite] })))).toMatchObject({
+        id: ids.channel,
+        permissionOverwrites: [{ id: ids.guild, type: "role", allow: 1024n, deny: 2048n }],
+    })
+    expect(decodeAuditLogEntry(wire(set.auditLogEntry({ action_type: 22, reason: "spam" })))).toMatchObject({
+        actionType: 22,
+        userId: ids.user,
+        targetId: ids.guild,
+        reason: "spam",
+    })
+    expect(decodeVoiceState(wire(set.voiceState()), ids.guild)).toMatchObject({
+        guildId: ids.guild,
+        channelId: ids.channel,
+        userId: ids.user,
+        sessionId: "fixture-voice-session",
+    })
+    expect(decodeStageInstance(wire(set.stageInstance({ topic: "Town Hall" })))).toMatchObject({
+        channelId: ids.channel,
+        topic: "Town Hall",
+    })
+    expect(decodeInviteMetadata(wire(set.invite({ code: "abc123" })))).toMatchObject({
+        code: "abc123",
+        uses: 0,
+        maxUses: 0,
+    })
+    const chunk = set.memberChunk()
+    expect(chunk).not.toHaveProperty("presences")
+    expect(chunk.members[0]).not.toHaveProperty("guild_id")
+    expect(decodeMember(wire(chunk.members[0]), ids.guild)).toMatchObject({ userId: ids.user })
+    expect(decodeAttachments(wire([set.attachment({ filename: "report.png", size: 256 })]))).toEqual([
+        expect.objectContaining({ filename: "report.png", size: 256 }),
+    ])
+    expect(decodeReaction("MESSAGE_REACTION_ADD", wire(set.reactionAdd()))).toMatchObject({
+        userId: ids.user,
+        channelId: ids.channel,
+        guildId: ids.guild,
+        emoji: { name: "👍" },
+    })
+})
+
+test("createModelFixtures and fixtures.decoded return typed frozen SDK models with zero casts", () => {
+    const models = createModelFixtures()
+    const user: User = models.user({ username: "alice" })
+    const bot: User = models.botUser()
+    const guild: Guild = models.guild({ name: "Neon" })
+    const channel: GuildChannel = models.channel({ name: "mod-log" })
+    const thread: GuildThreadChannel = models.thread({ name: "incident" })
+    const privateThread: GuildThreadChannel = models.thread({ type: 12, invitable: false })
+    const role: GuildRole = models.role({ name: "Moderator", permissions: 4n })
+    const member: GuildMember = models.member({ roleIds: [role.id], nickname: "Alice" })
+    const message: Message = models.message({ content: "!ban @user", author: user, member })
+    const voiceState: GuildVoiceState = models.voiceState({ isSelfMuted: true })
+
+    expect(Object.isFrozen(user)).toBe(true)
+    expect(user.username).toBe("alice")
+    expect(bot.isBot).toBe(true)
+    expect(guild.name).toBe("Neon")
+    expect(channel.name).toBe("mod-log")
+    expect(thread.type).toBe(11)
+    expect(privateThread.type).toBe(12)
+    expect(role.permissions).toBe(4n)
+    expect(member.roleIds).toEqual([role.id])
+    expect(message.content).toBe("!ban @user")
+    expect(message.author.id).toBe(user.id)
+    expect(voiceState.isSelfMuted).toBe(true)
+
+    const set = createFixtures()
+    expect(set.decoded.ids).toEqual(set.ids)
+    expect(set.decoded.user().id).toBe(set.ids.user)
+    expect(fixtures.decoded.botUser().isBot).toBe(true)
 })
 
 test("fixture sets produce the same increasing snowflake IDs in the same call order", () => {

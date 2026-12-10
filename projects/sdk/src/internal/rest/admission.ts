@@ -26,6 +26,13 @@ const maximumUnidentifiedJitterMs = 1_000
 /** A rate limit that holds queued requests this long is reported, so short waits stay quiet */
 const rateLimitHoldReportMs = 1_000
 
+/** Facts reported when local rate-limit admission proactively holds a queued request before sending */
+export interface ProactiveRateLimitWait {
+    readonly waitMs: number
+    readonly global: boolean
+    readonly pause: "client" | "bucket"
+}
+
 type Pending = {
     route: string
     /** Method and route template for reports, without IDs */
@@ -37,6 +44,14 @@ type Pending = {
     media: boolean
     /** Whether this request may become the probe that ends an unidentified pause */
     probe: boolean
+    /** Slot index inside RestAdmission.#queue while waiting, or -1 once removed */
+    queuedIndex: number
+    /** Logical time already accounted for by an earlier rate-limit observation, to avoid double reporting */
+    reportedWaitUntil: number
+    /** Logical time when an in-flight unidentified-limit probe first held this entry after any global pause ended */
+    probeHeldAt: number | undefined
+    /** Callback fired when admission proactively defers this entry behind a local rate limit */
+    onRateLimitWait: ((wait: ProactiveRateLimitWait) => void) | undefined
     /** Slot release handed to this entry once #pump grants it, so cancellation can release it */
     release: AdmissionRelease | undefined
     resume: (effect: Effect.Effect<() => void, RestFailure | ClientClosedError>) => void
@@ -73,6 +88,10 @@ export interface AdmissionRequest {
      * ends the recovery nor resets the growing pause
      */
     readonly probe?: boolean
+    /** Logical timestamp already reported as a rate-limit wait for this request, such as a 429 retry or coordinator hold */
+    readonly reportedWaitUntil?: number
+    /** Optional callback notified when admission proactively defers this request behind a local rate limit */
+    readonly onRateLimitWait?: ((wait: ProactiveRateLimitWait) => void) | undefined
 }
 
 /** Recovery state after a 429 that did not identify its limit, holding the queue behind one probe */
@@ -90,7 +109,11 @@ export interface RateLimitHold {
 }
 
 export class RestAdmission {
-    readonly #pending: Pending[] = []
+    readonly #queue: (Pending | undefined)[] = []
+    #head = 0
+    #queued = 0
+    #pumping = 0
+    #pumpPending = false
     #bytes = 0
     #active = 0
     #activeMedia = 0
@@ -142,7 +165,7 @@ export class RestAdmission {
         return {
             activeRequests: this.#active + this.#activeMedia,
             activeCapacity: this.#concurrency + this.settings.mediaConcurrency,
-            queuedRequests: this.#pending.length,
+            queuedRequests: this.#queued,
             queuedCapacity: this.settings.maxQueued,
             queuedJsonBytes: this.#bytes,
             queuedJsonByteCapacity: this.settings.queuedJsonMaxBytes,
@@ -161,28 +184,35 @@ export class RestAdmission {
      * for their own route limit
      */
     rateLimitHold(): RateLimitHold | null {
+        if (this.#queued === 0) return null
         const now = this.logical.now()
         const paused = this.#globalUntil > now
         const probing = this.#probe.kind === "inFlight"
         let requests = 0
         let until = now
-        const groups = new Map<string, number>()
-        for (const item of this.#pending) {
-            if (!item.rateLimited) continue
+        let groups: Map<string, number> | undefined
+        for (let index = this.#head; index < this.#queue.length; index++) {
+            const item = this.#queue[index]
+            if (item === undefined || !item.rateLimited) continue
             const routeUntil = this.rates.wait(item.route, now)
             if (!paused && !probing && routeUntil === 0) continue
             requests++
             until = Math.max(until, this.#globalUntil, routeUntil)
-            if (routeUntil > now && item.group !== undefined) groups.set(item.group, (groups.get(item.group) ?? 0) + 1)
+            if (routeUntil > now && item.group !== undefined) {
+                groups ??= new Map()
+                groups.set(item.group, (groups.get(item.group) ?? 0) + 1)
+            }
         }
         if (requests === 0) return null
         let route: string | null = null
         let most = 0
-        for (const [group, count] of groups)
-            if (count > most) {
-                route = group
-                most = count
-            }
+        if (groups !== undefined) {
+            for (const [group, count] of groups)
+                if (count > most) {
+                    route = group
+                    most = count
+                }
+        }
         return Object.freeze({
             reason: paused ? this.#pauseKind : probing ? "client" : "route",
             requests,
@@ -193,7 +223,59 @@ export class RestAdmission {
 
     /** Whether one more request with these JSON bytes fits the queue budgets now */
     hasRoom(bytes: number): boolean {
-        return this.#pending.length < this.settings.maxQueued && bytes <= this.settings.queuedJsonMaxBytes - this.#bytes
+        return this.#queued < this.settings.maxQueued && bytes <= this.settings.queuedJsonMaxBytes - this.#bytes
+    }
+
+    #enqueue(entry: Pending) {
+        entry.queuedIndex = this.#queue.length
+        this.#queue.push(entry)
+        this.#queued++
+    }
+
+    #remove(entry: Pending): boolean {
+        const index = entry.queuedIndex
+        if (index === -1) return false
+        this.#queue[index] = undefined
+        entry.queuedIndex = -1
+        this.#queued--
+        if (index === this.#head) {
+            while (this.#head < this.#queue.length && this.#queue[this.#head] === undefined) this.#head++
+        }
+        if (this.#pumping === 0) {
+            if (this.#queued === 0) {
+                this.#queue.length = 0
+                this.#head = 0
+            } else {
+                while (this.#queue.length > this.#head && this.#queue[this.#queue.length - 1] === undefined) {
+                    this.#queue.pop()
+                }
+            }
+        }
+        return true
+    }
+
+    #compact() {
+        if (this.#pumping > 0) return
+        if (this.#queued === 0) {
+            this.#queue.length = 0
+            this.#head = 0
+            return
+        }
+        while (this.#head < this.#queue.length && this.#queue[this.#head] === undefined) this.#head++
+        while (this.#queue.length > this.#head && this.#queue[this.#queue.length - 1] === undefined) {
+            this.#queue.pop()
+        }
+        if (this.#queue.length >= 64 && this.#queued * 2 <= this.#queue.length) {
+            let write = 0
+            for (let read = this.#head; read < this.#queue.length; read++) {
+                const item = this.#queue[read]
+                if (item === undefined) continue
+                item.queuedIndex = write
+                this.#queue[write++] = item
+            }
+            this.#queue.length = write
+            this.#head = 0
+        }
     }
 
     /**
@@ -267,18 +349,148 @@ export class RestAdmission {
         this.#pump()
     }
 
+    #notifyProactiveWait(item: Pending, limited: number, now: number) {
+        if (limited <= now || limited <= item.reportedWaitUntil) return
+        item.reportedWaitUntil = limited
+        if (item.onRateLimitWait === undefined) return
+        const clientWide = this.#globalUntil >= limited
+        try {
+            item.onRateLimitWait({
+                waitMs: Math.ceil(limited - now),
+                global: clientWide && this.#pauseKind === "global",
+                pause: clientWide ? "client" : "bucket",
+            })
+        } catch {
+            // allow-silent: Observer failures reporting a proactive wait must never abort queue pumping or timer re-arming
+        }
+    }
+
+    #grantSlot(item: Pending, now: number): boolean {
+        const probeHeldAt = item.probeHeldAt
+        const reportProbeWait =
+            probeHeldAt !== undefined && item.reportedWaitUntil === 0 && item.onRateLimitWait !== undefined
+        if (reportProbeWait) item.reportedWaitUntil = now
+        if (!this.#remove(item)) return false
+        this.#bytes -= item.bytes
+        if (item.media) this.#activeMedia++
+        else this.#active++
+        const exhausted = item.rateLimited && this.rates.reserve(item.route, now)
+        let released = false
+        const release: AdmissionRelease = () => {
+            if (released) return
+            released = true
+            if (item.media) this.#activeMedia--
+            else this.#active--
+            // A probe that ended without a response, such as after a network failure, passes the probe on. A probe
+            // that already answered, or whose recovery a newer pause replaced, no longer owns it
+            if (this.#probe.kind === "inFlight" && this.#probe.attempt === release) {
+                this.#probe = { kind: "needed", repeats: this.#probe.repeats }
+            }
+            this.#pump()
+        }
+        if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
+            this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
+        }
+        item.release = release
+        if (reportProbeWait) {
+            const waitMs = Math.max(1, Math.ceil(now - probeHeldAt))
+            try {
+                item.onRateLimitWait!({ waitMs, global: false, pause: "client" })
+            } catch {
+                // allow-silent: Observer failures reporting a probe wait must never strand the granted fiber or abort pumping
+            }
+        }
+        if (this.#closed) {
+            release()
+            item.resume(Effect.fail(new ClientClosedError()))
+            return exhausted
+        }
+        item.resume(Effect.succeed(release))
+        return exhausted
+    }
+
+    #updateHold(now: number, hasQueuedRateLimited: boolean, hasRouteWait: boolean, bucketExhausted: boolean) {
+        if (!hasQueuedRateLimited) {
+            this.#trackHold(undefined)
+        } else if (this.#globalUntil > now) {
+            this.#trackHold(this.#pauseKind)
+        } else if (this.#probe.kind === "inFlight") {
+            this.#trackHold("client")
+        } else if (hasRouteWait) {
+            this.#trackHold("route")
+        } else if (bucketExhausted) {
+            this.#trackHold(this.rateLimitHold()?.reason)
+        } else {
+            this.#trackHold(undefined)
+        }
+    }
+
+    #nextWakeupDelay(now: number): number | undefined {
+        let earliest = Infinity
+        for (let index = this.#head; index < this.#queue.length; index++) {
+            const item = this.#queue[index]
+            if (item === undefined) continue
+            const slotFull = item.media
+                ? this.#activeMedia >= this.settings.mediaConcurrency
+                : this.#active >= this.#concurrency
+            const probeHeld = item.rateLimited && this.#probe.kind === "inFlight"
+            if (slotFull || probeHeld) continue
+            const routeWait = item.rateLimited ? this.rates.wait(item.route, now) : 0
+            const limited = item.rateLimited ? Math.max(this.#globalUntil, routeWait) : 0
+            const until = Math.max(item.until, limited)
+            earliest = Math.min(earliest, until)
+        }
+        return earliest === Infinity ? undefined : Math.min(maximumTimerMs, Math.max(1, earliest - now))
+    }
+
     #pump() {
+        if (this.#pumping > 0) {
+            this.#pumpPending = true
+            return
+        }
+        this.#pumping++
+        let completed = false
+        try {
+            do {
+                this.#pumpPending = false
+                this.#pumpOnce()
+            } while (this.#pumpPending && !this.#closed)
+            completed = true
+        } finally {
+            this.#pumping--
+            this.#pumpPending = false
+            this.#compact()
+            if (!completed && !this.#closed && this.#queued > 0 && this.#timer === undefined) {
+                const delay = this.#nextWakeupDelay(this.logical.now())
+                if (delay !== undefined) {
+                    this.#timer = this.logical.set(() => this.#pump(), delay, "REST admission queue")
+                }
+            }
+        }
+    }
+
+    #pumpOnce() {
         this.logical.clear(this.#timer)
         this.#timer = undefined
         const now = this.logical.now()
         if (this.#closed) return
+        if (this.#queued === 0) {
+            this.#trackHold(undefined)
+            return
+        }
         let earliest = Infinity
-        for (let index = 0; index < this.#pending.length;) {
-            const item = this.#pending[index]!
+        let hasQueuedRateLimited = false
+        let hasRouteWait = false
+        let bucketExhausted = false
+        for (let index = this.#head; index < this.#queue.length; index++) {
+            if (this.#closed) break
+            const item = this.#queue[index]
+            if (item === undefined) continue
             // A request that cannot enter before its deadline would only time out, so it fails now with the remaining wait
-            const held = item.rateLimited ? Math.max(this.#globalUntil, this.rates.wait(item.route, now, true)) : 0
+            const routeFirm = item.rateLimited ? this.rates.wait(item.route, now, true) : 0
+            const held = item.rateLimited ? Math.max(this.#globalUntil, routeFirm) : 0
             if (held > now && held >= item.deadline) {
-                this.#pending.splice(index, 1)
+                this.#remove(item)
                 this.#bytes -= item.bytes
                 item.resume(
                     Effect.fail(
@@ -293,54 +505,46 @@ export class RestAdmission {
             }
             // Source GETs must remain admissible while uploads await their lazy stream bodies. While one request probes
             // an unidentified limit, the other rate-limited requests wait for its response
-            if (
-                (item.media
-                    ? this.#activeMedia >= this.settings.mediaConcurrency
-                    : this.#active >= this.#concurrency) ||
-                (item.rateLimited && this.#probe.kind === "inFlight")
-            ) {
-                index++
+            const slotFull = item.media
+                ? this.#activeMedia >= this.settings.mediaConcurrency
+                : this.#active >= this.#concurrency
+            const probeHeld = item.rateLimited && this.#probe.kind === "inFlight"
+            if (slotFull || probeHeld) {
+                if (item.rateLimited) {
+                    hasQueuedRateLimited = true
+                    if (probeHeld && !slotFull && this.#globalUntil <= now && item.probeHeldAt === undefined)
+                        item.probeHeldAt = now
+                    if (!hasRouteWait && (routeFirm > now || this.rates.wait(item.route, now) > now))
+                        hasRouteWait = true
+                }
                 continue
             }
-            const limited = item.rateLimited ? Math.max(this.#globalUntil, this.rates.wait(item.route, now)) : 0
+            const routeWait = item.rateLimited ? this.rates.wait(item.route, now) : 0
+            const limited = item.rateLimited ? Math.max(this.#globalUntil, routeWait) : 0
             const until = Math.max(item.until, limited)
             if (until > now) {
                 earliest = Math.min(earliest, until)
-                index++
+                if (item.rateLimited) {
+                    hasQueuedRateLimited = true
+                    if (routeWait > now) hasRouteWait = true
+                    this.#notifyProactiveWait(item, limited, now)
+                }
                 continue
             }
-            this.#pending.splice(index, 1)
-            this.#bytes -= item.bytes
-            if (item.media) this.#activeMedia++
-            else this.#active++
-            if (item.rateLimited) this.rates.reserve(item.route, now)
-            let released = false
-            const release: AdmissionRelease = () => {
-                if (released) return
-                released = true
-                if (item.media) this.#activeMedia--
-                else this.#active--
-                // A probe that ended without a response, such as after a network failure, passes the probe on. A probe
-                // that already answered, or whose recovery a newer pause replaced, no longer owns it
-                if (this.#probe.kind === "inFlight" && this.#probe.attempt === release) {
-                    this.#probe = { kind: "needed", repeats: this.#probe.repeats }
-                }
-                this.#pump()
-            }
-            if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
-                this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
-            }
-            item.release = release
-            item.resume(Effect.succeed(release))
+            if (this.#grantSlot(item, now)) bucketExhausted = true
         }
-        if (earliest !== Infinity)
-            this.#timer = this.logical.set(
-                () => this.#pump(),
-                Math.min(maximumTimerMs, Math.max(1, earliest - now)),
-                "REST admission queue",
-            )
+        if (this.#closed || this.#pumpPending) return
+        this.logical.clear(this.#timer)
+        this.#timer =
+            earliest === Infinity
+                ? undefined
+                : this.logical.set(
+                      () => this.#pump(),
+                      Math.min(maximumTimerMs, Math.max(1, earliest - now)),
+                      "REST admission queue",
+                  )
         // The same rule as diagnostics, so a call that waits for both a slot and a rate limit counts as held
-        this.#trackHold(this.rateLimitHold()?.reason)
+        this.#updateHold(now, hasQueuedRateLimited, hasRouteWait, bucketExhausted)
     }
 
     /**
@@ -399,6 +603,8 @@ export class RestAdmission {
             rateLimited = true,
             media = false,
             probe = true,
+            reportedWaitUntil = 0,
+            onRateLimitWait,
         } = request
         const mapAcquireFailure = options?.mapAcquireFailure
         const shouldRelease = options?.shouldRelease ?? (() => true)
@@ -428,18 +634,21 @@ export class RestAdmission {
                         rateLimited,
                         media,
                         probe,
+                        queuedIndex: -1,
+                        reportedWaitUntil,
+                        probeHeldAt: undefined,
+                        onRateLimitWait,
                         release: undefined,
                         resume,
                     }
                     item = entry
-                    this.#pending.push(entry)
+                    this.#enqueue(entry)
                     this.#bytes += bytes
                     this.#pump()
                     return Effect.sync(() => {
-                        const index = this.#pending.indexOf(entry)
-                        if (index !== -1) {
-                            this.#pending.splice(index, 1)
+                        if (this.#remove(entry)) {
                             this.#bytes -= bytes
+                            this.#compact()
                             this.#pump()
                         } else if (!handedOff && entry.release !== undefined) {
                             // #pump already granted a slot before interruption reached this caller
@@ -471,7 +680,16 @@ export class RestAdmission {
         this.#timer = undefined
         this.logical.clear(this.#holdTimer)
         this.#holdTimer = undefined
-        const pending = this.#pending.splice(0)
+        const pending: Pending[] = []
+        for (let index = this.#head; index < this.#queue.length; index++) {
+            const item = this.#queue[index]
+            if (item === undefined) continue
+            item.queuedIndex = -1
+            pending.push(item)
+        }
+        this.#queue.length = 0
+        this.#head = 0
+        this.#queued = 0
         this.#bytes = 0
         this.#probe = { kind: "none" }
         this.rates.clear()

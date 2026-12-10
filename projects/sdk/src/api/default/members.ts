@@ -22,6 +22,7 @@ import type {
 } from "#sdk/guilds"
 import type { PaginationError, UserIterationQuery } from "#sdk/pagination"
 import type { ResultAsync, Result } from "neverthrow"
+import type { CanManageBothInput, CanManageBothResult } from "#sdk/client"
 import type { CancelledError, ConfigurationError } from "#sdk/errors"
 import type {
     RequestOptions,
@@ -566,6 +567,17 @@ export interface Members {
         options?: RequestOptions,
     ): ResultAsync<GuildMember, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Return this bot's community membership from the enabled member cache when present, or fetch it remotely while
+     * coalescing concurrent misses for the same community onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid input or options fail before joining any in-flight request
+     */
+    getOrFetchSelf(
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<GuildMember, GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Check whether the bot, or the member named by options.actorUserId, is above a target member in the community's role hierarchy.
      * Pass actorUserId to check a moderator who ran a command, such as `{ actorUserId: message.author.id }`.
      * By default the helper fetches fresh guild, actor member, target member and role data in parallel, then applies hierarchy.canManage.
@@ -587,6 +599,20 @@ export interface Members {
         target: MemberReference,
         options?: CanManageOptions,
     ): ResultAsync<boolean, GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Check whether both an acting member and this bot outrank a target member in the community's role hierarchy under
+     * one shared set of guild, role and member reads.
+     * By default the helper fetches fresh observations in parallel. Pass `preferCache: true` in the input to reuse
+     * enabled guild, member and role caches when every required snapshot is present.
+     * One default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers any remote reads.
+     * Failure or cancellation waits for sibling request cleanup.
+     * Results cover only role hierarchy using point-in-time observations that may change before an action. They do not
+     * check permission bits or MFA, authorize an action or perform it
+     */
+    fetchCanManageBoth(
+        input: CanManageBothInput,
+        options?: RequestOptions,
+    ): ResultAsync<CanManageBothResult, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Fetch one page of members ordered by ascending user ID.
      * The limit option defaults to 100 and accepts 1–1,000.

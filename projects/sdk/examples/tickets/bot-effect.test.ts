@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
 import { Permissions } from "@neontechspace/fluxerly/effect"
-import { createTestBot, type TestBot, type WireChannel } from "@neontechspace/fluxerly/effect/testing"
+import { createTestBot, createTestWorld, type TestBot, type TestWorld } from "@neontechspace/fluxerly/effect/testing"
 import { bot } from "./bot-effect.ts"
 
 // Setup reads the category and the staff role from these variables
@@ -12,31 +12,29 @@ process.env.TICKET_CATEGORY_ID = categoryId
 process.env.TICKET_STAFF_ROLE_ID = staffRoleId
 
 // The example logs failures through onError, so a test bot collects them instead, to check that nothing failed
-const createReportingBot = (reported: string[]) =>
-    createTestBot({ ...bot, onError: (report) => Effect.sync(() => void reported.push(report.describe())) })
+const createReportingBot = (world: TestWorld, reported: string[]) =>
+    createTestBot({ ...bot, world, onError: (report) => Effect.sync(() => void reported.push(report.describe())) })
 
-// The fake Fluxer lists the community's channels and creates a ticket channel as requested
-function answerChannels(testBot: TestBot, channels: WireChannel[] = []) {
+// The seeded world already answers channel reads, so only channel creation needs a responder
+function answerChannelCreate(testBot: TestBot) {
     const { fixtures, rest } = testBot
-    const { guild } = fixtures.ids
-    rest.respond(`GET /guilds/${guild}/channels`, { body: [fixtures.channel(), ...channels] })
-    return rest.respond(`POST /guilds/${guild}/channels`, (request) => ({
+    return rest.respond(`POST /guilds/${fixtures.ids.guild}/channels`, (request) => ({
         body: fixtures.channel({ ...(request.body as object), id: fixtures.nextId() }),
     }))
 }
 
 test("!ticket opens a channel that only the member, the staff and the bot can see", async () => {
     const reported: string[] = []
+    const world = createTestWorld()
     // Effect.scoped shuts the test bot down once the conversation ends
-    const { ids, replies, requests, failures } = await Effect.runPromise(
+    const { replies, requests, failures } = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createReportingBot(reported)
-                const created = answerChannels(testBot)
+                const testBot = yield* createReportingBot(world, reported)
+                const created = answerChannelCreate(testBot)
                 yield* testBot.ready()
                 const replies = yield* testBot.say("!ticket")
                 return {
-                    ids: testBot.fixtures.ids,
                     replies,
                     requests: created.requests(),
                     failures: testBot.failures(),
@@ -47,6 +45,7 @@ test("!ticket opens a channel that only the member, the staff and the bot can se
 
     assert.deepEqual(failures, [])
     assert.deepEqual(reported, [])
+    const { ids } = world.fixtures
     // Request bodies are JSON in Fluxer's wire shape, where overwrite type 0 is a role and 1 a member
     const channel = requests[0]?.body as { name: string; parent_id: string; permission_overwrites: unknown[] }
     assert.equal(channel.name, `ticket-${ids.user}`)
@@ -66,17 +65,21 @@ test("!ticket opens a channel that only the member, the staff and the bot can se
 
 test("!ticket points to a ticket that is already open", async () => {
     const reported: string[] = []
-    const { openId, replies, requests, failures } = await Effect.runPromise(
+    const world = createTestWorld()
+    const open = world.fixtures.channel({
+        id: world.fixtures.nextId(),
+        name: `ticket-${world.fixtures.ids.user}`,
+        parent_id: categoryId,
+    })
+    world.channels.set(open.id, open)
+    const { replies, requests, failures } = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createReportingBot(reported)
-                const { fixtures } = testBot
-                const name = `ticket-${fixtures.ids.user}`
-                const open = fixtures.channel({ id: fixtures.nextId(), name, parent_id: categoryId })
-                const created = answerChannels(testBot, [open])
+                const testBot = yield* createReportingBot(world, reported)
+                const created = answerChannelCreate(testBot)
                 yield* testBot.ready()
                 const replies = yield* testBot.say("!ticket")
-                return { openId: open.id, replies, requests: created.requests(), failures: testBot.failures() }
+                return { replies, requests: created.requests(), failures: testBot.failures() }
             }),
         ),
     )
@@ -86,22 +89,24 @@ test("!ticket points to a ticket that is already open", async () => {
     assert.deepEqual(requests, [])
     assert.deepEqual(
         replies.map((message) => message.content),
-        [`A ticket is already open: <#${openId}>`],
+        [`A ticket is already open: <#${open.id}>`],
     )
 })
 
 test("!close deletes only ticket channels", async () => {
     const reported: string[] = []
-    const { ticketId, refused, deleted, failures } = await Effect.runPromise(
+    const world = createTestWorld()
+    const ticket = world.fixtures.channel({
+        id: world.fixtures.nextId(),
+        name: `ticket-${world.fixtures.ids.user}`,
+        parent_id: categoryId,
+    })
+    world.channels.set(ticket.id, ticket)
+    const { refused, deleted, failures } = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createReportingBot(reported)
-                const { fixtures, rest } = testBot
-                const name = `ticket-${fixtures.ids.user}`
-                const ticket = fixtures.channel({ id: fixtures.nextId(), name, parent_id: categoryId })
-                rest.respond(`GET /channels/${fixtures.ids.channel}`, { body: fixtures.channel() })
-                rest.respond(`GET /channels/${ticket.id}`, { body: ticket })
-                rest.respond(`DELETE /channels/${ticket.id}`, {})
+                const testBot = yield* createReportingBot(world, reported)
+                testBot.rest.respond(`DELETE /channels/${ticket.id}`, {})
                 yield* testBot.ready()
                 // The default channel is not in the ticket category, so it stays
                 const refused = yield* testBot.say("!close")
@@ -110,7 +115,7 @@ test("!close deletes only ticket channels", async () => {
                     .requests()
                     .filter((request) => request.method === "DELETE")
                     .map((request) => request.path)
-                return { ticketId: ticket.id, refused, deleted, failures: testBot.failures() }
+                return { refused, deleted, failures: testBot.failures() }
             }),
         ),
     )
@@ -121,5 +126,5 @@ test("!close deletes only ticket channels", async () => {
         refused.map((message) => message.content),
         ["Send !close inside a ticket channel"],
     )
-    assert.deepEqual(deleted, [`/channels/${ticketId}`])
+    assert.deepEqual(deleted, [`/channels/${ticket.id}`])
 })

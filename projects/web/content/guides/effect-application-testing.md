@@ -253,10 +253,112 @@ The `failures()` method returns handler and command failures that no `onError` h
 
 Closing the Scope dies with `UnhandledTestFailuresError` when such a failure happened and the test did not read it from `failures()`, so a broken handler fails the test. For code that registers handlers with `client.on`, `createTestClient` creates the same test client without bot options. See [Test a bot without Fluxer](/docs/testing/) and the [Effect testing reference](/docs/api/effect-testing/)
 
+### Run a test bot in one call with runTestBot
+
+When a test does not need to assemble its own outer `Effect.scoped` or `Effect.runPromise` wrapper, call `runTestBot(bot, run, options?)` from `@neontechspace/fluxerly/effect/testing`. It builds the test bot inside a managed Scope, provides an optional Effect `layer`, connects with `ready()` by default (pass `ready: false` to inspect state before connecting), accepts per-test `world`, `user` and `heartbeatIntervalMs` overrides, runs the Effect callback and unwraps any failure or `UnhandledTestFailuresError` when the Scope closes:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Context, Effect, Layer } from "effect"
+import { defineBot } from "@neontechspace/fluxerly/effect"
+import { runTestBot } from "@neontechspace/fluxerly/effect/testing"
+
+class PrefixService extends Context.Service<PrefixService, { readonly label: string }>()("example/PrefixService") {}
+
+const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            greet: {
+                execute: ({ reply }) =>
+                    Effect.gen(function* () {
+                        const service = yield* PrefixService
+                        return yield* reply(`${service.label}: ready`)
+                    }),
+            },
+        },
+    },
+})
+
+test("runTestBot provides a layer, seeds a world and closes the scope", async () => {
+    const turn = await runTestBot(bot, (testBot) => testBot.turn("!greet", { persona: "moderator" }), {
+        layer: Layer.succeed(PrefixService, { label: "Ops" }),
+        world: true,
+    })
+
+    assert.equal(turn.replies[0]?.content, "Ops: ready")
+})
+```
+
+## Use Effect-native responders and request gates
+
+The native test client's `rest.respond`, `rest.respondOnce` and `gateway.onCommand` accept handlers that return an `Effect` directly, with access to services and `Ref` state from the test's provided context. Use `rest.hold(matcher)` to pause one matching request until the test calls `hold.release(response?)` or `hold.reject(error?)`. On `@neontechspace/fluxerly/effect/testing`, `hold.request` is an `Effect<TestRequest>` that succeeds once the request arrives or dies with `ClientClosedError` on shutdown:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Context, Effect, Fiber, Layer, Ref } from "effect"
+import { createTestClient } from "@neontechspace/fluxerly/effect/testing"
+
+class TagService extends Context.Service<TagService, { readonly tag: string }>()("example/TagService") {}
+
+export const responderAndHoldTest = Effect.scoped(
+    Effect.gen(function* () {
+        const calls = yield* Ref.make(0)
+        const testClient = yield* createTestClient()
+
+        testClient.rest.respond("GET /users/@me", () =>
+            Effect.gen(function* () {
+                const service = yield* TagService
+                const count = yield* Ref.updateAndGet(calls, (value) => value + 1)
+                return {
+                    status: 200,
+                    body: testClient.fixtures.botUser({ username: `${service.tag}-${count}` }),
+                }
+            }),
+        )
+
+        yield* testClient.ready()
+        const me = yield* testClient.client.users.fetchSelf()
+
+        const gate = testClient.rest.hold("POST /channels/:id/messages")
+        const sendFiber = yield* Effect.forkScoped(
+            testClient.client.messages.send(testClient.fixtures.ids.channel, "queued"),
+        )
+        const intercepted = yield* gate.request
+        gate.release({
+            status: 200,
+            body: testClient.fixtures.message({ id: "888", content: "queued" }),
+        })
+        const sent = yield* Fiber.join(sendFiber)
+        return {
+            username: me.username,
+            interceptedContent: (intercepted.body as { content?: string }).content,
+            sentId: sent.id,
+        }
+    }),
+).pipe(Effect.provide(Layer.succeed(TagService, { tag: "worker" })))
+
+test("Effect responders read provided services and rest.hold gates concurrent fibers", async () => {
+    assert.deepEqual(await Effect.runPromise(responderAndHoldTest), {
+        username: "worker-1",
+        interceptedContent: "queued",
+        sentId: "888",
+    })
+})
+```
+
+The same stateful `createTestWorld`, `turn()`, `waitForHandled()`, `replay()`, `fixtures.decoded` / `createModelFixtures()` and `createDryRunTransport()` helpers described in [Test a bot without Fluxer](/docs/testing/) are exported from `@neontechspace/fluxerly/effect/testing` with Effect return types where they wait
+
 <details>
 <summary>Control SDK time with TestClock</summary>
 
 A native client captures the provided Effect `Clock` when `createClient` runs. Create the client inside the same provided Clock and Scope context when a test needs logical SDK time. `TestClock` can then advance event waits, message and reaction collectors, member-chunk timeouts, native command cooldowns, queued REST admission and deadlines, cache expiry, and presence or member-subscription pacing without real waiting
+
+When a client configured with `gateway: { compress: "zstd-stream" }` runs inside `createTestClient` or `createTestBot` under an adjustable `TestClock`, the test harness detects the fake clock and downgrades `zstd-stream` to uncompressed JSON frames automatically. Advancing `TestClock` across multiple heartbeats therefore never blocks or races against background zstd worker-pool callbacks. Under real time without `TestClock`, the in-memory gateway negotiates and exercises real `zstd-stream` compression end to end
+
+Under `TestClock`, `replay()` advances `TestClock` deterministically across `delayMs`, `atMs` and `intervalMs` entries, while `waitForHandled()` keeps its `timeoutMs` on real timers so a stalled handler fails cleanly even when `TestClock` is paused
 
 `TestClock` does not control protocol timestamps such as an HTTP-date `Retry-After`, external I/O including WebSockets, or process shutdown watchdogs. Those cases still need controlled transport responses or tests using real time
 

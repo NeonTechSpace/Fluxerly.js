@@ -1,4 +1,4 @@
-import { causeReasons, defectReason, inputDefect, readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
+import { causeReasons, inputDefect, readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -12,18 +12,15 @@ import {
     type ConnectError,
     type DefectReason,
 } from "#sdk/errors"
-import { clientServices } from "#sdk/internal/client-registry"
 import { record } from "#sdk/internal/decode/primitives"
 import { throwIfErr } from "#sdk/internal/failures"
 import { operationSignalError } from "#sdk/internal/operation-signal"
 import {
     ChildBridge,
     childClientOptions,
-    childFailureReason,
     createSupervisor,
-    readChildOptions,
+    runSupervisedChild,
     supervisorOptionError,
-    type ChildSettings,
     type SupervisorOwner,
 } from "#sdk/internal/supervisor"
 import {
@@ -271,15 +268,20 @@ function resultFromExit<A, E>(
     throw new SdkDefect(operation, causeReasons(exit.cause))
 }
 
-function defectReasons(error: unknown): DefectReason[] {
-    if (error instanceof SdkDefect && error.reasons.length > 0) return [...error.reasons]
-    return [defectReason(error)]
+function unpackDefectReasons(reasons: readonly DefectReason[]): DefectReason[] {
+    const flattened: DefectReason[] = []
+    for (const reason of reasons) {
+        if (reason.kind === "Defect" && reason.defect instanceof SdkDefect && reason.defect.reasons.length > 0)
+            flattened.push(...reason.defect.reasons)
+        else flattened.push(reason)
+    }
+    return flattened
 }
 
 /** Keep the first entry for each failure or fault value, which separate cleanup paths of one child run can each report */
 function distinctReasons(reasons: readonly DefectReason[]): DefectReason[] {
     const seen = new Set<unknown>()
-    return reasons.filter((reason) => {
+    return unpackDefectReasons(reasons).filter((reason) => {
         if (reason.kind === "Interruption") return true
         const value = reason.kind === "Failure" ? reason.failure : reason.defect
         if (seen.has(value)) return false
@@ -288,8 +290,15 @@ function distinctReasons(reasons: readonly DefectReason[]): DefectReason[] {
     })
 }
 
-function bridgeResult<A>(effect: Effect.Effect<A, SupervisorChildError>): Promise<Result<A, SupervisorChildError>> {
-    return Effect.runPromiseExit(effect).then((exit) => resultFromExit(exit, "supervisor.child.run"))
+function childResultFromExit(
+    exit: Exit.Exit<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError>,
+): Result<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError> {
+    if (Exit.isSuccess(exit)) return ok(exit.value)
+    if (Cause.hasDies(exit.cause) || Cause.hasInterrupts(exit.cause))
+        throw new SdkDefect("supervisor.child.run", distinctReasons(causeReasons(exit.cause)))
+    const reason = exit.cause.reasons.find((entry) => entry._tag === "Fail")
+    if (reason?._tag === "Fail") return err(reason.error)
+    throw new SdkDefect("supervisor.child.run", distinctReasons(causeReasons(exit.cause)))
 }
 
 function readyResult(owner: SupervisorOwner, options?: SupervisorWaitOptions) {
@@ -414,170 +423,133 @@ export function makeDefaultSupervisor(
         options: SupervisorChildOptions,
     ): ResultAsync<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError> =>
         new ResultAsync<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError>(
-            (async () => {
-                let bridge: ChildBridge | undefined
-                let client: Client | undefined
-                let stateObserver: { close(): void } | undefined
-                let shutdownAttempted = false
-                let outcome: Result<void, ConfigurationError | ConnectError | CancelledError | SupervisorChildError> =
-                    ok(undefined)
-                let running:
-                    | Promise<
-                          | {
-                                readonly kind: "client"
-                                readonly result: Result<void, ConnectError | CancelledError | ConfigurationError>
-                            }
-                          | { readonly kind: "defect"; readonly reasons: readonly DefectReason[] }
-                      >
-                    | undefined
-                const defects: DefectReason[] = []
-                // A stop the parent requested lets running work finish, while any other end stops at once
-                let stopRequested = false
-                const shutdownClient = async () => {
-                    if (!client || shutdownAttempted) return
-                    shutdownAttempted = true
-                    const drainMs = stopRequested ? bridge!.drainMs : 0
-                    await client.shutdown(drainMs > 0 ? { drainMs } : undefined)
-                }
-                try {
-                    main: {
-                        let settings: ChildSettings<ClientOptions, SupervisorChildOptions["configure"]>
-                        try {
-                            const read = readChildOptions<ClientOptions, SupervisorChildOptions["configure"]>(options)
-                            if (read instanceof ConfigurationError) {
-                                outcome = err(read)
-                                break main
-                            }
-                            settings = read
-                        } catch (error) {
-                            // Only the caller option reads run here, so a throw is an application fault
-                            defects.push(defectReason(error, "application"))
-                            break main
-                        }
-                        const opened = await bridgeResult(ChildBridge.open())
-                        if (opened.isErr()) {
-                            outcome = err(opened.error)
-                            break main
-                        }
-                        bridge = opened.value
-                        const initial = await bridgeResult(
-                            Effect.raceFirst(
-                                bridge
-                                    .waitForAssignment()
-                                    .pipe(Effect.map((assignment) => ({ kind: "assignment" as const, assignment }))),
-                                bridge.waitForStop().pipe(Effect.map(() => ({ kind: "stop" as const }))),
-                            ),
-                        )
-                        if (initial.isErr()) {
-                            outcome = err(initial.error)
-                            break main
-                        }
-                        if (initial.value.kind === "stop") break main
-                        const assigned = initial.value.assignment
-                        let createdClient: Client
-                        try {
-                            createdClient = createClient<undefined>(childClientOptions(settings, assigned, bridge))
-                        } catch (error) {
-                            if (!(error instanceof ConfigurationError)) throw error
-                            bridge.failed("configure")
-                            outcome = err(error)
-                            break main
-                        }
-                        client = createdClient
-                        const services = clientServices(createdClient)
-                        if (services) bridge.setSecretReader?.(() => services.logging.secrets)
-                        stateObserver = createdClient.observeState((state) => bridge!.state(state))
-                        const configured = Promise.resolve()
-                            .then(() => {
-                                const context: SupervisorChildContext = Object.freeze({
-                                    client: createdClient,
-                                    assignment: assigned,
-                                    signal: bridge!.signal,
-                                    ipc: makeDefaultChildIpc(bridge!),
-                                })
-                                // Avoid structural variance probing between Client<Message> and Client<NoInfer<Message>>
-                                return settings.configure(
-                                    context as unknown as Parameters<SupervisorChildOptions["configure"]>[0],
-                                )
-                            })
-                            // An Err result from configure fails setup like a throw
-                            .then(throwIfErr)
-                            .then(
-                                () => ({ kind: "configured" as const }),
-                                (error: unknown) => ({ kind: "defect" as const, error }),
-                            )
-                        const stopped = bridgeResult(bridge.waitForStop()).then((result) => ({
-                            kind: "stop" as const,
-                            result,
-                        }))
-                        const configuration = await Promise.race([configured, stopped])
-                        if (configuration.kind === "defect") {
-                            bridge.failed("configure")
-                            // Configure is application code. An SdkDefect it rethrows from an SDK call keeps its reasons
-                            const failure = configuration.error
-                            defects.push(
-                                ...(failure instanceof SdkDefect && failure.reasons.length > 0
-                                    ? failure.reasons
-                                    : [defectReason(new ApplicationError("supervisor child configure", failure))]),
-                            )
-                            break main
-                        }
-                        if (configuration.kind === "stop") {
-                            if (configuration.result.isErr()) outcome = err(configuration.result.error)
-                            break main
-                        }
-                        bridge.ready()
-                        bridge.state(createdClient.state)
-                        bridge.reportDiagnostics(() => createdClient.diagnostics())
-                        running = Promise.resolve(client.run()).then(
-                            (result) => ({ kind: "client" as const, result }),
-                            (error: unknown) => ({ kind: "defect" as const, reasons: defectReasons(error) }),
-                        )
-                        const settled = await Promise.race([running, stopped])
-                        if (settled.kind === "defect") {
-                            bridge.failed("client")
-                            break main
-                        }
-                        if (settled.kind === "client") {
-                            if (settled.result.isErr()) bridge.failed(childFailureReason(settled.result.error))
-                            outcome = settled.result
-                            break main
-                        }
-                        if (settled.result.isErr()) outcome = err(settled.result.error)
-                        else stopRequested = true
-                    }
-                } catch (error) {
-                    defects.push(...defectReasons(error))
-                } finally {
-                    try {
-                        await shutdownClient()
-                    } catch (error) {
-                        defects.push(...defectReasons(error))
-                    } finally {
-                        try {
-                            if (running) {
-                                const completed = await running
-                                if (completed.kind === "defect") defects.push(...completed.reasons)
-                            }
-                        } finally {
+            Effect.runPromiseExit(
+                runSupervisedChild<
+                    ClientOptions,
+                    SupervisorChildOptions["configure"],
+                    {
+                        readonly client: Client
+                        readonly rawClient: object
+                        readonly state: Client["state"]
+                        readonly diagnostics: () => ReturnType<Client["diagnostics"]>
+                        readonly run: () => Effect.Effect<void, ConnectError | CancelledError | ConfigurationError>
+                        readonly shutdown: (drainMs?: number) => Effect.Effect<void>
+                    },
+                    never,
+                    never
+                >(options, {
+                    native: false,
+                    openBridge: () => ChildBridge.open(),
+                    createClient: (settings, assigned, bridge) =>
+                        Effect.gen(function* () {
+                            let rawClient: Client
                             try {
-                                stateObserver?.close()
-                            } finally {
-                                try {
-                                    bridge?.close()
-                                } catch (error) {
-                                    defects.push(...defectReasons(error))
-                                }
+                                rawClient = createClient<undefined>(childClientOptions(settings, assigned, bridge))
+                            } catch (error) {
+                                if (error instanceof ConfigurationError) return yield* Effect.fail(error)
+                                return yield* Effect.die(error)
                             }
-                        }
-                    }
-                }
-                if (defects.length > 0) {
-                    if (outcome.isErr()) defects.unshift({ kind: "Failure", failure: outcome.error })
-                    throw new SdkDefect("supervisor.child.run", distinctReasons(defects))
-                }
-                return outcome
-            })(),
+                            let shutdownAttempted = false
+                            let runningPromise:
+                                Promise<Exit.Exit<void, ConnectError | CancelledError | ConfigurationError>> | undefined
+                            const shutdownOnce = (drainMs?: number): Effect.Effect<void> =>
+                                Effect.suspend(() => {
+                                    if (shutdownAttempted) return Effect.void
+                                    shutdownAttempted = true
+                                    return Effect.promise(async () => {
+                                        const result = await rawClient.shutdown(
+                                            drainMs !== undefined && drainMs > 0 ? { drainMs } : undefined,
+                                        )
+                                        if (
+                                            typeof result === "object" &&
+                                            result !== null &&
+                                            typeof result.isErr === "function" &&
+                                            result.isErr()
+                                        )
+                                            throw result.error
+                                    })
+                                })
+                            // Finalizers run in LIFO order: shutdownOnce runs first, then runningPromise settles, then stateObserver closes, then bridge closes
+                            yield* Effect.addFinalizer(() =>
+                                Effect.suspend(() =>
+                                    runningPromise === undefined
+                                        ? Effect.void
+                                        : Effect.promise(() => runningPromise!).pipe(
+                                              Effect.flatMap((exit) =>
+                                                  Exit.isFailure(exit) && Cause.hasDies(exit.cause)
+                                                      ? Effect.failCause(
+                                                            Cause.fromReasons<never>(
+                                                                exit.cause.reasons.filter(
+                                                                    (reason) => reason._tag === "Die",
+                                                                ),
+                                                            ),
+                                                        )
+                                                      : Effect.void,
+                                              ),
+                                          ),
+                                ),
+                            )
+                            yield* Effect.addFinalizer(() => shutdownOnce())
+                            return {
+                                client: rawClient,
+                                rawClient,
+                                get state() {
+                                    return rawClient.state
+                                },
+                                diagnostics: () => rawClient.diagnostics(),
+                                run: () =>
+                                    Effect.suspend(() => {
+                                        const pending = Promise.resolve(rawClient.run()).then(
+                                            (result) => (result.isOk() ? Exit.void : Exit.fail(result.error)),
+                                            (error: unknown) => Exit.die(error),
+                                        )
+                                        runningPromise = pending
+                                        return Effect.callback<
+                                            void,
+                                            ConnectError | CancelledError | ConfigurationError
+                                        >((resume) => {
+                                            void pending.then((exit) => resume(exit))
+                                        })
+                                    }),
+                                shutdown: (drainMs?: number) => shutdownOnce(drainMs),
+                            }
+                        }),
+                    observeState: (handle, bridge) =>
+                        Effect.acquireRelease(
+                            Effect.sync(() => handle.client.observeState((state) => bridge.state(state))),
+                            (observer) => Effect.sync(() => observer.close()),
+                        ).pipe(Effect.asVoid),
+                    configure: (settings, handle, assigned, bridge) =>
+                        Effect.callback<void, never>((resume) => {
+                            const context: SupervisorChildContext = Object.freeze({
+                                client: handle.client,
+                                assignment: assigned,
+                                signal: bridge.signal,
+                                ipc: makeDefaultChildIpc(bridge),
+                            })
+                            Promise.resolve()
+                                // Avoid structural variance probing between Client<Message> and Client<NoInfer<Message>>
+                                .then(() =>
+                                    settings.configure(
+                                        context as unknown as Parameters<SupervisorChildOptions["configure"]>[0],
+                                    ),
+                                )
+                                // An Err result from configure fails setup like a throw
+                                .then(throwIfErr)
+                                .then(
+                                    () => resume(Effect.void),
+                                    (error: unknown) =>
+                                        resume(
+                                            Effect.die(
+                                                error instanceof SdkDefect && error.reasons.length > 0
+                                                    ? error
+                                                    : new ApplicationError("supervisor child configure", error),
+                                            ),
+                                        ),
+                                )
+                        }),
+                }),
+            ).then(childResultFromExit),
         )
     const child: SupervisorTools["child"] = Object.freeze({
         // Avoid structural variance probing across SupervisorChildOptions -> Client -> EventEntryOf on the frozen wrapper

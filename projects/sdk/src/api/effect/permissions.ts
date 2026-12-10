@@ -1,8 +1,14 @@
-import type { ChannelPermissions, PermissionFetchOptions, PermissionInput, PermissionTarget } from "#sdk/permissions"
+import type {
+    ChannelPermissions,
+    PermissionFetchOptions,
+    PermissionInput,
+    PermissionTarget,
+    RolePermissionInput,
+} from "#sdk/permissions"
 import type { GuildOperationFailure, MemberReference } from "#sdk/guilds"
 import type * as Effect from "effect/Effect"
 import type { ChannelOperationFailure } from "#sdk/channels"
-import type { RequestOptions } from "#sdk/client"
+import type { AuthoritySnapshot, AuthoritySnapshotInput, RequestOptions } from "#sdk/client"
 
 /** Calculate permission bits from supplied snapshots or freshly fetched resources.
  * These results do not account for timeouts or role hierarchy and do not prove an action will succeed
@@ -32,6 +38,20 @@ export interface PermissionHelpers {
      * Returns the value synchronously, as in the default API, because the calculation is pure
      */
     calculate(input: PermissionInput): bigint
+    /**
+     * Calculate permission flags granted by a community role set (including the implicit everyone role) without
+     * requiring a GuildMember snapshot.
+     * No request or cache read is made, and connection state is irrelevant, including after client shutdown.
+     * The bigint result ranges from 0n through 18_446_744_073_709_551_615n and preserves unknown flags.
+     * Base Administrator grants all flags. Otherwise the calculation applies everyone and combined role overwrites for
+     * an optional channel or thread with its parentChannel, clearing inapplicable channel bits to match Fluxer.
+     * Missing or inconsistent input is misuse and throws GuildOperationError for permissions.calculate with reason
+     * input in both APIs
+     *
+     * @remarks
+     * Returns the value synchronously, as in the default API, because the calculation is pure
+     */
+    calculateForRoles(input: RolePermissionInput): bigint
     /**
      * Fetch guild, member, role and optional channel data, then calculate their permission flags.
      * Use fetchChannels for every channel of a community.
@@ -109,4 +129,18 @@ export interface PermissionHelpers {
         target: MemberReference,
         options?: RequestOptions,
     ): Effect.Effect<readonly ChannelPermissions[], GuildOperationFailure | ChannelOperationFailure>
+    /**
+     * Load guild, role, actor, bot and optional target and channel snapshots in one coordinated pass and return their
+     * calculated permission bits and optional role-hierarchy verdicts.
+     * Pass `preferCache: true` in the input to reuse enabled guild, role, member and channel caches when present. When
+     * cached roles omit any role held by the actor, bot or target member, the loader refreshes the community role list
+     * once. When `channelId` names a thread, its parent channel is also loaded and used for thread permission rules.
+     * Underlying fetches can enter enabled caches, while the combined snapshot itself is not cached.
+     * The default deadline, rest.defaultTimeoutMs (30,000 ms unless configured), covers all remote reads together.
+     * Underlying reads are separate point-in-time observations and do not guarantee a later action will succeed
+     */
+    fetchSnapshot(
+        input: AuthoritySnapshotInput,
+        options?: RequestOptions,
+    ): Effect.Effect<AuthoritySnapshot, GuildOperationFailure | ChannelOperationFailure>
 }

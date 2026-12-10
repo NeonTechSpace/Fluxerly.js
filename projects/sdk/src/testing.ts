@@ -45,19 +45,24 @@
  */
 // Checked first, so an unsupported Node.js version fails with a clear message before any other SDK code runs
 import "./internal/node-version.js"
+import { clearTimeout as realClearTimeout, setTimeout as realSetTimeout } from "node:timers"
+import type { Result, ResultAsync } from "neverthrow"
 import type { ClientCounters, LogRecord } from "./logging.js"
 import type { ClientOptions, OperationOptions } from "./client.js"
+import type { EventMap, EventName } from "./events.js"
 import type { Message, MessageCore, MessageFields, SelectedMessage } from "./messages.js"
 import { createClient, type Client } from "./api/default/client.js"
 import { installTestBot, type BotOptions } from "./api/default/bot.js"
 import { clientServices } from "./internal/client-registry.js"
 import type { CommandArgumentSchema } from "./command-arguments.js"
 import type { GatewayErrorData } from "./gateway-payloads.js"
-import { ApplicationError, ConfigurationError, SdkDefect } from "./errors.js"
+import { ApplicationError, ClientClosedError, ConfigurationError, SdkDefect } from "./errors.js"
 import { attachCreationClock } from "./internal/client.js"
 import { throwIfErr } from "./internal/failures.js"
 import { checkTestOptionKeys, clientWork, defaultTestSettingKeys, TestHarness } from "./internal/testing/harness.js"
 import { ManualClock } from "./internal/testing/manual-clock.js"
+import { TestTimeoutError } from "./internal/testing/errors.js"
+import { waitTimeout } from "./internal/testing/wait.js"
 import { botOptionKeys } from "./internal/bot-runner.js"
 import type {
     TestDisconnectOptions,
@@ -66,47 +71,73 @@ import type {
     TestGatewayCommand,
     TestReactOptions,
     TestReactionTarget,
+    TestReplayEvent,
+    TestReplayOptions,
     TestRequest,
     TestRest,
     TestSayOptions,
     TestSettings,
+    TestTurnResult,
+    TestWaitForHandledOptions,
     TestWaitOptions,
     TestWorld,
 } from "./internal/testing/types.js"
 import type { Fixtures, WireMessage } from "./internal/testing/fixtures.js"
 
 export { createTestWorld } from "./internal/testing/world.js"
+export { createDryRunTransport } from "./internal/testing/dry-run.js"
 export {
     createFixtures,
+    createModelFixtures,
     fixtures,
     fixtureToken,
     type Fixtures,
+    type ModelFixtureIds,
+    type ModelFixtures,
+    type WireAttachment,
+    type WireAuditLogChange,
+    type WireAuditLogEntry,
     type WireChannel,
+    type WireDmChannel,
     type WireForumChannel,
     type WireGuild,
     type WireGuildCreate,
     type WireGuildCreateOverrides,
+    type WireInvite,
+    type WireInviteChannel,
+    type WireInviteGuild,
     type WireMember,
+    type WireMemberChunk,
     type WireMessage,
     type WireOverrides,
+    type WirePermissionOverwrite,
+    type WireReactionAdd,
+    type WireReactionEmoji,
     type WireRole,
+    type WireStageInstance,
     type WireThread,
     type WireUser,
     type WireVoiceIceServer,
     type WireVoiceServerUpdate,
     type WireVoiceSignal,
+    type WireVoiceState,
 } from "./internal/testing/fixtures.js"
 export type {
+    DryRunTransport,
+    DryRunTransportOptions,
     TestGateway,
     TestGatewayCommand,
     TestGatewayCommandControls,
     TestGatewayCommandHandler,
     TestGatewayCommandMatcher,
     TestGatewayRoute,
+    TestHold,
     TestPersona,
     TestPersonaName,
     TestReactOptions,
     TestReactionTarget,
+    TestReplayEvent,
+    TestReplayOptions,
     TestRequest,
     TestRequestFile,
     TestRequestMatcher,
@@ -114,14 +145,30 @@ export type {
     TestResponse,
     TestRest,
     TestRoute,
+    TestTurnBan,
+    TestTurnChannelEdit,
+    TestTurnDeletion,
+    TestTurnKick,
+    TestTurnReaction,
+    TestTurnResult,
+    TestTurnRoleChange,
+    TestWaitForHandledOptions,
     TestWorld,
     TestWorldApplication,
+    TestWorldBan,
+    TestWorldCapabilitiesOptions,
+    TestWorldCapabilityViolation,
+    TestWorldChannelOverwrite,
     TestWorldDmChannel,
+    TestWorldGuild,
+    TestWorldGuildOptions,
     TestWorldHandledEvent,
     TestWorldInstallOptions,
     TestWorldOptions,
+    TestWorldPersonaConfig,
     TestWorldReactionState,
     TestWorldRestTarget,
+    TestWorldSnapshot,
 } from "./internal/testing/types.js"
 export type {
     TestDisconnectOptions,
@@ -279,6 +326,32 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
      */
     idle(options?: TestWaitOptions): Promise<void>
     /**
+     * Wait for the next matching occurrence of event and settle once all subscribed handlers finish processing it.
+     * Without timeoutMs the wait has no SDK deadline. With timeoutMs, a real-time timer bounds both waiting for the
+     * event and waiting for handlers to finish
+     *
+     * @remarks
+     * Registration happens synchronously when called, before the returned promise settles, so call waitForHandled
+     * before emitting the dispatch that triggers the handler. Rejects with TestTimeoutError when options.timeoutMs
+     * elapses and with ClientClosedError on shutdown. Invalid event names or options throw ConfigurationError
+     */
+    waitForHandled<K extends EventName>(
+        event: K,
+        options?: TestWaitForHandledOptions<EventMap<M>[K]>,
+    ): Promise<EventMap<M>[K]>
+    /**
+     * Replay a recorded or scrubbed sequence of gateway dispatches deterministically.
+     * Each entry accepts Fluxerly's capture shape (`{ event, payload }`), `{ type, payload }` or raw gateway frames
+     * (`{ t, d }`), with optional delayMs, atMs or intervalMs spacing.
+     * When running under a controllable test clock, delays advance the clock deterministically. On real time, delays use
+     * real timers. By default the client settles after each event before moving to the next
+     *
+     * @remarks
+     * Invalid tapes or options throw ConfigurationError before delivering any dispatch. Rejects with ClientClosedError
+     * after shutdown and TestTimeoutError when options.timeoutMs elapses
+     */
+    replay(events: Iterable<TestReplayEvent>, options?: TestReplayOptions): Promise<void>
+    /**
      * Move the manual test clock forward by ms milliseconds, then resolve once the client has settled at the new time.
      * The clock stops at each SDK deadline on the way, in order, and waits there until the work it starts has settled,
      * as idle does, before it moves on. So a task scheduled with delayMs runs once the clock reaches its delay, and an
@@ -377,12 +450,71 @@ function openTestClient(options: TestClientOptions<MessageFields | undefined>): 
         await closing
         harness.checkFailures()
     }
+    const waitForHandled = <K extends EventName>(
+        event: K,
+        waitOptions?: TestWaitForHandledOptions<EventMap<Message>[K]>,
+    ): Promise<EventMap<Message>[K]> => {
+        const timeoutMs = waitTimeout(waitOptions, ["timeoutMs", "filter"])
+        const filter = waitOptions?.filter
+        if (filter !== undefined && typeof filter !== "function")
+            throw new ConfigurationError("configuration", "Test waitForHandled filter must be a function")
+        if (harness.isClosed) return Promise.reject(new ClientClosedError())
+        const subscription = client.subscribe(event)
+        const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs
+        return (async () => {
+            let timer: ReturnType<typeof realSetTimeout> | undefined
+            const timedOut =
+                timeoutMs === undefined
+                    ? undefined
+                    : new Promise<never>((_resolve, reject) => {
+                          timer = realSetTimeout(
+                              () => reject(new TestTimeoutError("waitForHandled", timeoutMs)),
+                              timeoutMs,
+                          )
+                      })
+            timedOut?.catch(() => {
+                // allow-silent: Timeout rejection is observed through Promise.race when it wins
+            })
+            const raceTimeout = <A>(promise: Promise<A>): Promise<A> =>
+                timedOut === undefined ? promise : Promise.race([promise, timedOut])
+            try {
+                while (true) {
+                    const next = await raceTimeout(Promise.resolve(subscription.next()))
+                    if (next.isErr()) throw next.error
+                    if (next.value === null) throw new ClientClosedError()
+                    if (filter === undefined || filter(next.value)) {
+                        subscription.close()
+                        const remaining = deadline === undefined ? undefined : deadline - Date.now()
+                        if (remaining !== undefined && remaining <= 0)
+                            throw new TestTimeoutError("waitForHandled", timeoutMs!)
+                        try {
+                            await raceTimeout(
+                                harness.idle(
+                                    clientWork(client),
+                                    remaining === undefined ? undefined : { timeoutMs: remaining },
+                                ),
+                            )
+                        } catch (error) {
+                            if (error instanceof TestTimeoutError)
+                                throw new TestTimeoutError("waitForHandled", timeoutMs!)
+                            throw error
+                        }
+                        return next.value
+                    }
+                }
+            } finally {
+                realClearTimeout(timer)
+                subscription.close()
+            }
+        })()
+    }
     const test = Object.freeze({
         client,
         fixtures: harness.fixtures,
         rest: Object.freeze({
             respond: harness.http.respond.bind(harness.http),
             respondOnce: harness.http.respondOnce.bind(harness.http),
+            hold: harness.http.hold.bind(harness.http),
         }),
         gateway: Object.freeze({
             onCommand: harness.gateway.onCommand.bind(harness.gateway),
@@ -391,6 +523,10 @@ function openTestClient(options: TestClientOptions<MessageFields | undefined>): 
         ready: async (options?: OperationOptions) => {
             const connected = await client.connect(options)
             if (connected.isErr()) throw connected.error
+            await harness.syncReadyGuilds(
+                clientWork(client),
+                options?.signal instanceof AbortSignal ? options.signal : undefined,
+            )
         },
         emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
             harness.gateway.emit(type, payload, options),
@@ -402,12 +538,29 @@ function openTestClient(options: TestClientOptions<MessageFields | undefined>): 
         logs: () => harness.logs(),
         failures: () => harness.failures(),
         idle: (options?: TestWaitOptions) => harness.idle(clientWork(client), options),
+        waitForHandled,
+        replay: (events: Iterable<TestReplayEvent>, replayOptions?: TestReplayOptions) =>
+            harness.replay(clientWork(client), events, replayOptions),
         advance: (ms: number) => harness.advance(clientWork(client), ms),
         counters: () => client.diagnostics().counters,
         shutdown,
         [Symbol.asyncDispose]: shutdown,
     })
     return { test, harness }
+}
+
+function unwrapDefaultSetupState(value: unknown): unknown {
+    throwIfErr(value)
+    if (
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { isOk?: unknown }).isOk === "function" &&
+        typeof (value as { isErr?: unknown }).isErr === "function" &&
+        "value" in value &&
+        (value as unknown as { isOk(): boolean }).isOk()
+    )
+        return (value as { readonly value: unknown }).value
+    return value
 }
 
 /**
@@ -422,7 +575,8 @@ export type TestBotOptions<
     F extends MessageFields | undefined = undefined,
     S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     G extends Readonly<Record<string, unknown>> = {},
-> = Omit<BotOptions<F, S, G>, "token" | "transport" | "instance"> &
+    State = void,
+> = Omit<BotOptions<F, S, G, State>, "token" | "transport" | "instance"> &
     Omit<TestSettings, "token"> &
     TestClockSettings & {
         /** Token passed to the client, never sent anywhere. Omit it or pass undefined to use the fixture token */
@@ -430,7 +584,8 @@ export type TestBotOptions<
     }
 
 /**
- * A test client running a bot written for runBot, with say and react to send user messages and reactions to the bot
+ * A test client running a bot written for runBot, with say, turn and react to send user messages and reactions to the
+ * bot and inspect high-level outcomes
  *
  * @category Testing
  */
@@ -483,6 +638,16 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      */
     say(content: string, options?: TestSayOptions): Promise<readonly WireMessage[]>
     /**
+     * Deliver a message with this content from a human user like say, wait until the bot settles, and return a
+     * structured summary of the incoming message and every successful bot reply, edit, deletion, reaction, role change,
+     * channel edit, ban and kick recorded during the turn. Run ready first
+     *
+     * @remarks
+     * Rejects with TestTimeoutError when options.timeoutMs elapses while the bot is still busy, and rejects with
+     * ClientClosedError after shutdown. Invalid content or options throw ConfigurationError
+     */
+    turn(content: string, options?: TestSayOptions): Promise<TestTurnResult>
+    /**
      * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
      * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
      * does, and return the messages the bot sent meanwhile in send order. Run ready first.
@@ -512,9 +677,12 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
  * and teardown callback, with the same handler contexts, delivery defaults and command router as runBot. Handlers and
  * commands are registered at once, and ready runs setup before connecting, as runBot does, so a test drives the bot
  * exactly as Fluxer would.
+ * When setup returns a non-undefined value, resolved promise or Ok result, it flows into event handlers, commands and
+ * teardown as typed state, matching runBot.
  * The setup signal aborts when shutdown starts, and teardown runs once after client shutdown finishes.
- * It returns the controls of createTestClient plus say and react, and shutdown or `await using` cleans it up. Automatic gateway
- * filtering sees the bot's handlers, commands and setup registrations, and emit rejects dispatches that list suppresses
+ * It returns the controls of createTestClient plus say, turn and react, and shutdown or `await using` cleans it up.
+ * Automatic gateway filtering sees the bot's handlers, commands and setup registrations, and emit rejects dispatches
+ * that list suppresses
  *
  * @remarks
  * Invalid options throw ConfigurationError, as runBot does, and a commands register callback that throws throws its
@@ -548,7 +716,54 @@ export function createTestBot<
     const F extends MessageFields | undefined = undefined,
     const S extends Readonly<Record<string, unknown>> = Readonly<Record<string, CommandArgumentSchema | undefined>>,
     const G extends Readonly<Record<string, unknown>> = {},
->(options: TestBotOptions<F, S, G>): TestBot<SelectedMessage<F>> {
+    SetupReturn = void,
+>(
+    options: Omit<
+        TestBotOptions<
+            F,
+            S,
+            G,
+            NoInfer<
+                SetupReturn extends ResultAsync<infer Value, unknown>
+                    ? Value
+                    : Awaited<SetupReturn> extends infer Resolved
+                      ? Resolved extends Result<infer Value, unknown>
+                          ? Value
+                          : Resolved
+                      : never
+            >
+        >,
+        "setup" | "teardown"
+    > & {
+        /** Startup callback that ready runs before connecting. A non-undefined returned value, awaited promise or Ok result becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>, context: { readonly signal: AbortSignal }) => SetupReturn
+        /** Cleanup callback run once after client shutdown finishes, receiving the setup state when setup produced one */
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [
+                NoInfer<
+                    SetupReturn extends ResultAsync<infer Value, unknown>
+                        ? Value
+                        : Awaited<SetupReturn> extends infer Resolved
+                          ? Resolved extends Result<infer Value, unknown>
+                              ? Value
+                              : Resolved
+                          : never
+                >,
+            ] extends [void]
+                ? undefined
+                : NoInfer<
+                      SetupReturn extends ResultAsync<infer Value, unknown>
+                          ? Value
+                          : Awaited<SetupReturn> extends infer Resolved
+                            ? Resolved extends Result<infer Value, unknown>
+                                ? Value
+                                : Resolved
+                            : never
+                  >,
+        ) => unknown
+    },
+): TestBot<SelectedMessage<F>> {
     if (typeof options !== "object" || options === null || Array.isArray(options))
         throw new ConfigurationError("configuration", "Bot options must be an object")
     checkTestOptionKeys(options, [...botOptionKeys, ...defaultTestSettingKeys])
@@ -571,9 +786,25 @@ export function createTestBot<
         ...clientOptions,
         ...(token === undefined ? {} : { token }),
     } as TestClientOptions<MessageFields | undefined>)
+    let setupStateReady = false
+    let setupStateValue: unknown
+    const trackedSetup =
+        typeof setup === "function"
+            ? async (client: Client<Message>, context: { readonly signal: AbortSignal }) => {
+                  const raw = await (
+                      setup as unknown as (
+                          client: Client<Message>,
+                          context: { readonly signal: AbortSignal },
+                      ) => unknown
+                  )(client, context)
+                  setupStateValue = unwrapDefaultSetupState(raw)
+                  setupStateReady = true
+                  return raw
+              }
+            : setup
     let runSetup: (signal: AbortSignal) => Promise<void>
     try {
-        runSetup = installTestBot<Message>(test.client, { events, ignoreBots, commands, setup } as never)
+        runSetup = installTestBot<Message>(test.client, { events, ignoreBots, commands, setup: trackedSetup } as never)
     } catch (error) {
         // The client owns no socket yet, and its cleanup failure is logged by the client, as runBot does
         void test
@@ -601,10 +832,22 @@ export function createTestBot<
             shutdownError = error
             hasShutdownError = true
         }
+        if (setupDone !== undefined) {
+            await setupDone.catch(() => {
+                // allow-silent: Any setup failure is reported by ready(), while shutdown waits for setup to settle before teardown
+            })
+        }
         if (teardown !== undefined) {
             teardownDone ??= (async () => {
                 try {
-                    throwIfErr(await (teardown as unknown as (client: Client<Message>) => unknown)(test.client))
+                    throwIfErr(
+                        await (setupStateReady && setupStateValue !== undefined
+                            ? (teardown as unknown as (client: Client<Message>, state?: unknown) => unknown)(
+                                  test.client,
+                                  setupStateValue,
+                              )
+                            : (teardown as unknown as (client: Client<Message>) => unknown)(test.client)),
+                    )
                     return { ok: true as const }
                 } catch (error) {
                     return {
@@ -615,7 +858,27 @@ export function createTestBot<
             })()
             const outcome = await teardownDone
             if (hasShutdownError) {
-                teardownReported = true
+                if (!outcome.ok && !teardownReported) {
+                    teardownReported = true
+                    if (
+                        shutdownError instanceof Error &&
+                        shutdownError.cause === undefined &&
+                        Object.isExtensible(shutdownError)
+                    ) {
+                        Object.defineProperty(shutdownError, "cause", {
+                            value: outcome.error,
+                            enumerable: false,
+                            configurable: true,
+                            writable: true,
+                        })
+                        throw shutdownError
+                    }
+                    throw new SuppressedError(
+                        outcome.error,
+                        shutdownError,
+                        "Both test shutdown and bot teardown failed",
+                    )
+                }
                 throw shutdownError
             }
             if (!outcome.ok && !teardownReported) {
@@ -628,12 +891,15 @@ export function createTestBot<
     }
     const say = (content: string, sayOptions?: TestSayOptions) =>
         harness.say(clientWork(test.client), content, sayOptions)
+    const turn = (content: string, turnOptions?: TestSayOptions) =>
+        harness.turn(clientWork(test.client), content, turnOptions)
     const react = (target: TestReactionTarget, emoji: string, reactOptions?: TestReactOptions) =>
         harness.react(clientWork(test.client), { target, emoji, options: reactOptions })
     return Object.freeze({
         ...test,
         ready,
         say,
+        turn,
         react,
         shutdown,
         [Symbol.asyncDispose]: shutdown,

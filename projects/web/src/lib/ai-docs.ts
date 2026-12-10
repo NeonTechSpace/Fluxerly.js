@@ -89,7 +89,7 @@ export function indexText(): string {
         ...startHere,
         ...features,
         ...groups,
-        `## Reference\n\n- [Client methods by task, JavaScript & TypeScript](${site}${base}api/tasks-js.md)\n- [Client methods by task, Effect API](${site}${base}api/tasks-effect.md)\n- [Every client method by task](${site}${base}api/tasks.md)\n- [Fluxer endpoints](${site}${base}api/endpoints.md): Every bot HTTP route mapped to its Fluxerly method or fallback\n- [Error and log codes](${site}${base}codes.md): Every SDK error code, operation reason and log record code\n- [The whole reference, condensed](${site}${base}llms-reference.txt): Every export with its signatures and members`,
+        `## Reference\n\n- [Client methods by task, JavaScript & TypeScript](${site}${base}api/tasks-js.md)\n- [Client methods by task, Effect API](${site}${base}api/tasks-effect.md)\n- [Every client method by task](${site}${base}api/tasks.md)\n- [Fluxer endpoints](${site}${base}api/endpoints.md): Every bot HTTP route mapped to its Fluxerly method or fallback\n- [Error and log codes](${site}${base}codes.md): Every SDK error code, operation reason and log record code\n- [The whole reference, condensed](${site}${base}llms-reference.txt): Every export with its signatures and members across the main, Effect, testing and focused subpath entry points`,
         ...(versions.length ? [`## Other versions\n\n${versions.join("\n")}`] : []),
         `## Optional\n\n- [All guides in one file](${site}${base}llms-full.txt)`,
     ]

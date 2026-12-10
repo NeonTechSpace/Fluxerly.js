@@ -35,6 +35,31 @@ export interface VoiceWaveformOptions {
 const defaultMaxPoints = 256
 /** One waveform byte per this many seconds of audio, until the most points are reached (VoiceMessageRecordingUtils.ts:20) */
 const secondsPerPoint = 0.1
+const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/** Encode bytes as standard Base64 without depending on Node's Buffer global */
+function bytesToBase64(bytes: Uint8Array): string {
+    let output = ""
+    let index = 0
+    for (; index + 2 < bytes.length; index += 3) {
+        const chunk = (bytes[index]! << 16) | (bytes[index + 1]! << 8) | bytes[index + 2]!
+        output +=
+            base64Alphabet[(chunk >>> 18) & 63]! +
+            base64Alphabet[(chunk >>> 12) & 63]! +
+            base64Alphabet[(chunk >>> 6) & 63]! +
+            base64Alphabet[chunk & 63]!
+    }
+    const remaining = bytes.length - index
+    if (remaining === 1) {
+        const b0 = bytes[index]!
+        output += `${base64Alphabet[b0 >>> 2]!}${base64Alphabet[(b0 & 3) << 4]!}==`
+    } else if (remaining === 2) {
+        const b0 = bytes[index]!
+        const b1 = bytes[index + 1]!
+        output += `${base64Alphabet[b0 >>> 2]!}${base64Alphabet[((b0 & 3) << 4) | (b1 >>> 4)]!}${base64Alphabet[(b1 & 15) << 2]!}=`
+    }
+    return output
+}
 
 /**
  * Compute a voice note's duration and waveform from decoded audio samples, with the same steps as Fluxer's apps
@@ -116,7 +141,7 @@ export function voiceWaveform(
             )
     return Object.freeze({
         duration: Math.max(1, Math.round(seconds)),
-        waveform: Buffer.from(bytes).toString("base64"),
+        waveform: bytesToBase64(bytes),
     })
 }
 

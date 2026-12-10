@@ -55,6 +55,10 @@
  */
 // Checked first, so an unsupported Node.js version fails with a clear message before any other SDK code runs
 import "./internal/node-version.js"
+// Make FluxerlyError instances yieldable inside Effect.gen at runtime without leaking Effect types into default declarations
+import "./internal/effect-error-yield.js"
+import * as Effect from "effect/Effect"
+import { errors, type NotFoundResource } from "./error-tools.js"
 
 // ---------------------------------------------------------------------------
 // Core entry points: Bot runner, client, service layer, webhooks and OAuth
@@ -71,24 +75,35 @@ export type {
     BotEvents,
     BotOptions,
     HandlerServices,
+    NativeBotCommandRouter,
+    NativeBotGuardNarrow,
+    NativeBotStateGuard,
+    WithNativeBotState,
 } from "./api/effect/bot.js"
 export { CriticalWorkerStoppedError } from "./bot-runner.js"
 export type { RunBotOptions } from "./bot-runner.js"
-export { createClient } from "./api/effect/client.js"
+export { createClient, onReactionAdd } from "./api/effect/client.js"
 export type { Client, ClientOptions, ScheduledTask } from "./api/effect/client.js"
 export { FluxerClient } from "./api/effect/service.js"
 export type { FluxerClientConfigOptions, FluxerClientLayerOptions } from "./api/effect/service.js"
 export type {
     AuditedRequestOptions,
+    AuthoritySnapshot,
+    AuthoritySnapshotInput,
     CacheDiagnostic,
     CacheEntriesOptions,
     CachedResources,
     CacheKind,
+    CanManageBothInput,
+    CanManageBothResult,
+    ClientCacheOptions,
     ClientDiagnostics,
     ConnectionRecoveryOptions,
     ConnectionState,
     GatewayOptions,
+    OnReactionAddOptions,
     OperationSignal,
+    PresenceSetOptions,
     RequestOptions,
     RestRateLimitHold,
     ScheduleOptions,
@@ -143,6 +158,7 @@ export type {
 export type { CommandContextHelpOptions, CommandHelpOptions } from "./command-help.js"
 export type {
     CanManageGuardOptions,
+    ChannelOnlyOptions,
     CommandCooldownClaim,
     CommandCooldownRequest,
     CommandCooldownPer,
@@ -153,6 +169,7 @@ export type {
     GuildMessageRefinement,
     NarrowedCommandContext,
     NarrowedMessage,
+    ParseQuotedOptions,
     PrefixCommandGuardResult,
     PrefixCommandPrefixValue,
     PrefixCommandParsing,
@@ -175,6 +192,8 @@ export type {
     CommandRequirements,
     Commands,
     CooldownStore,
+    EffectCommandContextHelpOptions,
+    EffectCommandHelpOptions,
     EffectRequirements,
     MemoryCooldownStore,
     PrefixCommand,
@@ -197,7 +216,54 @@ export type {
 // Errors, logging and observability
 // ---------------------------------------------------------------------------
 export { describeError, errors } from "./error-tools.js"
-export type { DescribeErrorOptions, ErrorMatchHandlers, ErrorTools, NotFoundResource } from "./error-tools.js"
+export type {
+    DescribeErrorOptions,
+    ErrorMatchHandlers,
+    ErrorSummary,
+    ErrorTools,
+    NotFoundResource,
+    WriteClassification,
+} from "./error-tools.js"
+
+/**
+ * Pipeable Effect combinator that turns an SDK HTTP 404 failure (optionally narrowed to one `NotFoundResource`) into
+ * `Effect.succeed(undefined)`, leaving every other failure, defect and interruption untouched.
+ * Throws HelperError synchronously when `resource` is not a valid NotFoundResource
+ *
+ * @category Errors
+ */
+export function notFoundToUndefined(
+    resource?: NotFoundResource,
+): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A | undefined, E, R> {
+    errors.isNotFound(undefined, resource)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.catchIf(
+            effect,
+            (error) => errors.isNotFound(error, resource),
+            () => Effect.succeed(undefined),
+        )
+}
+
+/**
+ * Pipeable Effect combinator that swallows an SDK HTTP 404 failure (optionally narrowed to one `NotFoundResource`) and
+ * discards the success value as `void`, leaving every other failure, defect and interruption untouched.
+ * Throws HelperError synchronously when `resource` is not a valid NotFoundResource
+ *
+ * @category Errors
+ */
+export function ignoreNotFound(
+    resource?: NotFoundResource,
+): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<void, E, R> {
+    errors.isNotFound(undefined, resource)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.asVoid(
+            Effect.catchIf(
+                effect,
+                (error) => errors.isNotFound(error, resource),
+                () => Effect.void,
+            ),
+        )
+}
 export {
     ApplicationError,
     AuthenticationError,
@@ -394,7 +460,7 @@ export type {
 // Messages, embeds, attachments, reactions, pins and collectors
 // ---------------------------------------------------------------------------
 export type { Messages } from "./api/effect/messages.js"
-export { MessageFlags, MessageReferenceTypes, MessageType } from "./messages.js"
+export { AllowedMentions, MessageFlags, MessageLimits, MessageReferenceTypes, MessageType } from "./messages.js"
 export type {
     Message,
     MessageBody,
@@ -424,7 +490,6 @@ export type {
     MessageInput,
     MessageNonce,
     ReplyInput,
-    AllowedMentions,
     EditMessageInput,
     EditMessageOptions,
     OwnMessageDeletionOptions,
@@ -451,7 +516,7 @@ export type {
     MessageCleanupSelection,
     MessageCleanupStopReason,
 } from "./message-cleanup.js"
-export { EmbedMediaFlags, MessageEmbedTypes } from "./embeds.js"
+export { EmbedLimits, EmbedMediaFlags, MessageEmbedTypes } from "./embeds.js"
 export type {
     EmbedInput,
     EmbedAuthorInput,
@@ -490,8 +555,11 @@ export type {
     MessageAttachmentFlag,
     RefreshedAttachmentUrl,
 } from "./attachments.js"
+export { reactions } from "./reactions.js"
 export type {
+    ParsedReactionEmoji,
     ReactionEmojiInput,
+    ReactionHelpers,
     ReactionRequestOptions,
     ReactionUsersQuery,
     ReactionUsersPage,
@@ -534,9 +602,12 @@ export {
     ForumTagSettings,
     ThreadAutoArchiveMinutes,
     ThreadMemberFlags,
+    groupChannelsByCategory,
     isThreadChannel,
+    sortChannels,
 } from "./channels.js"
 export type {
+    ChannelCategoryGroup,
     PermissionOverwrite,
     GuildChannel,
     GuildChannelBase,
@@ -654,6 +725,7 @@ export {
     GuildSplashCardAlignments,
     GuildFeatures,
     GuildFeatureToggles,
+    guildFeatures,
     GuildMemberProfileFlags,
     MemberMentionPreferences,
 } from "./guilds.js"
@@ -676,6 +748,8 @@ export type {
     GuildContentWarningLevel,
     GuildSplashCardAlignment,
     GuildFeature,
+    GuildFeatureHelpers,
+    GuildFeaturePatch,
     GuildFeatureToggle,
     GuildRole,
     GuildRoleUpdateBulk,
@@ -703,9 +777,22 @@ export type {
     GuildOperation,
     GuildOperationFailure,
 } from "./guilds.js"
-export type { ChannelPermissions, PermissionFetchOptions, PermissionInput, PermissionTarget } from "./permissions.js"
+export { calculatePermissionsForRoles } from "./permissions.js"
+export type {
+    ChannelPermissions,
+    PermissionFetchOptions,
+    PermissionInput,
+    PermissionTarget,
+    RolePermissionInput,
+} from "./permissions.js"
 export { hierarchy } from "./api/effect/hierarchy.js"
-export type { HierarchyHelpers, RoleHierarchyInput, RoleManagementInput } from "./role-hierarchy.js"
+export type {
+    HierarchyHelpers,
+    RoleHierarchyInput,
+    RoleManagementInput,
+    RolePartitionInput,
+    RolePartitionResult,
+} from "./role-hierarchy.js"
 export { MemberChunkError } from "./member-chunks.js"
 export type { MemberChunk, MemberChunkQuery, MemberChunkFailure, MemberChunkOptions } from "./member-chunks.js"
 export { GuildMemberJoinSourceTypes } from "./member-search.js"
@@ -760,17 +847,21 @@ export type {
     DiscoveryStatus,
 } from "./discovery.js"
 export type { AuditLogs } from "./api/effect/audit-logs.js"
-export { AuditLogActions } from "./audit-logs.js"
+export { AuditLogActions, auditLogChanges } from "./audit-logs.js"
 export type {
     AuditLogActionType,
+    AuditLogChangeHelpers,
     AuditLogEntry,
     AuditLogFilter,
     AuditLogIterationQuery,
     AuditLogIterationQueryBase,
+    AuditLogOverwriteTarget,
     AuditLogPage,
+    AuditLogPermissionDiffResult,
     AuditLogPermissionsDiff,
     AuditLogQuery,
     AuditLogQueryBase,
+    AuditLogRoleDiff,
     AuditLogChangeValue,
     AuditLogChange,
     AuditLogOptions,
@@ -1040,6 +1131,7 @@ export type {
     CacheSnapshot,
     CacheSnapshotEntries,
     CacheSnapshotEntry,
+    CacheSnapshotExportOptions,
     CacheSnapshotImportOptions,
     CacheSnapshotImportReport,
     CacheSnapshotScope,
@@ -1051,6 +1143,7 @@ export type { CacheObserver, ClientCache } from "./api/effect/cache.js"
 export type {
     CacheChange,
     CacheObserverOptions,
+    CacheProfile,
     MessageCacheOptions,
     MessageCacheSettings,
     ResourceCacheSettings,

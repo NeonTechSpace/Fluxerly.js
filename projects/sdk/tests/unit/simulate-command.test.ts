@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { createRequire } from "node:module"
+import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, test } from "vitest"
 import { runSimulateCommand } from "../../src/internal/simulate-command.js"
@@ -18,14 +19,71 @@ const defaultDistEntryHref = pathToFileURL(join(sdkRoot, "dist/index.js")).href
 const effectDistEntryHref = pathToFileURL(join(sdkRoot, "dist/effect.js")).href
 const defaultDistTestingHref = pathToFileURL(join(sdkRoot, "dist/testing.js")).href
 const effectDistTestingHref = pathToFileURL(join(sdkRoot, "dist/effect-testing.js")).href
+const tscBin = join(dirname(createRequire(import.meta.url).resolve("typescript/package.json")), "bin/tsc")
 
 function linkEffectNodeModules(dir: string): void {
     const target = join(dir, "node_modules")
     mkdirSync(target, { recursive: true })
-    const effectPkg = join(sdkRoot, "node_modules/effect")
-    if (existsSync(effectPkg) && !existsSync(join(target, "effect"))) {
-        symlinkSync(effectPkg, join(target, "effect"), "dir")
+    for (const pkg of ["effect", "neverthrow", "@types"]) {
+        const source = join(sdkRoot, "node_modules", pkg)
+        if (existsSync(source) && !existsSync(join(target, pkg))) {
+            symlinkSync(source, join(target, pkg), "dir")
+        }
     }
+}
+
+function toPosixRelative(fromDir: string, targetPath: string): string {
+    const raw = relative(fromDir, targetPath).replaceAll("\\", "/")
+    return raw.startsWith("./") || raw.startsWith("../") ? raw : `./${raw}`
+}
+
+/** Typecheck a generated bot.ts + exported test pair under strict tsc --noEmit */
+function typecheckExportedPair(dir: string, botFile: string, testFile: string): void {
+    linkEffectNodeModules(dir)
+    const rewriteSpecifiers = (source: string): string =>
+        source
+            .replaceAll(defaultEntryHref, toPosixRelative(dir, join(sdkRoot, "src/index.ts")))
+            .replaceAll(effectEntryHref, toPosixRelative(dir, join(sdkRoot, "src/effect.ts")))
+            .replaceAll(defaultTestingHref, toPosixRelative(dir, join(sdkRoot, "src/testing.ts")))
+            .replaceAll(effectTestingHref, toPosixRelative(dir, join(sdkRoot, "src/effect-testing.ts")))
+
+    const checkedBot = join(dir, "_bot.typecheck.ts")
+    const checkedTest = join(dir, "_session.typecheck.test.ts")
+    writeFileSync(checkedBot, rewriteSpecifiers(readFileSync(botFile, "utf8")), "utf8")
+    const rewrittenTest = rewriteSpecifiers(readFileSync(testFile, "utf8")).replace(
+        /from\s+["']\.\/bot\.ts["']/,
+        'from "./_bot.typecheck.ts"',
+    )
+    writeFileSync(checkedTest, rewrittenTest, "utf8")
+    const tsconfigPath = join(dir, "tsconfig.typecheck.json")
+    writeFileSync(
+        tsconfigPath,
+        JSON.stringify({
+            compilerOptions: {
+                target: "ES2024",
+                module: "NodeNext",
+                moduleResolution: "NodeNext",
+                customConditions: ["fluxerly-source"],
+                lib: ["ES2024", "ESNext.Disposable", "DOM"],
+                types: ["node"],
+                strict: true,
+                exactOptionalPropertyTypes: true,
+                noUncheckedIndexedAccess: true,
+                noUnusedLocals: true,
+                noUnusedParameters: true,
+                allowImportingTsExtensions: true,
+                noEmit: true,
+            },
+            files: ["_bot.typecheck.ts", "_session.typecheck.test.ts"],
+        }),
+        "utf8",
+    )
+    const run = spawnSync(process.execPath, [tscBin, "-p", tsconfigPath, "--noEmit"], {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 30_000,
+    })
+    expect(run.status, `tsc --noEmit failed\nstdout:\n${run.stdout}\nstderr:\n${run.stderr}`).toBe(0)
 }
 
 /**
@@ -40,7 +98,8 @@ async function executeExportedTest(dir: string, testFile: string): Promise<void>
         `export const capturedTests = []\nexport function test(name, fn) { capturedTests.push({ name, fn }) }\n`,
         "utf8",
     )
-    const runnableFile = `${testFile}.run.ts`
+    const isJsTest = /\.[cm]?js$/i.test(testFile)
+    const runnableFile = `${testFile}.run.${isJsTest ? "mjs" : "ts"}`
     writeFileSync(
         runnableFile,
         source.replace('from "node:test"', `from ${JSON.stringify(pathToFileURL(harnessFile).href)}`),
@@ -55,17 +114,23 @@ async function executeExportedTest(dir: string, testFile: string): Promise<void>
     for (const entry of harness.capturedTests) await entry.fn()
 
     if (builtSdkProblem(sdkRoot) === undefined) {
-        const distTestFile = `${testFile}.dist.ts`
-        const distBotFile = join(dir, "bot.dist.ts")
-        const botSource = readFileSync(join(dir, "bot.ts"), "utf8")
+        const botName = existsSync(join(dir, "bot.mjs"))
+            ? "bot.mjs"
+            : existsSync(join(dir, "bot.js"))
+              ? "bot.js"
+              : "bot.ts"
+        const distBotName = botName.endsWith(".ts") ? "bot.dist.ts" : "bot.dist.mjs"
+        const distTestFile = `${testFile}.dist.${isJsTest ? "mjs" : "ts"}`
+        const distBotFile = join(dir, distBotName)
+        const botSource = readFileSync(join(dir, botName), "utf8")
             .replaceAll(defaultEntryHref, defaultDistEntryHref)
             .replaceAll(effectEntryHref, effectDistEntryHref)
         writeFileSync(distBotFile, botSource, "utf8")
         const distSource = source
             .replaceAll(defaultTestingHref, defaultDistTestingHref)
             .replaceAll(effectTestingHref, effectDistTestingHref)
-            .replaceAll("/bot.ts", "/bot.dist.ts")
-            .replaceAll("./bot.ts", "./bot.dist.ts")
+            .replaceAll(`/${botName}`, `/${distBotName}`)
+            .replaceAll(`./${botName}`, `./${distBotName}`)
         writeFileSync(distTestFile, distSource, "utf8")
         const run = spawnSync(process.execPath, ["--test", distTestFile], {
             cwd: dir,
@@ -1021,5 +1086,598 @@ export const bot = defineBot({
         expect(await running).toBe(0)
         expect(process.listenerCount("SIGINT")).toBe(listenersBefore)
         expect(existsSync(teardownMarker)).toBe(true)
+    })
+
+    test("displays full record.error.message and hint on failures and in :logs", async () => {
+        const dir = temporaryDir()
+        writeDefaultBot(dir, "bot.ts")
+        const streams = captureCliStreams()
+        streams.input.end([":fault 403", "!ping", ":logs 10", ":quit"].join("\n") + "\n")
+
+        const code = await runSimulateCommand([], { ...streams, project: dir, env: {}, platform: "linux" })
+        expect(code).toBe(0)
+        const out = streams.stdout()
+        expect(out).toContain("[failure] commands.failed")
+        expect(out).toContain("Error: MessageError (message.send.rejected):")
+        expect(out).toContain("Hint:")
+        expect(out).toContain("View channel")
+    })
+
+    test("advances simulated clock with :clock +30s and :clock +5m for cooldowns and schedules in both default and effect modes", async () => {
+        for (const mode of ["default", "effect"] as const) {
+            const dir = temporaryDir()
+            const entry = join(dir, "bot.ts")
+            if (mode === "effect") {
+                linkEffectNodeModules(dir)
+                writeFileSync(
+                    entry,
+                    `import { Effect } from "effect"
+import { defineBot } from ${JSON.stringify(effectEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) =>
+        Effect.asVoid(
+            client.schedule(
+                Effect.asVoid(client.messages.send("20", "scheduled-tick")),
+                { delayMs: 300_000 },
+            ),
+        ),
+    commands: {
+        prefix: "!",
+        commands: {
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => Effect.asVoid(reply("cool-ok")),
+            },
+        },
+    },
+})
+`,
+                    "utf8",
+                )
+            } else {
+                writeFileSync(
+                    entry,
+                    `import { defineBot } from ${JSON.stringify(defaultEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) => {
+        client.schedule(() => client.messages.send("20", "scheduled-tick"), { delayMs: 300_000 })
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => reply("cool-ok"),
+            },
+        },
+    },
+})
+`,
+                    "utf8",
+                )
+            }
+
+            const streams = captureCliStreams()
+            streams.input.end(
+                ["!cool", "!cool", ":clock +30s", "!cool", ":clock +5m", ":clock", ":quit"].join("\n") + "\n",
+            )
+            const code = await runSimulateCommand([], { ...streams, project: dir, env: {}, platform: "linux" })
+            expect(code, `${mode} stderr: ${streams.stderr()}`).toBe(0)
+            const out = streams.stdout()
+            // First !cool succeeds, second is blocked by 25s cooldown, third succeeds after :clock +30s
+            expect(out.match(/cool-ok/g)?.length, mode).toBe(2)
+            expect(out, mode).toContain("Advanced simulated clock by +30s")
+            expect(out, mode).toContain("Advanced simulated clock by +5m")
+            expect(out, mode).toContain("scheduled-tick")
+            expect(out, mode).toContain("Simulated clock offset: +5m30s")
+        }
+    })
+
+    test("supports generalized :fault <status> [METHOD /path], custom simulateWorld / configureSimulate and :reload preserving world", async () => {
+        const dir = temporaryDir()
+        const entry = join(dir, "bot.ts")
+        writeFileSync(
+            entry,
+            `import { defineBot, orThrow } from ${JSON.stringify(defaultEntryHref)}
+
+export const simulateWorld = {
+    guild: { name: "Custom Sandbox Guild" },
+}
+
+export function configureSimulate({ world }: { world: { channels: Map<string, unknown> } }) {
+    return {
+        rest: (rest: { respond: (matcher: string, response: { body: unknown }) => void }) => {
+            rest.respond("GET /users/@me", { body: { id: "999", username: "configured-bot", discriminator: "0001", global_name: null, avatar: null, avatar_color: null, flags: 0, bot: true } })
+        },
+    }
+}
+
+export const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            version: { execute: ({ reply }) => reply("v1") },
+            guild: {
+                execute: async ({ client, message, reply }) => {
+                    const g = await client.guilds.fetch(message.guildId!)
+                    if (g.isErr()) return reply(\`guild-err:\${g.error.status ?? g.error.reason}\`)
+                    return reply(\`guild:\${g.value.name}\`)
+                },
+            },
+            me: {
+                execute: async ({ client, reply }) => {
+                    const self = orThrow(await client.users.fetchSelf())
+                    return reply(\`self:\${self.username}\`)
+                },
+            },
+        },
+    },
+})
+`,
+            "utf8",
+        )
+
+        const streams = captureCliStreams()
+        // Run initial commands, arm generalized 500 fault on GET /guilds/:id, then update bot on disk and :reload
+        const running = runSimulateCommand([], { ...streams, project: dir, env: {}, platform: "linux" })
+        await new Promise<void>((resolve) => {
+            const check = () => {
+                if (streams.stdout().includes("Custom Sandbox Guild")) {
+                    streams.output.off("data", check)
+                    resolve()
+                }
+            }
+            streams.output.on("data", check)
+            check()
+        })
+
+        streams.input.write(
+            "!version\n!guild\n!me\n:fault 404 GET /guilds/:id\n!guild\n:fault 500 GET /guilds/:id\n!guild\n",
+        )
+        await new Promise<void>((resolve) => {
+            const check = () => {
+                const text = streams.stdout()
+                if (text.includes("guild-err:") && text.split("guild:Custom Sandbox Guild").length >= 3) {
+                    streams.output.off("data", check)
+                    resolve()
+                }
+            }
+            streams.output.on("data", check)
+            check()
+        })
+
+        // Edit the bot file on disk to change !version reply from v1 to v2, then trigger :reload
+        const updatedSource = readFileSync(entry, "utf8").replace('reply("v1")', 'reply("v2")')
+        writeFileSync(entry, updatedSource, "utf8")
+        streams.input.write(":reload\n!version\n:world\n:quit\n")
+        streams.input.end()
+
+        expect(await running).toBe(0)
+        const out = streams.stdout()
+        expect(out).toContain("guild:Custom Sandbox Guild")
+        expect(out).toContain("self:configured-bot")
+        expect(out).toContain("Armed one-shot HTTP 404 fault on GET /guilds/:id")
+        expect(out).toContain("Armed one-shot HTTP 500 fault on GET /guilds/:id")
+        expect(out).toContain("guild-err:")
+        expect(out).toContain("world preserved")
+        expect(out).toContain("v1")
+        expect(out).toContain("v2")
+        expect(out).toContain("Guild: Custom Sandbox Guild")
+    })
+
+    test("executes +1h and +24h clock jumps quickly and rejects jumps over 24h in default and effect modes", async () => {
+        for (const mode of ["default", "effect"] as const) {
+            const dir = temporaryDir()
+            if (mode === "default") writeDefaultBot(dir, "bot.ts")
+            else writeEffectBot(dir, "bot.ts")
+
+            const streams = captureCliStreams()
+            streams.input.end(
+                [":clock +1h", ":clock +24h", ":clock +25h", ":clock +365d", ":clock", ":quit"].join("\n") + "\n",
+            )
+            const started = performance.now()
+            const code = await runSimulateCommand([], {
+                ...streams,
+                project: dir,
+                env: {},
+                platform: "linux",
+            })
+            const elapsedMs = performance.now() - started
+
+            expect(code, `${mode} stderr: ${streams.stderr()}`).toBe(0)
+            expect(elapsedMs, `${mode} +1h/+24h took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(4_000)
+            const out = streams.stdout()
+            expect(out, mode).toContain("Advanced simulated clock by +1h")
+            expect(out, mode).toContain("Advanced simulated clock by +1d")
+            expect(out, mode).toContain("Simulated clock offset: +1d1h")
+            expect(streams.stderr(), mode).toContain('Invalid duration "+25h"')
+            expect(streams.stderr(), mode).toContain('Invalid duration "+365d"')
+            expect(streams.stderr(), mode).toContain("up to 1d")
+        }
+    })
+
+    test("exported default and effect tests combining :clock with :fault 429 and :fault 500 compile strictly under tsc and execute cleanly", async () => {
+        for (const mode of ["default", "effect"] as const) {
+            const dir = temporaryDir()
+            const entry = join(dir, "bot.ts")
+            if (mode === "effect") {
+                linkEffectNodeModules(dir)
+                writeFileSync(
+                    entry,
+                    `import { Effect } from "effect"
+import { defineBot } from ${JSON.stringify(effectEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) =>
+        Effect.asVoid(
+            client.schedule(
+                Effect.asVoid(client.messages.send("20", "scheduled-tick")),
+                { delayMs: 300_000 },
+            ),
+        ),
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => Effect.asVoid(reply("Effect Pong!")) },
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => Effect.asVoid(reply("cool-ok")),
+            },
+            guild: {
+                execute: ({ client, message, reply }) =>
+                    Effect.gen(function* () {
+                        const guild = yield* client.guilds.fetch(message.guildId!)
+                        yield* reply(\`guild:\${guild.name}\`)
+                    }),
+            },
+        },
+    },
+})
+`,
+                    "utf8",
+                )
+            } else {
+                writeFileSync(
+                    entry,
+                    `import { defineBot, orThrow } from ${JSON.stringify(defaultEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) => {
+        client.schedule(() => client.messages.send("20", "scheduled-tick"), { delayMs: 300_000 })
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => reply("Default Pong!") },
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => reply("cool-ok"),
+            },
+            guild: {
+                execute: async ({ client, message, reply }) => {
+                    const guild = orThrow(await client.guilds.fetch(message.guildId!))
+                    return reply(\`guild:\${guild.name}\`)
+                },
+            },
+        },
+    },
+})
+`,
+                    "utf8",
+                )
+            }
+
+            const scriptPath = join(dir, "clock-fault.sim")
+            writeFileSync(
+                scriptPath,
+                [
+                    "!cool",
+                    "!cool",
+                    ":fault 429",
+                    "!ping",
+                    ":fault 500 GET /guilds/:id",
+                    "!guild",
+                    ":clock +30s",
+                    "!cool",
+                    ":clock +5m",
+                    ":quit",
+                ].join("\n"),
+                "utf8",
+            )
+
+            const streams = captureCliStreams()
+            const code = await runSimulateCommand(["--script", "clock-fault.sim", "--export", "session.test.ts"], {
+                ...streams,
+                project: dir,
+                env: {},
+                platform: "linux",
+                testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+            })
+            expect(code, `${mode} stderr: ${streams.stderr()}`).toBe(0)
+            expect(streams.stderr(), mode).toBe("")
+            expect(streams.stdout(), mode).toContain("guild:Fixture Guild")
+            expect(streams.stdout(), mode).toContain("scheduled-tick")
+
+            const exportedPath = join(dir, "session.test.ts")
+            expect(existsSync(exportedPath), mode).toBe(true)
+
+            // Verify strict TypeScript compilation (strict + exactOptionalPropertyTypes + noUncheckedIndexedAccess + noUnusedLocals)
+            typecheckExportedPair(dir, entry, exportedPath)
+
+            // Verify exported test executes cleanly with zero deadlock on combined :clock + :fault 429 / 500
+            await executeExportedTest(dir, exportedPath)
+        }
+
+        // Also verify an Effect defineBot with Config.Redacted token and a service Layer compiles strictly under tsc
+        const layeredDir = temporaryDir()
+        linkEffectNodeModules(layeredDir)
+        const layeredBot = join(layeredDir, "bot.ts")
+        writeFileSync(
+            layeredBot,
+            `import { Config, Context, Effect, Layer } from "effect"
+import { defineBot } from ${JSON.stringify(effectEntryHref)}
+
+class Greeter extends Context.Service<Greeter, { readonly greet: () => string }>()("Greeter") {}
+
+export const bot = defineBot({
+    token: Config.Redacted("FLUXER_BOT_TOKEN"),
+    layer: Layer.succeed(Greeter, { greet: () => "Hello from Layer" }),
+    commands: {
+        prefix: "!",
+        commands: {
+            hi: {
+                execute: ({ reply }) =>
+                    Effect.gen(function* () {
+                        const greeter = yield* Greeter
+                        yield* reply(greeter.greet())
+                    }),
+            },
+        },
+    },
+})
+`,
+            "utf8",
+        )
+        const layeredExport = join(layeredDir, "layered.test.ts")
+        writeFileSync(
+            layeredExport,
+            generateSimulateTest({
+                mode: "effect",
+                botImportPath: "./bot.ts",
+                botExportKind: "named",
+                steps: [
+                    { kind: "say", stepVar: "step1", persona: "owner", content: "!hi", replies: ["Hello from Layer"] },
+                ],
+                failureCodes: [],
+                testingImportSpecifier: effectTestingHref,
+            }),
+            "utf8",
+        )
+        typecheckExportedPair(layeredDir, layeredBot, layeredExport)
+        await executeExportedTest(layeredDir, layeredExport)
+    })
+
+    test("exported .mjs files with :clock emit valid JavaScript passing node --check and execution in both default and effect modes", async () => {
+        for (const mode of ["default", "effect"] as const) {
+            const dir = temporaryDir()
+            const entry = join(dir, "bot.mjs")
+            if (mode === "effect") {
+                linkEffectNodeModules(dir)
+                writeFileSync(
+                    entry,
+                    `import { Effect } from "effect"
+import { defineBot } from ${JSON.stringify(effectEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) =>
+        Effect.asVoid(
+            client.schedule(
+                Effect.asVoid(client.messages.send("20", "mjs-scheduled")),
+                { delayMs: 300_000 },
+            ),
+        ),
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => Effect.asVoid(reply("Mjs Effect Pong!")) },
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => Effect.asVoid(reply("mjs-cool-ok")),
+            },
+        },
+    },
+    events: {
+        messageReactionAdd: ({ event, client }) =>
+            Effect.asVoid(client.messages.send(event.channelId, { content: \`mjs-rx:\${event.emoji.name}\` })),
+    },
+})
+`,
+                    "utf8",
+                )
+            } else {
+                writeFileSync(
+                    entry,
+                    `import { defineBot } from ${JSON.stringify(defaultEntryHref)}
+
+export const bot = defineBot({
+    setup: (client) => {
+        client.schedule(() => client.messages.send("20", "mjs-scheduled"), { delayMs: 300_000 })
+    },
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: { execute: ({ reply }) => reply("Mjs Default Pong!") },
+            cool: {
+                cooldown: { durationMs: 25_000, per: "user" },
+                execute: ({ reply }) => reply("mjs-cool-ok"),
+            },
+        },
+    },
+    events: {
+        messageReactionAdd: ({ event, client }) =>
+            client.messages.send(event.channelId, { content: \`mjs-rx:\${event.emoji.name}\` }),
+    },
+})
+`,
+                    "utf8",
+                )
+            }
+
+            const scriptPath = join(dir, "clock-mjs.sim")
+            writeFileSync(
+                scriptPath,
+                [
+                    "!cool",
+                    "!cool",
+                    ":react last 👍",
+                    ":fault 429",
+                    "!ping",
+                    ":clock +30s",
+                    "!cool",
+                    ":clock +5m",
+                    ":export",
+                    ":quit",
+                ].join("\n"),
+                "utf8",
+            )
+
+            const streams = captureCliStreams()
+            const code = await runSimulateCommand(
+                ["bot.mjs", "--script", "clock-mjs.sim", "--export", "session.test.mjs"],
+                {
+                    ...streams,
+                    project: dir,
+                    env: {},
+                    platform: "linux",
+                    testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+                },
+            )
+            expect(code, `${mode} stderr: ${streams.stderr()}`).toBe(0)
+            expect(streams.stderr(), mode).toBe("")
+
+            const exportedPath = join(dir, "session.test.mjs")
+            expect(existsSync(exportedPath), mode).toBe(true)
+            const exportedSource = readFileSync(exportedPath, "utf8")
+            expect(exportedSource, mode).not.toContain(": number")
+            expect(exportedSource, mode).not.toContain(": Set<string>")
+            expect(exportedSource, mode).not.toContain("ReturnType<")
+            expect(exportedSource, mode).not.toContain("<A, E>")
+            expect(exportedSource, mode).not.toContain("Effect.Effect<")
+            expect(exportedSource, mode).not.toContain("new Promise<void>")
+            expect(exportedSource, mode).not.toContain("as Parameters<")
+            expect(exportedSource, mode).not.toContain("botRest: unknown")
+
+            // Stdout :export from a .mjs entry also defaults to JS syntax
+            const stdoutText = streams.stdout()
+            expect(stdoutText, mode).not.toContain(": number")
+            expect(stdoutText, mode).not.toContain("<A, E>")
+            expect(stdoutText, mode).not.toContain("as Parameters<")
+
+            // Verify Node's JavaScript parser accepts the exported .mjs file without any TS syntax
+            const checkRun = spawnSync(process.execPath, ["--check", exportedPath], {
+                cwd: dir,
+                encoding: "utf8",
+                timeout: 30_000,
+            })
+            expect(
+                checkRun.status,
+                `${mode} node --check failed\nstdout:\n${checkRun.stdout}\nstderr:\n${checkRun.stderr}`,
+            ).toBe(0)
+
+            // Execute the exported .mjs test (and run node --test when dist is up to date)
+            await executeExportedTest(dir, exportedPath)
+        }
+    })
+
+    test("exported .test.ts from plain-object TS bots without defineBot compiles strictly under tsc --noEmit and executes", async () => {
+        for (const mode of ["default", "effect"] as const) {
+            const dir = temporaryDir()
+            const entry = join(dir, "bot.ts")
+            if (mode === "effect") {
+                linkEffectNodeModules(dir)
+                writeFileSync(
+                    entry,
+                    `import { Effect } from "effect"
+
+export const bot = {
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: {
+                execute: ({ reply }: { reply: (text: string) => Effect.Effect<unknown, unknown> }) =>
+                    Effect.asVoid(reply("Plain Effect Pong!")),
+            },
+        },
+    },
+}
+`,
+                    "utf8",
+                )
+            } else {
+                writeFileSync(
+                    entry,
+                    `export const bot = {
+    commands: {
+        prefix: "!",
+        commands: {
+            ping: {
+                execute: ({ reply }: { reply: (text: string) => unknown }) => reply("Plain Default Pong!"),
+            },
+        },
+    },
+}
+`,
+                    "utf8",
+                )
+            }
+
+            const scriptPath = join(dir, "plain.sim")
+            writeFileSync(scriptPath, ["!ping", ":clock +30s", ":fault 429", "!ping", ":quit"].join("\n"), "utf8")
+
+            const streams = captureCliStreams()
+            const code = await runSimulateCommand(["--script", "plain.sim", "--export", "plain.test.ts"], {
+                ...streams,
+                project: dir,
+                env: {},
+                platform: "linux",
+                testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+            })
+            expect(code, `${mode} stderr: ${streams.stderr()}`).toBe(0)
+            expect(streams.stderr(), mode).toBe("")
+
+            const exportedPath = join(dir, "plain.test.ts")
+            expect(existsSync(exportedPath), mode).toBe(true)
+
+            typecheckExportedPair(dir, entry, exportedPath)
+            await executeExportedTest(dir, exportedPath)
+        }
+
+        // Plain-object TS bot with invalid boolean cache compiles under tsc and still fails at runtime
+        const invalidCacheDir = temporaryDir()
+        const invalidCacheBot = join(invalidCacheDir, "bot.ts")
+        writeFileSync(
+            invalidCacheBot,
+            `export const bot = { cache: true, commands: { prefix: "!", commands: {} } }\n`,
+            "utf8",
+        )
+        const invalidCacheTest = join(invalidCacheDir, "invalid-cache.test.ts")
+        writeFileSync(
+            invalidCacheTest,
+            generateSimulateTest({
+                mode: "default",
+                botImportPath: "./bot.ts",
+                botExportKind: "named",
+                steps: [],
+                failureCodes: [],
+                testingImportSpecifier: defaultTestingHref,
+            }),
+            "utf8",
+        )
+        typecheckExportedPair(invalidCacheDir, invalidCacheBot, invalidCacheTest)
+        await expect(executeExportedTest(invalidCacheDir, invalidCacheTest)).rejects.toThrow(
+            /Cache settings must be an object/,
+        )
     })
 })

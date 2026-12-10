@@ -1,4 +1,5 @@
 import { bindNative } from "#sdk/internal/binding/native"
+import { expandReactionBatch, parseOnReactionAddOptions } from "#sdk/internal/binding/shared"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import type * as Redacted from "effect/Redacted"
@@ -8,15 +9,17 @@ import * as Stream from "effect/Stream"
 import { registerClientOwner } from "#sdk/internal/client-registry"
 import type { LoggingOptions } from "#sdk/logging"
 import type {
+    ClientCacheOptions,
     ClientDiagnostics,
     ClientState,
     ClientOptions as SharedClientOptions,
     ConnectionRecoveryOptions,
     ConnectionState,
+    OnReactionAddOptions,
     ScheduleOptions,
     ShutdownOptions,
 } from "#sdk/client"
-import type { MessageCacheOptions } from "#sdk/cache"
+import type { CacheProfile, MessageCacheOptions } from "#sdk/cache"
 import { ClientClosedError, ConfigurationError, type ConnectError, type ConnectionFailure } from "#sdk/errors"
 import { makeClient } from "#sdk/internal/client"
 import { shutdownDrainMs } from "#sdk/internal/client/drain"
@@ -37,6 +40,7 @@ import type {
     EventSubscribeOptions,
     EventWithContext,
 } from "#sdk/events"
+import type { MessageReaction } from "#sdk/reactions"
 import { type Instance } from "./instance.js"
 import { type FailureReport } from "./failures.js"
 import {
@@ -165,22 +169,25 @@ export interface ClientOptions<
      */
     readonly onError?: (report: FailureReport) => Effect.Effect<unknown, E, R>
     /** Optionally keep resource snapshots in memory. Omission keeps none.
-     * Every configured budget applies across this client's locally owned shards.
+     * Pass a preset name ("minimal", "balanced" or "full") or a configuration object with optional profile and
+     * category overrides. Every configured budget applies across this client's locally owned shards.
      * A lost gateway connection clears the affected shard's messages, all cached users and, on shard zero, direct messages.
      * A message whose community is unknown is also cleared, because the SDK keeps no channel-to-community index.
      * Community, member, role, emoji, sticker, channel and voice-state snapshots stay while the connection can still resume, and are cleared once a new session is needed.
      * Cached threads are cleared after a Resume
      */
-    readonly cache?: Omit<NonNullable<SharedClientOptions<F>["cache"]>, "messages"> & {
-        /**
-         * Omit or pass false to disable caching. Pass true or an options object to keep bounded message snapshots in memory across the client.
-         * Eligible HTTP responses and gateway events populate the cache.
-         * Deletes and writes with unknown outcomes evict affected messages. Gateway gaps clear it even after successful resume.
-         * Conflicts can produce misses. A response that differs from an overlapping event only by lacking its community ID keeps the event snapshot.
-         * No automatic history retrieval. Shutdown releases cached references
-         */
-        readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
-    }
+    readonly cache?:
+        | CacheProfile
+        | (Omit<ClientCacheOptions<F>, "messages"> & {
+              /**
+               * Omit or pass false to disable caching. Pass true or an options object to keep bounded message snapshots in memory across the client.
+               * Eligible HTTP responses and gateway events populate the cache.
+               * Deletes and writes with unknown outcomes evict affected messages. Gateway gaps clear it even after successful resume.
+               * Conflicts can produce misses. A response that differs from an overlapping event only by lacking its community ID keeps the event snapshot.
+               * No automatic history retrieval. Shutdown releases cached references
+               */
+              readonly messages?: boolean | MessageCacheOptions<NoInfer<SelectedMessage<F>>>
+          })
 }
 
 /**
@@ -1050,6 +1057,54 @@ export function openClient<
                 observeState: () => owner.observeState(),
             }),
             owner,
+        )
+    })
+}
+
+/**
+ * Subscribe to both single (`messageReactionAdd`) and batched (`messageReactionAddMany`) reaction additions through
+ * one Effect handler that always receives individual frozen `MessageReaction` snapshots in received order.
+ * Pass `{ ignoreSelf: true }` to skip additions authored by the bot once its account ID is known from READY.
+ * Invalid arguments die with `ConfigurationError`
+ *
+ * @category Events and collectors
+ */
+export function onReactionAdd<M extends MessageCore = Message, E = never, R = never>(
+    client: Client<M>,
+    handler: (
+        reaction: MessageReaction,
+        context: EventContext<"messageReactionAdd" | "messageReactionAddMany", M>,
+    ) => Effect.Effect<unknown, E, R>,
+    options?: OnReactionAddOptions,
+): Effect.Effect<Subscription, never, R | Scope.Scope> {
+    return suspendInput(() => {
+        if (
+            typeof client !== "object" ||
+            client === null ||
+            typeof client.onMany !== "function" ||
+            typeof client.users?.getSelf !== "function"
+        )
+            return Effect.die(
+                new ConfigurationError("configuration", "The reaction listener client must be a Fluxerly client"),
+            )
+        if (typeof handler !== "function")
+            return Effect.die(new ConfigurationError("handler", "The reaction handler must be a function"))
+        const parsed = parseOnReactionAddOptions(options)
+        if (parsed instanceof ConfigurationError) return Effect.die(parsed)
+        const { ignoreSelf } = parsed
+        return client.onMany(["messageReactionAdd", "messageReactionAddMany"], (entry, context) =>
+            Effect.gen(function* () {
+                const selfId = ignoreSelf ? (yield* client.users.getSelf())?.id : undefined
+                if (entry.event === "messageReactionAdd") {
+                    if (selfId !== undefined && entry.payload.userId === selfId) return
+                    yield* handler(entry.payload, context)
+                    return
+                }
+                for (const reaction of expandReactionBatch(entry.payload)) {
+                    if (selfId !== undefined && reaction.userId === selfId) continue
+                    yield* handler(reaction, context)
+                }
+            }),
         )
     })
 }

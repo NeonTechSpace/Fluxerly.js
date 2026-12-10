@@ -3,22 +3,24 @@
  * Invariant: Commands use existing subscriptions without owning delivery, and every command failure is reported with the command name.
  * Implements [SDK contracts: User-handler failures](/docs/SDK-CONTRACTS.md#user-handler-failures)
  */
-import type {
-    CommandCooldownClaim,
-    CommandCooldownPer,
-    CommandCooldownRequest,
-    MemoryCooldownOptions,
-    PrefixCommandDefinition,
-    PrefixCommandGroupDefinition,
-    PrefixCommandGroupMetadata,
-    PrefixCommandMetadata,
-    PrefixCommandParse,
-    PrefixCommandParseInput,
-    PrefixCommandParseRejection,
-    PrefixCommandParsing,
-    PrefixCommandRejection,
-    PrefixCommandRegistrationOptions,
-    PrefixCommandUnmatched,
+import {
+    parseQuotedPrefixCommand,
+    parseQuotedPrefixCommandFromArg,
+    type CommandCooldownClaim,
+    type CommandCooldownPer,
+    type CommandCooldownRequest,
+    type MemoryCooldownOptions,
+    type PrefixCommandDefinition,
+    type PrefixCommandGroupDefinition,
+    type PrefixCommandGroupMetadata,
+    type PrefixCommandMetadata,
+    type PrefixCommandParse,
+    type PrefixCommandParseInput,
+    type PrefixCommandParseRejection,
+    type PrefixCommandParsing,
+    type PrefixCommandRejection,
+    type PrefixCommandRegistrationOptions,
+    type PrefixCommandUnmatched,
 } from "#sdk/commands"
 import {
     commandArgumentMetadata,
@@ -32,19 +34,21 @@ import { MessageType, type Message, type MessageCore } from "#sdk/messages"
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import { maximumTimerMs, nowMs } from "./clock.js"
 import { guardVerdict } from "./command-guards.js"
 import type { ClientLogger } from "./logging.js"
 import { closestMatch, unsupportedKeyHint } from "./suggest.js"
 import { identifyCommand } from "./events.js"
 import { shareReportQueue, type HookQueue } from "./failures.js"
+import { clientServices } from "./client-registry.js"
 
 const commandName = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const emptyCommandMetadata: readonly PrefixCommandMetadata[] = Object.freeze([])
 /** Default key limit of a memory cooldown store, including each router's own store */
 const defaultCooldownEntries = 10_000
-/** How long `onReject: "reply"` stays quiet for one user and command after answering a guard denial */
-const guardFeedbackWindowMs = 5_000
+/** Default milliseconds that `onReject: "reply"` stays quiet for one user and command after answering a guard denial */
+const defaultGuardFeedbackWindowMs = 5_000
 
 export interface PrefixCommandMatch<D extends PrefixCommandDefinition> {
     readonly definition: D
@@ -68,6 +72,19 @@ export interface RouterSettings<M extends MessageCore> extends PrefixCommandPars
 export interface MatchedCommandGroup<G> {
     readonly path: readonly string[]
     readonly hook: G
+}
+
+const quotedParsers = new WeakSet<(...args: never[]) => unknown>([parseQuotedPrefixCommand])
+
+/** Register a public `commands.parseQuoted` wrapper so rest-argument `allowUnmatchedQuotes` recognizes it */
+export function markQuotedParser<T extends (...args: never[]) => unknown>(parser: T): T {
+    quotedParsers.add(parser)
+    return parser
+}
+
+/** Whether `parse` is the built-in quoted prefix parser (or one of its public entry-point wrappers) */
+function isQuotedParser(parse: unknown): boolean {
+    return typeof parse === "function" && quotedParsers.has(parse as (...args: never[]) => unknown)
 }
 
 /** Shared immutable command lookup state. Entry-point adapters own callback and error boundaries */
@@ -126,6 +143,11 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         return this.#options.caseSensitive === true
     }
 
+    /** Milliseconds that `onReject: "reply"` suppresses repeated guard denials per user and command */
+    get guardFeedbackWindowMs(): number {
+        return this.#options.guardFeedbackWindowMs ?? defaultGuardFeedbackWindowMs
+    }
+
     /**
      * Whether the router skips a message before any prefix work: One from a bot unless `ignoreBots` is false, or one a person did not type.
      * Only Default and Reply messages carry typed text. Every other type is a notice Fluxer posts itself, such as a new thread's name, so an allow-list keeps future types out too.
@@ -180,6 +202,11 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
 
     get groups(): readonly PrefixCommandGroupMetadata[] {
         return this.#groups
+    }
+
+    /** Immutable registration-order metadata for all registered commands and groups, including hidden entries */
+    get entries(): readonly PrefixCommandMetadata[] {
+        return this.#entries
     }
 
     /**
@@ -293,7 +320,27 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
             source,
             ...grouped,
         })
-        const parsed = this.#options.parse === undefined ? defaultParse(input) : this.#options.parse(input)
+        let parsed = this.#options.parse === undefined ? defaultParse(input) : this.#options.parse(input)
+        if (
+            parsed !== undefined &&
+            isParseRejection(parsed) &&
+            isQuotedParser(this.#options.parse) &&
+            typeof parsed.name === "string"
+        ) {
+            const candidate = this.#definitions.get(this.lookupKey(parent, parsed.name))
+            const schema = candidate?.arguments
+            if (schema !== undefined) {
+                const argNames = Object.keys(schema)
+                const lastArg = argNames.length > 0 ? schema[argNames[argNames.length - 1]!] : undefined
+                if (
+                    lastArg !== undefined &&
+                    lastArg.type === "text" &&
+                    lastArg.rest === true &&
+                    lastArg.allowUnmatchedQuotes === true
+                )
+                    parsed = parseQuotedPrefixCommandFromArg(input, argNames.length - 1)
+            }
+        }
         if (parsed === undefined || isParseRejection(parsed)) {
             const rejection = parsed === undefined ? undefined : copyParseRejection(parsed)
             return Object.freeze({
@@ -509,7 +556,7 @@ export interface StoredCooldown {
 }
 
 /** Snapshot cooldown fields before validation, retaining only the intentional store and key references */
-export function snapshotCommandCooldown(value: unknown): StoredCooldown | undefined {
+function snapshotCommandCooldown(value: unknown): StoredCooldown | undefined {
     if (value === undefined) return
     validateObjectShape(value, ["store", "durationMs", "per", "key"], "cooldown", "cooldown")
     const { durationMs, store, key, per } = value as {
@@ -548,7 +595,7 @@ export function snapshotCommandCooldown(value: unknown): StoredCooldown | undefi
 }
 
 /** Validate an optional router-level cooldown store */
-export function validateCooldownStore(store: unknown): void {
+function validateCooldownStore(store: unknown): void {
     if (
         store !== undefined &&
         (typeof store !== "object" || store === null || typeof (store as { claim?: unknown }).claim !== "function")
@@ -569,7 +616,7 @@ export function cooldownSuffix(per: CommandCooldownPer, message: MessageCore): s
 }
 
 /** Validate and copy the shared definition fields once before an adapter adds its callback and cooldown references */
-export function snapshotCommandDefinition(value: PrefixCommandDefinition, keyedName?: string): PrefixCommandDefinition {
+function snapshotCommandDefinition(value: PrefixCommandDefinition, keyedName?: string): PrefixCommandDefinition {
     if (typeof value !== "object" || value === null)
         throw new ConfigurationError("command", "The command must be an object")
     const name = keyedName ?? value.name
@@ -598,7 +645,7 @@ export function snapshotCommandDefinition(value: PrefixCommandDefinition, keyedN
 }
 
 /** Validate a finite adapter command object before reading its selected public fields */
-export function validateCommandShape(value: unknown, keys: readonly string[]): void {
+function validateCommandShape(value: unknown, keys: readonly string[]): void {
     validateObjectShape(value, keys, "command", "command")
 }
 
@@ -775,12 +822,14 @@ function prefixesFor<D extends PrefixCommandDefinition, C, X, E, R, M extends Me
     })
 }
 
-/** Dispatch one resolved command through the caller's Effect runtime without a queue, send or retry */
+/** Dispatch one resolved command through the caller's Effect runtime without a queue, send or retry.
+ * Produces true when a registered command matched and ran through dispatch, and false when ignored or unmatched
+ */
 export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M extends MessageCore, G = unknown>(
     registry: PrefixCommandRegistry<D, M, G>,
     message: M,
     adapter: CommandDispatchAdapter<D, C, X, E, R, M, G>,
-): Effect.Effect<void, ConfigurationError | E, R> {
+): Effect.Effect<boolean, ConfigurationError | E, R> {
     const active = (): Effect.Effect<void> =>
         adapter.active === undefined
             ? Effect.void
@@ -837,10 +886,10 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
         })
     const dispatch = Effect.gen(function* () {
         yield* active()
-        if (registry.ignores(message)) return
+        if (registry.ignores(message)) return false
         const prefixes = yield* prefixesFor(registry, message, adapter)
         const resolved = yield* configurationEffect(() => registry.resolve(message, prefixes))
-        if (resolved === undefined) return
+        if (resolved === undefined) return false
         if ("unmatched" in resolved) {
             yield* active()
             const suggestion =
@@ -864,7 +913,7 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                 },
             })
             if (adapter.unmatched !== undefined) yield* adapter.unmatched(resolved)
-            return
+            return false
         }
         const matched = resolved
         yield* identifyCommand(matched.definition.name)
@@ -872,19 +921,24 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
             Effect.withSpan("fluxerly.command.execute", {
                 attributes: { "fluxerly.command": matched.definition.name },
             }),
+            Effect.as(true),
         )
         if (adapter.failed === undefined) return yield* run
         return yield* run.pipe(
             Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause) ? Effect.failCause(cause) : adapter.failed!(matched.definition.name, cause),
+                Cause.hasInterrupts(cause)
+                    ? Effect.failCause(cause)
+                    : adapter.failed!(matched.definition.name, cause).pipe(Effect.as(true)),
             ),
         )
-    }) as Effect.Effect<void, ConfigurationError | E, R>
+    }) as Effect.Effect<boolean, ConfigurationError | E, R>
     if (adapter.failed === undefined) return dispatch
     // Unmatched callbacks and custom parsers can fail outside a matched command, and they reach the same report
     return dispatch.pipe(
         Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause) ? Effect.failCause(cause) : adapter.failed!(undefined, cause),
+            Cause.hasInterrupts(cause)
+                ? Effect.failCause(cause)
+                : adapter.failed!(undefined, cause).pipe(Effect.as(false)),
         ),
     )
 
@@ -916,7 +970,8 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
             if (adapter.groupGuard !== undefined) {
                 for (const group of groups) {
                     yield* active()
-                    const groupVerdict = guardVerdict(yield* adapter.groupGuard(group, context))
+                    const rawGroupVerdict = yield* adapter.groupGuard(group, context)
+                    const groupVerdict = yield* configurationEffect(() => guardVerdict(rawGroupVerdict))
                     if (groupVerdict !== true) {
                         yield* active()
                         yield* reject(
@@ -932,14 +987,15 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                                     matched.path ?? [matched.definition.name],
                                     message.author.id,
                                 ]),
-                                until: (now) => now + guardFeedbackWindowMs,
+                                until: (now) => now + registry.guardFeedbackWindowMs,
                             },
                         )
                         return
                     }
                 }
             }
-            const verdict = guardVerdict(yield* adapter.guard(matched.definition, context))
+            const rawVerdict = yield* adapter.guard(matched.definition, context)
+            const verdict = yield* configurationEffect(() => guardVerdict(rawVerdict))
             if (verdict !== true) {
                 yield* active()
                 yield* reject(
@@ -951,7 +1007,7 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                     }),
                     {
                         key: JSON.stringify(["guard", matched.path ?? [matched.definition.name], message.author.id]),
-                        until: (now) => now + guardFeedbackWindowMs,
+                        until: (now) => now + registry.guardFeedbackWindowMs,
                     },
                 )
                 return
@@ -976,7 +1032,8 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                     : adapter.executionContext(context, conversion.values)
             if (adapter.afterParse !== undefined) {
                 yield* active()
-                const postVerdict = guardVerdict(yield* adapter.afterParse(matched.definition, executionContext))
+                const rawPostVerdict = yield* adapter.afterParse(matched.definition, executionContext)
+                const postVerdict = yield* configurationEffect(() => guardVerdict(rawPostVerdict))
                 if (postVerdict !== true) {
                     yield* active()
                     yield* reject(
@@ -992,7 +1049,7 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                                 matched.path ?? [matched.definition.name],
                                 message.author.id,
                             ]),
-                            until: (now) => now + guardFeedbackWindowMs,
+                            until: (now) => now + registry.guardFeedbackWindowMs,
                         },
                     )
                     return
@@ -1065,7 +1122,7 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
 }
 
 /** Copy an optional array of functions, rejecting a hole or a non-function with the given message */
-export function snapshotFunctions<F>(value: unknown, message: string): readonly F[] {
+function snapshotFunctions<F>(value: unknown, message: string): readonly F[] {
     if (value === undefined) return Object.freeze([])
     if (!Array.isArray(value)) throw new ConfigurationError("commands", message)
     const copied: F[] = []
@@ -1199,7 +1256,7 @@ function expectation(argument: NonNullable<PrefixCommandMetadata["arguments"]>[n
         case "duration":
             return `a duration${argument.wholeSeconds === true ? " in whole seconds" : ""} such as 10m or 1h30m${range(durationText)}`
         case "boolean":
-            return "true or false"
+            return argument.aliases === "toggle" ? "true, false, on, off, yes or no" : "true or false"
         case "id":
             return argument.mention === undefined ? "an ID" : `an ID or ${argument.mention} mention`
         case "choice":
@@ -1229,7 +1286,15 @@ function expectation(argument: NonNullable<PrefixCommandMetadata["arguments"]>[n
 }
 
 /** Router option keys shared by both APIs. Each API adds its own callback keys */
-const routerOptionKeys = ["prefix", "parse", "ignoreBots", "caseSensitive", "mentionPrefix", "cooldowns"] as const
+const routerOptionKeys = [
+    "prefix",
+    "parse",
+    "ignoreBots",
+    "caseSensitive",
+    "mentionPrefix",
+    "cooldowns",
+    "guardFeedbackWindowMs",
+] as const
 
 /** Router option keys both APIs add to the shared ones, validated by each API's adapter */
 export const routerAdapterKeys = ["onUnmatched", "onReject", "use", "cooldownStore"] as const
@@ -1300,12 +1365,24 @@ function copyOptions<M extends MessageCore>(
         throw new ConfigurationError("commands", 'The option "caseSensitive" must be a boolean')
     if (value.mentionPrefix !== undefined && typeof value.mentionPrefix !== "boolean")
         throw new ConfigurationError("commands", 'The option "mentionPrefix" must be a boolean')
+    if (
+        value.guardFeedbackWindowMs !== undefined &&
+        (typeof value.guardFeedbackWindowMs !== "number" ||
+            !Number.isSafeInteger(value.guardFeedbackWindowMs) ||
+            value.guardFeedbackWindowMs < 0 ||
+            value.guardFeedbackWindowMs > maximumTimerMs)
+    )
+        throw new ConfigurationError(
+            "commands",
+            `The option "guardFeedbackWindowMs" must be an integer from 0 through ${maximumTimerMs} ms`,
+        )
     return Object.freeze({
         prefix,
         ...(value.parse === undefined ? {} : { parse: value.parse }),
         ...(value.ignoreBots === undefined ? {} : { ignoreBots: value.ignoreBots }),
         ...(value.caseSensitive === undefined ? {} : { caseSensitive: value.caseSensitive }),
         ...(value.mentionPrefix === undefined ? {} : { mentionPrefix: value.mentionPrefix }),
+        ...(value.guardFeedbackWindowMs === undefined ? {} : { guardFeedbackWindowMs: value.guardFeedbackWindowMs }),
     })
 }
 
@@ -1529,6 +1606,233 @@ function validateMemoryRequest(input: unknown): LocalMemoryResult<CommandCooldow
             ),
         )
     return success(Object.freeze({ key: request.key, durationMs: request.durationMs }))
+}
+
+/** Shared adapter router settings snapshot validated identically by both default and native routers */
+export interface SharedRouterAdapterSettings<OnUnmatched, OnReject, Middleware, Store> {
+    readonly onUnmatched?: OnUnmatched
+    readonly onReject?: OnReject
+    readonly use: readonly Middleware[]
+    readonly cooldownStore?: Store
+}
+
+/** Validate and freeze adapter-owned router callbacks (`onUnmatched`, `onReject`, `use`, `cooldownStore`) */
+export function snapshotRouterAdapterSettings<OnUnmatched, OnReject, Middleware, Store>(options: {
+    readonly onUnmatched?: unknown
+    readonly onReject?: unknown
+    readonly use?: unknown
+    readonly cooldownStore?: unknown
+}): SharedRouterAdapterSettings<OnUnmatched, OnReject, Middleware, Store> {
+    const { onUnmatched, onReject, use, cooldownStore } = options
+    if (onUnmatched !== undefined && typeof onUnmatched !== "function")
+        throw new ConfigurationError("commands", 'The option "onUnmatched" must be a function')
+    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
+        throw new ConfigurationError("commands", 'The option "onReject" must be "reply", "silent" or a function')
+    validateCooldownStore(cooldownStore)
+    return Object.freeze({
+        ...(onUnmatched === undefined ? {} : { onUnmatched: onUnmatched as OnUnmatched }),
+        ...(onReject === undefined ? {} : { onReject: onReject as OnReject }),
+        ...(cooldownStore === undefined ? {} : { cooldownStore: cooldownStore as Store }),
+        use: snapshotFunctions<Middleware>(use, 'The option "use" must be an array of middleware functions'),
+    })
+}
+
+/** Validate and copy a group's metadata and optional shared `guard` and `cooldown` hooks */
+export function snapshotStoredGroup<Guard, Cooldown>(
+    group: unknown,
+): {
+    readonly definition: PrefixCommandGroupDefinition
+    readonly hooks?: { readonly guards: readonly Guard[]; readonly cooldown?: Cooldown }
+} {
+    validateCommandShape(group, ["name", "aliases", "description", "hidden", "guard", "cooldown"])
+    const { name, aliases, description, hidden, guard, cooldown: sourceCooldown } = group as Record<string, unknown>
+    const guards: readonly Guard[] =
+        guard === undefined
+            ? Object.freeze([])
+            : typeof guard === "function"
+              ? Object.freeze([guard as Guard])
+              : snapshotFunctions<Guard>(guard, 'The option "guard" must be a function or an array of functions')
+    const cooldown = snapshotCommandCooldown(sourceCooldown)
+    const definition: PrefixCommandGroupDefinition = {
+        name: name as string,
+        ...(aliases === undefined ? {} : { aliases: aliases as readonly string[] }),
+        ...(description === undefined ? {} : { description: description as string }),
+        ...(hidden === undefined ? {} : { hidden: hidden as boolean }),
+    }
+    if (guards.length === 0 && cooldown === undefined) return { definition }
+    return {
+        definition,
+        hooks: Object.freeze({
+            guards,
+            ...(cooldown === undefined ? {} : { cooldown: cooldown as unknown as Cooldown }),
+        }),
+    }
+}
+
+/** Validate and copy one command definition with its adapter-typed callbacks and cooldown */
+export function snapshotStoredCommand<Execute, Guard, AfterParse, OnReject, Cooldown>(
+    command: unknown,
+    keyedName?: string,
+): PrefixCommandDefinition & {
+    readonly execute: Execute
+    readonly guards: readonly Guard[]
+    readonly afterParse: readonly AfterParse[]
+    readonly onReject?: OnReject
+    readonly cooldown?: Cooldown
+} {
+    validateCommandShape(command, [
+        "name",
+        "aliases",
+        "description",
+        "usage",
+        "hidden",
+        "arguments",
+        "guard",
+        "afterParse",
+        "onReject",
+        "cooldown",
+        "execute",
+    ])
+    const { execute, guard, afterParse, onReject, cooldown: sourceCooldown } = command as Record<string, unknown>
+    if (typeof execute !== "function")
+        throw new ConfigurationError("command", 'The command option "execute" must be a function')
+    const guards: readonly Guard[] =
+        guard === undefined
+            ? Object.freeze([])
+            : typeof guard === "function"
+              ? Object.freeze([guard as Guard])
+              : snapshotFunctions<Guard>(guard, 'The option "guard" must be a function or an array of functions')
+    const afterParseGuards: readonly AfterParse[] =
+        afterParse === undefined
+            ? Object.freeze([])
+            : typeof afterParse === "function"
+              ? Object.freeze([afterParse as AfterParse])
+              : snapshotFunctions<AfterParse>(
+                    afterParse,
+                    'The option "afterParse" must be a function or an array of functions',
+                )
+    if (onReject !== undefined && onReject !== "reply" && onReject !== "silent" && typeof onReject !== "function")
+        throw new ConfigurationError("command", 'The option "onReject" must be "reply", "silent" or a function')
+    const cooldown = snapshotCommandCooldown(sourceCooldown)
+    const definition = snapshotCommandDefinition(command as PrefixCommandDefinition, keyedName)
+    return Object.freeze({
+        ...definition,
+        execute: execute as Execute,
+        guards,
+        afterParse: afterParseGuards,
+        ...(onReject === undefined ? {} : { onReject: onReject as OnReject }),
+        ...(cooldown === undefined ? {} : { cooldown: cooldown as unknown as Cooldown }),
+    })
+}
+
+/** Validate and copy a keyed batch of commands into frozen stored command objects */
+export function snapshotStoredCommandBatch<T>(
+    commands: unknown,
+    snapshotOne: (command: unknown, name: string) => T,
+): readonly T[] {
+    if (typeof commands !== "object" || commands === null || Array.isArray(commands))
+        throw new ConfigurationError("command", "A command batch must be an object")
+    for (const key of Reflect.ownKeys(commands))
+        if (typeof key === "symbol" && Object.prototype.propertyIsEnumerable.call(commands, key))
+            throw new ConfigurationError("command", "Command batch keys must be strings")
+    const names = Object.keys(commands)
+    if (names.length === 0) throw new ConfigurationError("command", "A command batch must not be empty")
+    const stored: T[] = []
+    for (const name of names) {
+        const value = (commands as Readonly<Record<string, unknown>>)[name]
+        if (typeof value !== "object" || value === null || Array.isArray(value))
+            throw new ConfigurationError("command", `The command batch entry ${JSON.stringify(name)} must be an object`)
+        if (Object.prototype.hasOwnProperty.call(value, "name"))
+            throw new ConfigurationError(
+                "command",
+                `The command batch entry ${JSON.stringify(name)} must not set "name", because its object key is the name`,
+                {
+                    hint: "Remove the name property from the command object, or register it with router.register instead",
+                },
+            )
+        stored.push(snapshotOne(value, name))
+    }
+    return Object.freeze(stored)
+}
+
+/** Resolve the effective cooldown store by checking own store, innermost ancestor group store, then router default */
+export function resolveCooldownStore<Store, Hook extends { readonly cooldown?: { readonly store?: Store } }>(
+    ownStore: Store | undefined,
+    groups: readonly MatchedCommandGroup<Hook>[],
+    endExclusive: number,
+    routerDefaultStore: Store | undefined,
+): Store | undefined {
+    if (ownStore !== undefined) return ownStore
+    for (let index = endExclusive - 1; index >= 0; index -= 1) {
+        const groupStore = groups[index]!.hook.cooldown?.store
+        if (groupStore !== undefined) return groupStore
+    }
+    return routerDefaultStore
+}
+
+/** Map a command's effective `onReject` setting to the dispatcher's feedback mode */
+export function resolveFeedbackMode(
+    commandOnReject: unknown,
+    routerOnReject: unknown,
+): "reply" | "callback" | undefined {
+    const feedback = commandOnReject ?? routerOnReject
+    return feedback === undefined || feedback === "silent" ? undefined : feedback === "reply" ? "reply" : "callback"
+}
+
+/**
+ * Settle a command wrapped by middleware. The command's own failure is reported once, with its command name, whether
+ * middleware succeeded, failed with the same error or failed differently. A different middleware failure is reported
+ * after it, and `saved` reports a command failure that nothing else settled, such as after interruption
+ */
+export function settleAroundCommand(
+    restExit: () => Exit.Exit<void, unknown> | undefined,
+    isRethrown: (middlewareCause: Cause.Cause<unknown>, commandCause: Cause.Cause<unknown>) => boolean,
+    report: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined,
+) {
+    let settled = false
+    const commandFailure = () => {
+        const exit = restExit()
+        return exit !== undefined && Exit.isFailure(exit) ? exit.cause : undefined
+    }
+    const saved = Effect.suspend(() => {
+        const failure = commandFailure()
+        if (settled || failure === undefined || report === undefined || Cause.hasInterrupts(failure)) return Effect.void
+        settled = true
+        return report(failure)
+    })
+    const finish = (middlewareFailure: Cause.Cause<unknown> | undefined): Effect.Effect<void, unknown> =>
+        Effect.suspend(() => {
+            const failure = commandFailure()
+            if (failure === undefined)
+                return middlewareFailure === undefined ? Effect.void : Effect.failCause(middlewareFailure)
+            if (
+                middlewareFailure === undefined ||
+                (!Cause.hasInterrupts(middlewareFailure) && isRethrown(middlewareFailure, failure))
+            ) {
+                settled = true
+                return Effect.failCause(failure)
+            }
+            if (report === undefined) {
+                settled = true
+                return Effect.failCause(Cause.combine(failure, middlewareFailure))
+            }
+            return saved.pipe(Effect.andThen(Effect.failCause(middlewareFailure)))
+        })
+    return { finish, saved }
+}
+
+/** Validate the client and message passed to `router.dispatch` */
+export function validateDispatchTarget(client: unknown, message: unknown): void {
+    if (typeof client !== "object" || client === null || clientServices(client) === undefined)
+        throw new ConfigurationError("commands", "The command dispatch client must be a Fluxerly client")
+    if (
+        typeof message !== "object" ||
+        message === null ||
+        typeof (message as { readonly content?: unknown }).content !== "string" ||
+        typeof (message as { readonly author?: unknown }).author !== "object" ||
+        (message as { readonly author?: unknown }).author === null
+    )
+        throw new ConfigurationError("message", "The command dispatch message must be a message object")
 }
 
 function success<A>(value: A): LocalMemoryResult<A> {

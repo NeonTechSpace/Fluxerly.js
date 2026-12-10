@@ -160,6 +160,9 @@ export const botOptionKeys = [
     "drainMs",
 ] as const
 
+/** The native Effect runBot option keys that are not client options, including layer */
+export const nativeBotOptionKeys = [...botOptionKeys, "layer"] as const
+
 /** How long a requested stop lets running work finish by default */
 const defaultBotDrainMs = 5_000
 
@@ -186,7 +189,9 @@ export function validateBotClientOptions(options: unknown, native: boolean): Con
 }
 
 function clientOptionsFailure(options: unknown, native: boolean): unknown {
-    const validated = Effect.runSyncExit(validateConfiguration(options, native, botOptionKeys))
+    const validated = Effect.runSyncExit(
+        validateConfiguration(options, native, native ? nativeBotOptionKeys : botOptionKeys),
+    )
     if (Exit.isSuccess(validated)) return undefined
     const reason = validated.cause.reasons.find((reason) => reason._tag === "Fail")
     return reason?._tag === "Fail" ? reason.error : Cause.squash(validated.cause)

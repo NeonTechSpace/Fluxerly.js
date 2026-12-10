@@ -13,16 +13,32 @@ export type HttpTransport = (url: string, init: RequestInit) => Promise<Response
 /** Platform fetch, resolved at call time */
 export const platformHttpTransport: HttpTransport = (url, init) => globalThis.fetch(url, init)
 
-/** Copy request headers into a plain record without any User-Agent, keeping the SDK's header-name spelling */
-function headerRecord(headers: RequestInit["headers"]): Record<string, string> {
+/** Case-insensitive check for the User-Agent header name without lowercasing non-matching header names */
+function isUserAgentKey(name: string): boolean {
+    if (name.length !== 10) return false
+    const first = name.charCodeAt(0)
+    return (first === 85 || first === 117) && name.toLowerCase() === "user-agent"
+}
+
+/** Build one plain header record with User-Agent set, using a fast path for undefined and plain SDK header records */
+function headersWithUserAgent(headers: RequestInit["headers"], agent: string): Record<string, string> {
+    if (headers === undefined) return { "User-Agent": agent }
     const result: Record<string, string> = {}
-    if (headers === undefined) return result
-    if (headers instanceof Headers || Array.isArray(headers)) {
-        new Headers(headers).forEach((value, name) => {
-            result[name] = value
+    if (headers instanceof Headers) {
+        headers.forEach((value, name) => {
+            if (!isUserAgentKey(name)) result[name] = value
         })
-    } else Object.assign(result, headers)
-    for (const name of Object.keys(result)) if (name.toLowerCase() === "user-agent") delete result[name]
+    } else if (Array.isArray(headers)) {
+        new Headers(headers).forEach((value, name) => {
+            if (!isUserAgentKey(name)) result[name] = value
+        })
+    } else {
+        for (const name in headers) {
+            if (!Object.hasOwn(headers, name) || isUserAgentKey(name)) continue
+            result[name] = headers[name]!
+        }
+    }
+    result["User-Agent"] = agent
     return result
 }
 
@@ -33,9 +49,7 @@ function headerRecord(headers: RequestInit["headers"]): Record<string, string> {
 export function withUserAgent(http: HttpTransport, userAgent: () => string): HttpTransport {
     return (url, init) => {
         try {
-            return Promise.resolve(
-                http(url, { ...init, headers: { ...headerRecord(init.headers), "User-Agent": userAgent() } }),
-            )
+            return Promise.resolve(http(url, { ...init, headers: headersWithUserAgent(init.headers, userAgent()) }))
         } catch (error) {
             return Promise.reject(error)
         }

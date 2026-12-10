@@ -16,12 +16,19 @@ Fluxerly.js (FluxerlyJS) is a Fluxer-native bot SDK for JavaScript, TypeScript a
 
 Fluxerly.js handles HTTP requests and gateway connections for messages, events, community resources and commands. Both APIs use the same underlying code
 
-| API                       | Import                                   | Application style                                            |
-| ------------------------- | ---------------------------------------- | ------------------------------------------------------------ |
-| JavaScript and TypeScript | `@neontechspace/fluxerly`                | Async/await with a Result that reports success or failure    |
-| Effect                    | `@neontechspace/fluxerly/effect`         | Effect programs with typed failures, scopes and interruption |
-| Testing                   | `@neontechspace/fluxerly/testing`        | Application tests with an in-memory gateway and HTTP server  |
-| Effect testing            | `@neontechspace/fluxerly/effect/testing` | The same test client for Effect programs                     |
+| API                       | Import                                   | Application style                                                                              |
+| ------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| JavaScript and TypeScript | `@neontechspace/fluxerly`                | Async/await with a Result that reports success or failure                                      |
+| Effect                    | `@neontechspace/fluxerly/effect`         | Effect programs with typed failures, scopes and interruption                                   |
+| Testing                   | `@neontechspace/fluxerly/testing`        | Offline tests with a stateful `TestWorld`, `fixtures.decoded` and in-memory transport          |
+| Effect testing            | `@neontechspace/fluxerly/effect/testing` | The same test client and `TestWorld` for Effect programs                                       |
+| Universal core            | `@neontechspace/fluxerly/core`           | Zero-dependency constants, permissions, pure helpers, builders, Markdown AST, cards and PKCE   |
+| Edge client               | `@neontechspace/fluxerly/edge`           | Web-standard Fetch REST, OAuth, webhook and discovery client with zero Node built-ins          |
+| Permission preflight      | `@neontechspace/fluxerly/preflight`      | Declarative capability manifests, least-privilege invite URLs and guild permission audits      |
+| Reaction panels           | `@neontechspace/fluxerly/panels`         | Idempotent reaction sync, edit-or-replace panels, action bars, radios and echo suppression     |
+| Bulk operations           | `@neontechspace/fluxerly/bulk`           | Budget-bounded member and channel batches plus self-lockout-safe channel permission overwrites |
+| Health probes             | `@neontechspace/fluxerly/health`         | Liveness and readiness evaluation plus a loopback HTTP health probe server                     |
+| OpenTelemetry and metrics | `@neontechspace/fluxerly/otel`           | Zero-dependency metrics aggregation, Prometheus text exposition and OpenTelemetry Meter bridge |
 
 The default API does not require learning or setting up Effect. Applications that use Effect directly must install a version within the Effect range described below
 
@@ -35,11 +42,12 @@ Fluxerly is built for developers at every skill level, from a first bot in one f
 - **Complete Fluxer coverage:** Messages, embeds, auto-refreshing attachments, voice notes, reactions, threads, forums, search past page 400, webhooks, OAuth2 and self-hosted Fluxer instances
 - **Stage channels and voice signaling:** Manage live stages with `client.stages` and handle engine-agnostic voice joins, refusals, voice-state caching, voice regions and speaker controls with `client.voice`
 - **Typed raw escape hatches:** Reach any bot or OAuth2 route with compile-time field checking via `client.rest.call` and `OAuthClient.call`, call newer endpoints with `rest.request` and read typed raw gateway events
-- **Zero-network testing and local simulator:** Test offline through `/testing` and `/effect/testing` with `createTestWorld`, `createTestBot`, personas and a virtual clock, or rehearse bots interactively in `fluxerly simulate` and `:export` to `node:test`
+- **Zero-bloat subpath exports:** Import `@neontechspace/fluxerly/core` or `@neontechspace/fluxerly/edge` in Cloudflare Workers, Convex, Deno, Bun or browsers with zero Node built-ins, WebSockets, Effect or `neverthrow`, and opt into `/preflight`, `/panels`, `/bulk`, `/health` or `/otel` only where needed
+- **Zero-network testing and local dev playground:** Test offline through `/testing` and `/effect/testing` with a stateful `TestWorld`, `fixtures.decoded`, `createTestBot`, personas and a virtual clock, rehearse bots in `fluxerly simulate` with `:clock`, `:reload` and `:export` to `node:test`, or launch the local hot-reload visual playground with `fluxerly dev`
 - **Zero-backend browser Playground:** Try real `@neontechspace/fluxerly` JavaScript, TypeScript and Effect 4 bots live across 7 presets with fault injection, wire inspection and instant ZIP starter downloads at [fluxerly.neontechspace.com/playground/](https://fluxerly.neontechspace.com/playground/)
 - **Two APIs, one engine:** Write async/await with Results in `@neontechspace/fluxerly` or native Effect 4 in `@neontechspace/fluxerly/effect`, backed by one shared runtime
-- **Multi-host production scale:** Automatic sharding, `zstd-stream` gateway compression, HTTP REST rate-limit coordination, conflict-fenced L2 cache snapshots, singleflight reads, process supervision with rolling restarts and observability hooks
-- **Built-in 7-command CLI and AI-ready docs:** Shipped TypeScript `src/` and source maps, 7 built-in CLI commands (`init`, `doctor`, `verify`, `simulate`, `triage`, `agents`, `invite`), plus [SKILL.md](https://fluxerly.neontechspace.com/SKILL.md), [llms.txt](https://fluxerly.neontechspace.com/llms.txt), [codes.md](https://fluxerly.neontechspace.com/docs/codes.md) and [endpoints.md](https://fluxerly.neontechspace.com/docs/api/endpoints.md)
+- **Multi-host production scale:** Automatic sharding, `zstd-stream` gateway compression, HTTP REST rate-limit coordination, `minimal`/`balanced`/`full` cache profiles, privacy-safe L2 cache snapshot `kinds` with conflict fencing, singleflight reads, process supervision with rolling restarts, health probes and metrics hooks
+- **Built-in 9-command CLI and AI-ready docs:** Shipped TypeScript `src/` and source maps, 9 built-in CLI commands (`init`, `doctor`, `verify`, `simulate`, `dev`, `codes`, `triage`, `agents`, `invite`), plus [SKILL.md](https://fluxerly.neontechspace.com/SKILL.md), [llms.txt](https://fluxerly.neontechspace.com/llms.txt), [codes.md](https://fluxerly.neontechspace.com/docs/codes.md) and [endpoints.md](https://fluxerly.neontechspace.com/docs/api/endpoints.md)
 - **Tracked against Fluxer's server:** Automated drift checks across Fluxer's API documents and server source, verified by offline contract tests, live Fluxer checks and multi-model reviews
 
 The result is less infrastructure to build, with testing, simulation, diagnostics and multi-host production structure already in place
@@ -126,17 +134,19 @@ Run `npm ls effect`, `pnpm list effect` or `bun why effect` in the bot project t
 
 Coding agent tools do not read instructions inside installed dependencies automatically. After installing the SDK in a bot project, run `npx --no fluxerly agents`, `pnpm exec fluxerly agents` or `bunx --no-install fluxerly agents` to write Fluxerly's rules into `AGENTS.md`
 
-Pass `--target skill`, `--target cursor`, `--target claude`, `--target gemini` or `--target all` for tool-specific instruction files. Use `--dir <folder>` for a subdirectory, `--check` to verify freshness in CI or `--print` to read the rules without writing files
+Pass `--target skill`, `--target cursor`, `--target claude`, `--target gemini`, `--target copilot` or `--target all` for tool-specific instruction files. Use `--dir <folder>` for a subdirectory, `--check` to verify freshness in CI or `--print` to read the rules without writing files
 
-All seven CLI subcommands ship inside the package:
+All nine CLI subcommands ship inside the package:
 
 - **Init** (`fluxerly init [dir]`): Scaffolds JavaScript, TypeScript or Effect starters and 6 bundled examples (`--template`, `--example`, `--dir`, `--pm`, `--no-install`)
 - **Doctor** (`fluxerly doctor`): Runs offline static checks (`--dir`, `--strict`, `--json`) covering Node.js, ESM, `tsconfig.json`, TypeScript 7, `@types/node`, Effect, local or monorepo-hoisted `node_modules` drift, source imports, `AGENTS.md`, `.gitignore` and `.env` hygiene
 - **Verify** (`fluxerly verify`): Runs one opt-in read-only credential and shard check (`GET /users/@me` and `GET /gateway/bot`, `--dir`, `--instance`, `--timeout`, `--json`) without retrying HTTP 429
-- **Simulate** (`fluxerly simulate [entry]`): Boots a bot offline in an interactive `TestWorld` REPL (`--dir`, `--mode`, `--persona`, `--script`, `--export` to a `node:test` file, `--debug`)
+- **Simulate** (`fluxerly simulate [entry]`): Boots a bot offline in an interactive `TestWorld` REPL with `:clock` time control, `:reload` hot reloading and `:export` to `node:test` (`--dir`, `--mode`, `--persona`, `--script`, `--export`, `--debug`)
+- **Dev** (`fluxerly dev [entry]`): Starts a zero-dependency local hot-reload visual playground and REST cost profiler on `127.0.0.1` (`--dir`, `--port`, `--mode`, `--persona`, `--debug`, `--no-open`)
+- **Codes** (`fluxerly codes [query]`): Looks up SDK error codes, operation reasons and log codes offline (`--kind`, `--json`)
 - **Triage** (`fluxerly triage [problem]`): Bundles redacted context, doctor checks, detected SDK codes and optional `--log` or `--run` debug traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other agent
 - **Agents** (`fluxerly agents`): Syncs or checks Fluxerly rules across `AGENTS.md`, skills and IDE rule files (`--target`, `--dir`, `--check`, `--print`)
-- **Invite** (`fluxerly invite <applicationId>`): Builds offline Fluxer bot installation URLs from permission names or a bitfield (`--permissions`, `--instance`)
+- **Invite** (`fluxerly invite <applicationId>`): Builds offline Fluxer bot installation URLs from permission names, a bitfield or least-privilege bot inspection (`--permissions`, `--from`, `--instance`)
 
 The complete agent guide is `agents/AGENTS.md` inside the installed package. Agents that read web pages can start from the compact [SKILL.md](https://fluxerly.neontechspace.com/SKILL.md), the docs' [llms.txt](https://fluxerly.neontechspace.com/llms.txt), or the machine-readable [codes.md](https://fluxerly.neontechspace.com/docs/codes.md) and [endpoints.md](https://fluxerly.neontechspace.com/docs/api/endpoints.md) references
 

@@ -103,6 +103,16 @@ export interface Users {
         options?: RequestOptions,
     ): ResultAsync<SelfUser, UserOperationFailure | CancelledError | ConfigurationError>
     /**
+     * Return the bot's own public account from READY or the enabled user cache when present, or fetch it remotely from
+     * GET /users/@me while coalescing concurrent misses onto one in-flight request.
+     * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
+     * while cancelling the last waiter cancels the underlying fetch.
+     * Invalid options fail before joining any in-flight request
+     */
+    getOrFetchSelf(
+        options?: RequestOptions,
+    ): ResultAsync<User, UserOperationFailure | CancelledError | ConfigurationError>
+    /**
      * Check whether a username and discriminator tag combination is already taken via GET /users/check-tag.
      * Validates username (1 through 32 ASCII letters, digits or underscores) and discriminator (1 through 4 ASCII digits)
      * locally before sending. Results are frozen and never cached

@@ -496,8 +496,47 @@ export class TestGatewayTransport implements TestGateway {
         return session as ShardSession & { socket: FakeSocket }
     }
 
+    /** Connected ready shards and their active session IDs, used by syncGateway to seed GUILD_CREATE once per session */
+    connectedSessions(): readonly {
+        readonly shardId: number
+        readonly sessionId: string
+        readonly totalShards: number
+    }[] {
+        const active: { readonly shardId: number; readonly sessionId: string; readonly totalShards: number }[] = []
+        for (const [shardId, session] of this.#shards) {
+            if (session.ready && session.socket?.readyState === SocketState.open)
+                active.push({ shardId, sessionId: session.sessionId, totalShards: this.#totalShards })
+        }
+        return active
+    }
+
     /** Deliver one dispatch to a connected shard with the next sequence number */
     emit(type: unknown, payload: unknown, options: TestEmitOptions | undefined) {
+        this.#deliverDispatch(type, payload, options, { skipIgnored: false, ignoreDisconnected: false })
+    }
+
+    /**
+     * Deliver one dispatch when the target shard session does not suppress it.
+     * When ignoreDisconnected is true, returns false silently if the transport is closed or the target shard is not
+     * ready yet. Otherwise throws ClientClosedError or ConfigurationError as emit does. Returns true when delivered
+     */
+    emitIfSubscribed(
+        type: unknown,
+        payload: unknown,
+        options?: TestEmitOptions & { readonly ignoreDisconnected?: boolean },
+    ): boolean {
+        return this.#deliverDispatch(type, payload, options, {
+            skipIgnored: true,
+            ignoreDisconnected: options?.ignoreDisconnected === true,
+        })
+    }
+
+    #deliverDispatch(
+        type: unknown,
+        payload: unknown,
+        options: TestEmitOptions | undefined,
+        policy: { readonly skipIgnored: boolean; readonly ignoreDisconnected: boolean },
+    ): boolean {
         if (typeof type !== "string" || !/^[A-Z0-9_]+$/.test(type))
             throw new ConfigurationError(
                 "event",
@@ -519,14 +558,24 @@ export class TestGatewayTransport implements TestGateway {
         } catch (cause) {
             throw new ConfigurationError("event", "Emitted payloads must be JSON-serializable wire data", { cause })
         }
-        const session = this.#connected(shardId, `emit(${JSON.stringify(type)})`)
+        let session: ShardSession & { socket: FakeSocket }
+        if (policy.ignoreDisconnected) {
+            if (this.#closed) return false
+            const candidate = this.#shards.get(shardId)
+            if (!candidate?.ready || candidate.socket?.readyState !== SocketState.open) return false
+            session = candidate as ShardSession & { socket: FakeSocket }
+        } else {
+            session = this.#connected(shardId, `emit(${JSON.stringify(type)})`)
+        }
         // MANY is generated from ADD after its ignored-event gate and bypasses filtering of the generated name
         // (session_dispatch:flush_reaction_buffer and session_dispatch_voice:dispatch_reaction_add_many at the pinned commit)
         const filteredType = type === "MESSAGE_REACTION_ADD_MANY" ? "MESSAGE_REACTION_ADD" : type
-        if (session.ignoredEvents.has(filteredType) && !mentionedMessage(type, payload, this.settings.user.id))
+        if (session.ignoredEvents.has(filteredType) && !mentionedMessage(type, payload, this.settings.user.id)) {
+            if (policy.skipIgnored) return false
             throw new ConfigurationError("event", `Fluxer would not send ${type} to this test gateway session`, {
                 hint: `Register the event handler before ready() when gateway.ignoredEvents is "auto", or remove ${filteredType} from the explicit gateway.ignoredEvents list (use [] to disable suppression). Create a new test client to apply these changes, since Resume keeps the session's filtering`,
             })
+        }
         session.sequence += 1
         const frame = {
             op: Opcode.dispatch,
@@ -535,6 +584,7 @@ export class TestGatewayTransport implements TestGateway {
             ...(text === undefined ? {} : { d: payload }),
         }
         session.socket.deliver(frame)
+        return true
     }
 
     /** Deliver one opcode 12 Gateway Error frame to a connected shard, shard 0 by default. It has no sequence */

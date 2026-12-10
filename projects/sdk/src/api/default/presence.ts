@@ -1,3 +1,4 @@
+import type { PresenceSetOptions } from "#sdk/client"
 import type { PresenceInput, PresenceFailure } from "#sdk/presence"
 import type { Result } from "neverthrow"
 
@@ -17,6 +18,7 @@ export interface Presence {
      * The input is validated and frozen when the call runs.
      * Omitted customStatus keeps the previous request, and null clears it.
      * Expired custom statuses are not restored after reconnect.
+     * Identical payloads are skipped unless `options.force` is true.
      * Each shard retains at most one unsent status update, replacing it with the latest intent even while gateway pacing waits.
      * The four-second interval starts when an update reaches the socket, not when it is queued.
      * Success means the request was accepted locally and scheduled for each shard, not acknowledged by Fluxer.
@@ -37,7 +39,7 @@ export interface Presence {
      * }
      * ```
      */
-    set(input: PresenceInput): Result<void, PresenceFailure>
+    set(input: PresenceInput, options?: PresenceSetOptions): Result<void, PresenceFailure>
     /**
      * Request presence updates for selected members in one community.
      * Register a presenceUpdate listener, then pass accessible non-self member IDs.

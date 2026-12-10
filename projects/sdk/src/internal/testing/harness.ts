@@ -16,6 +16,8 @@ import type { ClientDiagnostics } from "#sdk/client"
 import type { LogCode } from "../code-catalogue.js"
 import { clientServices } from "../client-registry.js"
 import { clientOptionKeys } from "../configuration.js"
+import { Opcode } from "../protocol/gateway.js"
+import { guildShardId } from "../sharding.js"
 import { normalizeText } from "../text-normalize.js"
 import { errorInfo, isThenable } from "../logging.js"
 import { maskText } from "../masking.js"
@@ -23,24 +25,28 @@ import { unsupportedKeyHint } from "../suggest.js"
 import { createFixtures, fixtureToken, type Fixtures, type WireMember, type WireMessage } from "./fixtures.js"
 import { TestGatewayTransport } from "./gateway.js"
 import { TestHttp, type TestRecordInput } from "./http.js"
-import { UnhandledTestFailuresError } from "./errors.js"
+import { TestTimeoutError, UnhandledTestFailuresError } from "./errors.js"
 import type {
     TestReactionTarget,
     TestReactOptions,
+    TestReplayEvent,
+    TestReplayOptions,
+    TestRequest,
     TestSayOptions,
     TestSettings,
+    TestTurnBan,
+    TestTurnChannelEdit,
+    TestTurnDeletion,
+    TestTurnKick,
+    TestTurnReaction,
+    TestTurnResult,
+    TestTurnRoleChange,
     TestWaitOptions,
     TestWorld,
     TestWorldOptions,
 } from "./types.js"
 import { timedWait, waitTimeout } from "./wait.js"
-import {
-    createTestWorld,
-    isTestPersonaName,
-    isTestWorld,
-    parseTestReactionEmoji,
-    testWorldOptionKeys,
-} from "./world.js"
+import { createTestWorld, isTestWorld, parseTestReactionEmoji, testWorldOptionKeys } from "./world.js"
 
 const defaultHeartbeatIntervalMs = 41_250
 /** Consecutive quiet event loop turns after which idle treats the client as settled */
@@ -263,13 +269,40 @@ function buildReactionDispatch(input: {
     return { userId, payload }
 }
 
+function resolvePersonaName(
+    personaName: unknown,
+    world: TestWorld | undefined,
+    verb: "say" | "react",
+): string | undefined {
+    if (personaName === undefined) return undefined
+    if (typeof personaName !== "string" || personaName.length === 0)
+        throw new ConfigurationError(
+            "configuration",
+            `Test ${verb} persona must be "owner", "moderator", "member", "dm" or a custom persona name`,
+        )
+    if (world === undefined)
+        throw new ConfigurationError("configuration", `Test ${verb} persona requires an attached test world`, {
+            hint: "Pass world: true (or a TestWorld) to createTestBot",
+        })
+    if (!Object.hasOwn(world.personas, personaName)) {
+        const available = Object.keys(world.personas)
+            .map((name) => JSON.stringify(name))
+            .join(", ")
+        throw new ConfigurationError(
+            "configuration",
+            `Unknown test ${verb} persona ${JSON.stringify(personaName)}. Available personas: ${available}`,
+        )
+    }
+    return personaName
+}
+
 function validateReactOptions(
     options: TestReactOptions | undefined,
-    hasWorld: boolean,
+    world: TestWorld | undefined,
 ): {
     readonly timeoutMs: number | undefined
     readonly action: "add" | "remove"
-    readonly personaName: TestReactOptions["persona"]
+    readonly personaName: string | undefined
     readonly explicitMember: WireMember | undefined
 } {
     const timeoutMs = waitTimeout(options, [
@@ -284,18 +317,7 @@ function validateReactOptions(
     const action = options?.action ?? "add"
     if (action !== "add" && action !== "remove")
         throw new ConfigurationError("configuration", 'Test reaction action must be "add" or "remove"')
-    const personaName = options?.persona
-    if (personaName !== undefined) {
-        if (!isTestPersonaName(personaName))
-            throw new ConfigurationError(
-                "configuration",
-                'Test reaction persona must be "owner", "moderator", "member" or "dm"',
-            )
-        if (!hasWorld)
-            throw new ConfigurationError("configuration", "Test reaction persona requires an attached test world", {
-                hint: "Pass world: true (or a TestWorld) to createTestBot",
-            })
-    }
+    const personaName = resolvePersonaName(options?.persona, world, "react")
     if (options?.userId !== undefined && !isDecimalId(options.userId))
         throw new ConfigurationError("configuration", "Test reaction userId must be a decimal snowflake string")
     if (options?.channelId !== undefined && !isDecimalId(options.channelId))
@@ -304,6 +326,297 @@ function validateReactOptions(
         throw new ConfigurationError("configuration", "Test reaction guildId must be a decimal snowflake string")
     const explicitMember = checkMemberOption(options?.member)
     return { timeoutMs, action, personaName, explicitMember }
+}
+
+function decodeSegment(raw: string): string {
+    try {
+        return decodeURIComponent(raw)
+    } catch {
+        // allow-silent: Preserve malformed URL-encoded path segments verbatim in test summaries
+        return raw
+    }
+}
+
+function auditReasonFromRequest(request: TestRequest): string | undefined {
+    if (typeof request.body === "object" && request.body !== null && !Array.isArray(request.body)) {
+        const reason = (request.body as { reason?: unknown }).reason
+        if (typeof reason === "string" && reason.length > 0) return reason
+    }
+    const header = request.headers["x-audit-log-reason"]
+    if (typeof header === "string" && header.length > 0) return decodeSegment(header)
+    return undefined
+}
+
+interface MutableTurnSummary {
+    readonly replies: WireMessage[]
+    readonly edits: WireMessage[]
+    readonly deletions: TestTurnDeletion[]
+    readonly reactions: TestTurnReaction[]
+    readonly roleChanges: TestTurnRoleChange[]
+    readonly channelEdits: TestTurnChannelEdit[]
+    readonly bans: TestTurnBan[]
+    readonly kicks: TestTurnKick[]
+}
+
+function selectChunkMembers(
+    members: ReadonlyMap<string, WireMember>,
+    data: Record<string, unknown>,
+): { readonly selected: WireMember[]; readonly notFound: string[] } {
+    const selected: WireMember[] = []
+    const notFound: string[] = []
+    if (Array.isArray(data.user_ids)) {
+        const seen = new Set<string>()
+        for (const id of data.user_ids) {
+            if (typeof id !== "string" || seen.has(id)) continue
+            seen.add(id)
+            const member = members.get(id)
+            if (member !== undefined) selected.push(member)
+            else notFound.push(id)
+        }
+        return { selected, notFound }
+    }
+    const query = typeof data.query === "string" ? data.query.toLowerCase() : ""
+    const limit =
+        typeof data.limit === "number" && Number.isSafeInteger(data.limit) && data.limit > 0 ? data.limit : undefined
+    for (const member of members.values()) {
+        if (query.length > 0) {
+            const username = member.user.username.toLowerCase()
+            const globalName = (member.user.global_name ?? "").toLowerCase()
+            const nick = (member.nick ?? "").toLowerCase()
+            if (!username.includes(query) && !globalName.includes(query) && !nick.includes(query)) continue
+        }
+        selected.push(member)
+        if (limit !== undefined && selected.length >= limit) break
+    }
+    return { selected, notFound }
+}
+
+function recordMessageTurnRequest(http: TestHttp, req: TestRequest, summary: MutableTurnSummary): boolean {
+    const { method, path } = req
+    if (method === "POST" && /^\/channels\/[^/]+\/messages$/.test(path)) {
+        summary.replies.push(http.sentMessage(req))
+        return true
+    }
+    if (method === "PATCH" && /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path)) {
+        summary.edits.push(http.editedMessage(req))
+        return true
+    }
+    const singleDelete = method === "DELETE" ? /^\/channels\/([^/]+)\/messages\/([^/]+)$/.exec(path) : null
+    if (singleDelete) {
+        summary.deletions.push(Object.freeze({ channelId: singleDelete[1]!, messageId: singleDelete[2]! }))
+        return true
+    }
+    const bulkDelete = method === "POST" ? /^\/channels\/([^/]+)\/messages\/bulk-delete$/.exec(path) : null
+    if (bulkDelete) {
+        const rawIds =
+            typeof req.body === "object" && req.body !== null && !Array.isArray(req.body)
+                ? (req.body as { message_ids?: unknown }).message_ids
+                : undefined
+        if (Array.isArray(rawIds)) {
+            for (const id of rawIds)
+                if (typeof id === "string")
+                    summary.deletions.push(Object.freeze({ channelId: bulkDelete[1]!, messageId: id }))
+        }
+        return true
+    }
+    return false
+}
+
+function recordReactionTurnRequest(req: TestRequest, summary: MutableTurnSummary): boolean {
+    const { method, path } = req
+    const reactionUser =
+        method === "PUT" || method === "DELETE"
+            ? /^\/channels\/([^/]+)\/messages\/([^/]+)\/reactions\/([^/]+)\/([^/]+)$/.exec(path)
+            : null
+    if (reactionUser) {
+        summary.reactions.push(
+            Object.freeze({
+                channelId: reactionUser[1]!,
+                messageId: reactionUser[2]!,
+                emoji: decodeSegment(reactionUser[3]!),
+                action: method === "PUT" ? "add" : "remove",
+                userId: reactionUser[4]!,
+            }),
+        )
+        return true
+    }
+    const reactionEmojiClear =
+        method === "DELETE" ? /^\/channels\/([^/]+)\/messages\/([^/]+)\/reactions\/([^/]+)$/.exec(path) : null
+    if (reactionEmojiClear) {
+        summary.reactions.push(
+            Object.freeze({
+                channelId: reactionEmojiClear[1]!,
+                messageId: reactionEmojiClear[2]!,
+                emoji: decodeSegment(reactionEmojiClear[3]!),
+                action: "clear",
+            }),
+        )
+        return true
+    }
+    const reactionAllClear =
+        method === "DELETE" ? /^\/channels\/([^/]+)\/messages\/([^/]+)\/reactions$/.exec(path) : null
+    if (reactionAllClear) {
+        summary.reactions.push(
+            Object.freeze({
+                channelId: reactionAllClear[1]!,
+                messageId: reactionAllClear[2]!,
+                emoji: "",
+                action: "clearAll",
+            }),
+        )
+        return true
+    }
+    return false
+}
+
+function recordGuildTurnRequest(req: TestRequest, summary: MutableTurnSummary): void {
+    const { method, path } = req
+    const memberRole =
+        method === "PUT" || method === "DELETE"
+            ? /^\/guilds\/([^/]+)\/members\/([^/]+)\/roles\/([^/]+)$/.exec(path)
+            : null
+    if (memberRole) {
+        summary.roleChanges.push(
+            Object.freeze({
+                guildId: memberRole[1]!,
+                userId: memberRole[2]!,
+                roleId: memberRole[3]!,
+                action: method === "PUT" ? "add" : "remove",
+            }),
+        )
+        return
+    }
+    const memberPatch = method === "PATCH" ? /^\/guilds\/([^/]+)\/members\/([^/]+)$/.exec(path) : null
+    if (memberPatch) {
+        const roles =
+            typeof req.body === "object" && req.body !== null && !Array.isArray(req.body)
+                ? (req.body as { roles?: unknown }).roles
+                : undefined
+        if (Array.isArray(roles))
+            summary.roleChanges.push(
+                Object.freeze({
+                    guildId: memberPatch[1]!,
+                    userId: memberPatch[2]!,
+                    roleIds: Object.freeze(roles.filter((id): id is string => typeof id === "string")),
+                    action: "set",
+                }),
+            )
+        return
+    }
+    const channelPatch = method === "PATCH" ? /^\/channels\/([^/]+)$/.exec(path) : null
+    if (channelPatch) {
+        summary.channelEdits.push(Object.freeze({ channelId: channelPatch[1]!, action: "edit", body: req.body }))
+        return
+    }
+    const channelOverwrite =
+        method === "PUT" || method === "DELETE" ? /^\/channels\/([^/]+)\/permissions\/([^/]+)$/.exec(path) : null
+    if (channelOverwrite) {
+        summary.channelEdits.push(
+            Object.freeze({
+                channelId: channelOverwrite[1]!,
+                action: method === "PUT" ? "setOverwrite" : "removeOverwrite",
+                overwriteId: channelOverwrite[2]!,
+                ...(method === "PUT" ? { body: req.body } : {}),
+            }),
+        )
+        return
+    }
+    const banRoute = method === "PUT" || method === "DELETE" ? /^\/guilds\/([^/]+)\/bans\/([^/]+)$/.exec(path) : null
+    if (banRoute) {
+        const reason = auditReasonFromRequest(req)
+        summary.bans.push(
+            Object.freeze({
+                guildId: banRoute[1]!,
+                userId: banRoute[2]!,
+                action: method === "PUT" ? "ban" : "unban",
+                ...(reason === undefined ? {} : { reason }),
+            }),
+        )
+        return
+    }
+    const kickRoute = method === "DELETE" ? /^\/guilds\/([^/]+)\/members\/([^/]+)$/.exec(path) : null
+    if (kickRoute) {
+        const reason = auditReasonFromRequest(req)
+        summary.kicks.push(
+            Object.freeze({
+                guildId: kickRoute[1]!,
+                userId: kickRoute[2]!,
+                ...(reason === undefined ? {} : { reason }),
+            }),
+        )
+    }
+}
+
+interface ParsedReplayEntry {
+    readonly type: string
+    readonly payload: unknown
+    readonly delayMs: number | undefined
+    readonly atMs: number | undefined
+    readonly shardId: number | undefined
+}
+
+function parseReplayEntries(events: unknown): readonly ParsedReplayEntry[] {
+    if (
+        events === null ||
+        events === undefined ||
+        typeof events !== "object" ||
+        !(Symbol.iterator in (events as object))
+    )
+        throw new ConfigurationError(
+            "configuration",
+            "Test replay events must be an array or iterable of event objects",
+        )
+    const entries: ParsedReplayEntry[] = []
+    let index = 0
+    for (const raw of events as Iterable<unknown>) {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+            throw new ConfigurationError("configuration", `Test replay event at index ${index} must be an object`)
+        const entry = raw as TestReplayEvent & Record<string, unknown>
+        const type = entry.event ?? entry.type ?? entry.t
+        if (typeof type !== "string" || !/^[A-Z0-9_]+$/.test(type))
+            throw new ConfigurationError(
+                "event",
+                `Test replay event at index ${index} must provide an upper-case Fluxer dispatch name in event, type or t`,
+            )
+        if (type === "READY" || type === "RESUMED")
+            throw new ConfigurationError("event", `Test replay cannot emit reserved handshake dispatch ${type}`)
+        if (entry.delayMs !== undefined && entry.atMs !== undefined)
+            throw new ConfigurationError(
+                "configuration",
+                `Test replay event at index ${index} cannot set both delayMs and atMs`,
+            )
+        if (
+            entry.delayMs !== undefined &&
+            (typeof entry.delayMs !== "number" || !Number.isFinite(entry.delayMs) || entry.delayMs < 0)
+        )
+            throw new ConfigurationError(
+                "configuration",
+                `Test replay event delayMs at index ${index} must be a non-negative finite number`,
+            )
+        if (
+            entry.atMs !== undefined &&
+            (typeof entry.atMs !== "number" || !Number.isFinite(entry.atMs) || entry.atMs < 0)
+        )
+            throw new ConfigurationError(
+                "configuration",
+                `Test replay event atMs at index ${index} must be a non-negative finite number`,
+            )
+        if (entry.shardId !== undefined && (!Number.isSafeInteger(entry.shardId) || entry.shardId < 0))
+            throw new ConfigurationError(
+                "shardIds",
+                `Test replay event shardId at index ${index} must be a non-negative integer`,
+            )
+        const payload = entry.payload !== undefined ? entry.payload : entry.d
+        entries.push({
+            type,
+            payload,
+            delayMs: entry.delayMs,
+            atMs: entry.atMs,
+            shardId: entry.shardId,
+        })
+        index++
+    }
+    return entries
 }
 
 /** The default test client's own test settings, which the native test client does not accept */
@@ -393,6 +706,12 @@ export class TestHarness {
      */
     #logger: TestLogger | undefined
     #closed = false
+    /** Whether an external fake clock (such as Effect TestClock) drives this client's timers */
+    readonly #fakeClock: boolean
+    /** Shard session and guild pairs already seeded with GUILD_CREATE under syncGateway */
+    readonly #syncedGuildSessions = new Set<string>()
+    /** Deferred syncGateway dispatch timers, counted by idle and cleared on close */
+    readonly #syncTimers = new Set<ReturnType<typeof setTimeout>>()
     /** The manual clock that advance moves, or undefined for a client on real time */
     readonly #time: TestTime | undefined
     /** The advance in progress, so a later call starts once it has finished */
@@ -402,10 +721,11 @@ export class TestHarness {
      * Check the test options and build the fake transport. createTime makes the manual clock when the options select
      * clock "manual", and only the default test client passes it
      */
-    constructor(options: object, createTime?: () => TestTime) {
+    constructor(options: object, createTime?: () => TestTime, runtime?: { readonly fakeClock?: boolean }) {
         if (typeof options !== "object" || options === null)
             throw new ConfigurationError("configuration", "Test client options must be an object")
         checkTestOptionKeys(options, createTime === undefined ? [] : defaultTestSettingKeys)
+        this.#fakeClock = runtime?.fakeClock === true
         const { user, heartbeatIntervalMs = defaultHeartbeatIntervalMs, world: rawWorld } = options as TestSettings
         const clock = (options as { clock?: unknown }).clock
         if (clock !== undefined && clock !== "real" && clock !== "manual")
@@ -435,7 +755,91 @@ export class TestHarness {
             heartbeatIntervalMs,
             record: (record) => this.#record(record),
         })
-        if (this.world !== undefined) this.world.install(this.http)
+        if (this.world !== undefined) {
+            this.world.install(this.http, {
+                syncGateway: this.world.syncGateway,
+                emit: (type, payload) => {
+                    if (this.#closed) return
+                    // Deliver syncGateway dispatches after the REST response settles, matching Fluxer's wire ordering
+                    const timer = setTimeout(() => {
+                        this.#syncTimers.delete(timer)
+                        if (this.#closed) return
+                        this.gateway.emitIfSubscribed(type, payload, { ignoreDisconnected: true })
+                    }, 0)
+                    this.#syncTimers.add(timer)
+                },
+            })
+            this.#installDefaultMemberChunkResponder()
+        }
+    }
+
+    /** Whether close() has run on this harness */
+    get isClosed(): boolean {
+        return this.#closed
+    }
+
+    /**
+     * Install a default opcode-8 Request Guild Members responder backed by the attached TestWorld.
+     * Registered during construction so any caller-registered gateway.onCommand(8, ...) overrides it automatically
+     */
+    #installDefaultMemberChunkResponder() {
+        const world = this.world
+        if (world === undefined) return
+        this.gateway.onCommand(Opcode.requestGuildMembers, (command, controls) => {
+            if (typeof command.d !== "object" || command.d === null || Array.isArray(command.d)) return
+            const data = command.d as Record<string, unknown>
+            const guildId = typeof data.guild_id === "string" ? data.guild_id : undefined
+            const guild = guildId === undefined ? undefined : world.getGuild(guildId)
+            if (guildId === undefined || guild === undefined) return
+            const nonce = typeof data.nonce === "string" ? data.nonce : undefined
+            const includePresences = data.presences === true
+            const { selected, notFound } = selectChunkMembers(guild.members, data)
+            const chunkSize = 1_000
+            const chunkCount = Math.max(1, Math.ceil(selected.length / chunkSize))
+            for (let index = 0; index < chunkCount; index++) {
+                const slice = selected.slice(index * chunkSize, (index + 1) * chunkSize).map((member) => {
+                    const { guild_id: _, ...chunkMember } = member
+                    return chunkMember
+                })
+                const isLast = index === chunkCount - 1
+                controls.emit("GUILD_MEMBERS_CHUNK", {
+                    guild_id: guildId,
+                    members: slice,
+                    chunk_index: index,
+                    chunk_count: chunkCount,
+                    ...(isLast && notFound.length > 0 ? { not_found: notFound } : {}),
+                    ...(includePresences ? { presences: [] } : {}),
+                    ...(nonce !== undefined ? { nonce } : {}),
+                })
+            }
+        })
+    }
+
+    /**
+     * When the attached TestWorld enables syncGateway, dispatch GUILD_CREATE once per connected shard session for each
+     * seeded community owned by that shard and wait until the client processes them into its caches and handlers
+     */
+    async syncReadyGuilds(work: () => TestClientWork, signal?: AbortSignal): Promise<void> {
+        if (!this.world?.syncGateway || this.#closed) return
+        const sessions = this.gateway.connectedSessions()
+        let emitted = false
+        for (const [guildId] of this.world.guilds) {
+            for (const session of sessions) {
+                const targetShard = guildShardId(guildId, session.totalShards)
+                if (targetShard !== session.shardId) continue
+                const key = `${session.sessionId}:${guildId}`
+                if (this.#syncedGuildSessions.has(key)) continue
+                this.#syncedGuildSessions.add(key)
+                if (
+                    this.gateway.emitIfSubscribed("GUILD_CREATE", this.world.guildCreate(guildId), {
+                        shardId: session.shardId,
+                        ignoreDisconnected: true,
+                    })
+                )
+                    emitted = true
+            }
+        }
+        if (emitted) await this.#settled(work, undefined, signal, this.#time !== undefined || this.#fakeClock)
     }
 
     /** Client options with the fake transport, a default token and log capture added to the caller's settings */
@@ -448,12 +852,24 @@ export class TestHarness {
             ...client
         } = options as O & TestSettings & { readonly clock?: unknown }
         const logging = (client as { logging?: unknown }).logging
+        const gateway = (client as { gateway?: unknown }).gateway
+        // Under an external fake clock such as Effect TestClock, jumping time across multiple heartbeats does not wait
+        // for libuv zstd threadpool callbacks, so downgrade zstd-stream to uncompressed JSON frames cleanly
+        const adjustedGateway =
+            this.#fakeClock &&
+            typeof gateway === "object" &&
+            gateway !== null &&
+            !Array.isArray(gateway) &&
+            (gateway as { compress?: unknown }).compress === "zstd-stream"
+                ? { ...gateway, compress: false }
+                : gateway
         const capture: LogSink = (record) => {
             this.#records.push(record)
         }
         const sink = (logging as { sink?: unknown } | undefined)?.sink
         return {
             ...client,
+            ...(gateway === undefined ? {} : { gateway: adjustedGateway }),
             token: (options as TestSettings).token ?? fixtureToken,
             transport: { fetch: this.http.fetch, webSocket: this.gateway.webSocket },
             // Malformed logging settings pass through unchanged, so client creation reports them as usual
@@ -568,7 +984,12 @@ export class TestHarness {
             // A zero-delay timer passes a whole event loop turn, including the immediate callbacks Effect fibers run on
             const check = () => {
                 const now = activity()
-                const still = turned && now === last && this.http.inFlight === 0 && this.gateway.inFlight === 0
+                const still =
+                    turned &&
+                    now === last &&
+                    this.http.inFlight === 0 &&
+                    this.gateway.inFlight === 0 &&
+                    this.#syncTimers.size === 0
                 const { busy, pendingGatewayFrames, inSdk } = still
                     ? state()
                     : { busy: true, pendingGatewayFrames: 1, inSdk: false }
@@ -613,6 +1034,15 @@ export class TestHarness {
      * Calls run one after another. Misuse throws synchronously, and a closed harness rejects with ClientClosedError
      */
     advance(work: () => TestClientWork, ms: number): Promise<void> {
+        return this.#advance(work, ms, undefined, undefined)
+    }
+
+    #advance(
+        work: () => TestClientWork,
+        ms: number,
+        remainingTimeout: (() => number | undefined) | undefined,
+        signal: AbortSignal | undefined,
+    ): Promise<void> {
         const time = this.#time
         if (time === undefined)
             throw new ConfigurationError("configuration", "Test advance needs the manual test clock", {
@@ -624,15 +1054,20 @@ export class TestHarness {
                 "Test advance ms must be a finite number of milliseconds, 0 or more",
             )
         if (this.#closed) return Promise.reject(new ClientClosedError())
-        const settled = () =>
-            this.#closed ? Promise.reject(new ClientClosedError()) : this.#settled(work, undefined, undefined, true)
+        const settled = () => {
+            if (this.#closed) return Promise.reject(new ClientClosedError())
+            if (signal?.aborted) return Promise.reject(signal.reason)
+            return this.#settled(work, remainingTimeout?.(), signal, true)
+        }
         const run = async () => {
             const target = time.now() + ms
             await settled()
             for (let next = time.nextDeadline(); next !== undefined && next <= target; next = time.nextDeadline()) {
+                if (signal?.aborted) throw signal.reason
                 time.moveTo(next)
                 await settled()
             }
+            if (signal?.aborted) throw signal.reason
             time.moveTo(target)
             await settled()
         }
@@ -654,6 +1089,39 @@ export class TestHarness {
         options: TestSayOptions | undefined,
         signal?: AbortSignal,
     ): Promise<readonly WireMessage[]> {
+        const { timeoutMs, personaName, overrides } = this.#validateSayInputs(content, options)
+        if (this.#closed) return Promise.reject(new ClientClosedError())
+        const before = this.http.requests().length
+        const message = this.#buildSayMessage(content, personaName, overrides)
+        this.gateway.emit("MESSAGE_CREATE", message, undefined)
+        this.world?.messages.set(message.id, message)
+        return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
+            this.http.sentMessages(this.http.requests().slice(before)),
+        )
+    }
+
+    /**
+     * Deliver a MESSAGE_CREATE as say does, wait until the client settles, and summarize every successful bot reply,
+     * edit, deletion, reaction, role change, channel edit, ban and kick recorded during the turn
+     */
+    turn(
+        work: () => TestClientWork,
+        content: string,
+        options: TestSayOptions | undefined,
+        signal?: AbortSignal,
+    ): Promise<TestTurnResult> {
+        const { timeoutMs, personaName, overrides } = this.#validateSayInputs(content, options)
+        if (this.#closed) return Promise.reject(new ClientClosedError())
+        const before = this.http.requests().length
+        const message = this.#buildSayMessage(content, personaName, overrides)
+        this.gateway.emit("MESSAGE_CREATE", message, undefined)
+        this.world?.messages.set(message.id, message)
+        return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
+            this.#summarizeTurn(message, this.http.requests().slice(before)),
+        )
+    }
+
+    #validateSayInputs(content: string, options: TestSayOptions | undefined) {
         if (typeof content !== "string")
             throw new ConfigurationError("configuration", "Test say content must be a string")
         const timeoutMs = waitTimeout(options, ["timeoutMs", "message", "persona"])
@@ -663,26 +1131,160 @@ export class TestHarness {
             (typeof overrides !== "object" || overrides === null || Array.isArray(overrides))
         )
             throw new ConfigurationError("configuration", "Test say message overrides must be an object of wire fields")
-        const personaName = options?.persona
-        if (personaName !== undefined) {
-            if (!isTestPersonaName(personaName))
-                throw new ConfigurationError(
-                    "configuration",
-                    'Test say persona must be "owner", "moderator", "member" or "dm"',
-                )
-            if (this.world === undefined)
-                throw new ConfigurationError("configuration", "Test say persona requires an attached test world", {
-                    hint: "Pass world: true (or a TestWorld) to createTestBot",
-                })
+        const personaName = resolvePersonaName(options?.persona, this.world, "say")
+        return { timeoutMs, personaName, overrides }
+    }
+
+    #summarizeTurn(message: WireMessage, requests: readonly TestRequest[]): TestTurnResult {
+        const summary: MutableTurnSummary = {
+            replies: [],
+            edits: [],
+            deletions: [],
+            reactions: [],
+            roleChanges: [],
+            channelEdits: [],
+            bans: [],
+            kicks: [],
         }
-        if (this.#closed) return Promise.reject(new ClientClosedError())
-        const before = this.http.requests().length
-        const message = this.#buildSayMessage(content, personaName, overrides)
-        this.gateway.emit("MESSAGE_CREATE", message, undefined)
-        this.world?.messages.set(message.id, message)
-        return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
-            this.http.sentMessages(this.http.requests().slice(before)),
+
+        for (const req of requests) {
+            const status = this.http.responseStatus(req)
+            if (status === undefined || status < 200 || status >= 300) continue
+            if (recordMessageTurnRequest(this.http, req, summary)) continue
+            if (recordReactionTurnRequest(req, summary)) continue
+            recordGuildTurnRequest(req, summary)
+        }
+
+        return Object.freeze({
+            message,
+            replies: Object.freeze(summary.replies),
+            edits: Object.freeze(summary.edits),
+            deletions: Object.freeze(summary.deletions),
+            reactions: Object.freeze(summary.reactions),
+            roleChanges: Object.freeze(summary.roleChanges),
+            channelEdits: Object.freeze(summary.channelEdits),
+            bans: Object.freeze(summary.bans),
+            kicks: Object.freeze(summary.kicks),
+        })
+    }
+
+    /**
+     * Replay a sequence of recorded or scrubbed gateway dispatches deterministically, advancing the manual clock or
+     * caller-provided clock hook between spaced entries and waiting for the client to settle
+     */
+    replay(
+        work: () => TestClientWork,
+        events: Iterable<TestReplayEvent>,
+        options: TestReplayOptions | undefined,
+        runtime?: {
+            readonly signal?: AbortSignal | undefined
+            readonly advanceClock?: ((ms: number) => Promise<void>) | undefined
+        },
+    ): Promise<void> {
+        const signal = runtime?.signal
+        const advanceClock = runtime?.advanceClock
+        const timeoutMs = waitTimeout(options, ["timeoutMs", "intervalMs", "settleEach", "skipIgnored"])
+        const intervalMs = options?.intervalMs
+        if (
+            intervalMs !== undefined &&
+            (typeof intervalMs !== "number" || !Number.isFinite(intervalMs) || intervalMs < 0)
         )
+            throw new ConfigurationError(
+                "configuration",
+                "Test replay intervalMs must be a non-negative finite number of milliseconds",
+            )
+        const settleEach = options?.settleEach ?? true
+        if (typeof settleEach !== "boolean")
+            throw new ConfigurationError("configuration", "Test replay settleEach must be a boolean")
+        const skipIgnored = options?.skipIgnored ?? false
+        if (typeof skipIgnored !== "boolean")
+            throw new ConfigurationError("configuration", "Test replay skipIgnored must be a boolean")
+        const parsed = parseReplayEntries(events)
+        if (this.#closed) return Promise.reject(new ClientClosedError())
+        const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs
+        const remainingTimeout = (): number | undefined => {
+            if (deadline === undefined) return undefined
+            const left = deadline - performance.now()
+            if (left <= 0) throw new TestTimeoutError("replay", timeoutMs!)
+            return left
+        }
+        const rethrowReplayTimeout = (error: unknown): never => {
+            if (timeoutMs !== undefined && error instanceof TestTimeoutError)
+                throw new TestTimeoutError("replay", timeoutMs)
+            throw error
+        }
+        const waitRealDelay = (ms: number): Promise<void> => {
+            const left = remainingTimeout()
+            const exceedsDeadline = left !== undefined && ms >= left
+            const delayMs = exceedsDeadline ? left : ms
+            return new Promise<void>((resolve, reject) => {
+                if (this.#closed) return reject(new ClientClosedError())
+                if (signal?.aborted) return reject(signal.reason)
+                const cleanup = () => {
+                    clearTimeout(timer)
+                    this.#idleWaits.delete(fail)
+                    signal?.removeEventListener("abort", onAbort)
+                }
+                const fail = (error: unknown) => {
+                    cleanup()
+                    reject(error)
+                }
+                const onAbort = () => fail(signal?.reason)
+                const timer = setTimeout(() => {
+                    cleanup()
+                    if (exceedsDeadline) reject(new TestTimeoutError("replay", timeoutMs!))
+                    else resolve()
+                }, delayMs)
+                this.#idleWaits.add(fail)
+                signal?.addEventListener("abort", onAbort, { once: true })
+            })
+        }
+        const settleReplay = async () => {
+            try {
+                await this.#settled(work, remainingTimeout(), signal, this.#time !== undefined || this.#fakeClock)
+            } catch (error) {
+                rethrowReplayTimeout(error)
+            }
+        }
+        return (async () => {
+            let elapsedMs = 0
+            for (let index = 0; index < parsed.length; index++) {
+                if (this.#closed) throw new ClientClosedError()
+                if (signal?.aborted) throw signal.reason
+                const entry = parsed[index]!
+                let deltaMs = 0
+                if (entry.atMs !== undefined) {
+                    deltaMs = Math.max(0, entry.atMs - elapsedMs)
+                    elapsedMs = Math.max(elapsedMs, entry.atMs)
+                } else if (entry.delayMs !== undefined) {
+                    deltaMs = entry.delayMs
+                    elapsedMs += deltaMs
+                } else if (index > 0 && intervalMs !== undefined && intervalMs > 0) {
+                    deltaMs = intervalMs
+                    elapsedMs += deltaMs
+                }
+                if (deltaMs > 0) {
+                    if (this.#time !== undefined) {
+                        try {
+                            await this.#advance(work, deltaMs, remainingTimeout, signal)
+                        } catch (error) {
+                            rethrowReplayTimeout(error)
+                        }
+                    } else if (advanceClock !== undefined) {
+                        remainingTimeout()
+                        await advanceClock(deltaMs)
+                        remainingTimeout()
+                    } else await waitRealDelay(deltaMs)
+                }
+                if (this.#closed) throw new ClientClosedError()
+                if (signal?.aborted) throw signal.reason
+                const emitOptions = entry.shardId === undefined ? undefined : { shardId: entry.shardId }
+                if (skipIgnored) this.gateway.emitIfSubscribed(entry.type, entry.payload, emitOptions)
+                else this.gateway.emit(entry.type, entry.payload, emitOptions)
+                if (settleEach) await settleReplay()
+            }
+            if (!settleEach && parsed.length > 0) await settleReplay()
+        })()
     }
 
     #buildSayMessage(
@@ -735,10 +1337,7 @@ export class TestHarness {
                 "configuration",
                 "Test reaction emoji must be Unicode text, name:id, <:name:id> or <a:name:id>",
             )
-        const { timeoutMs, action, personaName, explicitMember } = validateReactOptions(
-            options,
-            this.world !== undefined,
-        )
+        const { timeoutMs, action, personaName, explicitMember } = validateReactOptions(options, this.world)
         if (this.#closed) return Promise.reject(new ClientClosedError())
         const { userId, payload } = buildReactionDispatch({
             world: this.world,
@@ -808,6 +1407,8 @@ export class TestHarness {
     close() {
         if (this.#closed) return
         this.#closed = true
+        for (const timer of this.#syncTimers) clearTimeout(timer)
+        this.#syncTimers.clear()
         this.http.close()
         for (const fail of this.#idleWaits) fail(new ClientClosedError())
         const open = this.gateway.close()

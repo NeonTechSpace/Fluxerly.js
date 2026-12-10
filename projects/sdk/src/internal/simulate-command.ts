@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
+import { clearTimeout, setTimeout } from "node:timers"
 import { pathToFileURL } from "node:url"
 import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
@@ -13,16 +14,19 @@ import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import type { WireMessage } from "./testing/fixtures.js"
 import type {
+    TestGatewayCommand,
     TestPersonaName,
     TestRequest,
     TestRequestMatcher,
     TestResponder,
     TestResponse,
     TestWorld,
+    TestWorldOptions,
 } from "./testing/types.js"
-import { isTestPersonaName, testPersonaNames } from "./testing/world.js"
+import { isTestPersonaName, isTestWorld, testPersonaNames, testWorldOptionKeys } from "./testing/world.js"
 import {
     generateSimulateTest,
+    inferSimulateExportSyntax,
     relativeBotImportPath,
     type SimulateBotExportKind,
     type SimulateMode,
@@ -46,13 +50,19 @@ export interface SimulateEnvironment {
 }
 
 const defaultDisconnectRecoveryTimeoutMs = 15_000
+const defaultFaultMatcher = "POST /channels/:id/messages"
+/** Maximum single clock jump allowed in `fluxerly simulate` and `fluxerly dev` (24 hours) */
+export const maxClockJumpMs = 24 * 60 * 60 * 1_000
+/** Long fake gateway heartbeat interval used in simulate and dev so large clock jumps stay responsive */
+const simulatedHeartbeatIntervalMs = 24 * 60 * 60 * 1_000
+const supportedHttpMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
 
-type ModeOption = "auto" | SimulateMode
+export type SimulateModeOption = "auto" | SimulateMode
 
 interface ParsedSimulateArgs {
     readonly entry?: string
     readonly dir?: string
-    readonly mode: ModeOption
+    readonly mode: SimulateModeOption
     readonly persona: TestPersonaName
     readonly script?: string
     readonly exportFile?: string
@@ -84,15 +94,20 @@ const strippedBotOptionKeys = new Set([
     "world",
 ])
 
-interface SimulateRestControls {
+export interface SimulateRestControls {
+    respond(
+        matcher: TestRequestMatcher,
+        response: TestResponse | TestResponder,
+    ): { requests(): readonly TestRequest[]; remove(): void }
     respondOnce(
         matcher: TestRequestMatcher,
         response: TestResponse | TestResponder,
     ): { requests(): readonly TestRequest[]; remove(): void }
 }
 
-interface SimulateBotAdapter {
+export interface SimulateBotAdapter {
     readonly mode: SimulateMode
+    readonly clockMode: "manual" | "offset"
     readonly world: TestWorld
     readonly rest: SimulateRestControls
     say(content: string, persona: TestPersonaName): Promise<readonly WireMessage[]>
@@ -102,9 +117,12 @@ interface SimulateBotAdapter {
         options: { readonly action: "add" | "remove"; readonly persona: TestPersonaName },
     ): Promise<readonly WireMessage[]>
     emit(type: string, payload: unknown): Promise<void>
+    advance(ms: number): Promise<readonly WireMessage[]>
+    clockOffsetMs(): number
     disconnect(): Promise<void>
     idle(): Promise<void>
     requests(): readonly TestRequest[]
+    commands(): readonly TestGatewayCommand[]
     logs(): readonly LogRecord[]
     failures(): readonly LogRecord[]
     counters(): ClientCounters
@@ -112,10 +130,23 @@ interface SimulateBotAdapter {
     shutdown(): Promise<void>
 }
 
+export interface LoadedBotModule {
+    readonly module: Record<string, unknown>
+    readonly options: Readonly<Record<string, unknown>>
+    readonly exportKind: SimulateBotExportKind
+}
+
+export type ParsedFaultSpec =
+    | { readonly kind: "clear" }
+    | { readonly kind: "disconnect" }
+    | { readonly kind: "http"; readonly status: number; readonly matcher: string; readonly isDefaultRoute: boolean }
+
 interface ActiveFault {
-    readonly fault: "429" | "403"
+    readonly status: number
+    readonly matcher: string
+    readonly label: string
     readonly route: { requests(): readonly TestRequest[]; remove(): void }
-    readonly routeVar: string
+    readonly routeVar: string | undefined
 }
 
 function currentActiveFault(state: SessionState): ActiveFault | undefined {
@@ -132,6 +163,7 @@ interface SessionState {
     persona: TestPersonaName
     stepSeq: number
     faultSeq: number
+    reloadSeq: number
     seenFailures: number
     lastReplyId: string | undefined
     activeFault: ActiveFault | undefined
@@ -143,9 +175,11 @@ interface SessionState {
 interface SessionContext {
     readonly entryPath: string
     readonly targetDir: string
-    readonly botOptions: Readonly<Record<string, unknown>>
-    readonly botExportKind: SimulateBotExportKind
-    readonly mode: SimulateMode
+    readonly requestedMode: SimulateModeOption
+    loadedModule: Record<string, unknown>
+    botOptions: Readonly<Record<string, unknown>>
+    botExportKind: SimulateBotExportKind
+    mode: SimulateMode
     readonly debug: boolean
     readonly testingImportSpecifier: string | undefined
     readonly disconnectRecoveryTimeoutMs: number
@@ -156,7 +190,7 @@ interface SessionContext {
     readonly signal: AbortSignal
 }
 
-function parseModeOption(value: string): ModeOption | undefined {
+export function parseModeOption(value: string): SimulateModeOption | undefined {
     return value === "auto" || value === "default" || value === "effect" ? value : undefined
 }
 
@@ -195,7 +229,7 @@ function readEnumFlag<T extends string>(input: {
 function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "help" | { readonly error: string } {
     let entry: string | undefined
     let dir: string | undefined
-    let mode: ModeOption | undefined
+    let mode: SimulateModeOption | undefined
     let persona: TestPersonaName | undefined
     let script: string | undefined
     let exportFile: string | undefined
@@ -277,9 +311,10 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
     }
 }
 
-function resolveEntryFile(
+export function resolveEntryFile(
     targetDir: string,
     explicitEntry: string | undefined,
+    commandName: "simulate" | "dev" = "simulate",
 ): string | { readonly error: string; readonly hint: string } {
     if (explicitEntry !== undefined) {
         const resolved = resolve(targetDir, explicitEntry)
@@ -308,7 +343,7 @@ function resolveEntryFile(
     }
     return {
         error: `Could not find a bot entry file in ${targetDir}`,
-        hint: "Expected bot.ts, bot.js, src/bot.ts or src/bot.js, or pass an explicit path with fluxerly simulate <entry>",
+        hint: `Expected bot.ts, bot.js, src/bot.ts or src/bot.js, or pass an explicit path with fluxerly ${commandName} <entry>`,
     }
 }
 
@@ -322,6 +357,33 @@ function extractBotDefinition(
     if (isPlainRecord(loaded.bot)) return { options: loaded.bot, exportKind: "named" }
     if (isPlainRecord(loaded.default)) return { options: loaded.default, exportKind: "default" }
     return undefined
+}
+
+/** Dynamically import a bot entry file (with an optional cache-busting reload tag) and extract its bot export */
+export async function loadBotModule(
+    entryPath: string,
+    reloadTag?: string,
+): Promise<LoadedBotModule | { readonly error: string; readonly hint?: string }> {
+    const baseHref = pathToFileURL(entryPath).href
+    const specifier = reloadTag === undefined ? baseHref : `${baseHref}?fluxerlyReload=${encodeURIComponent(reloadTag)}`
+    let loadedModule: Record<string, unknown>
+    try {
+        loadedModule = (await import(specifier)) as Record<string, unknown>
+    } catch (error) {
+        return { error: `Failed to load bot entry ${entryPath}: ${formatErrorLine(error)}` }
+    }
+    const extracted = extractBotDefinition(loadedModule)
+    if (extracted === undefined) {
+        return {
+            error: `No bot definition found in ${entryPath}`,
+            hint: 'Export the bot options as "export const bot = defineBot({ ... })" or as the default export',
+        }
+    }
+    return {
+        module: loadedModule,
+        options: extracted.options,
+        exportKind: extracted.exportKind,
+    }
 }
 
 const effectSpecifierPattern = /^(?:@neontechspace\/fluxerly\/effect(?:\.js)?|effect(?:\/.+)?|#sdk\/effect(?:\.js)?)$/
@@ -708,9 +770,9 @@ function hasEffectCallbackSource(options: Readonly<Record<string, unknown>>): bo
     return false
 }
 
-function detectMode(
+export function detectMode(
     entryPath: string,
-    requested: ModeOption,
+    requested: SimulateModeOption,
     botOptions: Readonly<Record<string, unknown>>,
 ): SimulateMode {
     if (requested !== "auto") return requested
@@ -726,13 +788,241 @@ function detectMode(
     return hasEffectCallbackSource(botOptions) ? "effect" : "default"
 }
 
-function sanitizeBotOptions(
-    raw: Readonly<Record<string, unknown>>,
-    world: TestWorld,
-    debug: boolean,
-): Record<string, unknown> {
+const durationUnitMs: Readonly<Record<string, number>> = {
+    ms: 1,
+    s: 1_000,
+    m: 60_000,
+    h: 3_600_000,
+    d: 86_400_000,
+}
+
+/** Parse a positive simulator duration such as "+30s", "+5m", "+1h30m", "500ms" or "5000" into milliseconds */
+export function parseDurationMs(raw: string): number | undefined {
+    const trimmed = raw.trim()
+    if (trimmed === "") return undefined
+    const body = trimmed.startsWith("+") ? trimmed.slice(1).trim() : trimmed
+    if (body === "" || body.startsWith("-")) return undefined
+    if (/^\d+$/.test(body)) {
+        const value = Number.parseInt(body, 10)
+        return Number.isSafeInteger(value) && value > 0 && value <= maxClockJumpMs ? value : undefined
+    }
+    const tokenPattern = /(\d+)(ms|s|m|h|d)/gi
+    let total = 0
+    let matchedLength = 0
+    for (const match of body.matchAll(tokenPattern)) {
+        if (match.index !== matchedLength) return undefined
+        const amount = Number.parseInt(match[1]!, 10)
+        const unit = match[2]!.toLowerCase()
+        const scale = durationUnitMs[unit]
+        if (!Number.isSafeInteger(amount) || scale === undefined) return undefined
+        total += amount * scale
+        if (!Number.isFinite(total) || total > maxClockJumpMs) return undefined
+        matchedLength += match[0].length
+    }
+    if (matchedLength !== body.length || total <= 0) return undefined
+    return total
+}
+
+/** Format a millisecond offset into a compact human-readable duration such as "30s" or "5m" */
+export function formatDurationMs(ms: number): string {
+    if (ms === 0) return "0ms"
+    const units: readonly (readonly [string, number])[] = [
+        ["d", 86_400_000],
+        ["h", 3_600_000],
+        ["m", 60_000],
+        ["s", 1_000],
+        ["ms", 1],
+    ]
+    let remaining = Math.floor(ms)
+    const parts: string[] = []
+    for (const [label, scale] of units) {
+        if (remaining >= scale) {
+            const count = Math.floor(remaining / scale)
+            remaining %= scale
+            parts.push(`${count}${label}`)
+        }
+    }
+    return parts.join("") || "0ms"
+}
+
+/** Parse a `:fault` argument such as "429", "403", "500 GET /guilds/:id", "disconnect" or "clear" */
+export function parseFaultSpec(raw: string): ParsedFaultSpec | undefined {
+    const trimmed = raw.trim()
+    if (trimmed === "") return undefined
+    const lower = trimmed.toLowerCase()
+    if (lower === "clear") return { kind: "clear" }
+    if (lower === "disconnect") return { kind: "disconnect" }
+    const parts = trimmed.split(/\s+/).filter(Boolean)
+    const statusText = parts[0]
+    if (statusText === undefined || !/^\d{3}$/.test(statusText)) return undefined
+    const status = Number.parseInt(statusText, 10)
+    if (status < 400 || status > 599) return undefined
+    if (parts.length === 1) return { kind: "http", status, matcher: defaultFaultMatcher, isDefaultRoute: true }
+    if (parts.length === 2) {
+        const pathOnly = parts[1]!
+        if (!pathOnly.startsWith("/")) return undefined
+        return { kind: "http", status, matcher: pathOnly, isDefaultRoute: false }
+    }
+    if (parts.length === 3) {
+        const method = parts[1]!.toUpperCase()
+        const path = parts[2]!
+        if (!supportedHttpMethods.has(method) || !path.startsWith("/")) return undefined
+        const matcher = `${method} ${path}`
+        return { kind: "http", status, matcher, isDefaultRoute: matcher === defaultFaultMatcher }
+    }
+    return undefined
+}
+
+/** Build a Fluxer-shaped HTTP fault response for a simulated status code */
+export function buildFaultResponse(status: number): TestResponse {
+    if (status === 429) {
+        return {
+            status: 429,
+            headers: { "retry-after": "0.35" },
+            body: { code: "RATE_LIMITED", message: "You are being rate limited", retry_after: 0.35 },
+        }
+    }
+    if (status === 403) {
+        return {
+            status: 403,
+            body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" },
+        }
+    }
+    if (status === 401) {
+        return {
+            status: 401,
+            body: { code: "UNAUTHORIZED", message: "Unauthorized" },
+        }
+    }
+    if (status === 404) {
+        return {
+            status: 404,
+            body: { code: "UNKNOWN_RESOURCE", message: "Not Found" },
+        }
+    }
+    if (status === 400) {
+        return {
+            status: 400,
+            body: { code: "INVALID_REQUEST", message: "Bad Request" },
+        }
+    }
+    if (status >= 500) {
+        return {
+            status,
+            body: { code: "INTERNAL_SERVER_ERROR", message: `HTTP ${status} simulated fault` },
+        }
+    }
+    return {
+        status,
+        body: { code: `HTTP_${status}`, message: `HTTP ${status} simulated fault` },
+    }
+}
+
+/** Format full error and hint detail lines attached to a LogRecord for failures and :logs */
+export function formatLogDetails(record: LogRecord): readonly string[] {
+    const details: string[] = []
+    if (record.error !== undefined) {
+        const errorLabel = record.error.code ? `${record.error.name} (${record.error.code})` : record.error.name
+        details.push(`Error: ${errorLabel}: ${record.error.message}`)
+        if (record.error.hint !== undefined) details.push(`Hint: ${record.error.hint}`)
+    }
+    if (record.hint !== undefined && record.hint !== record.error?.hint) {
+        details.push(`Hint: ${record.hint}`)
+    }
+    return details
+}
+
+interface ResolvedSimulationSetup {
+    readonly world: TestWorld
+    readonly afterBoot?: (context: { readonly rest: SimulateRestControls; readonly world: TestWorld }) => Promise<void>
+}
+
+function resolveWorldValue(
+    candidate: unknown,
+    createTestWorld: (options?: TestWorldOptions) => TestWorld,
+): TestWorld | undefined {
+    if (candidate === undefined || candidate === null || typeof candidate === "boolean") return undefined
+    if (isTestWorld(candidate)) return candidate
+    if (isPlainRecord(candidate)) return createTestWorld(candidate as TestWorldOptions)
+    return undefined
+}
+
+async function resolveSimulationSetup(options: {
+    readonly loadedModule: Record<string, unknown> | undefined
+    readonly botOptions: Readonly<Record<string, unknown>>
+    readonly existingWorld: TestWorld | undefined
+    readonly createTestWorld: (options?: TestWorldOptions) => TestWorld
+}): Promise<ResolvedSimulationSetup> {
+    const { loadedModule, botOptions, existingWorld, createTestWorld } = options
+    const hasCustomHelper =
+        loadedModule !== undefined &&
+        (loadedModule.simulateWorld !== undefined || typeof loadedModule.configureSimulate === "function")
+
+    let world: TestWorld
+    if (existingWorld !== undefined) {
+        world = existingWorld
+    } else if (loadedModule?.simulateWorld !== undefined) {
+        const rawSimulateWorld = loadedModule.simulateWorld
+        const resolved =
+            typeof rawSimulateWorld === "function"
+                ? await (rawSimulateWorld as (ctx: { readonly createTestWorld: typeof createTestWorld }) => unknown)({
+                      createTestWorld,
+                  })
+                : rawSimulateWorld
+        world = resolveWorldValue(resolved, createTestWorld) ?? createTestWorld()
+    } else if (
+        hasCustomHelper ||
+        isTestWorld(botOptions.world) ||
+        (isPlainRecord(botOptions.world) &&
+            Object.keys(botOptions.world).some((key) => testWorldOptionKeys.includes(key)))
+    ) {
+        world = resolveWorldValue(botOptions.world, createTestWorld) ?? createTestWorld()
+    } else {
+        world = createTestWorld()
+    }
+
+    let afterBoot: ResolvedSimulationSetup["afterBoot"]
+    if (typeof loadedModule?.configureSimulate === "function") {
+        const configure = loadedModule.configureSimulate as (context: {
+            readonly world: TestWorld
+            readonly createTestWorld: typeof createTestWorld
+            readonly preserved: boolean
+        }) => unknown
+        const configured = await configure({ world, createTestWorld, preserved: existingWorld !== undefined })
+        if (existingWorld === undefined) {
+            if (isTestWorld(configured)) {
+                world = configured
+            } else if (isPlainRecord(configured)) {
+                if (configured.world !== undefined) {
+                    const nextWorld = resolveWorldValue(configured.world, createTestWorld)
+                    if (nextWorld !== undefined) world = nextWorld
+                } else if (Object.keys(configured).some((key) => testWorldOptionKeys.includes(key))) {
+                    world = createTestWorld(configured as TestWorldOptions)
+                }
+            }
+        }
+        if (isPlainRecord(configured) && typeof configured.rest === "function") {
+            const installRest = configured.rest as (rest: SimulateRestControls, currentWorld: TestWorld) => unknown
+            afterBoot = async ({ rest, world: activeWorld }) => {
+                await installRest(rest, activeWorld)
+            }
+        }
+    }
+
+    return afterBoot === undefined ? { world } : { world, afterBoot }
+}
+
+function sanitizeBotOptions(options: {
+    readonly raw: Readonly<Record<string, unknown>>
+    readonly world: TestWorld
+    readonly debug: boolean
+    readonly mode: SimulateMode
+    readonly clock?: "manual"
+}): Record<string, unknown> {
+    const { raw, world, debug, mode, clock } = options
     const sanitized: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(raw)) {
+        if (mode === "default" && key === "layer") continue
         if (!strippedBotOptionKeys.has(key)) sanitized[key] = value
     }
     if (isPlainRecord(sanitized.rest) && "rateLimitCoordinator" in sanitized.rest) {
@@ -747,19 +1037,59 @@ function sanitizeBotOptions(
         const existingLogging = isPlainRecord(sanitized.logging) ? sanitized.logging : {}
         sanitized.logging = { ...existingLogging, level: "debug" }
     }
+    if (clock !== undefined) sanitized.clock = clock
+    if (sanitized.heartbeatIntervalMs === undefined) sanitized.heartbeatIntervalMs = simulatedHeartbeatIntervalMs
     sanitized.world = world
     return sanitized
 }
 
-async function bootDefaultBot(
-    botOptions: Readonly<Record<string, unknown>>,
-    debug: boolean,
-): Promise<SimulateBotAdapter> {
+function collectSentRepliesAfter(
+    world: TestWorld,
+    requests: readonly TestRequest[],
+    fromRequestIndex: number,
+    existingMessageIds: ReadonlySet<string>,
+): readonly WireMessage[] {
+    const newWorldMessages: WireMessage[] = []
+    for (const [id, message] of world.messages) {
+        if (!existingMessageIds.has(id) && message.author.id === world.botUser.id) newWorldMessages.push(message)
+    }
+    if (newWorldMessages.length > 0) return newWorldMessages
+    const sentRequests = requests
+        .slice(fromRequestIndex)
+        .filter((request) => request.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(request.path))
+    return sentRequests.map((request) => {
+        const channelId = request.path.split("/")[2] ?? world.channel.id
+        const content =
+            isPlainRecord(request.body) && typeof request.body.content === "string" ? request.body.content : ""
+        return world.fixtures.message({ channel_id: channelId, author: world.botUser, content })
+    })
+}
+
+async function bootDefaultBot(options: {
+    readonly botOptions: Readonly<Record<string, unknown>>
+    readonly loadedModule?: Record<string, unknown>
+    readonly existingWorld?: TestWorld
+    readonly debug: boolean
+}): Promise<SimulateBotAdapter> {
     const { createTestBot, createTestWorld } = await import("../testing.js")
-    const world = createTestWorld()
-    const options = sanitizeBotOptions(botOptions, world, debug)
-    const bot = createTestBot(options as never)
+    const setup = await resolveSimulationSetup({
+        loadedModule: options.loadedModule,
+        botOptions: options.botOptions,
+        existingWorld: options.existingWorld,
+        createTestWorld,
+    })
+    const { world } = setup
+    const sanitized = sanitizeBotOptions({
+        raw: options.botOptions,
+        world,
+        debug: options.debug,
+        mode: "default",
+        clock: "manual",
+    })
+    const bot = createTestBot(sanitized as never)
+    let clockOffset = 0
     try {
+        if (setup.afterBoot !== undefined) await setup.afterBoot({ rest: bot.rest, world })
         await bot.ready()
     } catch (error) {
         await bot.shutdown().catch(() => {
@@ -767,16 +1097,94 @@ async function bootDefaultBot(
         })
         throw error
     }
+
+    const drainRestBackoffs = async (
+        beforeWaits: number,
+        beforeRetries: number,
+        afterActionReqs: number,
+        existingMessageIds: ReadonlySet<string>,
+    ): Promise<readonly WireMessage[]> => {
+        const extra: WireMessage[] = []
+        for (let step = 0; step < 12; step++) {
+            const diag = bot.client.diagnostics().rest
+            const counters = bot.counters()
+            const pendingRest = diag.activeRequests > 0 || diag.queuedRequests > 0
+            const waitingForBackoff =
+                diag.rateLimitHold !== null ||
+                ((counters.rateLimitWaits > beforeWaits || counters.restRetries > beforeRetries) && pendingRest)
+            if (!waitingForBackoff) break
+            const stepMs = Math.max(1, (diag.rateLimitHold?.waitMs ?? 1_500) + 10)
+            const stepStartReqs = bot.requests().length
+            await bot.advance(stepMs)
+            clockOffset += stepMs
+            extra.push(
+                ...collectSentRepliesAfter(
+                    world,
+                    bot.requests(),
+                    Math.max(afterActionReqs, stepStartReqs),
+                    existingMessageIds,
+                ),
+            )
+            for (const msg of extra) (existingMessageIds as Set<string>).add(msg.id)
+        }
+        return extra
+    }
+
     return {
         mode: "default",
+        clockMode: "manual",
         world,
         rest: bot.rest,
-        say: (content, persona) => bot.say(content, { persona }),
-        react: (target, emoji, reactOptions) => bot.react(target, emoji, reactOptions),
-        emit: async (type, payload) => bot.emit(type, payload),
+        say: async (content, persona) => {
+            const beforeCounters = bot.counters()
+            const replies = await bot.say(content, { persona })
+            const existingIds = new Set(world.messages.keys())
+            const afterSayReqs = bot.requests().length
+            const extra = await drainRestBackoffs(
+                beforeCounters.rateLimitWaits,
+                beforeCounters.restRetries,
+                afterSayReqs,
+                existingIds,
+            )
+            return extra.length === 0 ? replies : [...replies, ...extra]
+        },
+        react: async (target, emoji, reactOptions) => {
+            const beforeCounters = bot.counters()
+            const replies = await bot.react(target, emoji, reactOptions)
+            const existingIds = new Set(world.messages.keys())
+            const afterReactReqs = bot.requests().length
+            const extra = await drainRestBackoffs(
+                beforeCounters.rateLimitWaits,
+                beforeCounters.restRetries,
+                afterReactReqs,
+                existingIds,
+            )
+            return extra.length === 0 ? replies : [...replies, ...extra]
+        },
+        emit: async (type, payload) => {
+            const beforeCounters = bot.counters()
+            bot.emit(type, payload)
+            await bot.idle()
+            const existingIds = new Set(world.messages.keys())
+            await drainRestBackoffs(
+                beforeCounters.rateLimitWaits,
+                beforeCounters.restRetries,
+                bot.requests().length,
+                existingIds,
+            )
+        },
+        advance: async (ms) => {
+            const beforeReqs = bot.requests().length
+            const existingIds = new Set(world.messages.keys())
+            await bot.advance(ms)
+            clockOffset += ms
+            return collectSentRepliesAfter(world, bot.requests(), beforeReqs, existingIds)
+        },
+        clockOffsetMs: () => clockOffset,
         disconnect: async () => bot.disconnect({ code: 4000 }),
         idle: () => bot.idle(),
         requests: () => bot.requests(),
+        commands: () => bot.commands(),
         logs: () => bot.logs(),
         failures: () => bot.failures(),
         counters: () => bot.counters(),
@@ -788,20 +1196,151 @@ async function bootDefaultBot(
     }
 }
 
-async function bootEffectBot(
-    botOptions: Readonly<Record<string, unknown>>,
-    debug: boolean,
-): Promise<SimulateBotAdapter> {
+interface EffectSleepEntry {
+    readonly deadlineMonoMs: number
+    readonly wake: () => void
+    timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/**
+ * Hybrid Effect Clock combining natural wall/monotonic time (for real-time 429 retries and gateway reconnects) with
+ * instant forward jumps via advance() for testing cooldowns, schedules and timeouts
+ */
+function createSimulatedEffectClock(
+    Effect: typeof import("effect/Effect"),
+    Duration: typeof import("effect/Duration"),
+): {
+    readonly clock: import("effect/Clock").Clock
+    readonly advance: (ms: number, settle: () => Promise<void>) => Promise<void>
+    readonly offsetMs: () => number
+    readonly dispose: () => void
+} {
+    const baseNanos = process.hrtime.bigint()
+    let offset = 0
+    const sleeps = new Set<EffectSleepEntry>()
+    const maxTimerDelay = 2_147_483_647
+
+    const realMonoMs = (): number => Number(process.hrtime.bigint() - baseNanos) / 1_000_000
+    const monoMs = (): number => realMonoMs() + offset
+    const monoNanos = (): bigint => process.hrtime.bigint() - baseNanos + BigInt(offset) * 1_000_000n
+    const wallMs = (): number => Date.now() + offset
+
+    const armTimer = (entry: EffectSleepEntry): void => {
+        if (entry.timer !== undefined) {
+            clearTimeout(entry.timer)
+            entry.timer = undefined
+        }
+        const remaining = entry.deadlineMonoMs - monoMs()
+        if (remaining <= 0) {
+            sleeps.delete(entry)
+            entry.wake()
+            return
+        }
+        const delay = Math.min(Math.ceil(remaining), maxTimerDelay)
+        entry.timer = setTimeout(() => {
+            entry.timer = undefined
+            if (!sleeps.has(entry)) return
+            if (monoMs() >= entry.deadlineMonoMs) {
+                sleeps.delete(entry)
+                entry.wake()
+            } else {
+                armTimer(entry)
+            }
+        }, delay)
+    }
+
+    const clock: import("effect/Clock").Clock = {
+        currentTimeMillisUnsafe: () => wallMs(),
+        currentTimeMillis: Effect.sync(() => wallMs()),
+        currentTimeNanosUnsafe: () => BigInt(wallMs()) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => BigInt(wallMs()) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => monoNanos(),
+        monotonicTimeNanos: Effect.sync(() => monoNanos()),
+        sleep: (duration) =>
+            Effect.callback<void>((resume) => {
+                const delay = Duration.toMillis(duration)
+                if (!(delay > 0)) {
+                    resume(Effect.void)
+                    return
+                }
+                const entry: EffectSleepEntry = {
+                    deadlineMonoMs: monoMs() + delay,
+                    wake: () => resume(Effect.void),
+                    timer: undefined,
+                }
+                sleeps.add(entry)
+                armTimer(entry)
+                return Effect.sync(() => {
+                    if (entry.timer !== undefined) clearTimeout(entry.timer)
+                    sleeps.delete(entry)
+                })
+            }),
+    }
+
+    const advance = async (ms: number, settle: () => Promise<void>): Promise<void> => {
+        const targetOffset = offset + Math.trunc(ms)
+        await settle()
+        for (;;) {
+            const currentReal = realMonoMs()
+            const targetMono = currentReal + targetOffset
+            let earliest: EffectSleepEntry | undefined
+            for (const entry of sleeps) {
+                if (
+                    Number.isFinite(entry.deadlineMonoMs) &&
+                    entry.deadlineMonoMs <= targetMono &&
+                    (earliest === undefined || entry.deadlineMonoMs < earliest.deadlineMonoMs)
+                ) {
+                    earliest = entry
+                }
+            }
+            if (earliest === undefined) break
+            const neededOffset = Math.ceil(earliest.deadlineMonoMs - currentReal)
+            if (neededOffset > offset) offset = Math.min(targetOffset, neededOffset)
+            const nowMono = monoMs()
+            const due = Array.from(sleeps).filter((entry) => entry.deadlineMonoMs <= nowMono + 1)
+            due.sort((left, right) => left.deadlineMonoMs - right.deadlineMonoMs)
+            for (const entry of due) {
+                if (entry.timer !== undefined) clearTimeout(entry.timer)
+                sleeps.delete(entry)
+                entry.wake()
+            }
+            await settle()
+        }
+        offset = targetOffset
+        for (const entry of Array.from(sleeps)) armTimer(entry)
+        await settle()
+    }
+
+    const dispose = (): void => {
+        for (const entry of sleeps) {
+            if (entry.timer !== undefined) clearTimeout(entry.timer)
+        }
+        sleeps.clear()
+    }
+
+    return { clock, advance, offsetMs: () => offset, dispose }
+}
+
+async function bootEffectBot(options: {
+    readonly botOptions: Readonly<Record<string, unknown>>
+    readonly loadedModule?: Record<string, unknown>
+    readonly existingWorld?: TestWorld
+    readonly debug: boolean
+}): Promise<SimulateBotAdapter> {
     let Effect: typeof import("effect/Effect")
     let Scope: typeof import("effect/Scope")
     let Exit: typeof import("effect/Exit")
     let Cause: typeof import("effect/Cause")
+    let Clock: typeof import("effect/Clock")
+    let Duration: typeof import("effect/Duration")
     try {
-        ;[Effect, Scope, Exit, Cause] = await Promise.all([
+        ;[Effect, Scope, Exit, Cause, Clock, Duration] = await Promise.all([
             import("effect/Effect"),
             import("effect/Scope"),
             import("effect/Exit"),
             import("effect/Cause"),
+            import("effect/Clock"),
+            import("effect/Duration"),
         ])
     } catch (cause) {
         throw new Error(
@@ -810,42 +1349,70 @@ async function bootEffectBot(
         )
     }
     const { createTestBot, createTestWorld } = await import("../effect-testing.js")
+    const simClock = createSimulatedEffectClock(Effect, Duration)
     const runEffect = async <A>(effect: import("effect/Effect").Effect<A, unknown>): Promise<A> => {
-        const exit = await Effect.runPromiseExit(effect)
+        const provided = effect.pipe(Effect.provideService(Clock.Clock, simClock.clock))
+        const exit = await Effect.runPromiseExit(provided)
         if (Exit.isSuccess(exit)) return exit.value
         throw Cause.squash(exit.cause)
     }
-    const world = createTestWorld()
-    const options = sanitizeBotOptions(botOptions, world, debug)
+    const setup = await resolveSimulationSetup({
+        loadedModule: options.loadedModule,
+        botOptions: options.botOptions,
+        existingWorld: options.existingWorld,
+        createTestWorld,
+    })
+    const { world } = setup
+    const sanitized = sanitizeBotOptions({
+        raw: options.botOptions,
+        world,
+        debug: options.debug,
+        mode: "effect",
+    })
     const scope = Scope.makeUnsafe()
     try {
         const bot = await runEffect(
-            createTestBot(options as never).pipe(Scope.provide(scope)) as unknown as import("effect/Effect").Effect<
+            createTestBot(sanitized as never).pipe(Scope.provide(scope)) as unknown as import("effect/Effect").Effect<
                 import("../effect-testing.js").TestBot,
                 unknown
             >,
         )
+        if (setup.afterBoot !== undefined) await setup.afterBoot({ rest: bot.rest, world })
         await runEffect(bot.ready())
         return {
             mode: "effect",
+            clockMode: "offset",
             world,
             rest: bot.rest,
             say: (content, persona) => runEffect(bot.say(content, { persona })),
             react: (target, emoji, reactOptions) => runEffect(bot.react(target, emoji, reactOptions)),
             emit: (type, payload) => runEffect(bot.emit(type, payload)),
+            advance: async (ms) => {
+                const beforeReqs = bot.requests().length
+                const existingIds = new Set(world.messages.keys())
+                await simClock.advance(ms, () => runEffect(bot.idle()))
+                return collectSentRepliesAfter(world, bot.requests(), beforeReqs, existingIds)
+            },
+            clockOffsetMs: () => Math.round(simClock.offsetMs()),
             disconnect: () => runEffect(bot.disconnect({ code: 4000 })),
             idle: () => runEffect(bot.idle()),
             requests: () => bot.requests(),
+            commands: () => bot.commands(),
             logs: () => bot.logs(),
             failures: () => bot.failures(),
             counters: () => bot.counters(),
             state: () => bot.client.state,
             shutdown: async () => {
-                bot.failures()
-                await runEffect(Scope.close(scope, Exit.void))
+                try {
+                    bot.failures()
+                    await runEffect(Scope.close(scope, Exit.void))
+                } finally {
+                    simClock.dispose()
+                }
             },
         }
     } catch (error) {
+        simClock.dispose()
         await Effect.runPromiseExit(Scope.close(scope, Exit.void)).catch(() => {
             // allow-silent: Cleanup rejection is secondary to the startup failure rethrown below
         })
@@ -853,12 +1420,19 @@ async function bootEffectBot(
     }
 }
 
-async function bootSessionBot(
+export async function bootSessionBot(
     mode: SimulateMode,
     botOptions: Readonly<Record<string, unknown>>,
     debug: boolean,
+    extra: { readonly loadedModule?: Record<string, unknown>; readonly existingWorld?: TestWorld } = {},
 ): Promise<SimulateBotAdapter> {
-    return mode === "effect" ? bootEffectBot(botOptions, debug) : bootDefaultBot(botOptions, debug)
+    const bootOptions = {
+        botOptions,
+        debug,
+        ...(extra.loadedModule === undefined ? {} : { loadedModule: extra.loadedModule }),
+        ...(extra.existingWorld === undefined ? {} : { existingWorld: extra.existingWorld }),
+    }
+    return mode === "effect" ? bootEffectBot(bootOptions) : bootDefaultBot(bootOptions)
 }
 
 function formatErrorLine(error: unknown): string {
@@ -887,10 +1461,15 @@ function collectNewFailures(context: SessionContext, state: SessionState): void 
     if (all.length <= state.seenFailures) return
     const fresh = all.slice(state.seenFailures)
     state.seenFailures = all.length
+    const plain = context.theme.capabilities.color === "none"
     for (const record of fresh) {
         state.failureCodes.push(record.code)
         const line = `[failure] ${record.code}: ${record.message}`
-        context.output.write(`${context.theme.capabilities.color === "none" ? line : context.theme.error(line)}\n`)
+        context.output.write(`${plain ? line : context.theme.error(line)}\n`)
+        for (const detail of formatLogDetails(record)) {
+            const indented = `  ${detail}`
+            context.output.write(`${plain ? indented : context.theme.muted(indented)}\n`)
+        }
     }
 }
 
@@ -905,18 +1484,21 @@ function recordReplyRefs(state: SessionState, stepVar: string, replies: readonly
 function helpLines(): readonly string[] {
     return [
         "Commands:",
-        "  <message>                               Send a message as the active persona",
-        "  :help                                   Show available simulator commands",
-        "  :persona [owner|moderator|member|dm]    Show or switch the active persona (alias: :as)",
-        "  :react <id|last> <emoji> [add|remove]   Add or remove a reaction on a message",
-        "  :emit <TYPE> [json]                     Emit a raw gateway dispatch and wait for idle",
-        "  :fault <429|403|disconnect|clear>       Inject a one-shot REST fault, disconnect or clear fault",
-        "  :rest [n]                               Show the last n recorded HTTP requests (default 10)",
-        "  :logs [n]                               Show the last n captured log records (default 10)",
-        "  :world                                  Show the seeded guild, channels, roles and personas",
-        "  :reset                                  Restart the bot with a fresh world and clear session history",
-        "  :export [file]                          Print or write a standalone node:test file for this session",
-        "  :quit                                   Exit the simulator (alias: :exit)",
+        "  <message>                                   Send a message as the active persona",
+        "  :help                                       Show available simulator commands",
+        "  :persona [owner|moderator|member|dm]        Show or switch the active persona (alias: :as)",
+        "  :react <id|last> <emoji> [add|remove]       Add or remove a reaction on a message",
+        "  :emit <TYPE> [json]                         Emit a raw gateway dispatch and wait for idle",
+        "  :fault <status> [METHOD /path]              Inject a one-shot HTTP fault (default POST /channels/:id/messages)",
+        "  :fault <disconnect|clear>                   Simulate a gateway disconnect or clear the active fault",
+        "  :clock [+<duration>]                        Show or advance the simulated clock (for example :clock +30s)",
+        "  :reload [fresh]                             Reload the bot file from disk while preserving world state",
+        "  :rest [n]                                   Show the last n recorded HTTP requests (default 10)",
+        "  :logs [n]                                   Show the last n captured log records with errors and hints",
+        "  :world                                      Show the seeded guild, channels, roles and personas",
+        "  :reset                                      Restart the bot with a fresh world and clear session history",
+        "  :export [file]                              Print or write a standalone node:test file for this session",
+        "  :quit                                       Exit the simulator (alias: :exit)",
     ]
 }
 
@@ -1051,7 +1633,7 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
     })
 }
 
-async function waitForDisconnectRecovery(
+export async function waitForDisconnectRecovery(
     bot: SimulateBotAdapter,
     before: ClientCounters,
     timeoutMs: number,
@@ -1062,6 +1644,19 @@ async function waitForDisconnectRecovery(
         const current = bot.counters()
         if ((current.resumes > before.resumes || current.reconnects > before.reconnects) && bot.state() === "Connected")
             return true
+        if (bot.clockMode === "manual") {
+            try {
+                await bot.advance(50)
+            } catch {
+                // allow-silent: Reconnect wait checks live counters and state immediately after advancing
+            }
+            const afterStep = bot.counters()
+            if (
+                (afterStep.resumes > before.resumes || afterStep.reconnects > before.reconnects) &&
+                bot.state() === "Connected"
+            )
+                return true
+        }
         await sleepAbortable(25, signal)
     }
     const current = bot.counters()
@@ -1073,12 +1668,15 @@ async function waitForDisconnectRecovery(
 }
 
 async function handleFaultCommand(context: SessionContext, state: SessionState, restText: string): Promise<void> {
-    const kind = restText.trim()
-    if (kind !== "429" && kind !== "403" && kind !== "disconnect" && kind !== "clear") {
-        context.writeError("Usage: :fault <429|403|disconnect|clear>")
+    const spec = parseFaultSpec(restText)
+    if (spec === undefined) {
+        context.writeError(
+            "Usage: :fault <status> [METHOD /path] | :fault disconnect | :fault clear",
+            "Examples: :fault 429, :fault 403, :fault 500 GET /guilds/:id, :fault disconnect, :fault clear",
+        )
         return
     }
-    if (kind === "clear") {
+    if (spec.kind === "clear") {
         const armed = currentActiveFault(state)
         if (armed === undefined) {
             context.output.write("No active fault to clear\n")
@@ -1086,11 +1684,12 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
         }
         armed.route.remove()
         state.activeFault = undefined
-        state.steps.push({ kind: "fault", fault: "clear", clearedRouteVar: armed.routeVar })
-        context.output.write(`Cleared armed ${armed.fault} fault\n`)
+        if (armed.routeVar !== undefined)
+            state.steps.push({ kind: "fault", fault: "clear", clearedRouteVar: armed.routeVar })
+        context.output.write(`Cleared armed ${armed.label} fault\n`)
         return
     }
-    if (kind === "disconnect") {
+    if (spec.kind === "disconnect") {
         const before = state.bot.counters()
         try {
             await state.bot.disconnect()
@@ -1126,30 +1725,125 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
     if (displaced !== undefined) {
         displaced.route.remove()
         state.activeFault = undefined
-        state.steps.push({ kind: "fault", fault: "clear", clearedRouteVar: displaced.routeVar })
+        if (displaced.routeVar !== undefined)
+            state.steps.push({ kind: "fault", fault: "clear", clearedRouteVar: displaced.routeVar })
     }
+    const exportableDefault = spec.isDefaultRoute && (spec.status === 429 || spec.status === 403)
     const routeVar = `fault${++state.faultSeq}`
-    const faultResponse: TestResponse =
-        kind === "429"
-            ? {
-                  status: 429,
-                  headers: { "retry-after": "0.35" },
-                  body: { code: "RATE_LIMITED", message: "You are being rate limited", retry_after: 0.35 },
-              }
-            : {
-                  status: 403,
-                  body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" },
-              }
-    const route = state.bot.rest.respondOnce("POST /channels/:id/messages", () => {
-        if (state.activeFault?.routeVar === routeVar) state.activeFault = undefined
+    const faultResponse = buildFaultResponse(spec.status)
+    const label = spec.isDefaultRoute ? String(spec.status) : `${spec.status} (${spec.matcher})`
+    const route = state.bot.rest.respondOnce(spec.matcher, () => {
+        if (state.activeFault?.route === route) state.activeFault = undefined
         return faultResponse
     })
-    state.activeFault = { fault: kind, route, routeVar }
-    state.steps.push({ kind: "fault", fault: kind, routeVar })
+    state.activeFault = { status: spec.status, matcher: spec.matcher, label, route, routeVar }
+    if (exportableDefault) {
+        state.steps.push({ kind: "fault", fault: spec.status === 429 ? "429" : "403", routeVar })
+    } else {
+        state.steps.push({ kind: "fault", fault: "http", status: spec.status, matcher: spec.matcher, routeVar })
+    }
+    if (spec.isDefaultRoute && spec.status === 429) {
+        context.output.write("Armed one-shot HTTP 429 fault (Retry-After: 0.35s) on the next message send\n")
+    } else if (spec.isDefaultRoute && spec.status === 403) {
+        context.output.write("Armed one-shot HTTP 403 MISSING_PERMISSIONS fault on the next message send\n")
+    } else {
+        const retryNote = spec.status === 429 ? " (Retry-After: 0.35s)" : ""
+        context.output.write(`Armed one-shot HTTP ${spec.status} fault${retryNote} on ${spec.matcher}\n`)
+    }
+}
+
+async function handleClockCommand(context: SessionContext, state: SessionState, restText: string): Promise<void> {
+    const trimmed = restText.trim()
+    if (trimmed === "") {
+        const offset = state.bot.clockOffsetMs()
+        context.output.write(`Simulated clock offset: +${formatDurationMs(offset)} (${offset}ms)\n`)
+        return
+    }
+    const ms = parseDurationMs(trimmed)
+    if (ms === undefined) {
+        context.writeError(
+            `Invalid duration "${trimmed}"`,
+            `Pass a positive duration up to ${formatDurationMs(maxClockJumpMs)}, such as :clock +30s, :clock +5m or :clock +1h30m`,
+        )
+        return
+    }
+    const stepVar = `clock${++state.stepSeq}`
+    try {
+        const replies = await state.bot.advance(ms)
+        if (context.signal.aborted) {
+            state.stepSeq--
+            return
+        }
+        recordReplyRefs(state, stepVar, replies)
+        state.steps.push({
+            kind: "clock",
+            stepVar,
+            ms,
+            replies: replies.map((reply) => reply.content),
+        })
+        const totalOffset = state.bot.clockOffsetMs()
+        context.output.write(
+            `Advanced simulated clock by +${formatDurationMs(ms)} (total offset: +${formatDurationMs(totalOffset)})\n`,
+        )
+        printReplies(context, replies)
+        collectNewFailures(context, state)
+    } catch (error) {
+        state.stepSeq--
+        if (context.signal.aborted) return
+        context.writeError(`Clock advance failed: ${formatErrorLine(error)}`)
+    }
+}
+
+async function handleReloadCommand(context: SessionContext, state: SessionState, restText: string): Promise<void> {
+    const arg = restText.trim().toLowerCase()
+    if (arg !== "" && arg !== "fresh" && arg !== "--reset") {
+        context.writeError(
+            "Usage: :reload [fresh]",
+            "Omit fresh to keep the current TestWorld state, or pass fresh to reset it",
+        )
+        return
+    }
+    const fresh = arg === "fresh" || arg === "--reset"
+    const reloadTag = `${++state.reloadSeq}-${Date.now()}`
+    const loaded = await loadBotModule(context.entryPath, reloadTag)
+    if ("error" in loaded) {
+        context.writeError(loaded.error, loaded.hint)
+        return
+    }
+    const nextMode = detectMode(context.entryPath, context.requestedMode, loaded.options)
+    let nextBot: SimulateBotAdapter
+    try {
+        nextBot = await bootSessionBot(nextMode, loaded.options, context.debug, {
+            loadedModule: loaded.module,
+            ...(fresh ? {} : { existingWorld: state.bot.world }),
+        })
+    } catch (error) {
+        if (context.signal.aborted) return
+        context.writeError(`Failed to reload bot: ${formatErrorLine(error)}`)
+        return
+    }
+    if (context.signal.aborted) {
+        await nextBot.shutdown().catch(() => {
+            // allow-silent: Teardown errors during abort cleanup do not surface after SIGINT
+        })
+        return
+    }
+    if (state.activeFault !== undefined) {
+        state.activeFault.route.remove()
+        state.activeFault = undefined
+    }
+    const previousBot = state.bot
+    state.bot = nextBot
+    state.seenFailures = 0
+    context.loadedModule = loaded.module
+    context.botOptions = loaded.options
+    context.botExportKind = loaded.exportKind
+    context.mode = nextMode
+    await previousBot.shutdown().catch(() => {
+        // allow-silent: Previous bot shutdown errors do not block switching to the reloaded bot
+    })
     context.output.write(
-        kind === "429"
-            ? "Armed one-shot HTTP 429 fault (Retry-After: 0.35s) on the next message send\n"
-            : "Armed one-shot HTTP 403 MISSING_PERMISSIONS fault on the next message send\n",
+        `Reloaded ${context.entryPath} (${nextMode} mode, ${fresh ? "fresh world" : "world preserved"})\n`,
     )
 }
 
@@ -1188,7 +1882,14 @@ function handleLogsCommand(context: SessionContext, state: SessionState, restTex
         context.output.write("No log records captured yet\n")
         return
     }
-    for (const record of recent) context.output.write(`  [${record.level}] ${record.code}: ${record.message}\n`)
+    const plain = context.theme.capabilities.color === "none"
+    for (const record of recent) {
+        context.output.write(`  [${record.level}] ${record.code}: ${record.message}\n`)
+        for (const detail of formatLogDetails(record)) {
+            const indented = `    ${detail}`
+            context.output.write(`${plain ? indented : context.theme.muted(indented)}\n`)
+        }
+    }
 }
 
 function handleWorldCommand(context: SessionContext, state: SessionState): void {
@@ -1201,18 +1902,21 @@ function handleWorldCommand(context: SessionContext, state: SessionState): void 
     context.output.write(`Roles: ${[...world.roles.values()].map((role) => role.name).join(", ")}\n`)
     context.output.write(`Messages stored: ${world.messages.size}\n`)
     context.output.write(`Active persona: ${state.persona}\n`)
-    context.output.write(`Active fault: ${currentActiveFault(state)?.fault ?? "none"}\n`)
+    context.output.write(`Active fault: ${currentActiveFault(state)?.label ?? "none"}\n`)
+    context.output.write(`Clock offset: +${formatDurationMs(state.bot.clockOffsetMs())}\n`)
 }
 
 function writeExportOutput(context: SessionContext, state: SessionState, targetFile: string | undefined): boolean {
     const resolvedOutput = targetFile === undefined ? undefined : resolve(context.targetDir, targetFile)
+    const botImportPath = relativeBotImportPath(context.entryPath, resolvedOutput)
     const source = generateSimulateTest({
         mode: context.mode,
-        botImportPath: relativeBotImportPath(context.entryPath, resolvedOutput),
+        botImportPath,
         botExportKind: context.botExportKind,
         steps: state.steps,
         failureCodes: state.failureCodes,
         testingImportSpecifier: context.testingImportSpecifier,
+        syntax: inferSimulateExportSyntax(resolvedOutput ?? botImportPath),
     })
     if (resolvedOutput === undefined) {
         context.output.write(`${source}`)
@@ -1257,7 +1961,9 @@ async function handleResetCommand(context: SessionContext, state: SessionState):
     if (context.signal.aborted) return
     let nextBot: SimulateBotAdapter
     try {
-        nextBot = await bootSessionBot(context.mode, context.botOptions, context.debug)
+        nextBot = await bootSessionBot(context.mode, context.botOptions, context.debug, {
+            loadedModule: context.loadedModule,
+        })
     } catch (error) {
         if (context.signal.aborted) return
         throw error
@@ -1334,6 +2040,14 @@ async function executeLine(
     }
     if (command === ":fault") {
         await handleFaultCommand(context, state, restText)
+        return "continue"
+    }
+    if (command === ":clock") {
+        await handleClockCommand(context, state, restText)
+        return "continue"
+    }
+    if (command === ":reload") {
+        await handleReloadCommand(context, state, restText)
         return "continue"
     }
     if (command === ":rest") {
@@ -1458,27 +2172,16 @@ export async function runSimulateCommand(
         }
     }
 
-    let loadedModule: Record<string, unknown>
-    try {
-        loadedModule = (await import(pathToFileURL(resolvedEntry).href)) as Record<string, unknown>
-    } catch (error) {
-        writeError(`Failed to load bot entry ${resolvedEntry}: ${formatErrorLine(error)}`)
+    const loaded = await loadBotModule(resolvedEntry)
+    if ("error" in loaded) {
+        writeError(loaded.error, loaded.hint)
         return 1
     }
 
-    const extracted = extractBotDefinition(loadedModule)
-    if (extracted === undefined) {
-        writeError(
-            `No bot definition found in ${resolvedEntry}`,
-            'Export the bot options as "export const bot = defineBot({ ... })" or as the default export',
-        )
-        return 1
-    }
-
-    const mode = detectMode(resolvedEntry, parsed.mode, extracted.options)
+    const mode = detectMode(resolvedEntry, parsed.mode, loaded.options)
     let bot: SimulateBotAdapter
     try {
-        bot = await bootSessionBot(mode, extracted.options, parsed.debug)
+        bot = await bootSessionBot(mode, loaded.options, parsed.debug, { loadedModule: loaded.module })
     } catch (error) {
         writeError(`Failed to start simulated bot: ${formatErrorLine(error)}`)
         return 1
@@ -1496,8 +2199,10 @@ export async function runSimulateCommand(
     const context: SessionContext = {
         entryPath: resolvedEntry,
         targetDir,
-        botOptions: extracted.options,
-        botExportKind: extracted.exportKind,
+        requestedMode: parsed.mode,
+        loadedModule: loaded.module,
+        botOptions: loaded.options,
+        botExportKind: loaded.exportKind,
         mode,
         debug: parsed.debug,
         testingImportSpecifier: environment.testingImportSpecifier,
@@ -1513,6 +2218,7 @@ export async function runSimulateCommand(
         persona: parsed.persona,
         stepSeq: 0,
         faultSeq: 0,
+        reloadSeq: 0,
         seenFailures: 0,
         lastReplyId: undefined,
         activeFault: undefined,

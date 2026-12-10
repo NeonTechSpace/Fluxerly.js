@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Permissions } from "@neontechspace/fluxerly"
-import { createTestBot, type TestBot, type WireChannel } from "@neontechspace/fluxerly/testing"
+import { createTestBot, createTestWorld, type TestBot } from "@neontechspace/fluxerly/testing"
 import { bot } from "./bot.ts"
 
 // Setup reads the category and the staff role from these variables
@@ -10,12 +10,10 @@ const staffRoleId = "200"
 process.env.TICKET_CATEGORY_ID = categoryId
 process.env.TICKET_STAFF_ROLE_ID = staffRoleId
 
-// The fake Fluxer lists the community's channels and creates a ticket channel as requested
-function answerChannels(testBot: TestBot, channels: WireChannel[] = []) {
+// The seeded world already answers channel reads, so only channel creation needs a responder
+function answerChannelCreate(testBot: TestBot) {
     const { fixtures, rest } = testBot
-    const { guild } = fixtures.ids
-    rest.respond(`GET /guilds/${guild}/channels`, { body: [fixtures.channel(), ...channels] })
-    return rest.respond(`POST /guilds/${guild}/channels`, (request) => ({
+    return rest.respond(`POST /guilds/${fixtures.ids.guild}/channels`, (request) => ({
         body: fixtures.channel({ ...(request.body as object), id: fixtures.nextId() }),
     }))
 }
@@ -23,10 +21,11 @@ function answerChannels(testBot: TestBot, channels: WireChannel[] = []) {
 test("!ticket opens a channel that only the member, the staff and the bot can see", async () => {
     // The example logs failures through onError, so the test collects them to check that nothing failed
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const created = answerChannels(testBot)
+    const world = createTestWorld()
+    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    const created = answerChannelCreate(testBot)
     await testBot.ready()
-    const { guild, user, bot: botId } = testBot.fixtures.ids
+    const { guild, user, bot: botId } = world.fixtures.ids
 
     const replies = await testBot.say("!ticket")
     // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
@@ -52,10 +51,15 @@ test("!ticket opens a channel that only the member, the staff and the bot can se
 
 test("!ticket points to a ticket that is already open", async () => {
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const { fixtures } = testBot
-    const open = fixtures.channel({ id: fixtures.nextId(), name: `ticket-${fixtures.ids.user}`, parent_id: categoryId })
-    const created = answerChannels(testBot, [open])
+    const world = createTestWorld()
+    const open = world.fixtures.channel({
+        id: world.fixtures.nextId(),
+        name: `ticket-${world.fixtures.ids.user}`,
+        parent_id: categoryId,
+    })
+    world.channels.set(open.id, open)
+    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    const created = answerChannelCreate(testBot)
     await testBot.ready()
 
     const replies = await testBot.say("!ticket")
@@ -70,16 +74,15 @@ test("!ticket points to a ticket that is already open", async () => {
 
 test("!close deletes only ticket channels", async () => {
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const { fixtures, rest } = testBot
-    const ticket = fixtures.channel({
-        id: fixtures.nextId(),
-        name: `ticket-${fixtures.ids.user}`,
+    const world = createTestWorld()
+    const ticket = world.fixtures.channel({
+        id: world.fixtures.nextId(),
+        name: `ticket-${world.fixtures.ids.user}`,
         parent_id: categoryId,
     })
-    rest.respond(`GET /channels/${fixtures.ids.channel}`, { body: fixtures.channel() })
-    rest.respond(`GET /channels/${ticket.id}`, { body: ticket })
-    rest.respond(`DELETE /channels/${ticket.id}`, {})
+    world.channels.set(ticket.id, ticket)
+    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    testBot.rest.respond(`DELETE /channels/${ticket.id}`, {})
     await testBot.ready()
 
     // The default channel is not in the ticket category, so it stays

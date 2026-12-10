@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schedule from "effect/Schedule"
 import { ConfigurationError } from "#sdk/errors"
-import type { MessageCacheSettings, ResourceCacheSettings } from "#sdk/cache"
+import type { CacheProfile, MessageCacheSettings, ResourceCacheSettings } from "#sdk/cache"
 import type { CacheSnapshotSyncOptions } from "#sdk/cache-snapshot"
 import type { Message, MessageCore, MessageField, MessageFields, SelectedMessage } from "#sdk/messages"
 import { cacheSnapshotSyncConfiguration } from "./cache-snapshot.js"
@@ -64,33 +64,83 @@ const cacheKinds = [
     "voiceStates",
 ] as const
 
-const cacheOptionKeys = [...cacheKinds, "snapshotStore"] as const
+const cacheOptionKeys = [...cacheKinds, "profile", "totalMaxBytes", "snapshotStore"] as const
 
 /** Settings of one cache */
 const budgetKeys: readonly string[] = ["maxEntries", "maxBytes", "maxAgeMs"]
 
-function cacheConfiguration<M extends MessageCore = Message>(
-    value: unknown,
+const resourceKinds = [
+    "guilds",
+    "members",
+    "roles",
+    "channels",
+    "users",
+    "directMessages",
+    "emojis",
+    "stickers",
+    "voiceStates",
+] as const
+
+type ProfileBudget = {
+    readonly maxEntries: number
+    readonly maxBytes: number
+    readonly maxAgeMs: number | null
+}
+
+type CacheProfileDefaults = Partial<Record<(typeof cacheKinds)[number], ProfileBudget>>
+
+const MiB = 1_048_576
+const minuteMs = 60_000
+
+const cacheProfiles: Readonly<Record<CacheProfile, CacheProfileDefaults>> = Object.freeze({
+    minimal: Object.freeze({
+        guilds: Object.freeze({ maxEntries: 500, maxBytes: 2 * MiB, maxAgeMs: null }),
+        channels: Object.freeze({ maxEntries: 2_000, maxBytes: 4 * MiB, maxAgeMs: null }),
+        roles: Object.freeze({ maxEntries: 2_000, maxBytes: 2 * MiB, maxAgeMs: null }),
+    }),
+    balanced: Object.freeze({
+        guilds: Object.freeze({ maxEntries: 1_000, maxBytes: 4 * MiB, maxAgeMs: null }),
+        channels: Object.freeze({ maxEntries: 4_000, maxBytes: 8 * MiB, maxAgeMs: null }),
+        roles: Object.freeze({ maxEntries: 4_000, maxBytes: 4 * MiB, maxAgeMs: null }),
+        members: Object.freeze({ maxEntries: 5_000, maxBytes: 8 * MiB, maxAgeMs: 15 * minuteMs }),
+        users: Object.freeze({ maxEntries: 5_000, maxBytes: 4 * MiB, maxAgeMs: 15 * minuteMs }),
+        voiceStates: Object.freeze({ maxEntries: 2_000, maxBytes: 2 * MiB, maxAgeMs: 15 * minuteMs }),
+    }),
+    full: Object.freeze({
+        guilds: Object.freeze({ maxEntries: 2_000, maxBytes: 8 * MiB, maxAgeMs: null }),
+        channels: Object.freeze({ maxEntries: 10_000, maxBytes: 16 * MiB, maxAgeMs: null }),
+        roles: Object.freeze({ maxEntries: 10_000, maxBytes: 8 * MiB, maxAgeMs: null }),
+        members: Object.freeze({ maxEntries: 10_000, maxBytes: 16 * MiB, maxAgeMs: 30 * minuteMs }),
+        users: Object.freeze({ maxEntries: 10_000, maxBytes: 8 * MiB, maxAgeMs: 30 * minuteMs }),
+        messages: Object.freeze({ maxEntries: 2_000, maxBytes: 16 * MiB, maxAgeMs: 10 * minuteMs }),
+        directMessages: Object.freeze({ maxEntries: 1_000, maxBytes: 4 * MiB, maxAgeMs: 30 * minuteMs }),
+        emojis: Object.freeze({ maxEntries: 2_000, maxBytes: 4 * MiB, maxAgeMs: null }),
+        stickers: Object.freeze({ maxEntries: 1_000, maxBytes: 4 * MiB, maxAgeMs: null }),
+        voiceStates: Object.freeze({ maxEntries: 4_000, maxBytes: 4 * MiB, maxAgeMs: 15 * minuteMs }),
+    }),
+})
+
+function isCacheProfile(value: unknown): value is CacheProfile {
+    return value === "minimal" || value === "balanced" || value === "full"
+}
+
+function parseMessageCategory<M extends MessageCore = Message>(
+    input: unknown,
+    baseline: ProfileBudget | undefined,
 ): CacheConfiguration<M> | ConfigurationError | undefined {
-    if (value === undefined) return undefined
-    if (!record(value))
-        return new ConfigurationError("cache", "Cache settings must be an object", {
-            hint: "Pass an object keyed by cache kind, enabling each with true or { maxEntries, maxBytes, maxAgeMs }",
-        })
-    const unsupportedKind = Object.keys(value).find((key) => !(cacheOptionKeys as readonly string[]).includes(key))
-    if (unsupportedKind !== undefined)
-        return new ConfigurationError("cache", `Unsupported cache setting ${JSON.stringify(unsupportedKind)}`, {
-            hint: unsupportedKeyHint(unsupportedKind, cacheOptionKeys, "settings"),
-        })
-    const messages = value.messages
-    if (messages === undefined || messages === false) return undefined
-    if (messages !== true && !record(messages))
+    if (input === false) return undefined
+    if (input === undefined) {
+        return baseline === undefined
+            ? undefined
+            : { maxEntries: baseline.maxEntries, maxBytes: baseline.maxBytes, maxAgeMs: baseline.maxAgeMs }
+    }
+    if (input !== true && !record(input))
         return new ConfigurationError(
             "messages",
             'The option "cache.messages" must be true, false or a settings object',
             { hint: "Enable a cache with true or configure { maxEntries, maxBytes, maxAgeMs }" },
         )
-    const settings = messages === true ? {} : messages
+    const settings = input === true ? {} : input
     const unsupported = Object.keys(settings).find((key) => !budgetKeys.includes(key))
     if (unsupported !== undefined)
         return new ConfigurationError("messages", `Unsupported cache.messages setting ${JSON.stringify(unsupported)}`, {
@@ -115,9 +165,9 @@ function cacheConfiguration<M extends MessageCore = Message>(
             'The option "cache.messages.maxAgeMs" must be null, a nonnegative safe integer of milliseconds or a function',
         )
     return {
-        maxEntries: (maxEntries ?? 1_000) as number,
-        maxBytes: (maxBytes ?? 8_388_608) as number,
-        maxAgeMs: maxAgeMs as MessageCacheSettings<M>["maxAgeMs"],
+        maxEntries: (maxEntries ?? baseline?.maxEntries ?? 1_000) as number,
+        maxBytes: (maxBytes ?? baseline?.maxBytes ?? 8_388_608) as number,
+        maxAgeMs: (maxAgeMs === undefined ? baseline?.maxAgeMs : maxAgeMs) as MessageCacheSettings<M>["maxAgeMs"],
     }
 }
 
@@ -128,58 +178,151 @@ type ResourceSettings = ResourceConfiguration & {
     voiceStates?: Required<ResourceCacheSettings>
 }
 
-function resourceConfiguration(value: unknown): ResourceSettings | ConfigurationError {
-    const result: ResourceSettings = {}
-    if (!record(value)) return result
-    for (const kind of [
-        "guilds",
-        "members",
-        "roles",
-        "channels",
-        "users",
-        "directMessages",
-        "emojis",
-        "stickers",
-        "voiceStates",
-    ] as const) {
-        const input = value[kind]
-        if (input === undefined || input === false) continue
-        if (input !== true && !record(input))
-            return new ConfigurationError(kind, `The option "cache.${kind}" must be true, false or a settings object`, {
-                hint: "Enable a cache with true or configure { maxEntries, maxBytes, maxAgeMs }",
-            })
-        const options = input === true ? {} : input
-        const unsupported = Object.keys(options).find((key) => !budgetKeys.includes(key))
-        if (unsupported !== undefined)
-            return new ConfigurationError(kind, `Unsupported cache.${kind} setting ${JSON.stringify(unsupported)}`, {
-                hint: unsupportedKeyHint(unsupported, budgetKeys, "settings"),
-            })
-        // Read each budget once, so the validated budget is the one applied
-        const entriesInput = options.maxEntries
-        const bytesInput = options.maxBytes
-        const ageInput = options.maxAgeMs
-        const maxEntries = entriesInput === undefined ? 1_000 : entriesInput
-        const maxBytes = bytesInput === undefined ? 4_194_304 : bytesInput
-        const maxAgeMs = ageInput === undefined ? null : ageInput
-        if (typeof maxEntries !== "number" || !Number.isSafeInteger(maxEntries) || maxEntries <= 0)
-            return new ConfigurationError(
-                "maxEntries",
-                `The option "cache.${kind}.maxEntries" must be a positive safe integer`,
-            )
-        if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
-            return new ConfigurationError(
-                "maxBytes",
-                `The option "cache.${kind}.maxBytes" must be a positive safe integer`,
-            )
-        if (typeof maxAgeMs !== "function" && !validAge(maxAgeMs))
-            return new ConfigurationError(
-                "maxAgeMs",
-                `The option "cache.${kind}.maxAgeMs" must be null, a nonnegative safe integer of milliseconds or a function`,
-            )
-        // A callback is typed per category in ClientOptions, and each cache passes it only that category's snapshots
-        result[kind] = { maxEntries, maxBytes, maxAgeMs: maxAgeMs as Required<ResourceCacheSettings>["maxAgeMs"] }
+function parseResourceCategory(
+    kind: (typeof resourceKinds)[number],
+    input: unknown,
+    baseline: ProfileBudget | undefined,
+): Required<ResourceCacheSettings> | ConfigurationError | undefined {
+    if (input === false) return undefined
+    if (input === undefined) {
+        return baseline === undefined
+            ? undefined
+            : { maxEntries: baseline.maxEntries, maxBytes: baseline.maxBytes, maxAgeMs: baseline.maxAgeMs }
     }
-    return result
+    if (input !== true && !record(input))
+        return new ConfigurationError(kind, `The option "cache.${kind}" must be true, false or a settings object`, {
+            hint: "Enable a cache with true or configure { maxEntries, maxBytes, maxAgeMs }",
+        })
+    const options = input === true ? {} : input
+    const unsupported = Object.keys(options).find((key) => !budgetKeys.includes(key))
+    if (unsupported !== undefined)
+        return new ConfigurationError(kind, `Unsupported cache.${kind} setting ${JSON.stringify(unsupported)}`, {
+            hint: unsupportedKeyHint(unsupported, budgetKeys, "settings"),
+        })
+    // Read each budget once, so the validated budget is the one applied
+    const entriesInput = options.maxEntries
+    const bytesInput = options.maxBytes
+    const ageInput = options.maxAgeMs
+    const maxEntries = entriesInput === undefined ? (baseline?.maxEntries ?? 1_000) : entriesInput
+    const maxBytes = bytesInput === undefined ? (baseline?.maxBytes ?? 4_194_304) : bytesInput
+    const maxAgeMs = ageInput === undefined ? (baseline?.maxAgeMs ?? null) : ageInput
+    if (typeof maxEntries !== "number" || !Number.isSafeInteger(maxEntries) || maxEntries <= 0)
+        return new ConfigurationError(
+            "maxEntries",
+            `The option "cache.${kind}.maxEntries" must be a positive safe integer`,
+        )
+    if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+        return new ConfigurationError("maxBytes", `The option "cache.${kind}.maxBytes" must be a positive safe integer`)
+    if (typeof maxAgeMs !== "function" && !validAge(maxAgeMs))
+        return new ConfigurationError(
+            "maxAgeMs",
+            `The option "cache.${kind}.maxAgeMs" must be null, a nonnegative safe integer of milliseconds or a function`,
+        )
+    // A callback is typed per category in ClientOptions, and each cache passes it only that category's snapshots
+    return { maxEntries, maxBytes, maxAgeMs: maxAgeMs as Required<ResourceCacheSettings>["maxAgeMs"] }
+}
+
+interface ResolvedCacheSettings<M extends MessageCore = Message> {
+    readonly messages: CacheConfiguration<M> | undefined
+    readonly resources: ResourceSettings
+    readonly snapshotStore: CacheSnapshotSyncOptions | undefined
+}
+
+function applyTotalMaxBytes<M extends MessageCore>(
+    messages: CacheConfiguration<M> | undefined,
+    resources: ResourceSettings,
+    totalMaxBytes: number,
+): { readonly messages: CacheConfiguration<M> | undefined; readonly resources: ResourceSettings } | ConfigurationError {
+    const enabledCount = (messages !== undefined ? 1 : 0) + Object.keys(resources).length
+    if (enabledCount === 0) return { messages, resources }
+    if (totalMaxBytes < enabledCount)
+        return new ConfigurationError(
+            "maxBytes",
+            'The option "cache.totalMaxBytes" must be at least the number of enabled cache categories',
+        )
+    let sum = BigInt(messages?.maxBytes ?? 0)
+    for (const kind of resourceKinds) {
+        const entry = resources[kind]
+        if (entry !== undefined) sum += BigInt(entry.maxBytes)
+    }
+    const totalLimit = BigInt(totalMaxBytes)
+    if (sum <= totalLimit) return { messages, resources }
+    const distributable = totalLimit - BigInt(enabledCount)
+    const scale = (bytes: number) => 1 + Number((BigInt(bytes) * distributable) / sum)
+    const scaledMessages = messages === undefined ? undefined : { ...messages, maxBytes: scale(messages.maxBytes) }
+    const scaledResources: ResourceSettings = {}
+    for (const kind of resourceKinds) {
+        const entry = resources[kind]
+        if (entry !== undefined) scaledResources[kind] = { ...entry, maxBytes: scale(entry.maxBytes) }
+    }
+    return { messages: scaledMessages, resources: scaledResources }
+}
+
+function resolveCacheConfiguration<M extends MessageCore = Message>(
+    value: unknown,
+): ResolvedCacheSettings<M> | ConfigurationError {
+    if (value === undefined) return { messages: undefined, resources: {}, snapshotStore: undefined }
+    let profile: CacheProfile | undefined
+    let input: Record<string, unknown> | undefined
+    if (typeof value === "string") {
+        if (!isCacheProfile(value))
+            return new ConfigurationError(
+                "cache",
+                'Cache settings must be an object or a profile name ("minimal", "balanced" or "full")',
+                { hint: 'Pass "minimal", "balanced", "full" or an object keyed by cache kind' },
+            )
+        profile = value
+    } else if (!record(value)) {
+        return new ConfigurationError(
+            "cache",
+            'Cache settings must be an object or a profile name ("minimal", "balanced" or "full")',
+            {
+                hint: 'Pass "minimal", "balanced", "full" or an object keyed by cache kind, enabling each with true or { maxEntries, maxBytes, maxAgeMs }',
+            },
+        )
+    } else {
+        const unsupportedKind = Object.keys(value).find((key) => !(cacheOptionKeys as readonly string[]).includes(key))
+        if (unsupportedKind !== undefined)
+            return new ConfigurationError("cache", `Unsupported cache setting ${JSON.stringify(unsupportedKind)}`, {
+                hint: unsupportedKeyHint(unsupportedKind, cacheOptionKeys, "settings"),
+            })
+        input = value
+        const profileInput = input.profile
+        if (profileInput !== undefined) {
+            if (!isCacheProfile(profileInput))
+                return new ConfigurationError(
+                    "cache",
+                    'The option "cache.profile" must be "minimal", "balanced" or "full"',
+                    {
+                        hint: 'Set cache.profile to "minimal", "balanced" or "full"',
+                    },
+                )
+            profile = profileInput
+        }
+    }
+    const totalMaxBytes = input?.totalMaxBytes
+    if (
+        totalMaxBytes !== undefined &&
+        (typeof totalMaxBytes !== "number" || !Number.isSafeInteger(totalMaxBytes) || totalMaxBytes <= 0)
+    )
+        return new ConfigurationError("maxBytes", 'The option "cache.totalMaxBytes" must be a positive safe integer')
+    const baseline = profile === undefined ? undefined : cacheProfiles[profile]
+    const messages = parseMessageCategory<M>(input?.messages, baseline?.messages)
+    if (messages instanceof ConfigurationError) return messages
+    const resources: ResourceSettings = {}
+    for (const kind of resourceKinds) {
+        const parsed = parseResourceCategory(kind, input?.[kind], baseline?.[kind])
+        if (parsed instanceof ConfigurationError) return parsed
+        if (parsed !== undefined) resources[kind] = parsed
+    }
+    const snapshotStore = input === undefined ? undefined : cacheSnapshotSyncConfiguration(input.snapshotStore)
+    if (snapshotStore instanceof ConfigurationError) return snapshotStore
+    if (totalMaxBytes !== undefined) {
+        const scaled = applyTotalMaxBytes(messages, resources, totalMaxBytes)
+        if (scaled instanceof ConfigurationError) return scaled
+        return { messages: scaled.messages, resources: scaled.resources, snapshotStore }
+    }
+    return { messages, resources, snapshotStore }
 }
 
 export interface Configuration<M extends MessageCore = Message> {
@@ -365,18 +508,13 @@ export function validateConfiguration<F extends MessageFields | undefined = unde
             if (error instanceof ConfigurationError) return Effect.fail(error)
             throw error
         }
-        // Read the cache settings once for both the message and the resource caches
+        // Read the cache settings once for the message, resource and snapshot caches
         const cacheInput = option("cache")
-        const cache = readCaller(() => cacheConfiguration<SelectedMessage<F>>(cacheInput))
+        const resolvedCache = readCaller(() => resolveCacheConfiguration<SelectedMessage<F>>(cacheInput))
         const uploadMaxBytes = readUploadMaxBytes(option)
         if (uploadMaxBytes instanceof ConfigurationError) return Effect.fail(uploadMaxBytes)
-        if (cache instanceof ConfigurationError) return Effect.fail(cache)
-        const resourceCache = readCaller(() => resourceConfiguration(cacheInput))
-        if (resourceCache instanceof ConfigurationError) return Effect.fail(resourceCache)
-        const cacheSnapshot = readCaller(() =>
-            record(cacheInput) ? cacheSnapshotSyncConfiguration(cacheInput.snapshotStore) : undefined,
-        )
-        if (cacheSnapshot instanceof ConfigurationError) return Effect.fail(cacheSnapshot)
+        if (resolvedCache instanceof ConfigurationError) return Effect.fail(resolvedCache)
+        const { messages: cache, resources: resourceCache, snapshotStore: cacheSnapshot } = resolvedCache
         const {
             channels: channelCache,
             users,

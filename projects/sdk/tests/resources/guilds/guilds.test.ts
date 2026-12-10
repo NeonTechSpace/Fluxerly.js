@@ -17,6 +17,7 @@ import {
     type RequestOptions,
     type AuditedRequestOptions,
     type BanInput,
+    type ClientCacheOptions,
     type ClientOptions,
     ConfigurationError,
 } from "../../../src/index.js"
@@ -1895,10 +1896,7 @@ function rest(handler: (url: string, init: RequestInit) => Promise<Response>) {
 }
 async function setup(
     mode: Mode,
-    cache: Pick<
-        NonNullable<ClientOptions["cache"]>,
-        "guilds" | "members" | "roles" | "emojis" | "stickers" | "channels"
-    > & {
+    cache: Pick<ClientCacheOptions, "guilds" | "members" | "roles" | "emojis" | "stickers" | "channels"> & {
         messages?: boolean | { maxEntries?: number }
     } = { messages: { maxEntries: 1 } },
 ) {

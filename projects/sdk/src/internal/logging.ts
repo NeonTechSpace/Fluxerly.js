@@ -128,10 +128,11 @@ const localMisuseTags = new Set([
     "TestTimeoutError",
 ])
 
-/** Whether one failure value is an SDK error whose call is safe to repeat */
-export function isRetryableSdkError(error: unknown): boolean {
+function isRetryableSdkErrorAt(error: unknown, seen: Set<object>, depth: number): boolean {
+    if (depth > 8) return false
     try {
-        if (!(error instanceof FluxerlyError)) return false
+        if (!(error instanceof FluxerlyError) || seen.has(error)) return false
+        seen.add(error)
         switch (error._tag) {
             case "RateLimitError":
             case "ConnectionTimeoutError":
@@ -139,7 +140,7 @@ export function isRetryableSdkError(error: unknown): boolean {
             case "ConnectionError":
                 return retryableConnection(error as ConnectionError)
             case "ShardConnectionError":
-                return isRetryableSdkError(error.cause)
+                return isRetryableSdkErrorAt(error.cause, seen, depth + 1)
             case "MessageCleanupError":
                 // A failed cleanup is never retryable, because its plan works only once
                 if ((error as unknown as { phase?: unknown }).phase === "cleanup") return false
@@ -161,18 +162,29 @@ export function isRetryableSdkError(error: unknown): boolean {
     }
 }
 
-/** The server-required wait of one failure value in milliseconds, or undefined when it carries none */
-export function ownRetryAfterMs(error: unknown): number | undefined {
+/** Whether one failure value is an SDK error whose call is safe to repeat */
+export function isRetryableSdkError(error: unknown): boolean {
+    return isRetryableSdkErrorAt(error, new Set<object>(), 0)
+}
+
+function ownRetryAfterMsAt(error: unknown, seen: Set<object>, depth: number): number | undefined {
+    if (depth > 8) return undefined
     try {
-        if (!(error instanceof FluxerlyError)) return undefined
+        if (!(error instanceof FluxerlyError) || seen.has(error)) return undefined
+        seen.add(error)
         // A shard failure carries the wait of the failure that stopped it
-        if (error._tag === "ShardConnectionError") return ownRetryAfterMs(error.cause)
+        if (error._tag === "ShardConnectionError") return ownRetryAfterMsAt(error.cause, seen, depth + 1)
         const wait = (error as { readonly retryAfterMs?: unknown }).retryAfterMs
         return typeof wait === "number" && Number.isFinite(wait) && wait >= 0 ? wait : undefined
     } catch {
         // allow-silent: A proxy of an SDK error whose properties reject reads carries no usable wait
         return undefined
     }
+}
+
+/** The server-required wait of one failure value in milliseconds, or undefined when it carries none */
+export function ownRetryAfterMs(error: unknown): number | undefined {
+    return ownRetryAfterMsAt(error, new Set<object>(), 0)
 }
 
 /** Readable retry guidance line for a FluxerlyError, or undefined for local misuse and defects */

@@ -44,21 +44,29 @@ export class TestTimeoutError extends FluxerlyError {
     readonly _tag = "TestTimeoutError"
 
     constructor(
-        /** The wait that timed out, such as next or idle */
-        readonly wait: "next" | "idle",
+        /** The wait that timed out, such as next, idle, waitForHandled or replay */
+        readonly wait: "next" | "idle" | "waitForHandled" | "replay",
         /** The timeout in milliseconds */
         readonly timeoutMs: number,
     ) {
         super(
             wait === "next"
                 ? `No matching request arrived within ${timeoutMs} ms`
-                : `The test client was still busy after ${timeoutMs} ms`,
+                : wait === "waitForHandled"
+                  ? `No matching handled event completed within ${timeoutMs} ms`
+                  : wait === "replay"
+                    ? `The test replay did not finish within ${timeoutMs} ms`
+                    : `The test client was still busy after ${timeoutMs} ms`,
             {
                 code: "testing.timeout",
                 hint:
                     wait === "next"
                         ? "Check that the code under test sends the request and that the route matcher matches it, or raise timeoutMs"
-                        : "Check for a handler or request that never finishes, or raise timeoutMs",
+                        : wait === "waitForHandled"
+                          ? "Check that the expected event is emitted and that every subscribed handler finishes, or raise timeoutMs"
+                          : wait === "replay"
+                            ? "Check for a long replay delay, a handler or request that never finishes, or raise timeoutMs"
+                            : "Check for a handler or request that never finishes, or raise timeoutMs",
                 details: { wait, timeoutMs },
             },
         )

@@ -2,6 +2,29 @@ import type { CacheKind } from "./client.js"
 import type { Message, MessageCore } from "./messages.js"
 
 /**
+ * Preset bundle of client-owned cache categories, entry bounds, byte budgets and retention ages.
+ * Pass a profile name in `ClientOptions.cache.profile` (or directly as `ClientOptions.cache`) and override individual
+ * categories or disable them with `false`
+ *
+ * - `"minimal"`: Retains structural community metadata only for constrained hosts (8 MiB accounted total). Enables
+ *   guilds (500 entries, 2 MiB, no age expiry), channels (2,000 entries, 4 MiB, no age expiry) and roles
+ *   (2,000 entries, 2 MiB, no age expiry)
+ * - `"balanced"`: Retains structural metadata plus bounded volatile caches (30 MiB accounted total). Enables
+ *   guilds (1,000 entries, 4 MiB, no age expiry), channels (4,000 entries, 8 MiB, no age expiry), roles
+ *   (4,000 entries, 4 MiB, no age expiry), members (5,000 entries, 8 MiB, 15-minute age limit), users
+ *   (5,000 entries, 4 MiB, 15-minute age limit) and voiceStates (2,000 entries, 2 MiB, 15-minute age limit)
+ * - `"full"`: Enables all ten categories with age expiry on high-churn caches (88 MiB accounted total). Enables
+ *   guilds (2,000 entries, 8 MiB, no age expiry), channels (10,000 entries, 16 MiB, no age expiry), roles
+ *   (10,000 entries, 8 MiB, no age expiry), members (10,000 entries, 16 MiB, 30-minute age limit), users
+ *   (10,000 entries, 8 MiB, 30-minute age limit), messages (2,000 entries, 16 MiB, 10-minute age limit),
+ *   directMessages (1,000 entries, 4 MiB, 30-minute age limit), emojis (2,000 entries, 4 MiB, no age expiry),
+ *   stickers (1,000 entries, 4 MiB, no age expiry) and voiceStates (4,000 entries, 4 MiB, 15-minute age limit)
+ *
+ * @category Caching
+ */
+export type CacheProfile = "minimal" | "balanced" | "full"
+
+/**
  * One change applied to a client-owned cache, delivered to cache.onChange listeners after it happened.
  * A change describes the SDK's local copy, not a remote create, update or delete, and carries no snapshot:
  * Look the entry up with the matching get method when its value matters

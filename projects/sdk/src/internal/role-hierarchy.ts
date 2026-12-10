@@ -4,11 +4,22 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
-import type { RoleHierarchyInput, RoleManagementInput } from "#sdk/role-hierarchy"
+import type {
+    RoleHierarchyInput,
+    RoleManagementInput,
+    RolePartitionInput,
+    RolePartitionResult,
+} from "#sdk/role-hierarchy"
 import { inputId } from "./decode/primitives.js"
 
 /** A role read with trimmed IDs, as every caller ID is read, keeping the caller's object for results */
-type RoleView = { readonly id: string; readonly guildId: string; readonly position: number; readonly role: GuildRole }
+type RoleView = {
+    readonly id: string
+    readonly guildId: string
+    readonly position: number
+    readonly hoistPosition: number | null | undefined
+    readonly role: GuildRole
+}
 type MemberView = { readonly userId: string; readonly roleIds: readonly string[] }
 type GuildView = { readonly id: string; readonly ownerId: string }
 
@@ -18,16 +29,23 @@ function roleView(value: unknown): RoleView | undefined {
     const guildId = inputId(role.guildId)
     const id = inputId(role.id)
     const position = role.position
+    const hoistPosition = role.hoistPosition
     if (
         guildId === undefined ||
         id === undefined ||
         typeof position !== "number" ||
         !Number.isInteger(position) ||
         position < 0 ||
-        position > 2_147_483_647
+        position > 2_147_483_647 ||
+        (hoistPosition !== undefined &&
+            hoistPosition !== null &&
+            (typeof hoistPosition !== "number" ||
+                !Number.isInteger(hoistPosition) ||
+                hoistPosition < -2_147_483_648 ||
+                hoistPosition > 2_147_483_647))
     )
         return undefined
-    return { id, guildId, position, role }
+    return { id, guildId, position, hoistPosition, role }
 }
 
 function compareViews(left: RoleView, right: RoleView): -1 | 0 | 1 | undefined {
@@ -41,6 +59,97 @@ export function compareRoleHierarchy(left: GuildRole, right: GuildRole): -1 | 0 
     const leftView = roleView(left)
     const rightView = roleView(right)
     return leftView === undefined || rightView === undefined ? undefined : compareViews(leftView, rightView)
+}
+
+export function compareRoleDisplay(left: GuildRole, right: GuildRole): -1 | 0 | 1 | undefined {
+    const leftView = roleView(left)
+    const rightView = roleView(right)
+    if (leftView === undefined || rightView === undefined || leftView.guildId !== rightView.guildId) return undefined
+    if (leftView.id === rightView.id) return 0
+    const leftDisplay = leftView.hoistPosition ?? leftView.position
+    const rightDisplay = rightView.hoistPosition ?? rightView.position
+    if (leftDisplay !== rightDisplay) return leftDisplay > rightDisplay ? 1 : -1
+    return compareViews(leftView, rightView)
+}
+
+export function sortRolesByHierarchy(roles: unknown): readonly GuildRole[] | undefined {
+    if (!Array.isArray(roles)) return undefined
+    if (roles.length === 0) return Object.freeze([])
+    const views: RoleView[] = []
+    const seen = new Set<string>()
+    let guildId: string | undefined
+    for (const item of roles) {
+        const view = roleView(item)
+        if (view === undefined || seen.has(view.id)) return undefined
+        if (guildId === undefined) guildId = view.guildId
+        else if (view.guildId !== guildId) return undefined
+        seen.add(view.id)
+        views.push(view)
+    }
+    views.sort((left, right) => {
+        const order = compareViews(left, right)!
+        return order === 0 ? 0 : -order
+    })
+    return Object.freeze(views.map((view) => view.role))
+}
+
+export function isEveryoneRoleSnapshot(role: unknown, guildId: unknown): boolean | undefined {
+    if (typeof role !== "object" || role === null) return undefined
+    const roleId = inputId((role as { readonly id?: unknown }).id)
+    const targetGuildId = inputId(guildId)
+    if (roleId === undefined || targetGuildId === undefined) return undefined
+    const rawRoleGuildId = (role as { readonly guildId?: unknown }).guildId
+    if (rawRoleGuildId !== undefined) {
+        const roleGuildId = inputId(rawRoleGuildId)
+        if (roleGuildId === undefined) return undefined
+        if (roleGuildId !== targetGuildId) return false
+    }
+    return roleId === targetGuildId
+}
+
+export function partitionRolesByManageability(input: RolePartitionInput): RolePartitionResult | undefined {
+    if (typeof input !== "object" || input === null) return undefined
+    const guild = guildView(input.guild)
+    if (guild === undefined) return undefined
+    const actor = memberView(input.actor, guild.id)
+    const roleById = rolesOf(input.roles, guild.id)
+    if (
+        actor === undefined ||
+        roleById === undefined ||
+        !Array.isArray(input.roleIds) ||
+        !actor.roleIds.every((roleId) => roleById.has(roleId))
+    )
+        return undefined
+    const requestedIds: string[] = []
+    const seenRequested = new Set<string>()
+    for (const rawRoleId of input.roleIds) {
+        const roleId = inputId(rawRoleId)
+        if (roleId === undefined) return undefined
+        if (!seenRequested.has(roleId)) {
+            seenRequested.add(roleId)
+            requestedIds.push(roleId)
+        }
+    }
+    const isOwner = actor.userId === guild.ownerId
+    const actorHighest = isOwner ? undefined : highestExplicitRole(actor.roleIds, roleById)
+    const manageable: GuildRole[] = []
+    const unmanageable: GuildRole[] = []
+    const missing: string[] = []
+    for (const roleId of requestedIds) {
+        const target = roleById.get(roleId)
+        if (target === undefined) {
+            missing.push(roleId)
+            continue
+        }
+        const allowed = isOwner || (actorHighest !== undefined && compareViews(actorHighest, target) === 1)
+        if (allowed) manageable.push(target.role)
+        else unmanageable.push(target.role)
+    }
+    return Object.freeze({
+        manageable: Object.freeze(manageable),
+        unmanageable: Object.freeze(unmanageable),
+        missing: Object.freeze(missing),
+    })
 }
 
 export function isRoleAboveInHierarchy(left: GuildRole, right: GuildRole): boolean | undefined {

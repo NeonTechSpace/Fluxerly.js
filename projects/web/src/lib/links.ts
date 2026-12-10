@@ -29,9 +29,11 @@ export type GuideSlug =
     | "application-supervision"
     | "configuration"
     | "deploying"
+    | "edge-and-dashboards"
     | "events-and-collectors"
     | "history-and-cache"
     | "production-checklist"
+    | "production-patterns"
     | "raw-requests-and-events"
 
 export function guide(slug: GuideSlug, section?: string): string {

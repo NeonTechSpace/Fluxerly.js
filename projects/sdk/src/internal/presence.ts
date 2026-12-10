@@ -410,6 +410,29 @@ type PresenceSession = {
 }
 
 /**
+ * Options for updating bot presence
+ */
+export interface PresenceSetOptions {
+    /** Send the presence update even when the normalized gateway payload matches the current intent */
+    readonly force?: boolean
+}
+
+function sameGatewayPresence(left: GatewayPresenceUpdate, right: GatewayPresenceUpdate): boolean {
+    if (left.status !== right.status || left.afk !== right.afk || left.mobile !== right.mobile) return false
+    const leftCustom = left.custom_status
+    const rightCustom = right.custom_status
+    if (leftCustom === rightCustom) return true
+    if (leftCustom === undefined || leftCustom === null || rightCustom === undefined || rightCustom === null)
+        return false
+    return (
+        leftCustom.text === rightCustom.text &&
+        leftCustom.emoji_id === rightCustom.emoji_id &&
+        leftCustom.emoji_name === rightCustom.emoji_name &&
+        leftCustom.expires_at === rightCustom.expires_at
+    )
+}
+
+/**
  * Owns one desired bot presence and bounded caller-selected member subscriptions across ready gateway shards.
  * Status and member-write spacing are per ready connection. Member selections and uncertain clears retain their owning shard
  */
@@ -429,15 +452,36 @@ export class PresenceOwner implements PresenceGatewayOwner {
     ) {}
 
     /** Accept, freeze and coalesce an intent, returning only SDK-authored validation detail for invalid input */
-    set(value: unknown): InputValidationFailure | false | undefined {
+    set(value: unknown, options?: PresenceSetOptions): InputValidationFailure | false | undefined {
         if (this.#closed) return false
         // Reading the caller input is application code, reported by the calling operation
         const next = readCaller(() => presenceInput(value))
         if (next instanceof InputValidationFailure) return next
-        this.#intent =
+        const merged =
             next.customStatus === undefined && this.#intent?.customStatus !== undefined
                 ? Object.freeze({ ...next, customStatus: this.#intent.customStatus })
                 : next
+        if (options?.force !== true && this.#intent !== undefined) {
+            const now = Date.now()
+            if (
+                sameGatewayPresence(
+                    presenceUpdate(activePresence(this.#intent, now)),
+                    presenceUpdate(activePresence(merged, now)),
+                )
+            ) {
+                for (const session of this.#sessions.values()) {
+                    if (
+                        session.sentVersion !== this.#version &&
+                        session.pending === undefined &&
+                        session.timer === undefined
+                    ) {
+                        this.#schedule(session)
+                    }
+                }
+                return undefined
+            }
+        }
+        this.#intent = merged
         this.#version += 1
         for (const session of this.#sessions.values()) {
             if (session.pending) this.#flush(session)
@@ -667,6 +711,7 @@ export class PresenceOwner implements PresenceGatewayOwner {
         let completed = false
         let handle: QueuedCommand | undefined
         const settled = (sent: boolean) => {
+            if (completed) return
             completed = true
             if (handle !== undefined && session.pending === handle) session.pending = undefined
             if (!sent || this.#sessions.get(session.shardId) !== session) return
@@ -684,8 +729,8 @@ export class PresenceOwner implements PresenceGatewayOwner {
             // Preserve intent under queue pressure and retry without creating another queued command
             session.nextSendAt = this.timer.now() + presenceIntervalMs
             this.#schedule(session)
-        } else if (!submission) settled(true)
-        else if (!completed) {
+        } else if (!submission && !completed) settled(true)
+        else if (submission && !completed) {
             handle = submission
             session.pending = submission
         }
@@ -774,6 +819,7 @@ export class PresenceOwner implements PresenceGatewayOwner {
         let completed = false
         let handle: QueuedCommand | undefined
         const settled = (sent: boolean) => {
+            if (completed) return
             completed = true
             if (handle !== undefined && session.memberPending === handle) {
                 session.memberPending = undefined
@@ -796,8 +842,8 @@ export class PresenceOwner implements PresenceGatewayOwner {
             session.memberDirty.add(guildId)
             session.nextMemberSendAt = this.timer.now() + memberSelectionIntervalMs
             this.#scheduleMembers(session)
-        } else if (!submission) settled(true)
-        else if (!completed) {
+        } else if (!submission && !completed) settled(true)
+        else if (submission && !completed) {
             handle = submission
             session.memberPending = submission
             session.memberPendingGuild = guildId
@@ -815,14 +861,14 @@ function validShard(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
-function activePresence(intent: FrozenPresence): FrozenPresence {
+function activePresence(intent: FrozenPresence, now = Date.now()): FrozenPresence {
     if (
         intent.customStatus === null ||
         intent.customStatus === undefined ||
         intent.customStatus.expiresAt === undefined
     )
         return intent
-    if (Date.parse(intent.customStatus.expiresAt) > Date.now()) return intent
+    if (Date.parse(intent.customStatus.expiresAt) > now) return intent
     const { customStatus: _expired, ...rest } = intent
     return Object.freeze(rest)
 }

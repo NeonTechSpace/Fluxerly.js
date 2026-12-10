@@ -235,3 +235,115 @@ test("emptyCacheDiagnostic and bigIntJsonByteLength handle disabled caches and b
     })
     expect(bigIntJsonByteLength({ permissions: 123n })).toBe(Buffer.byteLength('{"permissions":"123"}'))
 })
+
+test("structural byte estimators match Buffer.byteLength(JSON.stringify(...)) across edge cases", () => {
+    const referenceJson = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "")
+    const referenceBigInt = (value: unknown) =>
+        Buffer.byteLength(
+            JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item)) ?? "",
+        )
+
+    // Build a deeply nested value past the inline recursion limit (> 64) to exercise fallback parity
+    let deep: Record<string, unknown> = { leaf: "ok", count: 7 }
+    for (let index = 0; index < 70; index += 1) deep = { child: deep }
+
+    const sparse: unknown[] = []
+    sparse[0] = "first"
+    sparse[3] = "fourth"
+
+    const jsonValues: readonly unknown[] = [
+        null,
+        true,
+        false,
+        0,
+        -0,
+        1,
+        -1,
+        9,
+        10,
+        99,
+        100,
+        999_999_999_999,
+        Number.MAX_SAFE_INTEGER,
+        Number.MIN_SAFE_INTEGER,
+        3.1415926535,
+        1e25,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        "",
+        "plain ascii 1234567890",
+        'quotes " and backslash \\ and escapes \b\f\n\r\t',
+        "\u0000\u0007\u001f",
+        "café € 😀 🏳️‍🌈",
+        "\ud800",
+        "\udfff",
+        "a\ud800b\udfffc",
+        [],
+        [1, "two", true, null, undefined, () => undefined, Symbol("x")],
+        sparse,
+        {},
+        {
+            id: "123456789012345678",
+            content: 'hello 😀 "world"\nline 2',
+            omitted: undefined,
+            fn: () => undefined,
+            sym: Symbol("ignored"),
+            nested: { a: [1, 2, 3], empty: {}, flags: 0, pinned: false, editedAt: null },
+            'key\nwith"€': "value",
+        },
+        new Date("2026-01-02T03:04:05.678Z"),
+        { toJSON: () => ({ custom: "serialized", count: 42 }) },
+        new String("boxed"),
+        new Number(123),
+        new Boolean(false),
+        deep,
+    ]
+    for (const value of jsonValues) {
+        expect(jsonByteLength(value)).toBe(referenceJson(value))
+        expect(bigIntJsonByteLength(value)).toBe(referenceBigInt(value))
+    }
+
+    const bigIntValues: readonly unknown[] = [
+        0n,
+        1n,
+        -1n,
+        9n,
+        10n,
+        9_007_199_254_740_993n,
+        18_446_744_073_709_551_615n,
+        -170_141_183_460_469_231_731_687_303_715_884_105_728n,
+        { permissions: 1n << 60n, allow: 0n, deny: 8n, roles: [1n, 255n, -42n] },
+    ]
+    for (const value of bigIntValues) expect(bigIntJsonByteLength(value)).toBe(referenceBigInt(value))
+})
+
+test("BoundedExpiryStore.deleteKeys removes matching keys and onSet receives the replaced value", () => {
+    const sets: [string, string, string | undefined][] = []
+    const deleted: string[] = []
+    const store = new BoundedExpiryStore<string, { readonly group: string; readonly label: string }>({
+        owner: "deleteKeys test",
+        maxSize: 10,
+        now: () => 0,
+        onSet: (key, value, previous) => sets.push([key, value.label, previous?.label]),
+        onDelete: (key) => deleted.push(key),
+    })
+
+    store.set("a", { group: "1", label: "first" })
+    store.set("a", { group: "2", label: "replaced" })
+    store.set("b", { group: "1", label: "second" })
+    store.set("c", { group: "1", label: "third" })
+
+    expect(sets).toEqual([
+        ["a", "first", undefined],
+        ["a", "replaced", "first"],
+        ["b", "second", undefined],
+        ["c", "third", undefined],
+    ])
+    expect(store.deleteKeys(["a", "b", "missing"], (value) => value.group === "1")).toBe(1)
+    expect(deleted).toEqual(["b"])
+    expect(store.peekRaw("a")?.group).toBe("2")
+    expect(store.peekRaw("b")).toBeUndefined()
+    expect(store.peekRaw("c")?.group).toBe("1")
+    store.dispose()
+})

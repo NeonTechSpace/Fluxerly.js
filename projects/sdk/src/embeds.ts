@@ -390,3 +390,45 @@ export interface Embed extends EmbedChild {
     /** At most one server-generated child, with no further nesting */
     readonly children?: readonly EmbedChild[]
 }
+
+/**
+ * Frozen Fluxer embed field, length and color limits enforced by Fluxer and the SDK's local embed validation
+ *
+ * @category Messages
+ */
+export const EmbedLimits: Readonly<{
+    /** Maximum normalized UTF-16 code units in an embed title */
+    readonly title: 256
+    /** Maximum normalized UTF-16 code units in an embed description */
+    readonly description: 4_096
+    /** Maximum normalized UTF-16 code units in an embed, author, footer or media URL */
+    readonly url: 2_048
+    /** Maximum normalized UTF-16 code units in embed author.name */
+    readonly authorName: 256
+    /** Maximum normalized UTF-16 code units in embed footer.text */
+    readonly footerText: 2_048
+    /** Maximum normalized UTF-16 code units in an embed field name */
+    readonly fieldName: 256
+    /** Maximum normalized UTF-16 code units in an embed field value */
+    readonly fieldValue: 1_024
+    /** Maximum normalized UTF-16 code units in embed image or thumbnail description */
+    readonly mediaDescription: 4_096
+    /** Maximum fields in one embed */
+    readonly fields: 25
+    /** Default maximum combined normalized UTF-16 code units across all embeds in one message */
+    readonly totalCharacters: 6_000
+    /** Largest valid 24-bit RGB color integer (0xffffff) */
+    readonly colorMax: 16_777_215
+}> = Object.freeze({
+    title: 256,
+    description: 4_096,
+    url: 2_048,
+    authorName: 256,
+    footerText: 2_048,
+    fieldName: 256,
+    fieldValue: 1_024,
+    mediaDescription: 4_096,
+    fields: 25,
+    totalCharacters: 6_000,
+    colorMax: 0xffffff,
+} as const)

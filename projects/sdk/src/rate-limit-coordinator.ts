@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 /**
  * Multi-host REST rate-limit coordination contracts and zero-dependency HTTP/JSON coordinator server and client.
  * Invariant: Coordinator calls stay fail-open so a dead or slow sidecar never blocks Fluxer API delivery, and the

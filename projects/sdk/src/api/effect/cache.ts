@@ -1,7 +1,12 @@
 import type * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
 import type { CacheChange, CacheObserverOptions } from "#sdk/cache"
-import type { CacheSnapshot, CacheSnapshotImportOptions, CacheSnapshotImportReport } from "#sdk/cache-snapshot"
+import type {
+    CacheSnapshot,
+    CacheSnapshotExportOptions,
+    CacheSnapshotImportOptions,
+    CacheSnapshotImportReport,
+} from "#sdk/cache-snapshot"
 import type { CacheEntriesOptions, CachedResources, CacheKind } from "#sdk/client"
 import type { Message, MessageCore } from "#sdk/messages"
 
@@ -111,14 +116,16 @@ export interface ClientCache<M extends MessageCore = Message> {
         options?: CacheObserverOptions,
     ): Effect.Effect<CacheObserver, never, R | Scope.Scope>
     /**
-     * Export a frozen point-in-time snapshot of every configured cache category for persistence or warm restarts.
+     * Export a frozen point-in-time snapshot of configured cache categories for persistence or warm restarts.
+     * Pass `options.kinds` to export only a subset of categories, or omit options to export every configured category.
      * Each exported snapshot stamps a fingerprint derived from the Fluxer instance and bot token so another bot or
      * instance cannot import it, and rotating the bot token changes the fingerprint and invalidates prior snapshots.
      * Expired entries are omitted, and export neither refreshes entries nor changes eviction order.
      * No network request is made, and a closed client returns an empty snapshot.
-     * This runs immediately, takes no signal and can be repeated, including after closure
+     * This runs immediately, takes no signal and can be repeated, including after closure.
+     * Invalid options are misuse: Both APIs throw ConfigurationError without exposing the rejected value
      */
-    exportSnapshot(): CacheSnapshot<M>
+    exportSnapshot(options?: CacheSnapshotExportOptions): CacheSnapshot<M>
     /**
      * Hydrate enabled local caches from a previously exported snapshot without making network requests.
      * Incompatible envelopes, such as a mismatched version, shard count or message field selection, a missing or

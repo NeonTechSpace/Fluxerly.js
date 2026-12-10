@@ -1,5 +1,9 @@
+import * as Config from "effect/Config"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Layer from "effect/Layer"
+import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import {
     readIgnoreBots,
@@ -19,14 +23,31 @@ import { EventOverflowError, type SendError } from "#sdk/message-errors"
 import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, MessageFields, SelectedMessage, ReplyInput } from "#sdk/messages"
 import type { HandlerOptions, EventContext, EventMap, EventName } from "#sdk/events"
-import type { CommandArgumentSchema } from "#sdk/command-arguments"
+import type { CommandArgumentDescriptor, CommandArgumentSchema } from "#sdk/command-arguments"
+import type {
+    NarrowedCommandContext,
+    PrefixCommandDefinition,
+    PrefixCommandGuardResult,
+    PrefixCommandMetadata,
+    PrefixCommandParsing,
+    PrefixCommandPrefixValue,
+    PrefixCommandRegistrationOptions,
+    PrefixCommandRejection,
+    PrefixCommandUnmatched,
+} from "#sdk/commands"
 import {
     nativeBotRouter,
     type BatchRequirements,
+    type CommandRequirements,
+    type CooldownStore,
     type PrefixCommand,
-    type PrefixCommandBatch,
+    type PrefixCommandContext,
+    type PrefixCommandCooldown,
+    type PrefixCommandExecutionContext,
+    type PrefixCommandGroup,
+    type PrefixCommandGroupCooldown,
     type PrefixCommandRouter,
-    type PrefixCommandsOptions,
+    type PrefixCommandUnmatchedContext,
 } from "#sdk/native-commands"
 import { type ClientOptions, type Client, createClient } from "./client.js"
 import { type FailureReport } from "./failures.js"
@@ -40,7 +61,7 @@ import type { RequestOptions } from "#sdk/client"
  *
  * @category Client and lifecycle
  */
-export type BotEventContext<K extends EventName, M extends MessageCore = Message> = {
+export type BotEventContext<K extends EventName, M extends MessageCore = Message, State = void> = {
     /** The payload delivered by the named gateway event */
     readonly event: EventMap<M>[K]
     /** The client owned by this bot run. Do not retain it after the run stops */
@@ -50,26 +71,36 @@ export type BotEventContext<K extends EventName, M extends MessageCore = Message
      * cache's snapshot from before a change or removal
      */
     readonly context: EventContext<K, M>
-} & (K extends "messageCreate"
-    ? {
-          /** The messageCreate payload, identical to event */
-          readonly message: M
-          /** Build a native reply Effect targeting this message. A string is sent as the content, and a ready MessageBuilder is built automatically. Executing it can fail with SendError */
-          readonly reply: (
-              input: ReplyInput | MessageBuilder<true> | string,
-              options?: RequestOptions,
-          ) => Effect.Effect<M, SendError>
-      }
-    : {})
+} & ([State] extends [void]
+    ? {}
+    : {
+          /** Value produced by the bot's setup Effect before the gateway connected */
+          readonly state: State
+      }) &
+    (K extends "messageCreate"
+        ? {
+              /** The messageCreate payload, identical to event */
+              readonly message: M
+              /** Build a native reply Effect targeting this message. A string is sent as the content, and a ready MessageBuilder is built automatically. Executing it can fail with SendError */
+              readonly reply: (
+                  input: ReplyInput | MessageBuilder<true> | string,
+                  options?: RequestOptions,
+              ) => Effect.Effect<M, SendError>
+          }
+        : {})
 
 /**
  * A native runBot event handler
  *
  * @category Client and lifecycle
  */
-export type BotEventHandler<K extends EventName, E = never, R = never, M extends MessageCore = Message> = (
-    context: BotEventContext<K, M>,
-) => Effect.Effect<unknown, E, R>
+export type BotEventHandler<
+    K extends EventName,
+    E = never,
+    R = never,
+    M extends MessageCore = Message,
+    State = void,
+> = (context: BotEventContext<K, M, State>) => Effect.Effect<unknown, E, R>
 
 /** A native runBot event handler with its own delivery settings.
  * Omitted settings use the runBot defaults: Overflow dropOldest, concurrency 8 for messageCreate or a partitioned handler and 1 otherwise,
@@ -82,9 +113,10 @@ export interface BotEventOptions<
     E = never,
     R = never,
     M extends MessageCore = Message,
+    State = void,
 > extends HandlerOptions<EventMap<M>[K]> {
     /** Called for each event */
-    readonly handler: BotEventHandler<K, E, R, M>
+    readonly handler: BotEventHandler<K, E, R, M, State>
     /** Receive this handler's failures instead of the client-level onError */
     readonly onError?: (report: FailureReport) => Effect.Effect<unknown, E, R>
     /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
@@ -102,8 +134,105 @@ export interface BotEventOptions<
  *
  * @category Client and lifecycle
  */
-export type BotEvents<E = never, R = never, M extends MessageCore = Message> = {
-    readonly [K in EventName]?: BotEventHandler<K, E, R, M> | BotEventOptions<K, E, R, M> | undefined
+export type BotEvents<E = never, R = never, M extends MessageCore = Message, State = void> = {
+    /** Handler for messageCreate events, receiving the incoming message and a native reply Effect helper */
+    readonly messageCreate?:
+        | ((
+              context: {
+                  /** The messageCreate payload delivered by the gateway */
+                  readonly event: M
+                  /** The client owned by this bot run. Do not retain it after the run stops */
+                  readonly client: Client<M>
+                  /** How the client received this event, the EventContext a client.on handler receives */
+                  readonly context: EventContext<"messageCreate", M>
+                  /** The messageCreate payload, identical to event */
+                  readonly message: M
+                  /** Build a native reply Effect targeting this message */
+                  readonly reply: (
+                      input: ReplyInput | MessageBuilder<true> | string,
+                      options?: RequestOptions,
+                  ) => Effect.Effect<M, SendError>
+              } & ([State] extends [void]
+                  ? {}
+                  : {
+                        /** Value produced by the bot's setup Effect before the gateway connected */
+                        readonly state: State
+                    }),
+          ) => Effect.Effect<unknown, E, R>)
+        | (HandlerOptions<M> & {
+              /** Called for each messageCreate event */
+              readonly handler: (
+                  context: {
+                      /** The messageCreate payload delivered by the gateway */
+                      readonly event: M
+                      /** The client owned by this bot run. Do not retain it after the run stops */
+                      readonly client: Client<M>
+                      /** How the client received this event, the EventContext a client.on handler receives */
+                      readonly context: EventContext<"messageCreate", M>
+                      /** The messageCreate payload, identical to event */
+                      readonly message: M
+                      /** Build a native reply Effect targeting this message */
+                      readonly reply: (
+                          input: ReplyInput | MessageBuilder<true> | string,
+                          options?: RequestOptions,
+                      ) => Effect.Effect<M, SendError>
+                  } & ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value produced by the bot's setup Effect before the gateway connected */
+                            readonly state: State
+                        }),
+              ) => Effect.Effect<unknown, E, R>
+              /** Receive this handler's failures instead of the client-level onError */
+              readonly onError?: (report: FailureReport) => Effect.Effect<unknown, E, R>
+              /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
+               * Valid only together with partition, otherwise runBot dies with ConfigurationError before any client exists
+               */
+              readonly partitionReady?: (key: string) => Effect.Effect<unknown, E, R>
+          })
+        | undefined
+} & {
+    readonly [K in Exclude<EventName, "messageCreate">]?:
+        | ((
+              context: {
+                  /** The payload delivered by the named gateway event */
+                  readonly event: EventMap<M>[K]
+                  /** The client owned by this bot run. Do not retain it after the run stops */
+                  readonly client: Client<M>
+                  /** How the client received this event, the EventContext a client.on handler receives */
+                  readonly context: EventContext<K, M>
+              } & ([State] extends [void]
+                  ? {}
+                  : {
+                        /** Value produced by the bot's setup Effect before the gateway connected */
+                        readonly state: State
+                    }),
+          ) => Effect.Effect<unknown, E, R>)
+        | (HandlerOptions<EventMap<M>[K]> & {
+              /** Called for each event */
+              readonly handler: (
+                  context: {
+                      /** The payload delivered by the named gateway event */
+                      readonly event: EventMap<M>[K]
+                      /** The client owned by this bot run. Do not retain it after the run stops */
+                      readonly client: Client<M>
+                      /** How the client received this event, the EventContext a client.on handler receives */
+                      readonly context: EventContext<K, M>
+                  } & ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value produced by the bot's setup Effect before the gateway connected */
+                            readonly state: State
+                        }),
+              ) => Effect.Effect<unknown, E, R>
+              /** Receive this handler's failures instead of the client-level onError */
+              readonly onError?: (report: FailureReport) => Effect.Effect<unknown, E, R>
+              /** Hold the events of a partition key until its own setup is done, as the client.on option partitionReady does.
+               * Valid only together with partition, otherwise runBot dies with ConfigurationError before any client exists
+               */
+              readonly partitionReady?: (key: string) => Effect.Effect<unknown, E, R>
+          })
+        | undefined
 }
 
 /**
@@ -147,7 +276,12 @@ export type BotCommandCallbackServices<O> =
                 : never)
           | (O[keyof O & "commands"] extends infer Commands
                 ? Commands extends (...args: never[]) => infer Returned
-                    ? Returned extends PrefixCommandRouter<infer R, never>
+                    ? Returned extends {
+                          /** Registered command metadata exposed by the returned router */
+                          readonly commands: readonly PrefixCommandMetadata[]
+                          /** Type-only carrier of accumulated router services */
+                          readonly __services?: (_: never) => infer R
+                      }
                         ? unknown extends R
                             ? never
                             : R
@@ -177,6 +311,324 @@ export type BotCommandCallbackServices<O> =
         : never
 
 /**
+ * Effect-native command or event context extended with the typed `state` value produced by a bot's `setup` Effect.
+ * When `State` is `void`, the context is unchanged
+ *
+ * @category Commands
+ */
+export type WithNativeBotState<Context, State> = [State] extends [void]
+    ? Context
+    : Context & {
+          /** Value produced by the bot's setup Effect before the gateway connected */
+          readonly state: State
+      }
+
+/**
+ * Intersect the non-`undefined` message refinements narrowed by one or more guards on an Effect `defineBot` / `runBot`
+ * router
+ *
+ * @category Commands
+ */
+export type NativeBotGuardNarrow<N> = [Exclude<N, undefined>] extends [never]
+    ? unknown
+    : unknown extends Exclude<N, undefined>
+      ? unknown
+      : (Exclude<N, undefined> extends unknown ? (value: Exclude<N, undefined>) => void : never) extends (
+              value: infer I,
+          ) => void
+        ? I
+        : never
+
+/**
+ * Effect-native prefix command guard used with `defineBot` / `runBot` whose context carries `context.state` from
+ * `setup`
+ *
+ * @category Commands
+ */
+export type NativeBotStateGuard<E, R, M extends MessageCore, State, Narrow = unknown> = {
+    (context: WithNativeBotState<PrefixCommandContext<M>, State>): Effect.Effect<PrefixCommandGuardResult, E, R>
+    /** Type-only marker naming message properties guaranteed when this guard allows execution */
+    readonly __message?: Narrow
+}
+
+/**
+ * Effect-native prefix command router passed to a `defineBot` / `runBot` router-builder callback, carrying the inferred
+ * `setup` `State` onto `context.state` across command guards, cooldown keys, rejection handlers and execution Effects
+ *
+ * @category Commands
+ */
+export type NativeBotCommandRouter<R = never, M extends MessageCore = Message, State = void> = [State] extends [void]
+    ? PrefixCommandRouter<R, M>
+    : unknown extends State
+      ? PrefixCommandRouter<R, M>
+      : Omit<PrefixCommandRouter<R, M>, "register" | "registerMany" | "registerGroup"> & {
+            /** Validate and add one command whose guards, cooldown key, rejection handler and execute Effect receive `context.state` */
+            register<
+                E = never,
+                R2 = never,
+                const S extends CommandArgumentSchema = {},
+                GuardServices = never,
+                RejectServices = never,
+                CooldownServices = never,
+                GuardErrors = never,
+                RejectErrors = never,
+                CooldownErrors = never,
+                N = unknown,
+                AfterParseServices = never,
+                AfterParseErrors = never,
+                const AP = unknown,
+            >(
+                command: Omit<
+                    PrefixCommand<
+                        E,
+                        R2,
+                        S,
+                        M,
+                        NoInfer<R2> | GuardServices,
+                        NoInfer<R2> | RejectServices,
+                        NoInfer<R2> | CooldownServices,
+                        NoInfer<E> | GuardErrors,
+                        NoInfer<E> | RejectErrors,
+                        NoInfer<E> | CooldownErrors,
+                        { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> },
+                        NoInfer<R2> | AfterParseServices,
+                        NoInfer<E> | AfterParseErrors
+                    >,
+                    "arguments" | "guard" | "afterParse" | "onReject" | "cooldown" | "execute"
+                > & {
+                    readonly arguments?: S &
+                        ([keyof NoInfer<S>] extends [never] ? Readonly<Record<string, never>> : unknown)
+                    readonly guard?:
+                        | NativeBotStateGuard<GuardErrors, GuardServices, M, State, N>
+                        | readonly NativeBotStateGuard<GuardErrors, GuardServices, M, State, N>[]
+                    readonly afterParse?:
+                        | ((
+                              context: WithNativeBotState<
+                                  NarrowedCommandContext<
+                                      PrefixCommandExecutionContext<S, M>,
+                                      M,
+                                      { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                                  >,
+                                  State
+                              >,
+                          ) => Effect.Effect<
+                              PrefixCommandGuardResult,
+                              [unknown] extends [NoInfer<AP>] ? NoInfer<E> | AfterParseErrors : unknown,
+                              [unknown] extends [NoInfer<AP>] ? NoInfer<R2> | AfterParseServices : unknown
+                          >)
+                        | readonly ((
+                              context: WithNativeBotState<
+                                  NarrowedCommandContext<
+                                      PrefixCommandExecutionContext<S, M>,
+                                      M,
+                                      { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                                  >,
+                                  State
+                              >,
+                          ) => Effect.Effect<
+                              PrefixCommandGuardResult,
+                              [unknown] extends [NoInfer<AP>] ? NoInfer<E> | AfterParseErrors : unknown,
+                              [unknown] extends [NoInfer<AP>] ? NoInfer<R2> | AfterParseServices : unknown
+                          >)[]
+                    readonly onReject?:
+                        | "reply"
+                        | "silent"
+                        | ((
+                              context: WithNativeBotState<PrefixCommandContext<M>, State>,
+                              rejection: PrefixCommandRejection,
+                          ) => Effect.Effect<unknown, NoInfer<E> | RejectErrors, NoInfer<R2> | RejectServices>)
+                    readonly cooldown?: Omit<
+                        PrefixCommandCooldown<
+                            NoInfer<E> | CooldownErrors,
+                            NoInfer<R2> | CooldownServices,
+                            S,
+                            M,
+                            { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                        >,
+                        "key"
+                    > & {
+                        readonly key?: (
+                            context: WithNativeBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandExecutionContext<S, M>,
+                                    M,
+                                    { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                                >,
+                                State
+                            >,
+                        ) => string
+                    }
+                    readonly execute: (
+                        context: WithNativeBotState<
+                            NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S, M>,
+                                M,
+                                { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                            >,
+                            State
+                        >,
+                    ) => Effect.Effect<unknown, E, R2>
+                } & {
+                    readonly afterParse?: AP
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): NativeBotCommandRouter<
+                NoInfer<
+                    | R
+                    | R2
+                    | GuardServices
+                    | RejectServices
+                    | CooldownServices
+                    | AfterParseServices
+                    | CommandRequirements<{ readonly afterParse: AP }>
+                >,
+                M,
+                State
+            >
+            /** Validate and add a record of commands keyed by name whose Effects receive `context.state` */
+            registerMany<
+                const S extends Readonly<Record<string, unknown>>,
+                const C extends BotCommandEntries<S>,
+                const G extends Readonly<Record<string, unknown>> = {},
+            >(
+                commands: C & {
+                    readonly [K in keyof S]: Omit<PrefixCommandDefinition, "name" | "arguments"> & {
+                        readonly arguments?: {
+                            readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor
+                                ? S[K][A]
+                                : CommandArgumentDescriptor
+                        }
+                        readonly guard?:
+                            | NativeBotStateGuard<unknown, unknown, M, State>
+                            | readonly NativeBotStateGuard<unknown, unknown, M, State>[]
+                        readonly afterParse?:
+                            | ((
+                                  context: WithNativeBotState<
+                                      NarrowedCommandContext<
+                                          PrefixCommandExecutionContext<
+                                              S[K] extends CommandArgumentSchema ? S[K] : {},
+                                              M
+                                          >,
+                                          M,
+                                          { readonly __message?: NativeBotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                      >,
+                                      State
+                                  >,
+                              ) => Effect.Effect<PrefixCommandGuardResult, unknown, unknown>)
+                            | readonly ((
+                                  context: WithNativeBotState<
+                                      NarrowedCommandContext<
+                                          PrefixCommandExecutionContext<
+                                              S[K] extends CommandArgumentSchema ? S[K] : {},
+                                              M
+                                          >,
+                                          M,
+                                          { readonly __message?: NativeBotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                      >,
+                                      State
+                                  >,
+                              ) => Effect.Effect<PrefixCommandGuardResult, unknown, unknown>)[]
+                        readonly onReject?:
+                            | "reply"
+                            | "silent"
+                            | ((
+                                  context: WithNativeBotState<PrefixCommandContext<M>, State>,
+                                  rejection: PrefixCommandRejection,
+                              ) => Effect.Effect<unknown, unknown, unknown>)
+                        readonly cooldown?: Omit<
+                            PrefixCommandCooldown<
+                                unknown,
+                                unknown,
+                                S[K] extends CommandArgumentSchema ? S[K] : {},
+                                M,
+                                { readonly __message?: NativeBotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                            >,
+                            "key"
+                        > & {
+                            readonly key?: (
+                                context: WithNativeBotState<
+                                    NarrowedCommandContext<
+                                        PrefixCommandExecutionContext<
+                                            S[K] extends CommandArgumentSchema ? S[K] : {},
+                                            M
+                                        >,
+                                        M,
+                                        { readonly __message?: NativeBotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                    >,
+                                    State
+                                >,
+                            ) => string
+                        }
+                        readonly execute: (
+                            context: WithNativeBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                    M,
+                                    { readonly __message?: NativeBotGuardNarrow<NoInfer<G[K & keyof G]>> }
+                                >,
+                                State
+                            >,
+                        ) => Effect.Effect<unknown, unknown, unknown>
+                    }
+                } & {
+                    readonly [K in keyof G]?: {
+                        readonly guard?: { readonly __message?: G[K] } | readonly { readonly __message?: G[K] }[]
+                    }
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): NativeBotCommandRouter<R | BatchRequirements<C>, M, State>
+            /** Validate and add a command group whose guards and cooldown key receive `context.state` */
+            registerGroup<
+                E = never,
+                R2 = never,
+                GuardServices = never,
+                CooldownServices = never,
+                GuardErrors = never,
+                CooldownErrors = never,
+                N = unknown,
+            >(
+                group: Omit<
+                    PrefixCommandGroup<
+                        E,
+                        R2,
+                        M,
+                        NoInfer<R2> | GuardServices,
+                        NoInfer<R2> | CooldownServices,
+                        NoInfer<E> | GuardErrors,
+                        NoInfer<E> | CooldownErrors,
+                        { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                    >,
+                    "guard" | "cooldown"
+                > & {
+                    readonly guard?:
+                        | NativeBotStateGuard<GuardErrors, GuardServices, M, State, N>
+                        | readonly NativeBotStateGuard<GuardErrors, GuardServices, M, State, N>[]
+                    readonly cooldown?: Omit<
+                        PrefixCommandGroupCooldown<
+                            NoInfer<E> | CooldownErrors,
+                            NoInfer<R2> | CooldownServices,
+                            M,
+                            { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                        >,
+                        "key"
+                    > & {
+                        readonly key?: (
+                            context: WithNativeBotState<
+                                NarrowedCommandContext<
+                                    PrefixCommandContext<M>,
+                                    M,
+                                    { readonly __message?: NativeBotGuardNarrow<NoInfer<N>> }
+                                >,
+                                State
+                            >,
+                        ) => string
+                    }
+                },
+                options?: PrefixCommandRegistrationOptions,
+            ): NativeBotCommandRouter<NoInfer<R | R2 | GuardServices | CooldownServices>, M, State>
+        }
+
+/**
  * Prefix commands for the native runBot: The router options of commands.create, the commands themselves, an optional
  * failure hook and the delivery settings of the router's attach. The services that router-level callbacks, such as a
  * prefix resolver, onUnmatched and middleware, require and those of each command are added to the bot's requirements,
@@ -200,8 +652,67 @@ export interface BotCommandsOptions<
     ReadyServices = never,
     CallbackServices = never,
     G extends Readonly<Record<string, unknown>> = {},
+    State = void,
 >
-    extends PrefixCommandsOptions<unknown, CallbackServices, M>, HandlerOptions<M> {
+    extends PrefixCommandParsing<M>, HandlerOptions<M> {
+    /**
+     * Prefix text, accepted-prefix list or per-message resolver, which may return an Effect. If several prefixes match,
+     * the longest wins. Return undefined to ignore the message. A resolver failure is reported without a command name.
+     * A resolver Effect uses the services provided when the router is attached
+     */
+    readonly prefix:
+        | string
+        | readonly string[]
+        | ((
+              message: M,
+          ) => PrefixCommandPrefixValue | Effect.Effect<PrefixCommandPrefixValue, unknown, CallbackServices>)
+    /**
+     * Rejection feedback for commands that do not set their own `onReject`. Omit it to give no feedback, except in
+     * runBot, which replies by default. Guards returning false never send an automatic reply
+     */
+    readonly onReject?:
+        | "reply"
+        | "silent"
+        | ((
+              context: PrefixCommandContext<M> &
+                  ([State] extends [void]
+                      ? {}
+                      : {
+                            /** Value produced by the bot's setup Effect before the gateway connected */
+                            readonly state: State
+                        }),
+              rejection: PrefixCommandRejection,
+          ) => Effect.Effect<unknown, unknown, CallbackServices>)
+    /** Middleware run around every matched command, in order. Receives `state` when the bot's setup Effect produces a value */
+    readonly use?: readonly ((
+        context: PrefixCommandContext<M> &
+            ([State] extends [void]
+                ? {}
+                : {
+                      /** Value produced by the bot's setup Effect before the gateway connected */
+                      readonly state: State
+                  }),
+        next: Effect.Effect<void, unknown>,
+    ) => Effect.Effect<unknown, unknown, CallbackServices>)[]
+    /**
+     * Default cooldown store used when a command or group cooldown omits its own store.
+     * Omit it to use the router's own in-memory store
+     */
+    readonly cooldownStore?: CooldownStore<unknown, CallbackServices>
+    /**
+     * Return an Effect that handles a parser decline, unknown name or group without a subcommand.
+     * Receives `state` when the bot's setup Effect produces a value
+     */
+    readonly onUnmatched?: (
+        context: PrefixCommandUnmatchedContext<M> &
+            ([State] extends [void]
+                ? {}
+                : {
+                      /** Value produced by the bot's setup Effect before the gateway connected */
+                      readonly state: State
+                  }),
+        unmatched: PrefixCommandUnmatched,
+    ) => Effect.Effect<unknown, unknown, CallbackServices>
     /**
      * Commands keyed by name, such as `{ ping: { execute: ({ reply }) => reply("Pong") } }`, or a callback that
      * receives the empty router and returns it with registrations, for groups or commands built elsewhere.
@@ -210,33 +721,160 @@ export interface BotCommandsOptions<
      * client, and runBot fails with ApplicationError whose source is "runBot commands" and whose cause is the thrown value
      */
     readonly commands:
-        | (C &
-              PrefixCommandBatch<M, S, G> & {
-                  /** Rejects function values on the batch branch so a malformed router callback fails typechecking */
-                  readonly [Symbol.hasInstance]?: never
-              } & {
-                  readonly [
-                      K in NoInfer<C> extends infer Batch ? (Batch extends unknown ? keyof Batch : never) : never
-                  ]?: Record<
-                      NoInfer<C> extends infer Batch
-                          ? Batch extends unknown
-                              ? Batch[K & keyof Batch] extends infer Entry
-                                  ? Entry extends unknown
-                                      ? Exclude<
-                                            keyof Entry,
-                                            keyof Omit<
-                                                PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
-                                                "name"
-                                            >
+        | (C & {
+              readonly [K in keyof S]: Omit<PrefixCommandDefinition, "name" | "arguments"> & {
+                  /** Argument schema for the command under this key. Omit it to leave positional arguments unrestricted.
+                   * Each descriptor is checked on its own, so a mistake such as an unknown type is reported on that descriptor
+                   */
+                  readonly arguments?: {
+                      readonly [A in keyof S[K]]: S[K][A] extends CommandArgumentDescriptor
+                          ? S[K][A]
+                          : CommandArgumentDescriptor
+                  }
+                  /** One guard or a list of guards, run in order before argument conversion, receiving setup state when present */
+                  readonly guard?:
+                      | {
+                            (
+                                context: PrefixCommandContext<M> &
+                                    ([State] extends [void]
+                                        ? {}
+                                        : {
+                                              /** Value produced by the bot's setup Effect before the gateway connected */
+                                              readonly state: State
+                                          }),
+                            ): Effect.Effect<PrefixCommandGuardResult, unknown, unknown>
+                            /** Type-only marker naming message properties guaranteed when this guard allows execution */
+                            readonly __message?: unknown
+                        }
+                      | readonly {
+                            (
+                                context: PrefixCommandContext<M> &
+                                    ([State] extends [void]
+                                        ? {}
+                                        : {
+                                              /** Value produced by the bot's setup Effect before the gateway connected */
+                                              readonly state: State
+                                          }),
+                            ): Effect.Effect<PrefixCommandGuardResult, unknown, unknown>
+                            /** Type-only marker naming message properties guaranteed when this guard allows execution */
+                            readonly __message?: unknown
+                        }[]
+                  /** One post-parse guard or a list of post-parse guards, receiving converted values and setup state when present */
+                  readonly afterParse?:
+                      | ((
+                            context: NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                M,
+                                G[K & keyof G]
+                            > &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value produced by the bot's setup Effect before the gateway connected */
+                                          readonly state: State
+                                      }),
+                        ) => Effect.Effect<PrefixCommandGuardResult, unknown, unknown>)
+                      | readonly ((
+                            context: NarrowedCommandContext<
+                                PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                                M,
+                                G[K & keyof G]
+                            > &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value produced by the bot's setup Effect before the gateway connected */
+                                          readonly state: State
+                                      }),
+                        ) => Effect.Effect<PrefixCommandGuardResult, unknown, unknown>)[]
+                  /** Feedback after a denied guard, rejected arguments or a denied cooldown claim, receiving setup state when present */
+                  readonly onReject?:
+                      | "reply"
+                      | "silent"
+                      | ((
+                            context: PrefixCommandContext<M> &
+                                ([State] extends [void]
+                                    ? {}
+                                    : {
+                                          /** Value produced by the bot's setup Effect before the gateway connected */
+                                          readonly state: State
+                                      }),
+                            rejection: PrefixCommandRejection,
+                        ) => Effect.Effect<unknown, unknown, unknown>)
+                  /** Optional reservation required after the guards, arguments and post-parse guards succeed */
+                  readonly cooldown?: Omit<
+                      PrefixCommandCooldown<
+                          unknown,
+                          unknown,
+                          S[K] extends CommandArgumentSchema ? S[K] : {},
+                          M,
+                          G[K & keyof G]
+                      >,
+                      "key"
+                  > & {
+                      /** Synchronously return a nonempty suffix from the converted context and setup state when present */
+                      readonly key?: (
+                          context: NarrowedCommandContext<
+                              PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                              M,
+                              G[K & keyof G]
+                          > &
+                              ([State] extends [void]
+                                  ? {}
+                                  : {
+                                        /** Value produced by the bot's setup Effect before the gateway connected */
+                                        readonly state: State
+                                    }),
+                      ) => string
+                  }
+                  /** Perform application work after the command is allowed and all arguments convert, receiving setup state when present */
+                  readonly execute: (
+                      context: NarrowedCommandContext<
+                          PrefixCommandExecutionContext<S[K] extends CommandArgumentSchema ? S[K] : {}, M>,
+                          M,
+                          G[K & keyof G]
+                      > &
+                          ([State] extends [void]
+                              ? {}
+                              : {
+                                    /** Value produced by the bot's setup Effect before the gateway connected */
+                                    readonly state: State
+                                }),
+                  ) => Effect.Effect<unknown, unknown, unknown>
+              }
+          } & {
+              readonly [K in keyof G]?: {
+                  /** Guard or guard list captured with its literal type so built-in community guards narrow `context.message` */
+                  readonly guard?: G[K]
+              }
+          } & {
+              /** Rejects function values on the batch branch so a malformed router callback fails typechecking */
+              readonly [Symbol.hasInstance]?: never
+          } & {
+              readonly [
+                  K in NoInfer<C> extends infer Batch ? (Batch extends unknown ? keyof Batch : never) : never
+              ]?: Record<
+                  NoInfer<C> extends infer Batch
+                      ? Batch extends unknown
+                          ? Batch[K & keyof Batch] extends infer Entry
+                              ? Entry extends unknown
+                                  ? Exclude<
+                                        keyof Entry,
+                                        keyof Omit<
+                                            PrefixCommand<unknown, unknown, CommandArgumentSchema, MessageCore>,
+                                            "name"
                                         >
-                                      : never
+                                    >
                                   : never
                               : never
-                          : never,
-                      never
-                  >
-              })
-        | ((router: PrefixCommandRouter<never, M>) => PrefixCommandRouter<RouterServices, M>)
+                          : never
+                      : never,
+                  never
+              >
+          })
+        | ((
+              router: NativeBotCommandRouter<never, M, State>,
+          ) => NativeBotCommandRouter<RouterServices, M, State> | PrefixCommandRouter<RouterServices, M>)
     /** Receive command failures, and the reports of the router's own subscription, instead of the client-level onError,
      * as the router attach option does. Those are a failing partitionReady hook, a throwing partition function and an
      * overflow that stops the router (overflow "stop"). With overflow dropOldest, a full queue only writes a Warn record
@@ -258,7 +896,7 @@ export interface BotCommandsOptions<
 
 /**
  * Configure one Effect bot with client settings, optional stop signals, event handlers, prefix commands, startup work and teardown work.
- * The token accepts an unvalidated environment value. A missing or blank value is not misuse: Once the other options
+ * The token accepts an unvalidated environment value, a Redacted string or an Effect Config when passed to runBot. A missing or blank value is not misuse: Once the other options
  * are valid, the bot fails with ConfigurationError. Client settings, including messageFields and cache callbacks, retain their native semantics.
  * Handlers and commands are registered when the Effect runs, before the gateway starts.
  * Reports before client creation use the configured logging settings and mask the normalized token, including a token
@@ -276,6 +914,7 @@ export type BotOptions<
     ShardingIdentifyServices = never,
     ShardingLoadServices = never,
     ShardingSaveServices = never,
+    State = void,
 > = ClientOptions<
     OptionsError,
     OptionsServices,
@@ -292,7 +931,7 @@ export type BotOptions<
          * overflow option's rule decides which event is dropped.
          * Bot-authored messageCreate and messageUpdate events skip these handlers unless ignoreBots is false
          */
-        readonly events?: BotEvents<EventError, EventServices, SelectedMessage<F>>
+        readonly events?: BotEvents<EventError, EventServices, SelectedMessage<F>, State>
         /**
          * Skip messageCreate and messageUpdate events whose author is a bot, including this bot's own messages, before they
          * reach the events handlers or prefix commands. Defaults to true, so a reply cannot trigger its own handler.
@@ -302,11 +941,22 @@ export type BotOptions<
          */
         readonly ignoreBots?: boolean
         /** Prefix commands registered and attached before the gateway starts. See BotCommandsOptions */
-        readonly commands?: BotCommandsOptions<SelectedMessage<F>>
+        readonly commands?: BotCommandsOptions<
+            SelectedMessage<F>,
+            Readonly<Record<string, unknown>>,
+            BotCommandEntries<Readonly<Record<string, unknown>>>,
+            never,
+            never,
+            never,
+            {},
+            State
+        >
         /**
          * Startup work after events and commands are registered and before the gateway connects, such as extra
          * subscriptions in the bot's Scope. The bot connects only after the Effect succeeds, so no handler runs before
-         * setup finishes. A failure stops the bot before connecting, and runBot fails with ApplicationError whose source is
+         * setup finishes. A non-undefined value produced by the Effect is exposed as `state` on event handler contexts,
+         * command contexts and the second argument to teardown.
+         * A failure stops the bot before connecting, and runBot fails with ApplicationError whose source is
          * "runBot setup" and whose cause is the original failure, such as the GuildOperationError of a failed read.
          * A defect or interruption stops the bot with that cause unchanged. Passed inline to runBot, the Effect's other
          * services are added to the bot's requirements.
@@ -316,16 +966,22 @@ export type BotOptions<
          * within drainMs, and a failure reaches onError or the log. The default API instead passes setup an AbortSignal
          * that aborts when the bot begins stopping
          */
-        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, Scope.Scope>
+        readonly setup?: (
+            client: Client<SelectedMessage<F>>,
+        ) => Effect.Effect<[State] extends [void] ? unknown : State, unknown, Scope.Scope>
         /**
          * Cleanup work run once after `client.shutdown({ drainMs })` finishes whenever a client was created, even if setup or
          * client.run failed, was interrupted or stopped on a signal.
+         * When setup produces a state value, teardown receives it as its second argument, or undefined when setup failed or
+         * was interrupted before succeeding.
          * Use it to close databases, flush metrics or release external handles after every handler has finished or stopped.
          * The Effect runs in its own Scope, which closes before runBot exits, so its finalizers run during teardown.
          * A failure becomes ApplicationError with source `"runBot teardown"`, without hiding an earlier fatal failure or
          * defect. A defect remains a defect. Passed inline to runBot, the Effect's other services are added to the bot's requirements
          */
-        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, Scope.Scope>
+        readonly teardown?: [State] extends [void]
+            ? (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, Scope.Scope>
+            : (client: Client<SelectedMessage<F>>, state?: State) => Effect.Effect<unknown, unknown, Scope.Scope>
     }
 
 /**
@@ -366,6 +1022,156 @@ export type BotEventServices<Events> =
           }[keyof Events]
         : never
 
+interface SetupStateRef {
+    ready: boolean
+    value: unknown
+}
+
+function attachSetupState<T extends object>(context: T, stateRef: SetupStateRef): T {
+    return stateRef.ready && stateRef.value !== undefined
+        ? Object.freeze({ ...context, state: stateRef.value })
+        : context
+}
+
+function readOnlyProxy<T extends object>(source: T, get: (property: string | symbol) => unknown): T {
+    return new Proxy(Object.create(null) as T, {
+        get: (_target, property) => get(property),
+        ownKeys: () => Reflect.ownKeys(source),
+        has: (_target, property) => Reflect.has(source, property),
+        getPrototypeOf: () => Reflect.getPrototypeOf(source),
+        getOwnPropertyDescriptor: (_target, property) => {
+            const descriptor = Reflect.getOwnPropertyDescriptor(source, property)
+            return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+        },
+    })
+}
+
+function wrapFirstArgCallback(
+    fn: (...args: unknown[]) => unknown,
+    stateRef: SetupStateRef,
+): (...args: unknown[]) => unknown {
+    return (context: unknown, ...rest: unknown[]) =>
+        fn(typeof context === "object" && context !== null ? attachSetupState(context, stateRef) : context, ...rest)
+}
+
+function wrapCallbackOrList(value: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof value === "function") return wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+    if (!Array.isArray(value)) return value
+    const copy: unknown[] = []
+    copy.length = value.length
+    for (let index = 0; index < value.length; index += 1) {
+        if (!(index in value)) continue
+        const item: unknown = value[index]
+        copy[index] =
+            typeof item === "function" ? wrapFirstArgCallback(item as (...args: unknown[]) => unknown, stateRef) : item
+    }
+    return copy
+}
+
+function wrapCooldown(cooldown: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof cooldown !== "object" || cooldown === null || Array.isArray(cooldown)) return cooldown
+    return readOnlyProxy(cooldown, (property) => {
+        const value: unknown = Reflect.get(cooldown, property, cooldown)
+        if (property === "key" && typeof value === "function")
+            return wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+        return value
+    })
+}
+
+function wrapCommandEntry(entry: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return entry
+    return readOnlyProxy(entry, (property) => {
+        const value: unknown = Reflect.get(entry, property, entry)
+        if (property === "execute" || property === "onReject")
+            return typeof value === "function"
+                ? wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+                : value
+        if (property === "guard" || property === "afterParse") return wrapCallbackOrList(value, stateRef)
+        if (property === "cooldown") return wrapCooldown(value, stateRef)
+        return value
+    })
+}
+
+function wrapCommandGroup(group: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof group !== "object" || group === null || Array.isArray(group)) return group
+    return readOnlyProxy(group, (property) => {
+        const value: unknown = Reflect.get(group, property, group)
+        if (property === "guard") return wrapCallbackOrList(value, stateRef)
+        if (property === "cooldown") return wrapCooldown(value, stateRef)
+        return value
+    })
+}
+
+function wrapCommandBatch(batch: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof batch !== "object" || batch === null || Array.isArray(batch)) return batch
+    return readOnlyProxy(batch, (property) => wrapCommandEntry(Reflect.get(batch, property, batch), stateRef))
+}
+
+const unwrappedCommandRouters = new WeakMap<object, object>()
+
+function wrapCommandRouter(router: object, stateRef: SetupStateRef): object {
+    const proxy = readOnlyProxy(router, (property) => {
+        const value: unknown = Reflect.get(router, property, router)
+        if (typeof value !== "function") return value
+        if (property === "register")
+            return (command: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (c: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandEntry(command, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        if (property === "registerMany")
+            return (batch: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (b: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandBatch(batch, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        if (property === "registerGroup")
+            return (group: unknown, options?: unknown) =>
+                wrapCommandRouter(
+                    (value as (g: unknown, o?: unknown) => object).call(
+                        router,
+                        wrapCommandGroup(group, stateRef),
+                        options,
+                    ),
+                    stateRef,
+                )
+        return (value as (...args: unknown[]) => unknown).bind(router)
+    })
+    unwrappedCommandRouters.set(proxy, router)
+    return proxy
+}
+
+function wrapBotCommands(commands: unknown, stateRef: SetupStateRef): unknown {
+    if (typeof commands !== "object" || commands === null || Array.isArray(commands)) return commands
+    return readOnlyProxy(commands, (property) => {
+        const value: unknown = Reflect.get(commands, property, commands)
+        if (property === "use") return Array.isArray(value) ? wrapCallbackOrList(value, stateRef) : value
+        if (property === "onReject" || property === "onUnmatched")
+            return typeof value === "function"
+                ? wrapFirstArgCallback(value as (...args: unknown[]) => unknown, stateRef)
+                : value
+        if (property === "commands") {
+            if (typeof value === "function")
+                return (router: object) => {
+                    const result: unknown = (value as (r: object) => unknown)(wrapCommandRouter(router, stateRef))
+                    return typeof result === "object" && result !== null
+                        ? (unwrappedCommandRouters.get(result) ?? result)
+                        : result
+                }
+            return wrapCommandBatch(value, stateRef)
+        }
+        return value
+    })
+}
+
 /** A native bot's checked event handlers, command router and callbacks, read once before any client exists */
 interface PreparedNativeBot {
     readonly entries: ReturnType<typeof snapshotBotEvents>
@@ -381,7 +1187,16 @@ interface PreparedNativeBot {
 }
 
 /** Read and check a native bot's events, commands and setup callback. Misuse throws ConfigurationError */
-function prepareNativeBot(events: unknown, ignoreBots: unknown, commands: unknown, setup: unknown): PreparedNativeBot {
+function prepareNativeBot(
+    options: {
+        readonly events: unknown
+        readonly ignoreBots: unknown
+        readonly commands: unknown
+        readonly setup: unknown
+    },
+    stateRef: SetupStateRef,
+): PreparedNativeBot {
+    const { events, ignoreBots, commands, setup } = options
     if (setup !== undefined && typeof setup !== "function")
         throw new ConfigurationError("configuration", 'The option "setup" must be a function')
     const entries = snapshotBotEvents(events)
@@ -389,7 +1204,13 @@ function prepareNativeBot(events: unknown, ignoreBots: unknown, commands: unknow
     let router: PrefixCommandRouter<unknown, Message> | undefined
     let commandsFailure: ApplicationError | undefined
     try {
-        router = commands === undefined ? undefined : nativeBotRouter<Message>(commands as never, skipBots)
+        router =
+            commands === undefined
+                ? undefined
+                : nativeBotRouter<Message>(
+                      (setup === undefined ? commands : wrapBotCommands(commands, stateRef)) as never,
+                      skipBots,
+                  )
     } catch (error) {
         // A register callback's own failure is an application outcome, failed once the other options are checked
         if (!(error instanceof ApplicationError)) throw error
@@ -413,6 +1234,7 @@ function prepareNativeBot(events: unknown, ignoreBots: unknown, commands: unknow
 function registerNativeBot(
     client: Client,
     prepared: PreparedNativeBot,
+    stateRef: SetupStateRef,
 ): Effect.Effect<readonly Subscription[], never, Scope.Scope> {
     return Effect.gen(function* () {
         const subscriptions: Subscription[] = []
@@ -428,20 +1250,23 @@ function registerNativeBot(
                                       context: BotEventContext<EventName>,
                                   ) => Effect.Effect<unknown, unknown, unknown>
                               )(
-                                  Object.freeze(
-                                      event === "messageCreate"
+                                  Object.freeze({
+                                      event: payload,
+                                      client,
+                                      context,
+                                      ...(stateRef.ready && stateRef.value !== undefined
+                                          ? { state: stateRef.value }
+                                          : {}),
+                                      ...(event === "messageCreate"
                                           ? {
-                                                event: payload,
-                                                client,
-                                                context,
                                                 message: payload,
                                                 reply: (
                                                     input: ReplyInput | MessageBuilder<true> | string,
                                                     options?: RequestOptions,
                                                 ) => client.messages.reply(payload as Message, input, options),
                                             }
-                                          : { event: payload, client, context },
-                                  ) as BotEventContext<EventName>,
+                                          : {}),
+                                  }) as BotEventContext<EventName>,
                               ),
                     options as EventHandlerOptions<unknown, unknown>,
                 ),
@@ -461,12 +1286,24 @@ function registerNativeBot(
 function nativeBotSetup(
     client: Client,
     setup: PreparedNativeBot["setup"],
+    stateRef: SetupStateRef,
 ): Effect.Effect<void, ApplicationError, Scope.Scope> {
     if (setup === undefined) return Effect.void
-    return Effect.suspend(() => setup(client)).pipe(
+    return Effect.suspend(() => {
+        const result: unknown = setup(client)
+        return Effect.isEffect(result)
+            ? result
+            : Effect.die(new ConfigurationError("configuration", 'The option "setup" must return an Effect'))
+    }).pipe(
         // A setup failure, such as a failed read, is an application outcome. Defects stay defects, and the failure
         // channel holds application values, so failures Effect turned into defects also stay as raised
         mapFailureCause(keepConvertedFailures, (error) => new ApplicationError("runBot setup", error)),
+        Effect.tap((value) =>
+            Effect.sync(() => {
+                stateRef.value = value
+                stateRef.ready = true
+            }),
+        ),
         Effect.asVoid,
     ) as Effect.Effect<void, ApplicationError, Scope.Scope>
 }
@@ -474,11 +1311,13 @@ function nativeBotSetup(
 /** Run a native bot's teardown once after client.shutdown finishes. A failure becomes ApplicationError with source "runBot teardown", and defects stay defects */
 function nativeBotTeardown(
     client: Client,
-    teardown: ((client: Client) => Effect.Effect<unknown, unknown, unknown>) | undefined,
+    teardown: ((client: Client, state?: unknown) => Effect.Effect<unknown, unknown, unknown>) | undefined,
+    stateRef: SetupStateRef,
 ): Effect.Effect<void, ApplicationError, Scope.Scope> {
     if (teardown === undefined) return Effect.void
     return Effect.suspend(() => {
-        const result: unknown = teardown(client)
+        const result: unknown =
+            stateRef.ready && stateRef.value !== undefined ? teardown(client, stateRef.value) : teardown(client)
         return Effect.isEffect(result)
             ? result
             : Effect.die(new ConfigurationError("teardown", 'The option "teardown" must return an Effect'))
@@ -489,7 +1328,7 @@ function nativeBotTeardown(
 }
 
 /** Split runBot options once into runner settings and client settings. A throwing getter throws its value */
-function readNativeBotOptions(options: BotOptions<unknown, unknown, unknown, unknown>) {
+function readNativeBotOptions(options: BotOptions<unknown, unknown, unknown, unknown> & { readonly layer?: unknown }) {
     const {
         events,
         ignoreBots,
@@ -500,6 +1339,7 @@ function readNativeBotOptions(options: BotOptions<unknown, unknown, unknown, unk
         processSignals,
         reportFailure,
         drainMs,
+        layer,
         ...clientOptions
     } = options
     return {
@@ -512,6 +1352,7 @@ function readNativeBotOptions(options: BotOptions<unknown, unknown, unknown, unk
         processSignals,
         reportFailure,
         drainMs,
+        layer,
         clientOptions,
     }
 }
@@ -561,14 +1402,25 @@ export function installNativeTestBot(
     },
 ): Effect.Effect<Effect.Effect<void, ApplicationError, Scope.Scope>, ApplicationError, Scope.Scope> {
     return Effect.suspend(() => {
+        const stateRef: SetupStateRef = { ready: false, value: undefined }
         let prepared: PreparedNativeBot
         try {
-            prepared = prepareNativeBot(options.events, options.ignoreBots, options.commands, options.setup)
+            prepared = prepareNativeBot(
+                {
+                    events: options.events,
+                    ignoreBots: options.ignoreBots,
+                    commands: options.commands,
+                    setup: options.setup,
+                },
+                stateRef,
+            )
         } catch (error) {
             return Effect.die(error)
         }
         if (prepared.commandsFailure !== undefined) return Effect.fail(prepared.commandsFailure)
-        return registerNativeBot(client, prepared).pipe(Effect.as(nativeBotSetup(client, prepared.setup)))
+        return registerNativeBot(client, prepared, stateRef).pipe(
+            Effect.as(nativeBotSetup(client, prepared.setup, stateRef)),
+        )
     })
 }
 
@@ -578,9 +1430,10 @@ export function installNativeTestBot(
  * Returns the same object unchanged, without copying, reading or validating it. The runBot and createTestBot functions check the
  * options when their Effects run, as they do for an inline object.
  * The function exists for type inference: Command arguments keep their declared types, such as a text argument's value
- * as a string, and handlers, router callbacks and prefix resolvers keep their own error and service types, which runBot
+ * as a string, a non-void setup Effect value flows into event handlers, commands and teardown as typed `state`, and
+ * handlers, router callbacks and prefix resolvers keep their own error and service types, which runBot
  * and createTestBot add to their requirements. An object annotated with BotOptions loses both. TypeScript rejects a token here, so the program passes
- * it to runBot, usually from an environment variable
+ * it to runBot, usually from an environment variable or Effect Config
  *
  * @example
  * ```ts
@@ -623,6 +1476,11 @@ export function defineBot<
     ShardingIdentifyServices = never,
     ShardingLoadServices = never,
     ShardingSaveServices = never,
+    SetupState = void,
+    LayerOut = never,
+    LayerError = never,
+    LayerIn = never,
+    Token extends Config.Config<Redacted.Redacted<string> | string | undefined> | undefined = undefined,
 >(
     options: Omit<
         BotOptions<
@@ -637,8 +1495,12 @@ export function defineBot<
         >,
         "token" | "events" | "commands" | "setup" | "teardown"
     > & {
+        /** Optional declarative Config token resolved when runBot runs and substituted with a fixture token in tests */
+        readonly token?: Token
+        /** Optional Effect Layer built when runBot or createTestBot runs to provide services to setup, events, commands and teardown */
+        readonly layer?: Layer.Layer<LayerOut, LayerError, LayerIn>
         /** Event handlers, as in runBot */
-        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>, NoInfer<SetupState>>
         /** Prefix commands, as in runBot */
         readonly commands?: BotCommandsOptions<
             SelectedMessage<F>,
@@ -647,12 +1509,16 @@ export function defineBot<
             [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
-            G
+            G,
+            NoInfer<SetupState>
         >
-        /** Startup work before the gateway connects, as in runBot */
-        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
+        /** Startup work before the gateway connects, as in runBot. A non-undefined produced value becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<SetupState, unknown, SetupServices>
         /** Cleanup work run after client.shutdown finishes, as in runBot */
-        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [NoInfer<SetupState>] extends [void] ? undefined : NoInfer<SetupState>,
+        ) => Effect.Effect<unknown, unknown, TeardownServices>
     } & {
         /**
          * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
@@ -787,7 +1653,10 @@ export function defineBot<
     // the same event handlers, commands and callback services from defined options as from inline ones
 ): Omit<
     typeof options,
-    (unknown extends Events ? never : "events") | (unknown extends Callbacks ? never : "commands")
+    | (unknown extends Events ? never : "events")
+    | (unknown extends Callbacks ? never : "commands")
+    | ([Token] extends [undefined] ? "token" : never)
+    | ([LayerOut | LayerError | LayerIn] extends [never] ? "layer" : never)
 > &
     (unknown extends Events
         ? {}
@@ -800,6 +1669,18 @@ export function defineBot<
         : {
               /** The prefix commands passed in, with their own inferred type, as in runBot */
               readonly commands?: Callbacks
+          }) &
+    ([Token] extends [undefined]
+        ? {}
+        : {
+              /** The declarative Config token passed in */
+              readonly token: Token
+          }) &
+    ([LayerOut | LayerError | LayerIn] extends [never]
+        ? {}
+        : {
+              /** The Effect Layer passed in */
+              readonly layer: Layer.Layer<LayerOut, LayerError, LayerIn>
           }) {
     return options as never
 }
@@ -877,6 +1758,13 @@ export function runBot<
     ShardingIdentifyServices = never,
     ShardingLoadServices = never,
     ShardingSaveServices = never,
+    SetupState = void,
+    Token extends
+        string | Redacted.Redacted<string> | Config.Config<Redacted.Redacted<string> | string | undefined> | undefined =
+        string | Redacted.Redacted<string> | undefined,
+    LayerOut = never,
+    LayerError = never,
+    LayerIn = never,
 >(
     options: Omit<
         BotOptions<
@@ -889,10 +1777,14 @@ export function runBot<
             ShardingLoadServices,
             ShardingSaveServices
         >,
-        "events" | "commands" | "setup" | "teardown"
+        "token" | "events" | "commands" | "setup" | "teardown"
     > & {
+        /** Bot token as a plain string, an Effect Redacted string or an Effect Config such as `Config.Redacted("FLUXER_BOT_TOKEN")`. When a Config is passed, it is read when the runBot Effect runs and adds ConfigError to the failure channel */
+        readonly token?: Token
+        /** Optional Effect Layer built for the duration of the bot run and merged into the Effect context before resolving Config tokens, creating the client, running setup, handlers, commands and teardown */
+        readonly layer?: Layer.Layer<LayerOut, LayerError, LayerIn>
         /** Event handlers, as in BotOptions */
-        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>>
+        readonly events?: BotEvents<unknown, unknown, SelectedMessage<F>, NoInfer<SetupState>>
         /** Prefix commands, as in BotOptions */
         readonly commands?: BotCommandsOptions<
             SelectedMessage<F>,
@@ -901,12 +1793,16 @@ export function runBot<
             [NoInfer<RouterServices>] extends [never] ? unknown : NoInfer<RouterServices>,
             [NoInfer<ReadyServices>] extends [never] ? unknown : NoInfer<ReadyServices>,
             unknown,
-            G
+            G,
+            NoInfer<SetupState>
         >
-        /** Startup work before the gateway connects, as in BotOptions */
-        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, SetupServices>
+        /** Startup work before the gateway connects, as in BotOptions. A non-undefined produced value becomes `state` in event handlers, commands and teardown */
+        readonly setup?: (client: Client<SelectedMessage<F>>) => Effect.Effect<SetupState, unknown, SetupServices>
         /** Cleanup work run after client.shutdown finishes, as in BotOptions */
-        readonly teardown?: (client: Client<SelectedMessage<F>>) => Effect.Effect<unknown, unknown, TeardownServices>
+        readonly teardown?: (
+            client: Client<SelectedMessage<F>>,
+            state?: [NoInfer<SetupState>] extends [void] ? undefined : NoInfer<SetupState>,
+        ) => Effect.Effect<unknown, unknown, TeardownServices>
     } & {
         /**
          * The same event handlers, read on their own so that a union-typed option keeps every member's handler services.
@@ -1039,23 +1935,31 @@ export function runBot<
               }),
 ): Effect.Effect<
     void,
-    ConnectError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError,
-    Exclude<
-        | BotEventServices<Events>
-        | BatchRequirements<C>
-        | RouterServices
-        | OptionsServices
-        | ShardingIdentifyServices
-        | ShardingLoadServices
-        | ShardingSaveServices
-        | SetupServices
-        | ReadyServices
-        | BotCommandCallbackServices<Callbacks>
-        | TeardownServices,
-        Scope.Scope
-    >
+    | ConnectError
+    | CriticalWorkerStoppedError
+    | ApplicationError
+    | ConfigurationError
+    | ([Extract<Token, Config.Config<unknown>>] extends [never] ? never : Config.ConfigError)
+    | LayerError,
+    | Exclude<
+          | BotEventServices<Events>
+          | BatchRequirements<C>
+          | RouterServices
+          | OptionsServices
+          | ShardingIdentifyServices
+          | ShardingLoadServices
+          | ShardingSaveServices
+          | SetupServices
+          | ReadyServices
+          | BotCommandCallbackServices<Callbacks>
+          | TeardownServices,
+          Scope.Scope | LayerOut
+      >
+    | LayerIn
 > {
-    const botOptions = options as unknown as BotOptions<unknown, unknown, unknown, unknown>
+    const botOptions = options as unknown as BotOptions<unknown, unknown, unknown, unknown> & {
+        readonly layer?: unknown
+    }
     return Effect.suspend(() => {
         if (typeof botOptions !== "object" || botOptions === null || Array.isArray(botOptions))
             return misuse(
@@ -1080,15 +1984,24 @@ export function runBot<
             processSignals,
             reportFailure,
             drainMs,
+            layer,
             clientOptions,
         } = read
+        const stateRef: SetupStateRef = { ready: false, value: undefined }
+        const rawToken: unknown = clientOptions.token
+        const tokenConfig = Config.isConfig(rawToken) ? rawToken : undefined
         let prepared: PreparedNativeBot
         let missingToken: ConfigurationError | undefined
         try {
+            if (layer !== undefined && !Layer.isLayer(layer))
+                throw new ConfigurationError("configuration", 'The option "layer" must be an Effect Layer')
             validateRunOptions({ signal, processSignals, reportFailure, drainMs, teardown })
-            prepared = prepareNativeBot(events, ignoreBots, commands, setup)
+            prepared = prepareNativeBot({ events, ignoreBots, commands, setup }, stateRef)
             // Checked before the runner adds signal listeners or creates the client, so misuse has no side effects
-            missingToken = validateBotClientOptions(clientOptions, true)
+            missingToken = validateBotClientOptions(
+                tokenConfig !== undefined ? { ...clientOptions, token: "stand-in" } : clientOptions,
+                true,
+            )
         } catch (error) {
             return misuse(error, clientOptions, reportFailure)
         }
@@ -1098,45 +2011,97 @@ export function runBot<
             ...(reportFailure === undefined ? {} : { reportFailure }),
             ...(drainMs === undefined ? {} : { drainMs }),
         }
-        // A missing token and the callback's failure are returned even when the signal is already aborted
-        const failure = missingToken ?? prepared.commandsFailure
-        if (failure !== undefined)
-            return reportBotFailure(Exit.fail(failure), standaloneBotLogger(clientOptions, true), runOptions).pipe(
-                Effect.andThen(Effect.fail(failure)),
-            )
-        // Bound first, so the result type below does not narrow the inferred worker failure
-        const run = runBotCore(
-            Effect.suspend(() => createClient(clientOptions as ClientOptions)),
-            (client) =>
-                Effect.gen(function* () {
-                    const subscriptions = yield* registerNativeBot(client, prepared)
-                    yield* nativeBotSetup(client, prepared.setup)
-                    // A subscription stopped by overflow "stop" stops the bot, naming its event and capacity
-                    return subscriptions.map((subscription, index) => ({
-                        waitForClose: () =>
-                            subscription.waitForClose().pipe(
-                                mapFailureCause(
-                                    failures(EventOverflowError),
-                                    (error) =>
-                                        new CriticalWorkerStoppedError(index, {
-                                            // The command router follows the event handlers and receives messageCreate
-                                            event: prepared.entries[index]?.event ?? "messageCreate",
-                                            error,
-                                        }),
+        const startCore = (resolvedClientOptions: Readonly<Record<string, unknown>>) =>
+            runBotCore(
+                Effect.suspend(() => createClient(resolvedClientOptions as ClientOptions)),
+                (client) =>
+                    Effect.gen(function* () {
+                        const subscriptions = yield* registerNativeBot(client, prepared, stateRef)
+                        yield* nativeBotSetup(client, prepared.setup, stateRef)
+                        // A subscription stopped by overflow "stop" stops the bot, naming its event and capacity
+                        return subscriptions.map((subscription, index) => ({
+                            waitForClose: () =>
+                                subscription.waitForClose().pipe(
+                                    mapFailureCause(
+                                        failures(EventOverflowError),
+                                        (error) =>
+                                            new CriticalWorkerStoppedError(index, {
+                                                // The command router follows the event handlers and receives messageCreate
+                                                event: prepared.entries[index]?.event ?? "messageCreate",
+                                                error,
+                                            }),
+                                    ),
                                 ),
-                            ),
-                    }))
+                        }))
+                    }),
+                runOptions,
+                () => standaloneBotLogger(resolvedClientOptions, true),
+                teardown === undefined
+                    ? undefined
+                    : (client) =>
+                          nativeBotTeardown(
+                              client,
+                              teardown as (client: Client, state?: unknown) => Effect.Effect<unknown, unknown, unknown>,
+                              stateRef,
+                          ),
+            )
+        const withOptionalLayer = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, unknown, unknown> => {
+            if (layer === undefined) return effect
+            return Effect.scoped(
+                Effect.gen(function* () {
+                    const outer = yield* Effect.context<never>()
+                    const provided = yield* Layer.build(layer as Layer.Layer<unknown, unknown, unknown>).pipe(
+                        Effect.onExit((exit) =>
+                            Exit.isFailure(exit)
+                                ? reportBotFailure(exit, standaloneBotLogger(clientOptions, true), runOptions)
+                                : Effect.void,
+                        ),
+                    )
+                    return yield* Effect.provideContext(effect, Context.merge(outer, provided))
                 }),
-            runOptions,
-            () => standaloneBotLogger(clientOptions, true),
-            teardown === undefined
-                ? undefined
-                : (client) =>
-                      nativeBotTeardown(
-                          client,
-                          teardown as (client: Client) => Effect.Effect<unknown, unknown, unknown>,
-                      ),
-        )
-        return run
+            )
+        }
+        // A missing token and the callback's failure are returned even when the signal is already aborted
+        const earlyFailure =
+            tokenConfig === undefined ? (missingToken ?? prepared.commandsFailure) : prepared.commandsFailure
+        if (earlyFailure !== undefined)
+            return reportBotFailure(Exit.fail(earlyFailure), standaloneBotLogger(clientOptions, true), runOptions).pipe(
+                Effect.andThen(Effect.fail(earlyFailure)),
+            )
+        let preAborted: boolean
+        try {
+            preAborted = Boolean(signal?.aborted)
+        } catch (error) {
+            return misuse(error, clientOptions, reportFailure)
+        }
+        if (preAborted) return Effect.void
+        if (tokenConfig !== undefined) {
+            return withOptionalLayer(
+                Effect.gen(function* () {
+                    const tokenExit = yield* Effect.exit(tokenConfig)
+                    if (Exit.isFailure(tokenExit)) {
+                        yield* reportBotFailure(tokenExit, standaloneBotLogger(clientOptions, true), runOptions)
+                        return yield* Effect.failCause(tokenExit.cause)
+                    }
+                    const resolvedClientOptions = { ...clientOptions, token: tokenExit.value }
+                    let resolvedMissingToken: ConfigurationError | undefined
+                    try {
+                        resolvedMissingToken = validateBotClientOptions(resolvedClientOptions, true)
+                    } catch (error) {
+                        return yield* misuse(error, resolvedClientOptions, reportFailure)
+                    }
+                    if (resolvedMissingToken !== undefined) {
+                        yield* reportBotFailure(
+                            Exit.fail(resolvedMissingToken),
+                            standaloneBotLogger(resolvedClientOptions, true),
+                            runOptions,
+                        )
+                        return yield* Effect.fail(resolvedMissingToken)
+                    }
+                    return yield* startCore(resolvedClientOptions)
+                }),
+            )
+        }
+        return withOptionalLayer(startCore(clientOptions))
     }) as never
 }

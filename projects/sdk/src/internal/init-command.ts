@@ -52,30 +52,72 @@ interface InitStreams {
 type MenuInput = InitStreams["input"] & { setRawMode(mode: boolean): unknown }
 
 const question = "Which starter should fluxerly init write?"
-const choices: readonly {
-    readonly template: StarterTemplate
+interface MenuChoice<T extends string> {
+    readonly value: T
     readonly name: string
     readonly description: string
     readonly label: string
-}[] = [
-    { template: "js", name: "JavaScript", description: "Zero-build ESM starter", label: "JavaScript" },
-    { template: "ts", name: "TypeScript", description: "Native .ts with TypeScript 7 check", label: "TypeScript" },
+}
+
+const templateChoices: readonly MenuChoice<StarterTemplate>[] = [
+    { value: "js", name: "JavaScript", description: "Zero-build ESM starter", label: "JavaScript" },
+    { value: "ts", name: "TypeScript", description: "Native .ts with TypeScript 7 check", label: "TypeScript" },
     {
-        template: "effect",
+        value: "effect",
         name: "Effect",
         description: "TypeScript with the native Effect API",
         label: "Effect (TypeScript with the native Effect API)",
     },
 ]
-const templateMenu = [question, ...choices.map(({ label }, index) => `  ${index + 1}. ${label}`)].join("\n")
+const templateMenu = [question, ...templateChoices.map(({ label }, index) => `  ${index + 1}. ${label}`)].join("\n")
 export const templateQuestion = "Enter 1, 2 or 3, or press Enter for JavaScript: "
 
+const examplePromptHeading = "Which bot example should fluxerly init write?"
+const exampleChoices: readonly MenuChoice<StarterExample>[] = [
+    { value: "starter", name: "starter", description: "Minimal !ping starter bot", label: "starter" },
+    {
+        value: "small-bot",
+        name: "small-bot",
+        description: "Multi-command community bot with embeds and welcome",
+        label: "small-bot",
+    },
+    {
+        value: "moderation",
+        name: "moderation",
+        description: "Timeout, kick, ban, tempban and message cleanup commands",
+        label: "moderation",
+    },
+    {
+        value: "reaction-roles",
+        name: "reaction-roles",
+        description: "Assign and remove roles from message reactions",
+        label: "reaction-roles",
+    },
+    { value: "tickets", name: "tickets", description: "Channel-based support ticket workflow", label: "tickets" },
+    {
+        value: "welcome",
+        name: "welcome",
+        description: "Greet new members with optional auto-role",
+        label: "welcome",
+    },
+]
+const exampleMenu = [
+    examplePromptHeading,
+    ...exampleChoices.map(({ name, description }, index) => `  ${index + 1}. ${name} (${description})`),
+].join("\n")
+export const exampleQuestion = "Enter 1 to 6, or press Enter for starter: "
+
 // A Map has no inherited keys, so an answer such as "constructor" matches nothing
-const answers = new Map<string, StarterTemplate>([
+const templateAnswers = new Map<string, StarterTemplate>([
     ["", "js"],
     ["1", "js"],
     ["2", "ts"],
     ["3", "effect"],
+])
+const exampleAnswers = new Map<string, StarterExample>([
+    ["", "starter"],
+    ...exampleChoices.map(({ value }, index) => [String(index + 1), value] as const),
+    ...exampleChoices.map(({ value }) => [value, value] as const),
 ])
 
 const isTemplate = (value: string | undefined): value is StarterTemplate =>
@@ -195,34 +237,30 @@ export function parseInitArguments(args: readonly string[]): ParsedInitArguments
     return "error" in parsed ? "invalid" : parsed
 }
 
-/**
- * Select the starter: The named template, or a choice from the prompt. Returns "cancelled" when the prompt ends
- * without an answer, such as after Ctrl+C or Escape
- */
-export async function selectStarterTemplate(
-    template: StarterTemplate | undefined,
-    { input, output, env, platform }: InitStreams,
-): Promise<StarterTemplate | "cancelled"> {
-    if (template !== undefined) return template
-    if (!input.isTTY || !output.isTTY) return "js"
-    if (typeof input.setRawMode === "function") return pickFromMenu(input as MenuInput, output, { env, platform })
-
+async function pickFromNumberedPrompt<T extends string>(options: {
+    readonly menu: string
+    readonly promptText: string
+    readonly retryHint: string
+    readonly answers: ReadonlyMap<string, T>
+    readonly streams: InitStreams
+}): Promise<T | "cancelled"> {
+    const { input, output } = options.streams
     const prompt = createInterface({ input, output })
     // Ctrl+C and the end of input close the prompt, which cancels the question
     const closed = new Promise<"cancelled">((resolve) => prompt.once("close", () => resolve("cancelled")))
     try {
-        output.write(`${templateMenu}\n`)
+        output.write(`${options.menu}\n`)
         for (;;) {
             const answer = await Promise.race([
-                prompt.question(templateQuestion).then(
-                    (text) => answers.get(text.trim()) ?? null,
+                prompt.question(options.promptText).then(
+                    (text) => options.answers.get(text.trim()) ?? null,
                     // allow-silent: A question pending when the prompt closes rejects, and init reports the cancellation
                     () => "cancelled" as const,
                 ),
                 closed,
             ])
             if (answer !== null) return answer
-            output.write("Enter 1, 2 or 3\n")
+            output.write(`${options.retryHint}\n`)
         }
     } finally {
         prompt.close()
@@ -230,16 +268,78 @@ export async function selectStarterTemplate(
 }
 
 /**
- * Show the starters as a menu that ↑ and ↓ (or k and j) move through and Enter picks, then collapse it to one line
+ * Select the starter: The named template, or a choice from the prompt. Returns "cancelled" when the prompt ends
+ * without an answer, such as after Ctrl+C or Escape
+ */
+export async function selectStarterTemplate(
+    template: StarterTemplate | undefined,
+    streams: InitStreams,
+): Promise<StarterTemplate | "cancelled"> {
+    const { input, output, env, platform } = streams
+    if (template !== undefined) return template
+    if (!input.isTTY || !output.isTTY) return "js"
+    if (typeof input.setRawMode === "function")
+        return pickFromMenu({
+            input: input as MenuInput,
+            output,
+            env,
+            platform,
+            heading: question,
+            menuChoices: templateChoices,
+        })
+    return pickFromNumberedPrompt({
+        menu: templateMenu,
+        promptText: templateQuestion,
+        retryHint: "Enter 1, 2 or 3",
+        answers: templateAnswers,
+        streams,
+    })
+}
+
+/**
+ * Select the starter example: The named example, or a choice from the prompt in a terminal. Returns "cancelled" when
+ * the prompt ends without an answer, such as after Ctrl+C or Escape
+ */
+export async function selectStarterExample(
+    example: StarterExample | undefined,
+    streams: InitStreams,
+): Promise<StarterExample | "cancelled"> {
+    const { input, output, env, platform } = streams
+    if (example !== undefined) return example
+    if (!input.isTTY || !output.isTTY) return "starter"
+    if (typeof input.setRawMode === "function")
+        return pickFromMenu({
+            input: input as MenuInput,
+            output,
+            env,
+            platform,
+            heading: examplePromptHeading,
+            menuChoices: exampleChoices,
+        })
+    return pickFromNumberedPrompt({
+        menu: exampleMenu,
+        promptText: exampleQuestion,
+        retryHint: "Enter a number from 1 to 6 or an example name",
+        answers: exampleAnswers,
+        streams,
+    })
+}
+
+/**
+ * Show choices as a menu that ↑ and ↓ (or k and j) move through and Enter picks, then collapse it to one line
  * with the choice. Every line is truncated to the terminal width so soft wrapping never breaks cursor redraws, and
  * raw mode, resize listeners and the cursor are restored however the menu ends
  */
-async function pickFromMenu(
-    input: MenuInput,
-    output: InitStreams["output"],
-    options: Pick<InitStreams, "env" | "platform">,
-): Promise<StarterTemplate | "cancelled"> {
-    const theme = createCliTheme(output, options)
+async function pickFromMenu<T extends string>(options: {
+    readonly input: MenuInput
+    readonly output: InitStreams["output"]
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined
+    readonly platform?: NodeJS.Platform | undefined
+    readonly heading: string
+    readonly menuChoices: readonly MenuChoice<T>[]
+}): Promise<T | "cancelled"> {
+    const { input, output, env, platform, heading, menuChoices } = options
+    const theme = createCliTheme(output, { env, platform })
     const maxWidth = () => Math.max(20, (output.columns ?? 80) - 1)
     const fit = (line: string) => truncateVisible(line, maxWidth(), theme.symbols.ellipsis)
     const keyHint = theme.capabilities.unicode
@@ -247,10 +347,10 @@ async function pickFromMenu(
         : "Up/Down or j/k to move  Enter to select  Esc to cancel"
     let selected = 0
     // Each line clears what an earlier draw left on it and stays within one row so cursor-up redraws stay aligned
-    const drawQuestion = () => `\x1b[2K${fit(theme.bold(question))}\n`
+    const drawQuestion = () => `\x1b[2K${fit(theme.bold(heading))}\n`
     const drawBody = () =>
         [
-            ...choices.map(({ name, description }, index) => {
+            ...menuChoices.map(({ name, description }, index) => {
                 const active = index === selected
                 const lead = active ? theme.cyan(`${theme.symbols.pointer} ${name}`) : `  ${name}`
                 const detail = description ? `  ${theme.muted(description)}` : ""
@@ -258,7 +358,7 @@ async function pickFromMenu(
             }),
             `\x1b[2K${fit(theme.faint(keyHint))}\n`,
         ].join("")
-    const bodyLines = choices.length + 1
+    const bodyLines = menuChoices.length + 1
     const totalLines = bodyLines + 1
 
     const wasRaw = input.isRaw === true
@@ -287,7 +387,7 @@ async function pickFromMenu(
                         key.name === "up" || key.name === "k" ? -1 : key.name === "down" || key.name === "j" ? 1 : 0
                     if (step === 0) return
                     // Moving past either end wraps around to the other
-                    selected = (selected + step + choices.length) % choices.length
+                    selected = (selected + step + menuChoices.length) % menuChoices.length
                     output.write(`\x1b[${bodyLines}A${drawBody()}`)
                 } catch (error) {
                     reject(error)
@@ -297,9 +397,9 @@ async function pickFromMenu(
             input.once("end", onEnd)
             output.on?.("resize", onResize)
         })
-        const answer = picked === null ? "" : ` ${theme.cyan(choices[picked]!.label)}`
-        output.write(`\x1b[${totalLines}A\x1b[0J${question}${answer}\n`)
-        return picked === null ? "cancelled" : choices[picked]!.template
+        const answer = picked === null ? "" : ` ${theme.cyan(menuChoices[picked]!.label)}`
+        output.write(`\x1b[${totalLines}A\x1b[0J${heading}${answer}\n`)
+        return picked === null ? "cancelled" : menuChoices[picked]!.value
     } finally {
         if (onKeypress) input.off("keypress", onKeypress)
         if (onEnd) input.off("end", onEnd)
@@ -328,6 +428,7 @@ const managers = {
         run: "npm",
         check: "npm run check",
         watch: "npm run dev",
+        cli: "npx --no fluxerly",
     },
     pnpm: {
         add: "add",
@@ -336,9 +437,18 @@ const managers = {
         run: "pnpm",
         check: "pnpm run check",
         watch: "pnpm dev",
+        cli: "pnpm exec fluxerly",
     },
     // bun test is Bun's own test runner, so the package's scripts run through bun run
-    bun: { add: "add", exact: "--exact", dev: "--dev", run: "bun run", check: "bun run check", watch: "bun run dev" },
+    bun: {
+        add: "add",
+        exact: "--exact",
+        dev: "--dev",
+        run: "bun run",
+        check: "bun run check",
+        watch: "bun run dev",
+        cli: "bunx --no-install fluxerly",
+    },
 }
 const installed = {
     js: "the SDK",
@@ -399,7 +509,62 @@ export interface InitEnvironment extends InitStreams {
     /** The installed SDK package, whose package.json names the version to install */
     readonly packageRoot: string
     readonly userAgent: string | undefined
+    readonly nodeVersion?: string | undefined
     readonly run?: CommandRunner
+}
+
+const deferNodeVersionCheckKey = Symbol.for("fluxerly.internal.deferNodeVersionCheck")
+
+async function unsupportedNodeWarning(nodeVersion: string | undefined): Promise<string | undefined> {
+    const found = nodeVersion ?? process.versions.node
+    const store = globalThis as Record<symbol, unknown>
+    const previous = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 0
+    store[deferNodeVersionCheckKey] = previous + 1
+    try {
+        const { isSupportedNodeVersion, minimumNode } = await import("./node-version.js")
+        if (isSupportedNodeVersion(found) !== false) return undefined
+        return `Warning: Node.js ${found} is older than Node.js ${minimumNode.major}.${minimumNode.minor}. Upgrade to Node.js ${minimumNode.major}.${minimumNode.minor} or newer before running the bot`
+    } finally {
+        const current = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 1
+        if (current <= 1) delete store[deferNodeVersionCheckKey]
+        else store[deferNodeVersionCheckKey] = current - 1
+    }
+}
+
+function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager): string | undefined {
+    const detected: { readonly label: string; readonly target: "claude" | "gemini" | "cursor" | "copilot" }[] = []
+    for (const [name, target] of [
+        ["CLAUDE.md", "claude"],
+        ["GEMINI.md", "gemini"],
+    ] as const) {
+        const path = join(targetProject, name)
+        if (existsSync(path) && !readFileSync(path, "utf8").includes("AGENTS.md"))
+            detected.push({ label: name, target })
+    }
+    const cursorDir = join(targetProject, ".cursor")
+    if (
+        existsSync(cursorDir) &&
+        statSync(cursorDir).isDirectory() &&
+        !existsSync(join(targetProject, ".cursor/rules/fluxerly.mdc"))
+    ) {
+        detected.push({ label: ".cursor/", target: "cursor" })
+    }
+    const copilotFile = join(targetProject, ".github/copilot-instructions.md")
+    if (existsSync(copilotFile)) {
+        const text = readFileSync(copilotFile, "utf8")
+        if (!text.includes("AGENTS.md") && !text.includes("<!-- fluxerly:start -->"))
+            detected.push({ label: ".github/copilot-instructions.md", target: "copilot" })
+    }
+    if (detected.length === 0) return undefined
+    const labels =
+        detected.length === 1
+            ? detected[0]!.label
+            : `${detected
+                  .slice(0, -1)
+                  .map((item) => item.label)
+                  .join(", ")} and ${detected.at(-1)!.label}`
+    const targetFlag = detected.length === 1 ? detected[0]!.target : "all"
+    return `Detected ${labels}. Link Fluxerly agent rules with: ${managers[manager].cli} agents --target ${targetFlag}`
 }
 
 function nextSteps(
@@ -408,14 +573,15 @@ function nextSteps(
     theme: CliTheme,
     install?: readonly (readonly string[])[],
 ) {
-    const { run, check, watch } = managers[manager]
+    const { run, check, watch, cli } = managers[manager]
     const cmd = (text: string) => (theme.capabilities.color === "none" ? text : theme.cyanLight(text))
+    const guideLink = theme.capabilities.color === "none" ? createBotGuide : theme.cyan(createBotGuide)
     const steps = [
         ...(install
             ? [[`Install ${installed[template]}:`, ...install.map((args) => `   ${cmd(args.join(" "))}`)].join("\n")]
             : []),
-        `Set FLUXER_BOT_TOKEN in .env to the bot's token and invite the bot to a community. Both are explained at\n   ${theme.capabilities.color === "none" ? createBotGuide : theme.cyan(createBotGuide)}`,
-        `Check the bot without a token: ${cmd(`${run} test`)}`,
+        `Set FLUXER_BOT_TOKEN in .env, build an invite link with ${cmd(`${cli} invite <applicationId>`)}, and verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
+        `Test and explore offline without a token: ${cmd(`${run} test`)}, ${cmd(`${cli} simulate`)} or ${cmd(`${cli} dev`)}`,
         ...(template === "js" ? [] : [`Check the types: ${cmd(check)}`]),
         `Start the bot: ${cmd(`${run} start`)}\n   While changing the bot, ${cmd(watch)} restarts it after each saved change`,
     ]
@@ -482,6 +648,8 @@ export async function runInit(
     const print = (text: string) => output.write(`${text}\n`)
     const printOk = (text: string) =>
         print(theme.capabilities.color === "none" ? text : `${theme.success(theme.symbols.pass)} ${text}`)
+    const printWarn = (text: string) =>
+        print(theme.capabilities.color === "none" ? text : `${theme.gold(theme.symbols.warn)} ${theme.gold(text)}`)
     const printError = createCliErrorWriter(errorOutput, { env, platform })
 
     const parsed = parseInitArgumentsDetailed(args)
@@ -491,12 +659,14 @@ export async function runInit(
         return "usage"
     }
 
-    const example: StarterExample = parsed.example ?? "starter"
     const release = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as SdkRelease
     if (theme.capabilities.color !== "none") {
         const banner = theme.renderBanner({
             version: release.version,
-            subtitle: example === "starter" ? "Starter bot setup" : `Example bot setup (${example})`,
+            subtitle:
+                parsed.example === undefined || parsed.example === "starter"
+                    ? "Starter bot setup"
+                    : `Example bot setup (${parsed.example})`,
             detail: parsed.dir !== undefined ? resolve(project, parsed.dir) : project,
         })
         if (banner) output.write(`${banner}\n`)
@@ -504,6 +674,12 @@ export async function runInit(
 
     const template = await selectStarterTemplate(parsed.template, environment)
     if (template === "cancelled") {
+        printError("The init command was cancelled and wrote nothing")
+        return 1
+    }
+
+    const example = await selectStarterExample(parsed.example, environment)
+    if (example === "cancelled") {
         printError("The init command was cancelled and wrote nothing")
         return 1
     }
@@ -535,9 +711,13 @@ export async function runInit(
                 ? `Added ${ignored.join(" and ")} to the existing .gitignore`
                 : "Kept the existing .gitignore, which already ignores node_modules and .env",
         )
+    const agentToolNote = detectUnlinkedAgentTools(targetProject, manager)
+    if (agentToolNote !== undefined) printWarn(agentToolNote)
+    const nodeWarning = await unsupportedNodeWarning(environment.nodeVersion)
 
     const commands = installCommands(manager, template, release)
     if (!parsed.install) {
+        if (nodeWarning !== undefined) printWarn(nodeWarning)
         print(nextSteps(manager, template, theme, commands))
         return 0
     }
@@ -552,9 +732,11 @@ export async function runInit(
         printError(
             `Installing with ${manager} failed or ${manager} could not start. The written files are kept, and the next steps include the install. Pass --pm npm|pnpm|bun to use another manager or --no-install to skip installing`,
         )
+        if (nodeWarning !== undefined) printWarn(nodeWarning)
         print(nextSteps(manager, template, theme, commands))
         return 1
     }
+    if (nodeWarning !== undefined) printWarn(nodeWarning)
     print(nextSteps(manager, template, theme))
     return 0
 }

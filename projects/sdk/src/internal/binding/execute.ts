@@ -193,28 +193,6 @@ export function runShutdown<E extends OperationFailure>(effect: Effect.Effect<vo
     )
 }
 
-/**
- * Run a local cache lookup or pure calculation and return its value directly.
- * Input misuse throws the operation's own error, and defects or interruption throw SdkDefect.
- * With closedAsAbsent, a closing or closed client has no cache and reads undefined instead of failing
- */
-export function localValue<A, E>(effect: Effect.Effect<A, E>, operation: Operation, closedAsAbsent: true): A | undefined
-export function localValue<A, E>(effect: Effect.Effect<A, E>, operation: Operation): A
-export function localValue<A, E>(effect: Effect.Effect<A, E>, operation: Operation, closedAsAbsent = false) {
-    const exit = Effect.runSyncExit(effect)
-    if (Exit.isSuccess(exit)) return exit.value
-    if (Cause.hasDies(exit.cause) || Cause.hasInterrupts(exit.cause))
-        throw new SdkDefect(operation, causeReasons(exit.cause))
-    const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")
-    if (failure?._tag !== "Fail") throw new SdkDefect(operation, causeReasons(exit.cause))
-    if (closedAsAbsent && isClientClosed(failure.error)) return undefined
-    throw failure.error
-}
-
-/** Whether a failure is the closing-client failure that a cache lookup reads as an absent entry */
-export const isClientClosed = (error: unknown): error is ClientClosedError =>
-    typeof error === "object" && error !== null && (error as { _tag?: unknown })._tag === "ClientClosedError"
-
 /** Run a synchronous local lookup. Expected failures return Err, while defects and interruption throw SdkDefect */
 export function lookup<A, E>(effect: Effect.Effect<A, E>, operation: Operation): Result<A, E> {
     const exit = Effect.runSyncExit(effect)

@@ -725,8 +725,10 @@ describeBothApis("chaos simulation", (mode) => {
             let globalPause = { setAt: -1, until: 0, sameTickCount: 0 }
             let proxyPause = { setAt: -1, until: 0, sameTickCount: 0 }
             const bucketPauses = new Map<string, { setAt: number; until: number; sameTickCount: number }>()
-            // A route cannot know its server bucket until it has received at least one response carrying that bucket
-            const learnedRouteBuckets = new Map<string, string>()
+            // A route cannot know its server bucket until it has received at least one response carrying that bucket.
+            // Track the tick each route first learned its bucket so a newly learning route's already-admitted batch
+            // does not collide with an earlier route's same-tick count on the shared bucket
+            const learnedRouteBuckets = new Map<string, { bucket: string; learnedAt: number; sameTickCount: number }>()
             let holdFetches = false
             const heldFetchResolvers: (() => void)[] = []
             const counters = { global429: 0, bucket429: 0, proxy429: 0, server5xx: 0, ok: 0 }
@@ -763,9 +765,19 @@ describeBothApis("chaos simulation", (mode) => {
                         // Verify retry-after compliance across global, proxy and learned per-bucket limiters
                         checkPause("global429", globalPause, now)
                         checkPause("proxy429", proxyPause, now)
-                        const learnedBucket = learnedRouteBuckets.get(routeKey)
-                        const activeBucketPause = learnedBucket ? bucketPauses.get(learnedBucket) : undefined
-                        if (activeBucketPause) checkPause(`bucket(${learnedBucket})`, activeBucketPause, now)
+                        const learned = learnedRouteBuckets.get(routeKey)
+                        const activeBucketPause = learned ? bucketPauses.get(learned.bucket) : undefined
+                        if (learned && activeBucketPause && now < activeBucketPause.until) {
+                            if (learned.learnedAt === now) {
+                                learned.sameTickCount += 1
+                                if (learned.sameTickCount > concurrency)
+                                    retryAfterViolations.push(
+                                        `bucket(${learned.bucket}) admitted extra request #${learned.sameTickCount} for ${routeKey} at tick ${now} < ${activeBucketPause.until}`,
+                                    )
+                            } else {
+                                checkPause(`bucket(${learned.bucket})`, activeBucketPause, now)
+                            }
+                        }
 
                         if (holdFetches) {
                             return await new Promise<Response>((resolve, reject) => {
@@ -809,7 +821,9 @@ describeBothApis("chaos simulation", (mode) => {
                             counters.bucket429 += 1
                             const waitSeconds = 1
                             const until = now + waitSeconds * 1_000
-                            learnedRouteBuckets.set(routeKey, bucket)
+                            if (!learnedRouteBuckets.has(routeKey)) {
+                                learnedRouteBuckets.set(routeKey, { bucket, learnedAt: now, sameTickCount: 1 })
+                            }
                             const existing = bucketPauses.get(bucket)
                             if (!existing || until > existing.until)
                                 bucketPauses.set(bucket, { setAt: now, until, sameTickCount: 1 })

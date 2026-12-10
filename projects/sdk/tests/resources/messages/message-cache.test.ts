@@ -19,6 +19,7 @@ import {
     type FailureReport as NativeFailureReport,
 } from "../../../src/effect.js"
 import type { CacheChange } from "../../../src/cache.js"
+import { BoundedExpiryStore } from "../../../src/internal/bounded-expiry-store.js"
 import { defaultApi, modes, nativeApi } from "../../support/both-apis.js"
 import { waitUntil } from "../../support/clock.js"
 import { sdkClock, type SdkClock } from "../../support/client-clock.js"
@@ -989,10 +990,8 @@ test("an unexpected accounting defect stays outside default typed message failur
     await fixture()
     const client = defaultApi({ token, cache: { messages: true } })
     const accountingDefect = new Error("private cache accounting defect")
-    const byteLength = Buffer.byteLength
-    vi.spyOn(Buffer, "byteLength").mockImplementation(((value: unknown, encoding?: BufferEncoding) => {
-        if (typeof value === "string" && value.includes('"channelId":"20"')) throw accountingDefect
-        return byteLength(value as never, encoding as never)
+    vi.spyOn(BoundedExpiryStore.prototype, "set").mockImplementation((() => {
+        throw accountingDefect
     }) as never)
     let error: unknown
     try {

@@ -1,5 +1,6 @@
 // Browser shims for the small set of Node.js globals that @neontechspace/fluxerly and createTestBot read.
 // Runs before any SDK module evaluates inside the isolated playground iframe
+import * as nodeMisc from "./node-misc.ts"
 
 declare const __FLUXERLY_SDK_VERSION__: string
 declare const __FLUXERLY_SDK_HOMEPAGE__: string
@@ -189,6 +190,10 @@ if (typeof g.process === "undefined") {
         },
         nextTick(fn: (...args: unknown[]) => void, ...args: unknown[]) {
             queueMicrotask(() => fn(...args))
+        },
+        getBuiltinModule(id: string) {
+            if (id === "node:fs" || id === "fs") return nodeMisc
+            return undefined
         },
         on: noop,
         once: noop,

@@ -1,18 +1,144 @@
+import { err, ok, type Result } from "neverthrow"
 import {
-    type FormatHelpers,
-    type SnowflakeHelpers,
+    type CustomEmojiMarkup,
     type DisplayHelpers,
-    type PermissionBitHelpers,
+    type HelperError,
     type LinkHelpers,
+    type Mention,
+    type PermissionBitHelpers,
+    type PureResult,
+    type TimestampMarkup,
+    type TimestampStyle,
     display as sharedDisplay,
     format as sharedFormat,
     links as sharedLinks,
     permissionBits as sharedPermissionBits,
     snowflakes as sharedSnowflakes,
 } from "#sdk/helpers"
-import { type ColorHelpers, colors as sharedColors } from "#sdk/colors"
+import { colors as sharedColors, type ColorInput, type RgbColor } from "#sdk/colors"
 import { type TextHelpers, text as sharedText } from "#sdk/text"
 import { type AssetHelpers, assets as sharedAssets } from "#sdk/assets"
+
+function toResult<A, E>(outcome: PureResult<A, E>): Result<A, E> {
+    return outcome.ok ? ok(outcome.value) : err(outcome.error)
+}
+
+/**
+ * Methods of the format helper, which creates and reads mention, timestamp and custom-emoji markup and escapes Markdown.
+ * Most methods return plain values and throw HelperError for invalid input.
+ * The try-prefixed parsers accept untrusted text and return a Result instead of throwing
+ *
+ * @category Builders and formatting
+ */
+export type FormatHelpers = Readonly<{
+    /**
+     * Add backslashes so text is treated literally by Fluxer's markup parser, for example escaping `**bold**`.
+     * Returns the escaped string immediately and throws HelperError for non-string input.
+     * It does not change a message's `allowedMentions` or enable notifications
+     */
+    escapeMarkdown: (value: string) => string
+    /**
+     * Wrap text in a fenced Markdown code block whose opening and closing backtick fence is strictly longer than any
+     * backtick run inside the text (at least three backticks).
+     * Pass an optional language tag without backticks or line breaks.
+     * Throws HelperError for non-string text or an invalid language tag
+     */
+    codeBlock: (value: string, language?: string) => string
+    /**
+     * Wrap text in an inline Markdown code span using a backtick delimiter longer than any backtick run inside the text,
+     * adding single-space padding when needed so leading or trailing backticks and spaces stay intact.
+     * Throws HelperError for non-string input
+     */
+    inlineCode: (value: string) => string
+    /**
+     * Format a finite nonnegative duration in milliseconds as a concise human-readable string such as `"450ms"`,
+     * `"1.5s"`, `"2m 30s"` or `"1d 2h 3m 4s"`.
+     * Throws HelperError for negative, non-finite or non-number input
+     */
+    duration: (ms: number) => string
+    /**
+     * Remove user (`<@id>`, `<@!id>`), role (`<@&id>`) and mass (`@everyone`, `@here`) mention tokens from text,
+     * repeating until none remain so nested inputs cannot re-form a mention.
+     * Channel links (`<#id>`), surrounding whitespace and `allowedMentions` settings are unchanged.
+     * Throws HelperError for non-string input
+     */
+    stripMentions: (value: string) => string
+    /**
+     * Create `<@id>` text for a decimal user ID, such as `<@123>`, and return it directly.
+     * Throws HelperError when the ID is not a valid decimal-string snowflake.
+     * This does not look up the user, and allowedMentions must be set separately to request a notification
+     */
+    userMention: (id: string) => string
+    /**
+     * Create `<@&id>` text for a decimal role ID, such as `<@&123>`, and return it directly.
+     * Throws HelperError for an invalid ID.
+     * Role members are not notified merely because this text appears in a message, and allowedMentions must be set separately
+     */
+    roleMention: (id: string) => string
+    /**
+     * Create `<#id>` text linking to a channel, such as `<#123>`, and return it directly.
+     * Throws HelperError for an invalid decimal-string ID, and no channel lookup occurs
+     */
+    channelMention: (id: string) => string
+    /**
+     * Read a string containing exactly one user, role or channel mention into a frozen `{ kind, id }` object.
+     * Both `<@id>` and `<@!id>` produce kind `"user"`.
+     * Throws HelperError for surrounding text, malformed markup or an invalid decimal ID.
+     * For text received from users, use tryParseMention, which reports the same HelperError without throwing
+     */
+    parseMention: (value: string) => Mention
+    /**
+     * Read a mention with the same rules as parseMention, but report invalid text without throwing.
+     * The default API returns a Result holding the frozen `{ kind, id }` object or HelperError.
+     * The native API returns an Effect that reads the text when run and fails with HelperError.
+     * Use it for text received from users or other untrusted sources
+     */
+    tryParseMention: (value: string) => Result<Mention, HelperError>
+    /**
+     * Create `<t:seconds:style>` message text from a Date, which Fluxer displays in the reader's local time.
+     * The style defaults to ShortDateTime, and milliseconds are dropped.
+     * The whole Unix second must be from 1 through 8_640_000_000_000.
+     * Throws HelperError for an invalid Date, a time outside that range or an unsupported style.
+     * The input Date is not changed
+     */
+    timestamp: (value: Date, style?: TimestampStyle) => string
+    /**
+     * Read exactly one `<t:seconds:style>` or `<t:seconds>` string into a frozen object with a new Date and style.
+     * A missing style becomes ShortDateTime.
+     * The Date has whole-second precision.
+     * Throws HelperError for malformed markup, nonpositive seconds or dates outside JavaScript's range.
+     * For text received from users, use tryParseTimestamp, which reports the same HelperError without throwing
+     */
+    parseTimestamp: (value: string) => TimestampMarkup
+    /**
+     * Read timestamp markup with the same rules as parseTimestamp, but report invalid text without throwing.
+     * The default API returns a Result holding the frozen date and style or HelperError.
+     * The native API returns an Effect that reads the text when run and fails with HelperError.
+     * Use it for text received from users or other untrusted sources
+     */
+    tryParseTimestamp: (value: string) => Result<TimestampMarkup, HelperError>
+    /**
+     * Create `<:name:id>` text, or `<a:name:id>` when animated is true.
+     * A GuildEmoji can be passed directly.
+     * Throws HelperError for invalid names, IDs or animation values.
+     * This does not upload or look up an emoji
+     */
+    customEmoji: (input: CustomEmojiMarkup) => string
+    /**
+     * Read exactly one `<:name:id>` or `<a:name:id>` string into frozen name, ID and animated fields.
+     * Throws HelperError for malformed markup.
+     * This does not resolve shortcodes such as `:smile:` or parse Unicode emoji.
+     * For text received from users, use tryParseCustomEmoji, which reports the same HelperError without throwing
+     */
+    parseCustomEmoji: (value: string) => CustomEmojiMarkup
+    /**
+     * Read custom-emoji markup with the same rules as parseCustomEmoji, but report invalid text without throwing.
+     * The default API returns a Result holding the frozen name, ID and animated fields or HelperError.
+     * The native API returns an Effect that reads the text when run and fails with HelperError.
+     * Use it for text received from users or other untrusted sources
+     */
+    tryParseCustomEmoji: (value: string) => Result<CustomEmojiMarkup, HelperError>
+}>
 
 /**
  * Create Fluxer markup for mentions, timestamps, custom emoji and Markdown escaping.
@@ -24,17 +150,98 @@ import { type AssetHelpers, assets as sharedAssets } from "#sdk/assets"
  *
  * @category Builders and formatting
  */
-export const format: FormatHelpers = sharedFormat
+export const format: FormatHelpers = Object.freeze({
+    escapeMarkdown: sharedFormat.escapeMarkdown,
+    codeBlock: sharedFormat.codeBlock,
+    inlineCode: sharedFormat.inlineCode,
+    duration: sharedFormat.duration,
+    stripMentions: sharedFormat.stripMentions,
+    userMention: sharedFormat.userMention,
+    roleMention: sharedFormat.roleMention,
+    channelMention: sharedFormat.channelMention,
+    parseMention: sharedFormat.parseMention,
+    tryParseMention: (value: string) => toResult(sharedFormat.tryParseMention(value)),
+    timestamp: sharedFormat.timestamp,
+    parseTimestamp: sharedFormat.parseTimestamp,
+    tryParseTimestamp: (value: string) => toResult(sharedFormat.tryParseTimestamp(value)),
+    customEmoji: sharedFormat.customEmoji,
+    parseCustomEmoji: sharedFormat.parseCustomEmoji,
+    tryParseCustomEmoji: (value: string) => toResult(sharedFormat.tryParseCustomEmoji(value)),
+})
+
+/**
+ * Methods of the snowflakes helper, which reads and converts decimal Fluxer IDs without losing precision
+ *
+ * @category Builders and formatting
+ */
+export type SnowflakeHelpers = Readonly<{
+    /**
+     * Return true for a decimal string from `"0"` through `"9223372036854775807"`, with no extra leading zeroes.
+     * Surrounding whitespace is allowed, as Fluxer trims IDs, and every helper that takes an ID uses the trimmed ID.
+     * Returns false immediately for numbers, inner whitespace and invalid strings, without converting through Number or failing
+     */
+    isValid: (value: unknown) => value is string
+    /**
+     * Convert a valid decimal-string ID to bigint without losing precision.
+     * Throws HelperError for an invalid ID.
+     * For IDs received from users, use tryParse, which reports the same HelperError without throwing
+     */
+    parse: (value: string) => bigint
+    /**
+     * Convert a decimal-string ID with the same rules as parse, but report an invalid ID without throwing.
+     * The default API returns a Result holding the bigint or HelperError.
+     * The native API returns an Effect that reads the ID when run and fails with HelperError.
+     * Use it for IDs received from users or other untrusted sources
+     */
+    tryParse: (value: string) => Result<bigint, HelperError>
+    /**
+     * Return a new UTC Date for the creation time encoded in an ID.
+     * Throws HelperError for an invalid ID.
+     * This decodes the ID's high 41 timestamp bits relative to 2015-01-01 UTC, and does not fetch the resource or prove it is visible
+     */
+    createdAt: (value: string) => Date
+    /**
+     * Decode the UTC creation Date of a decimal-string ID with the same rules as createdAt, but report an invalid ID without throwing.
+     * The default API returns a Result holding the Date or HelperError.
+     * The native API returns an Effect that reads the ID when run and fails with HelperError.
+     * Use it for IDs received from users or other untrusted sources
+     */
+    tryCreatedAt: (value: string) => Result<Date, HelperError>
+    /**
+     * Make the smallest ID for a Date's exact UTC millisecond, useful as a time-based pagination boundary.
+     * Throws HelperError for an invalid Date, a date before 2015-01-01 UTC or a result outside the ID range.
+     * This does not create a resource.
+     * Whether the boundary is included depends on the endpoint using it
+     */
+    boundary: (value: Date) => string
+    /**
+     * Return the shard that receives a community's gateway events when the bot runs totalShards shards.
+     * Fluxer calls a community a guild, so the first argument is a guild ID.
+     * Fluxer routes each community with (guildId >> 22) % totalShards, and this helper applies the same formula.
+     * Use it to find which process owns a community when shards run in several processes.
+     * Throws HelperError for an invalid ID or a totalShards outside 1 through 16,384.
+     * It does not check whether the bot belongs to that community
+     */
+    shardFor: (guildId: string, totalShards: number) => number
+}>
 
 /**
  * Read and convert Fluxer's IDs, called snowflakes, without losing integer precision.
  * Keep IDs as decimal strings rather than JavaScript numbers.
  * Conversions return plain values and throw HelperError for an invalid ID or Date.
- * For IDs received from users, tryParse returns a Result instead of throwing
+ * For IDs received from users, tryParse and tryCreatedAt return a Result instead of throwing
  *
  * @category Builders and formatting
  */
-export const snowflakes: SnowflakeHelpers = sharedSnowflakes
+export const snowflakes: SnowflakeHelpers = Object.freeze({
+    isValid: sharedSnowflakes.isValid,
+    parse: sharedSnowflakes.parse,
+    tryParse: (value: string) => toResult(sharedSnowflakes.tryParse(value)),
+    createdAt: sharedSnowflakes.createdAt,
+    tryCreatedAt: (value: string) => toResult(sharedSnowflakes.tryCreatedAt(value)),
+    boundary: sharedSnowflakes.boundary,
+    shardFor: sharedSnowflakes.shardFor,
+})
 
 /**
  * Choose a display name from supplied user or member data.
@@ -55,6 +262,43 @@ export const display: DisplayHelpers = sharedDisplay
 export const permissionBits: PermissionBitHelpers = sharedPermissionBits
 
 /**
+ * Methods of the colors helper, which converts RGB numbers, hex strings and tuples.
+ * Most methods return plain values and throw HelperError for invalid input.
+ * The tryParse method accepts untrusted input and returns a Result instead of throwing
+ *
+ * @category Builders and formatting
+ */
+export type ColorHelpers = Readonly<{
+    /**
+     * Convert a six-digit hexadecimal string, an RGB array of three integer channels from 0 through 255, or a color number to the integer used by embeds and roles.
+     * The leading `#` is optional.
+     * CSS names, three-digit shorthand, alpha channels and surrounding whitespace are rejected.
+     * Values are never rounded or clamped, and invalid input throws HelperError.
+     * For colors received from users, use tryParse, which reports the same HelperError without throwing
+     */
+    parse: (value: ColorInput) => number
+    /**
+     * Convert a color with the same rules as parse, but report invalid input without throwing.
+     * The default API returns a Result holding the color integer or HelperError.
+     * The native API returns an Effect that reads the input when run and fails with HelperError.
+     * Use it for colors received from users or other untrusted sources
+     */
+    tryParse: (value: ColorInput) => Result<number, HelperError>
+    /**
+     * Turn a color integer into a lowercase six-digit string such as `"#000001"`, including leading zeroes.
+     * Accepts only integers from 0 through 0xffffff, not the strings or arrays accepted by `parse`.
+     * Throws HelperError for invalid numbers
+     */
+    toHex: (value: number) => string
+    /**
+     * Split a color integer into a new frozen `[red, green, blue]` array, each from 0 through 255.
+     * Accepts only integers from 0 through 0xffffff.
+     * Throws HelperError for invalid numbers
+     */
+    toRgb: (value: number) => RgbColor
+}>
+
+/**
  * Convert supported RGB numbers, six-digit hex strings and RGB tuples into colors.
  * Invalid input throws HelperError rather than being converted automatically.
  * For colors received from users, tryParse returns a Result instead of throwing.
@@ -62,10 +306,15 @@ export const permissionBits: PermissionBitHelpers = sharedPermissionBits
  *
  * @category Builders and formatting
  */
-export const colors: ColorHelpers = sharedColors
+export const colors: ColorHelpers = Object.freeze({
+    parse: sharedColors.parse,
+    tryParse: (value: ColorInput) => toResult(sharedColors.tryParse(value)),
+    toHex: sharedColors.toHex,
+    toRgb: sharedColors.toRgb,
+})
 
 /**
- * Split a string into frozen pieces without dropping its text, or truncate it to a length with a marker. Each lone surrogate becomes U+FFFD (�) first.
+ * Split a string into frozen pieces without dropping its text, or truncate it to a length with a marker. Each lone surrogate becomes U+FFFD first.
  * The maxLength option of split and truncate counts UTF-16 code units, as JavaScript string.length does.
  * Cuts fall between visible characters, so a piece or truncated string can be shorter than maxLength. Only split cuts inside a single character, and only one longer than maxLength. Truncate returns the suffix alone when its first character does not fit before the suffix.
  * The pieces or the truncated string are returned directly, and invalid text or options throw HelperError.

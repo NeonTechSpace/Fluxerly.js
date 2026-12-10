@@ -12,7 +12,7 @@
  */
 import { isDeepStrictEqual } from "node:util"
 import type { CacheSnapshotEntry } from "#sdk/cache-snapshot"
-import type { CacheDiagnostic } from "#sdk/client"
+import type { CacheDiagnostic, CacheKind } from "#sdk/client"
 import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
 import type { GuildEmoji, GuildSticker } from "#sdk/expressions"
 import type { User } from "#sdk/users"
@@ -70,6 +70,7 @@ export type ResourceGuard = ResourceRequest & {
     success: boolean
 }
 const kinds = ["guilds", "members", "roles", "emojis", "stickers"] as const
+const emptyRoles: readonly GuildRole[] = Object.freeze([])
 const key = (selection: Selection) => `${selection.guildId}:${selection.id ?? selection.guildId}`
 /** Public cache change key: The guild ID for guilds, otherwise guildId:id */
 const changeKey = (selection: Selection) =>
@@ -153,6 +154,12 @@ export class GuildCache {
     #requests = new Set<ResourceGuard>()
     /** Guilds whose every role is retained */
     readonly #completeRoles = new Set<string>()
+    /** Cached role entry keys indexed by guild ID for O(1) guild role lookups and eviction */
+    readonly #roleKeysByGuild = new Map<string, Set<string>>()
+    /** Cached hierarchy-sorted frozen role arrays per guild, invalidated when that guild's roles change */
+    readonly #sortedRolesByGuild = new Map<string, readonly GuildRole[]>()
+    /** Most recently LRU-promoted role guild for consecutive getRoles hits */
+    #lastTouchedRoleGuild: string | undefined
     readonly #liveTouched: Record<ResourceKind, Set<string>> = {
         guilds: new Set(),
         members: new Set(),
@@ -178,14 +185,25 @@ export class GuildCache {
         private readonly report: (error: unknown) => void = () => undefined,
         /** Whether a guild's shard is connected, so that its role events keep a role list read now current */
         private readonly live: (guildId: string) => boolean = () => true,
+        /** Whether live writes and deletions record conflict-fencing keys for snapshot hydration */
+        private readonly trackLiveTouched = true,
     ) {
         this.#now = now
         for (const kind of kinds) {
             const config = settings[kind]
             if (!config) continue
-            const onRemoved = (_entryKey: string, value: Snapshot) => {
+            const onRemoved = (entryKey: string, value: Snapshot) => {
                 const selection = selectionOf(kind, value)
-                if (kind === "roles") this.#completeRoles.delete(selection.guildId)
+                if (kind === "roles") {
+                    this.#completeRoles.delete(selection.guildId)
+                    const roleKeys = this.#roleKeysByGuild.get(selection.guildId)
+                    if (roleKeys) {
+                        roleKeys.delete(entryKey)
+                        if (roleKeys.size === 0) this.#roleKeysByGuild.delete(selection.guildId)
+                    }
+                    this.#sortedRolesByGuild.delete(selection.guildId)
+                    this.#lastTouchedRoleGuild = undefined
+                }
                 this.#changed("delete", selection)
             }
             this.#stores[kind] = new BoundedExpiryStore<string, Snapshot>({
@@ -195,12 +213,27 @@ export class GuildCache {
                 now,
                 logical,
                 sizeOf: bigIntJsonByteLength,
-                onSet: (_entryKey, value) => this.#changed("set", selectionOf(kind, value)),
+                onSet: (entryKey, value) => {
+                    const selection = selectionOf(kind, value)
+                    if (kind === "roles") {
+                        let roleKeys = this.#roleKeysByGuild.get(selection.guildId)
+                        if (!roleKeys) this.#roleKeysByGuild.set(selection.guildId, (roleKeys = new Set()))
+                        roleKeys.add(entryKey)
+                        this.#sortedRolesByGuild.delete(selection.guildId)
+                        this.#lastTouchedRoleGuild = undefined
+                    }
+                    this.#changed("set", selection)
+                },
                 onDelete: onRemoved,
                 onEvict: onRemoved,
                 onExpire: onRemoved,
                 onClear: (hadEntries) => {
-                    if (kind === "roles") this.#completeRoles.clear()
+                    if (kind === "roles") {
+                        this.#completeRoles.clear()
+                        this.#roleKeysByGuild.clear()
+                        this.#sortedRolesByGuild.clear()
+                        this.#lastTouchedRoleGuild = undefined
+                    }
                     if (hadEntries && this.changes?.active) this.changes.record(kind, "clear", null)
                 },
             })
@@ -210,7 +243,9 @@ export class GuildCache {
     get<K extends ResourceKind>(kind: K, guildId: string, id?: string): Resources[K] | undefined {
         const store = this.#stores[kind]
         if (!store) return undefined
-        return store.get(key({ kind, guildId, ...(id === undefined ? {} : { id }) })) as Resources[K] | undefined
+        const value = store.get(key({ kind, guildId, ...(id === undefined ? {} : { id }) })) as Resources[K] | undefined
+        if (kind === "roles" && value !== undefined) this.#lastTouchedRoleGuild = undefined
+        return value
     }
 
     /**
@@ -235,13 +270,24 @@ export class GuildCache {
         if (complete) store.recordHit()
         else store.recordMiss()
         if (!complete) return undefined
-        const roles: GuildRole[] = []
-        for (const value of store.values()) {
-            const role = value as GuildRole
-            if (role.guildId === guildId) roles.push(role)
+        const roleKeys = this.#roleKeysByGuild.get(guildId)
+        if (!roleKeys || roleKeys.size === 0) return emptyRoles
+        if (this.#lastTouchedRoleGuild !== guildId) {
+            for (const entryKey of roleKeys) store.touch(entryKey)
+            this.#lastTouchedRoleGuild = guildId
         }
-        for (const role of roles) store.touch(key({ kind: "roles", guildId, id: role.id }))
-        return Object.freeze(roles.sort((left, right) => compareRoleHierarchy(right, left) ?? 0))
+        let sorted = this.#sortedRolesByGuild.get(guildId)
+        if (sorted === undefined) {
+            const roles: GuildRole[] = []
+            for (const entryKey of roleKeys) {
+                const value = store.peekRaw(entryKey)
+                if (value !== undefined) roles.push(value as GuildRole)
+            }
+            roles.sort((left, right) => compareRoleHierarchy(right, left) ?? 0)
+            sorted = Object.freeze(roles)
+            this.#sortedRolesByGuild.set(guildId, sorted)
+        }
+        return sorted
     }
 
     /** Whether a guild's role list is currently known complete, without counting a lookup or promoting LRU */
@@ -261,11 +307,12 @@ export class GuildCache {
     }
 
     /** Export unexpired guild-resource entries and complete-role guild IDs without changing LRU order */
-    exportEntries(wallNow = Date.now()): GuildCacheSnapshotData {
+    exportEntries(wallNow = Date.now(), allowed?: ReadonlySet<CacheKind>): GuildCacheSnapshotData {
         if (this.#closed) return Object.freeze({ entries: Object.freeze({}), completeRoleGuildIds: Object.freeze([]) })
         const logicalNow = this.#now()
         const entries: Partial<Record<ResourceKind, readonly CacheSnapshotEntry<Snapshot>[]>> = {}
         for (const kind of kinds) {
+            if (allowed !== undefined && !allowed.has(kind)) continue
             const store = this.#stores[kind]
             if (!store) continue
             entries[kind] = Object.freeze(
@@ -281,9 +328,10 @@ export class GuildCache {
                 ),
             )
         }
+        const includeRoles = allowed === undefined || allowed.has("roles")
         return Object.freeze({
             entries: Object.freeze(entries) as GuildCacheSnapshotData["entries"],
-            completeRoleGuildIds: Object.freeze([...this.#completeRoles]),
+            completeRoleGuildIds: includeRoles ? Object.freeze([...this.#completeRoles]) : Object.freeze([]),
         })
     }
 
@@ -497,8 +545,11 @@ export class GuildCache {
             settings: options.settings,
         })
         if (guildsToReplace.size > 0) {
-            store.deleteWhere((value) => guildsToReplace.has((value as GuildRole).guildId))
-            for (const guildId of guildsToReplace) this.#completeRoles.delete(guildId)
+            for (const guildId of guildsToReplace) {
+                const roleKeys = this.#roleKeysByGuild.get(guildId)
+                if (roleKeys && roleKeys.size > 0) store.deleteKeys(Array.from(roleKeys))
+                this.#completeRoles.delete(guildId)
+            }
         }
         return overflowGuilds
     }
@@ -569,11 +620,6 @@ export class GuildCache {
         const rolesStore = this.#stores.roles
         if (!rolesSettings || !rolesStore || rolesSettings.maxAgeMs === 0 || rolesSettings.maxEntries === 0) return
         rolesStore.purge(options.commitNow)
-        const retainedRoleCountByGuild = new Map<string, number>()
-        for (const value of rolesStore.values()) {
-            const role = value as GuildRole
-            retainedRoleCountByGuild.set(role.guildId, (retainedRoleCountByGuild.get(role.guildId) ?? 0) + 1)
-        }
         for (const guildId of completeRoleGuildSet) {
             if (roleGuildConflict.has(guildId)) continue
             if (!options.overwriteExisting && this.#isCompleteRolesLiveBlocked(guildId)) continue
@@ -586,7 +632,7 @@ export class GuildCache {
                 [...exportedRoles.values()].every(
                     (role) => rolesStore.peekRaw(key({ kind: "roles", guildId, id: role.id })) === role,
                 ) &&
-                retainedRoleCountByGuild.get(guildId) === exportedRoles.size
+                this.#roleKeysByGuild.get(guildId)?.size === exportedRoles.size
             ) {
                 this.#completeRoles.add(guildId)
             }
@@ -647,17 +693,24 @@ export class GuildCache {
     }
 
     #evict(selection: Selection, except?: ResourceGuard) {
-        if (selection.id !== undefined) markBoundedKey(this.#liveTouched[selection.kind], key(selection))
-        else markBoundedKey(this.#liveTouchedGuilds[selection.kind], selection.guildId)
+        const store = this.#stores[selection.kind]
+        if (!store) return
+        if (this.trackLiveTouched) {
+            if (selection.id !== undefined) markBoundedKey(this.#liveTouched[selection.kind], key(selection))
+            else markBoundedKey(this.#liveTouchedGuilds[selection.kind], selection.guildId)
+        }
         if (selection.kind === "roles") {
-            markBoundedKey(this.#liveTouchedGuilds.roles, selection.guildId)
+            if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedGuilds.roles, selection.guildId)
             this.#completeRoles.delete(selection.guildId)
         }
         this.#invalidate(selection, except)
-        const store = this.#stores[selection.kind]
-        if (!store) return
         if (selection.id !== undefined) {
             store.delete(key(selection))
+            return
+        }
+        if (selection.kind === "roles") {
+            const roleKeys = this.#roleKeysByGuild.get(selection.guildId)
+            if (roleKeys && roleKeys.size > 0) store.deleteKeys(Array.from(roleKeys))
             return
         }
         store.deleteWhere((value) => overlaps(selection, selectionOf(selection.kind, value)))
@@ -724,13 +777,13 @@ export class GuildCache {
 
     #observe(kind: ResourceKind, value: Snapshot, except?: ResourceGuard) {
         if (this.#closed) return
-        const selection = selectionOf(kind, value)
-        const entryKey = key(selection)
-        markBoundedKey(this.#liveTouched[kind], entryKey)
-        this.#invalidate(selection, except)
         const settings = this.settings[kind]
         const store = this.#stores[kind]
         if (!settings || !store) return
+        const selection = selectionOf(kind, value)
+        const entryKey = key(selection)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouched[kind], entryKey)
+        this.#invalidate(selection, except)
         const resolved = retentionAge(settings.maxAgeMs, value, `${kind} cache`, "snapshot")
         if (this.#closed) return
         if ("error" in resolved) {
@@ -752,12 +805,14 @@ export class GuildCache {
             const member = value as EventMap["guildMemberRemove"]
             this.#evict({ kind: "members", guildId: member.guildId, id: member.userId })
         } else if ((event === "guildRoleCreate" || event === "guildRoleUpdate") && "permissions" in value) {
-            markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
+            if (this.trackLiveTouched && this.#stores.roles)
+                markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
             this.#observe("roles", value)
         } else if (event === "guildRoleUpdateBulk" && "roles" in value && "guildId" in value) {
-            markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
+            if (!this.#stores.roles) return
+            if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedGuilds.roles, value.guildId)
             for (const role of value.roles) {
-                markBoundedKey(this.#liveTouchedGuilds.roles, role.guildId)
+                if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedGuilds.roles, role.guildId)
                 this.#observe("roles", role)
             }
         } else if (event === "guildRoleDelete") {
@@ -908,6 +963,9 @@ export class GuildCache {
         this.#generation++
         for (const request of this.#requests) request.invalid = true
         this.#completeRoles.clear()
+        this.#roleKeysByGuild.clear()
+        this.#sortedRolesByGuild.clear()
+        this.#lastTouchedRoleGuild = undefined
         for (const kind of kinds) {
             this.#liveTouched[kind].clear()
             this.#liveTouchedGuilds[kind].clear()

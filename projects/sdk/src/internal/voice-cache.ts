@@ -53,6 +53,8 @@ export function parseVoiceStateCacheKey(
 export class VoiceStateCache {
     readonly #store: BoundedExpiryStore<string, VoiceState>
     readonly #byScope = new Map<string, Set<string>>()
+    /** Communities whose initial voice-state snapshot has been received in the current gateway session */
+    readonly #syncedGuilds = new Set<string>()
     readonly #now: () => number
     readonly #liveTouched = new Set<string>()
     readonly #liveTouchedScopes = new Set<string>()
@@ -60,12 +62,14 @@ export class VoiceStateCache {
     #liveTouchedAll = false
     #closed = false
 
+    // oxlint-disable-next-line max-params -- matches sibling cache constructors with optional live-touch tracking flag
     constructor(
         private readonly settings: Required<ResourceCacheSettings>,
         now: () => number,
         logical?: LogicalScheduler,
         readonly changes?: CacheChangeHub,
         private readonly report: (error: unknown) => void = () => undefined,
+        private readonly trackLiveTouched = true,
     ) {
         this.#now = now
         const indexAdd = (key: string, state: VoiceState) => {
@@ -81,8 +85,13 @@ export class VoiceStateCache {
             keys.delete(key)
             if (keys.size === 0) this.#byScope.delete(scope)
         }
-        const onRemoved = (key: string, state: VoiceState) => {
+        const onDeleted = (key: string, state: VoiceState) => {
             indexRemove(key, state)
+            if (this.changes?.active) this.changes.record("voiceStates" as CacheKind, "delete", key)
+        }
+        const onLost = (key: string, state: VoiceState) => {
+            indexRemove(key, state)
+            if (state.guildId !== null) this.#syncedGuilds.delete(state.guildId)
             if (this.changes?.active) this.changes.record("voiceStates" as CacheKind, "delete", key)
         }
         this.#store = new BoundedExpiryStore<string, VoiceState>({
@@ -96,24 +105,57 @@ export class VoiceStateCache {
                 indexAdd(key, state)
                 if (this.changes?.active) this.changes.record("voiceStates" as CacheKind, "set", key)
             },
-            onDelete: onRemoved,
-            onEvict: onRemoved,
-            onExpire: onRemoved,
+            onDelete: onDeleted,
+            onEvict: onLost,
+            onExpire: onLost,
             onClear: (hadEntries) => {
                 this.#byScope.clear()
+                this.#syncedGuilds.clear()
                 if (hadEntries && this.changes?.active) this.changes.record("voiceStates" as CacheKind, "clear", null)
             },
         })
     }
 
+    /** Record that one community's initial voice-state snapshot has been synced for the active session */
+    markGuildSynced(guildId: string): void {
+        if (this.#closed) return
+        this.#syncedGuilds.add(guildId)
+    }
+
+    /** Clear voice-sync readiness for one community, such as on community removal or unavailability */
+    clearGuildSync(guildId: string): void {
+        this.#syncedGuilds.delete(guildId)
+    }
+
+    /** Whether one community's initial voice-state snapshot has been synced in the active session */
+    isGuildSynced(guildId: string): boolean {
+        if (this.#closed) return false
+        this.#store.purge()
+        return this.#syncedGuilds.has(guildId)
+    }
+
     /** Replace every retained voice connection for one community from a GUILD_CREATE or GUILD_SYNC voiceStateSnapshot */
     replaceGuild(guildId: string, states: readonly VoiceState[], _now?: number): void {
         if (this.#closed) return
-        markBoundedKey(this.#liveTouchedScopes, guildId)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedScopes, guildId)
+        this.#syncedGuilds.delete(guildId)
         this.#deleteScopeEntries(guildId)
+        const expected = new Map<string, VoiceState>()
+        let allStored = true
         for (const state of states) {
             if (state.guildId !== guildId || state.channelId === null) continue
-            this.#storeState(state)
+            expected.set(voiceStateCacheKey(guildId, state.connectionId), state)
+            if (!this.#storeState(state)) allStored = false
+            if (this.#closed) return
+        }
+        this.#store.purge()
+        if (
+            allStored &&
+            this.settings.maxEntries > 0 &&
+            this.settings.maxAgeMs !== 0 &&
+            [...expected.entries()].every(([key, state]) => this.#store.peekRaw(key) === state)
+        ) {
+            this.#syncedGuilds.add(guildId)
         }
     }
 
@@ -133,20 +175,21 @@ export class VoiceStateCache {
     ): void {
         if (this.#closed) return
         const scope = voiceScopeKey(guildId)
-        markBoundedKey(this.#liveTouchedChannels, `${scope}:${channelId}`)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedChannels, `${scope}:${channelId}`)
         const keys = this.#byScope.get(scope)
         if (keys && keys.size > 0) {
             for (const key of Array.from(keys)) {
                 const existing = this.#store.peek(key)
                 if (existing === undefined || existing.channelId !== channelId) continue
                 if (selfUserId !== undefined && existing.userId === selfUserId) continue
-                markBoundedKey(this.#liveTouched, key)
+                if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, key)
                 this.#store.delete(key)
             }
         }
         for (const state of states) {
             if (state.guildId !== guildId || state.channelId !== channelId) continue
-            markBoundedKey(this.#liveTouched, voiceStateCacheKey(state.guildId, state.connectionId))
+            if (this.trackLiveTouched)
+                markBoundedKey(this.#liveTouched, voiceStateCacheKey(state.guildId, state.connectionId))
             this.#storeState(state)
         }
     }
@@ -155,7 +198,7 @@ export class VoiceStateCache {
     upsert(state: VoiceState, _now?: number): void {
         if (this.#closed) return
         const key = voiceStateCacheKey(state.guildId, state.connectionId)
-        markBoundedKey(this.#liveTouched, key)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, key)
         if (state.channelId === null) {
             this.#store.delete(key)
             return
@@ -167,8 +210,10 @@ export class VoiceStateCache {
     delete(guildId: string | null, connectionId: string, _now?: number): boolean {
         if (this.#closed) return false
         const key = voiceStateCacheKey(guildId, connectionId)
-        markBoundedKey(this.#liveTouched, key)
-        return this.#store.delete(key)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, key)
+        const removed = this.#store.delete(key)
+        if (removed && guildId !== null) this.#syncedGuilds.delete(guildId)
+        return removed
     }
 
     /** Validate a `guildId:connectionId` or `dm:connectionId` cache key and remove its retained entry */
@@ -185,14 +230,15 @@ export class VoiceStateCache {
     /** Remove every cached voice connection for one community, such as on GUILD_DELETE or unavailable GUILD_SYNC */
     clearGuild(guildId: string, _now?: number): void {
         if (this.#closed) return
-        markBoundedKey(this.#liveTouchedScopes, guildId)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedScopes, guildId)
+        this.#syncedGuilds.delete(guildId)
         this.#deleteScopeEntries(guildId)
     }
 
     /** Remove every cached private-call voice connection, such as when shard 0 starts a new session */
     clearDm(): void {
         if (this.#closed) return
-        markBoundedKey(this.#liveTouchedScopes, dmVoiceScope)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedScopes, dmVoiceScope)
         this.#deleteScopeEntries(dmVoiceScope)
     }
 
@@ -200,13 +246,13 @@ export class VoiceStateCache {
     clearChannel(guildId: string | null, channelId: string): void {
         if (this.#closed) return
         const scope = voiceScopeKey(guildId)
-        markBoundedKey(this.#liveTouchedChannels, `${scope}:${channelId}`)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedChannels, `${scope}:${channelId}`)
         const keys = this.#byScope.get(scope)
         if (!keys || keys.size === 0) return
         for (const key of Array.from(keys)) {
             const existing = this.#store.peek(key)
             if (existing === undefined || existing.channelId !== channelId) continue
-            markBoundedKey(this.#liveTouched, key)
+            if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, key)
             this.#store.delete(key)
         }
     }
@@ -214,12 +260,13 @@ export class VoiceStateCache {
     /** Remove every cached voice connection in a channel whose scope is unknown, such as a malformed CHANNEL_DELETE */
     deleteChannel(channelId: string): void {
         if (this.#closed) return
-        markBoundedKey(this.#liveTouchedChannels, channelId)
+        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedChannels, channelId)
         for (const keys of Array.from(this.#byScope.values())) {
             for (const key of Array.from(keys)) {
                 const existing = this.#store.peek(key)
                 if (existing === undefined || existing.channelId !== channelId) continue
-                markBoundedKey(this.#liveTouched, key)
+                if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, key)
+                if (existing.guildId !== null) this.#syncedGuilds.delete(existing.guildId)
                 this.#store.delete(key)
             }
         }
@@ -228,6 +275,9 @@ export class VoiceStateCache {
     /** Remove every cached voice connection belonging to communities (and private calls on shard 0) owned by a shard that lost its session */
     clearShardGuilds(affects: (guildId: string | null | undefined) => boolean): void {
         if (this.#closed) return
+        for (const guildId of Array.from(this.#syncedGuilds)) {
+            if (affects(guildId)) this.#syncedGuilds.delete(guildId)
+        }
         const scopes: string[] = []
         for (const scope of this.#byScope.keys()) {
             const guildId = scope === dmVoiceScope ? null : scope
@@ -299,13 +349,15 @@ export class VoiceStateCache {
     /** Drop every retained voice state after a malformed or unscoped dispatch while preserving live-touch fences */
     gap(): void {
         if (this.#closed) return
-        this.#liveTouchedAll = true
+        if (this.trackLiveTouched) this.#liveTouchedAll = true
+        this.#syncedGuilds.clear()
         this.#store.clear()
     }
 
     /** Remove every retained voice state and reset live-touch fences so later snapshot imports can hydrate */
     clear(): void {
         if (this.#closed) return
+        this.#syncedGuilds.clear()
         this.#liveTouched.clear()
         this.#liveTouchedScopes.clear()
         this.#liveTouchedChannels.clear()
@@ -317,6 +369,7 @@ export class VoiceStateCache {
     close(): void {
         if (this.#closed) return
         this.#closed = true
+        this.#syncedGuilds.clear()
         this.#liveTouched.clear()
         this.#liveTouchedScopes.clear()
         this.#liveTouchedChannels.clear()
@@ -364,7 +417,12 @@ export class VoiceStateCache {
             const state = entry.value
             const scope = voiceScopeKey(state.guildId)
             const key = voiceStateCacheKey(state.guildId, state.connectionId)
-            if (entry.key !== key || state.channelId === null || parseVoiceStateCacheKey(key) === undefined) {
+            if (
+                entry.key !== key ||
+                typeof state.channelId !== "string" ||
+                state.channelId.length === 0 ||
+                parseVoiceStateCacheKey(key) === undefined
+            ) {
                 skipped++
                 continue
             }
@@ -392,7 +450,10 @@ export class VoiceStateCache {
             }
             if (this.#store.hydrateEntry(key, state, logicalExpiresAt, overwriteExisting)) {
                 imported++
-                if (state.guildId !== null) hydratedGuildIds.add(state.guildId)
+                if (state.guildId !== null) {
+                    this.#syncedGuilds.delete(state.guildId)
+                    hydratedGuildIds.add(state.guildId)
+                }
             } else {
                 skipped++
             }
@@ -406,13 +467,18 @@ export class VoiceStateCache {
         for (const key of Array.from(keys)) this.#store.delete(key)
     }
 
-    #storeState(state: VoiceState): void {
+    #storeState(state: VoiceState): boolean {
         const key = voiceStateCacheKey(state.guildId, state.connectionId)
         const resolved = retentionAge(this.settings.maxAgeMs, state, "voiceStates cache", "gateway")
+        if (this.#closed) return false
         if ("error" in resolved) {
+            if (state.guildId !== null) this.#syncedGuilds.delete(state.guildId)
+            this.#store.delete(key)
             this.report(resolved.error)
-            return
+            return false
         }
-        this.#store.set(key, state, { maxAgeMs: resolved.age })
+        const stored = this.#store.set(key, state, { maxAgeMs: resolved.age })
+        if (!stored && state.guildId !== null) this.#syncedGuilds.delete(state.guildId)
+        return stored
     }
 }

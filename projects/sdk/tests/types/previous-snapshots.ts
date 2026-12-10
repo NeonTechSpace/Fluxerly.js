@@ -11,6 +11,7 @@ import type {
     Message,
     PreviousSnapshot,
     SelectedMessage,
+    VoiceState,
 } from "../../src/index.js"
 import type { BotEventContext as NativeBotEventContext, Client as NativeClient } from "../../src/effect.js"
 
@@ -39,6 +40,10 @@ export function defaultHandlers(client: Client, selected: Client<Selected>) {
         const previous: Assert<Equal<typeof context.previous, Selected | undefined>> = true
         return [previous, receiptOf(context)]
     })
+    client.on("voiceStateUpdate", (_state, _signal, context) => {
+        const previous: Assert<Equal<typeof context.previous, VoiceState | undefined>> = true
+        return [previous, receiptOf(context)]
+    })
     client.use((invocation, next) => {
         if (invocation.event === "guildRoleUpdate") {
             const previous: Assert<Equal<typeof invocation.context.previous, GuildRole | undefined>> = true
@@ -57,8 +62,14 @@ export function nativeHandlers(client: NativeClient) {
             return [previous, receiptOf(context)]
         }),
     )
+    const voice = client.on("voiceStateUpdate", (_state, context) =>
+        Effect.sync(() => {
+            const previous: Assert<Equal<typeof context.previous, VoiceState | undefined>> = true
+            return [previous, receiptOf(context)]
+        }),
+    )
     const receipt: Assert<Equal<typeof client.lastReceipt, number>> = true
-    return [member, receipt]
+    return [member, voice, receipt]
 }
 
 export const botContexts: [
@@ -66,4 +77,5 @@ export const botContexts: [
     Assert<Equal<NativeBotEventContext<"guildUpdate">["context"]["previous"], PreviousSnapshot<"guildUpdate">>>,
     Assert<Equal<PreviousSnapshot<"guildBanAdd">, undefined>>,
     Assert<Equal<PreviousSnapshot<"messageDeleteBulk">, readonly Message[] | undefined>>,
-] = [true, true, true, true]
+    Assert<Equal<PreviousSnapshot<"voiceStateUpdate">, VoiceState | undefined>>,
+] = [true, true, true, true, true]

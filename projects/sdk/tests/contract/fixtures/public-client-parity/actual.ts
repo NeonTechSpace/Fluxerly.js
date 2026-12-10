@@ -66,7 +66,7 @@ type Exceptions = {
 // Local lookups, cache enumeration and synchronous handle disposal return directly in the default API and as a
 // never-failing Effect in the native API
 type Lookups = {
-    Channels: "get"
+    Channels: "get" | "getChildThreads"
     ClientCache: "entries"
     DirectMessages: "get"
     Emojis: "get"
@@ -78,7 +78,7 @@ type Lookups = {
     ScheduledTask: "close"
     Stickers: "get"
     Users: "get" | "getSelf"
-    Voice: "getRegions" | "getState" | "getGuildStates" | "getChannelStates" | "getUserStates"
+    Voice: "getRegions" | "getState" | "getGuildStates" | "getChannelStates" | "getUserStates" | "isGuildSynced"
 }
 
 // Default operations report cancellation and invalid signals as failures, while native programs use interruption
@@ -109,10 +109,16 @@ type TestingIgnoredFailures =
     | DefaultTesting.TestTimeoutError
     | DefaultTesting.UnhandledTestFailuresError
 
+// Native TestRest.respond and respondOnce also accept Effect-returning responders
+type TestingExceptions = {
+    TestRest: "respond" | "respondOnce"
+}
+
 type TestingHandles = {
     TestRoute: [DefaultTesting.TestRoute, NativeTesting.TestRoute]
+    TestHold: [DefaultTesting.TestHold, NativeTesting.EffectTestHold]
 }
 
 export type TestingClientParity = AssertNever<
-    PairFailures<TestingPaired, {}, TestingLookups, TestingIgnoredFailures, TestingHandles>
+    PairFailures<TestingPaired, TestingExceptions, TestingLookups, TestingIgnoredFailures, TestingHandles>
 >

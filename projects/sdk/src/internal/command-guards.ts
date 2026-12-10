@@ -12,14 +12,17 @@ import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
+import { isThreadChannel, type GuildChannel } from "#sdk/channels"
+import type { PrefixCommandGuardResult } from "#sdk/commands"
 import { CancelledError, ConfigurationError, type Operation } from "#sdk/errors"
-import { Permissions, type MemberReference } from "#sdk/guilds"
+import { Permissions, type Guild, type GuildMember, type MemberReference } from "#sdk/guilds"
 import type { PermissionName } from "#sdk/helpers"
 import type { MessageCore } from "#sdk/messages"
 import { UserOperationError } from "#sdk/users"
 import { omitOwnedWorker } from "./client/ownership.js"
 import { inputGatewayId, inputId, record } from "./decode/primitives.js"
 import { permissionLabel } from "./permission-labels.js"
+import { isUnconfirmedPermissions } from "./permissions.js"
 import { omitRejectionScope } from "./rejection-scope.js"
 import { suggestName, unsupportedKeyHint } from "./suggest.js"
 
@@ -290,6 +293,29 @@ export function requiredRoleIds(value: unknown): readonly string[] {
     return Object.freeze(ids)
 }
 
+/** Validate role IDs returned by a dynamic requireRoles resolver (allows empty array to fail closed) */
+function dynamicRequiredRoleIds(value: unknown): readonly string[] {
+    if (!Array.isArray(value))
+        throw new ConfigurationError("command", "The requireRoles guard resolver must return an array of role IDs")
+    const ids: string[] = []
+    const seen = new Set<string>()
+    for (let index = 0; index < value.length; index += 1) {
+        if (!Object.hasOwn(value, index))
+            throw new ConfigurationError("command", "The requireRoles guard role IDs cannot be sparse")
+        const id = inputGatewayId(value[index])
+        if (id === undefined)
+            throw new ConfigurationError(
+                "command",
+                "The requireRoles guard needs each role ID as a positive decimal string, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+        if (!seen.has(id)) {
+            seen.add(id)
+            ids.push(id)
+        }
+    }
+    return Object.freeze(ids)
+}
+
 /** Validate optional cache settings shared by guards */
 export function guardCacheOptions(
     value: unknown,
@@ -387,7 +413,7 @@ export function canManageGuardOptions(value: unknown): {
 }
 
 /** Read and validate the converted member reference for guards.canManage from a post-parse command context */
-export function canManageTarget(
+function canManageTarget(
     context: unknown,
     argumentName: string,
 ):
@@ -427,22 +453,18 @@ export function canManageTarget(
 }
 
 /** Whether a member's held role IDs satisfy the required role list under mode */
-export function hasRequiredRoles(
-    memberRoleIds: readonly string[],
-    required: readonly string[],
-    mode: "any" | "all",
-): boolean {
+function hasRequiredRoles(memberRoleIds: readonly string[], required: readonly string[], mode: "any" | "all"): boolean {
     const held = new Set(memberRoleIds)
     return mode === "all" ? required.every((id) => held.has(id)) : required.some((id) => held.has(id))
 }
 
 /** Permission names absent from calculated bits, in the order they were required */
-export function missingPermissions(bits: bigint, names: readonly PermissionName[]): readonly PermissionName[] {
+function missingPermissions(bits: bigint, names: readonly PermissionName[]): readonly PermissionName[] {
     return names.filter((name) => (bits & Permissions[name]) !== Permissions[name])
 }
 
 /** Whether a gateway message came from a guild. Gateway messages carry their guild ID, unlike HTTP message responses */
-export const inGuild = (message: MessageCore): message is MessageCore & { readonly guildId: string } =>
+const inGuild = (message: MessageCore): message is MessageCore & { readonly guildId: string } =>
     typeof message.guildId === "string"
 
 /**
@@ -450,7 +472,7 @@ export const inGuild = (message: MessageCore): message is MessageCore & { readon
  * Fluxer answered, but not with a one-to-one or group conversation, for example with a guild channel.
  * Other failures, such as network errors, timeouts or rejections, leave the channel unconfirmed and fail the command
  */
-export const notPrivateChannel = (error: unknown): boolean =>
+const notPrivateChannel = (error: unknown): boolean =>
     error instanceof UserOperationError && error.reason === "response"
 
 /** Validate channel IDs when the channelOnly guard is created */
@@ -471,6 +493,54 @@ export function channelIds(value: unknown): ReadonlySet<string> {
         ids.add(id)
     }
     return ids
+}
+
+/** Validate channel IDs returned by a dynamic channelOnly resolver (allows empty array to fail closed) */
+function dynamicChannelIds(value: unknown): ReadonlySet<string> {
+    const list = typeof value === "string" ? [value] : value
+    if (!Array.isArray(list))
+        throw new ConfigurationError(
+            "command",
+            "The channelOnly guard resolver must return a channel ID or array of channel IDs",
+        )
+    const ids = new Set<string>()
+    for (let index = 0; index < list.length; index += 1) {
+        if (!Object.hasOwn(list, index))
+            throw new ConfigurationError("command", "The channelOnly guard channel IDs cannot be sparse")
+        const id = inputGatewayId(list[index])
+        if (id === undefined)
+            throw new ConfigurationError(
+                "command",
+                "The channelOnly guard needs each channel ID as a positive decimal string, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            )
+        ids.add(id)
+    }
+    return ids
+}
+
+/** Validate optional thread-matching and cache settings for channelOnly */
+export function channelOnlyOptions(value: unknown): {
+    readonly includeThreads: boolean
+    readonly preferCache: boolean
+} {
+    if (value === undefined) return { includeThreads: false, preferCache: true }
+    if (!record(value)) throw new ConfigurationError("command", "The channelOnly guard options must be an object")
+    const supported = ["includeThreads", "preferCache"]
+    for (const key of Reflect.ownKeys(value))
+        if (typeof key !== "string" || !supported.includes(key))
+            throw new ConfigurationError(
+                "command",
+                typeof key === "string"
+                    ? `Unsupported channelOnly guard option ${JSON.stringify(key)}`
+                    : "The channelOnly guard options must not have symbol keys",
+                { hint: unsupportedKeyHint(typeof key === "string" ? key : "", supported) },
+            )
+    const { includeThreads, preferCache } = value
+    if (includeThreads !== undefined && typeof includeThreads !== "boolean")
+        throw new ConfigurationError("command", 'The channelOnly guard option "includeThreads" must be a boolean')
+    if (preferCache !== undefined && typeof preferCache !== "boolean")
+        throw new ConfigurationError("command", 'The channelOnly guard option "preferCache" must be a boolean')
+    return { includeThreads: includeThreads ?? false, preferCache: preferCache ?? true }
 }
 
 /** Validate a non-empty dense array of guard functions for guards.all and guards.any */
@@ -530,4 +600,280 @@ export function guardVerdict(value: unknown): true | { readonly reason?: string 
         "A command guard must return a boolean or an object with a non-empty deny string",
         { hint: 'Return true to allow, false to deny silently, or { deny: "Reason" } to deny with a message' },
     )
+}
+
+/** Minimal client and callback adapter allowing both default and Effect public guards to share one core implementation */
+export interface GuardClientAdapter<out R = unknown> {
+    readonly getDirectMessage: (channelId: string) => Effect.Effect<unknown>
+    readonly fetchDirectMessage: (channelId: string) => Effect.Effect<unknown, unknown>
+    readonly getChannel: (channelId: string) => Effect.Effect<GuildChannel | undefined>
+    readonly fetchChannel: (channelId: string) => Effect.Effect<GuildChannel, unknown>
+    readonly fetchApplicationOwnerId: () => Effect.Effect<string, unknown>
+    readonly getSelfUserId: () => Effect.Effect<string | undefined>
+    readonly fetchSelfUserId: () => Effect.Effect<string, unknown>
+    readonly fetchPermissions: (
+        target: { readonly guildId: string; readonly userId: string; readonly channelId: string },
+        preferCache: boolean,
+    ) => Effect.Effect<bigint, unknown>
+    readonly getMember: (target: MemberReference) => Effect.Effect<GuildMember | undefined>
+    readonly fetchMember: (target: MemberReference) => Effect.Effect<GuildMember, unknown>
+    readonly getGuild: (guildId: string) => Effect.Effect<Guild | undefined>
+    readonly fetchGuild: (guildId: string) => Effect.Effect<Guild, unknown>
+    readonly fetchCanManage: (
+        target: MemberReference,
+        options: { readonly actorUserId?: string; readonly preferCache: boolean },
+    ) => Effect.Effect<boolean, unknown>
+    readonly fetchCanManageBoth: (
+        target: MemberReference,
+        actorUserId: string,
+        preferCache: boolean,
+    ) => Effect.Effect<{ readonly actorCanManage: boolean; readonly botCanManage: boolean }, unknown>
+    /** Run one child guard in a combinator (`all`, `any`, `not`) */
+    readonly runGuard: (guard: (context: unknown) => unknown, context: unknown) => Effect.Effect<unknown, unknown, R>
+    /** Run one dynamic ID resolver function for `channelOnly` or `requireRoles` */
+    readonly runResolver: (
+        resolver: (context: unknown) => unknown,
+        context: unknown,
+    ) => Effect.Effect<unknown, unknown, R>
+    /** Whether the default-API invocation AbortSignal has already aborted */
+    readonly isAborted?: () => boolean
+}
+
+/** Shared synchronous evaluation for `guards.guildOnly` */
+export const evalGuildOnly = (message: MessageCore): PrefixCommandGuardResult =>
+    inGuild(message) || { deny: guardDenials.guildOnly }
+
+/** Shared Effect core for `guards.dmOnly` */
+export function evalDmOnly(
+    message: MessageCore,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    return Effect.gen(function* () {
+        const denied: PrefixCommandGuardResult = { deny: guardDenials.dmOnly }
+        if (inGuild(message)) return denied
+        if ((yield* adapter.getDirectMessage(message.channelId)) !== undefined) return true
+        if ((yield* adapter.getChannel(message.channelId)) !== undefined) return denied
+        return yield* adapter.fetchDirectMessage(message.channelId).pipe(
+            Effect.as<PrefixCommandGuardResult>(true),
+            Effect.catchIf(notPrivateChannel, () => Effect.succeed(denied)),
+        )
+    })
+}
+
+/** Shared Effect core for `guards.ownerOnly` */
+export function evalOwnerOnly(
+    message: MessageCore,
+    staticOwners: ReadonlySet<string> | undefined,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    const denied: PrefixCommandGuardResult = { deny: guardDenials.ownerOnly }
+    if (staticOwners !== undefined) return Effect.succeed(staticOwners.has(message.author.id) || denied)
+    return Effect.map(adapter.fetchApplicationOwnerId(), (ownerId) => ownerId === message.author.id || denied)
+}
+
+/** Shared Effect core for `guards.requirePermissions` */
+export function evalRequirePermissions(
+    message: MessageCore,
+    required: readonly PermissionName[],
+    preferCache: boolean,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    if (!inGuild(message)) return Effect.succeed({ deny: guardDenials.guildOnly })
+    return adapter
+        .fetchPermissions(
+            { guildId: message.guildId, userId: message.author.id, channelId: message.channelId },
+            preferCache,
+        )
+        .pipe(
+            Effect.map((bits): PrefixCommandGuardResult => {
+                const missing = missingPermissions(bits, required)
+                return missing.length === 0 || { deny: guardDenials.missing(missing) }
+            }),
+            Effect.catchIf(isUnconfirmedPermissions, () =>
+                Effect.succeed<PrefixCommandGuardResult>({ deny: guardDenials.unconfirmedChannel }),
+            ),
+        )
+}
+
+/** Shared Effect core for `guards.requireBotPermissions` */
+export function evalRequireBotPermissions(
+    message: MessageCore,
+    required: readonly PermissionName[],
+    preferCache: boolean,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    if (!inGuild(message)) return Effect.succeed({ deny: guardDenials.guildOnly })
+    return Effect.gen(function* () {
+        const botId = (yield* adapter.getSelfUserId()) ?? (yield* adapter.fetchSelfUserId())
+        return yield* adapter
+            .fetchPermissions({ guildId: message.guildId, userId: botId, channelId: message.channelId }, preferCache)
+            .pipe(
+                Effect.map((bits): PrefixCommandGuardResult => {
+                    const missing = missingPermissions(bits, required)
+                    return missing.length === 0 || { deny: guardDenials.botMissing(missing) }
+                }),
+                Effect.catchIf(isUnconfirmedPermissions, () =>
+                    Effect.succeed<PrefixCommandGuardResult>({ deny: guardDenials.unconfirmedChannel }),
+                ),
+            )
+    })
+}
+
+/** Shared Effect core for `guards.requireRoles` (static array or dynamic resolver) */
+export function evalRequireRoles<R = unknown>(
+    context: unknown,
+    message: MessageCore,
+    roleSource: readonly string[] | ((context: unknown) => unknown),
+    mode: "any" | "all",
+    preferCache: boolean,
+    adapter: GuardClientAdapter<R>,
+): Effect.Effect<PrefixCommandGuardResult, unknown, R> {
+    if (!inGuild(message)) return Effect.succeed({ deny: guardDenials.guildOnly })
+    const denied: PrefixCommandGuardResult = { deny: guardDenials.missingRoles(mode) }
+    return Effect.gen(function* () {
+        let required: readonly string[]
+        if (typeof roleSource === "function") {
+            const rawIds = yield* adapter.runResolver(roleSource, context)
+            required = yield* Effect.sync(() => dynamicRequiredRoleIds(rawIds))
+            if (required.length === 0) return denied
+        } else {
+            required = roleSource
+        }
+        const target = { guildId: message.guildId, userId: message.author.id }
+        const cached = preferCache ? yield* adapter.getMember(target) : undefined
+        const member = cached ?? (yield* adapter.fetchMember(target))
+        return hasRequiredRoles(member.roleIds, required, mode) || denied
+    })
+}
+
+/** Shared Effect core for `guards.guildOwnerOnly` */
+export function evalGuildOwnerOnly(
+    message: MessageCore,
+    preferCache: boolean,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    if (!inGuild(message)) return Effect.succeed({ deny: guardDenials.guildOnly })
+    const denied: PrefixCommandGuardResult = { deny: guardDenials.guildOwnerOnly }
+    return Effect.gen(function* () {
+        const cached = preferCache ? yield* adapter.getGuild(message.guildId) : undefined
+        const guild = cached ?? (yield* adapter.fetchGuild(message.guildId))
+        return guild.ownerId === message.author.id || denied
+    })
+}
+
+/** Shared Effect core for `guards.canManage` */
+export function evalCanManage(
+    context: unknown,
+    message: MessageCore,
+    argumentName: string,
+    checkBot: boolean,
+    checkActor: boolean,
+    preferCache: boolean,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    return Effect.gen(function* () {
+        const target = yield* Effect.sync(() => canManageTarget(context, argumentName))
+        if (target._tag === "GuildOnly") return { deny: guardDenials.guildOnly }
+        if (target._tag === "Skip") return true
+        if (checkActor && checkBot) {
+            const both = yield* adapter.fetchCanManageBoth(target.member, message.author.id, preferCache)
+            if (!both.actorCanManage) return { deny: guardDenials.cannotManageActor }
+            if (!both.botCanManage) return { deny: guardDenials.cannotManageBot }
+            return true
+        }
+        if (checkActor) {
+            const allowed = yield* adapter.fetchCanManage(target.member, {
+                actorUserId: message.author.id,
+                preferCache,
+            })
+            return allowed || { deny: guardDenials.cannotManageActor }
+        }
+        const allowed = yield* adapter.fetchCanManage(target.member, { preferCache })
+        return allowed || { deny: guardDenials.cannotManageBot }
+    })
+}
+
+/** Shared Effect core for `guards.channelOnly` (static IDs or dynamic resolver, with optional thread parent resolution) */
+export function evalChannelOnly<R = unknown>(
+    context: unknown,
+    message: MessageCore,
+    channelSource: ReadonlySet<string> | ((context: unknown) => unknown),
+    includeThreads: boolean,
+    preferCache: boolean,
+    adapter: GuardClientAdapter<R>,
+): Effect.Effect<PrefixCommandGuardResult, unknown, R> {
+    const denied: PrefixCommandGuardResult = { deny: guardDenials.channelOnly }
+    return Effect.gen(function* () {
+        let allowed: ReadonlySet<string>
+        if (typeof channelSource === "function") {
+            const rawIds = yield* adapter.runResolver(channelSource, context)
+            allowed = yield* Effect.sync(() => dynamicChannelIds(rawIds))
+            if (allowed.size === 0) return denied
+        } else {
+            allowed = channelSource
+        }
+        if (allowed.has(message.channelId)) return true
+        if (includeThreads && inGuild(message)) {
+            const cached = preferCache ? yield* adapter.getChannel(message.channelId) : undefined
+            const channel = cached ?? (yield* adapter.fetchChannel(message.channelId))
+            if (isThreadChannel(channel) && allowed.has(channel.parentId)) return true
+        }
+        return denied
+    })
+}
+
+/** Shared Effect core for `guards.all` */
+export function evalAllGuards<R = unknown>(
+    checks: readonly ((context: unknown) => unknown)[],
+    context: unknown,
+    adapter: GuardClientAdapter<R>,
+): Effect.Effect<PrefixCommandGuardResult, unknown, R> {
+    return Effect.gen(function* () {
+        for (const check of checks) {
+            if (adapter.isAborted?.()) return false
+            const raw = yield* adapter.runGuard(check, context)
+            if (adapter.isAborted?.()) return false
+            const verdict = yield* Effect.sync(() => guardVerdict(raw))
+            if (verdict !== true) return verdict.reason === undefined ? false : { deny: verdict.reason }
+        }
+        return true
+    })
+}
+
+/** Shared Effect core for `guards.any` */
+export function evalAnyGuards<R = unknown>(
+    checks: readonly ((context: unknown) => unknown)[],
+    deny: string | undefined,
+    context: unknown,
+    adapter: GuardClientAdapter<R>,
+): Effect.Effect<PrefixCommandGuardResult, unknown, R> {
+    return Effect.gen(function* () {
+        let firstReason: string | undefined
+        for (const check of checks) {
+            if (adapter.isAborted?.()) return false
+            const raw = yield* adapter.runGuard(check, context)
+            if (adapter.isAborted?.()) return false
+            const verdict = yield* Effect.sync(() => guardVerdict(raw))
+            if (verdict === true) return true
+            if (firstReason === undefined && verdict.reason !== undefined) firstReason = verdict.reason
+        }
+        if (deny !== undefined) return { deny }
+        return firstReason === undefined ? false : { deny: firstReason }
+    })
+}
+
+/** Shared Effect core for `guards.not` */
+export function evalNotGuard<R = unknown>(
+    check: (context: unknown) => unknown,
+    denied: PrefixCommandGuardResult,
+    context: unknown,
+    adapter: GuardClientAdapter<R>,
+): Effect.Effect<PrefixCommandGuardResult, unknown, R> {
+    return Effect.gen(function* () {
+        if (adapter.isAborted?.()) return false
+        const raw = yield* adapter.runGuard(check, context)
+        if (adapter.isAborted?.()) return false
+        const verdict = yield* Effect.sync(() => guardVerdict(raw))
+        return verdict === true ? denied : true
+    })
 }

@@ -5,15 +5,19 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import type { GatewayErrorData } from "../../gateway-payloads.js"
+import type { TransportOptions } from "../../rest.js"
 import type {
     Fixtures,
+    WireAuditLogEntry,
     WireChannel,
     WireGuild,
     WireGuildCreate,
     WireMember,
     WireMessage,
     WireOverrides,
+    WirePermissionOverwrite,
     WireRole,
+    WireThread,
     WireUser,
 } from "./fixtures.js"
 
@@ -316,6 +320,73 @@ export interface TestWaitOptions {
 }
 
 /**
+ * A one-shot request gate returned by TestRest.hold, suspending one matching HTTP request until the test releases or
+ * rejects it
+ *
+ * @category Testing
+ */
+export interface TestHold {
+    /** Promise resolving with the intercepted request once it arrives, or rejecting with ClientClosedError on shutdown */
+    readonly request: Promise<TestRequest>
+    /** Answer the held request with a response description or Response, defaulting to HTTP 204 */
+    release(response?: TestResponse): void
+    /** Fail the held request with a network error */
+    reject(error?: unknown): void
+    /** Stop waiting for a request before one matches. Does nothing after a request has been held */
+    remove(): void
+}
+
+/**
+ * Options for waitForHandled: Optional event predicate and real-time timeout
+ *
+ * @category Testing
+ */
+export interface TestWaitForHandledOptions<A = unknown> extends TestWaitOptions {
+    /** Optional predicate selecting which occurrence of the event to wait for */
+    readonly filter?: (event: A) => boolean
+}
+
+/**
+ * One entry in a recorded or scrubbed gateway dispatch tape passed to replay().
+ * Accepts Fluxerly's capture shape (`{ event, payload }`), `{ type, payload }` or raw gateway frames (`{ t, d }`),
+ * with optional deterministic clock spacing via delayMs or atMs
+ *
+ * @category Testing
+ */
+export interface TestReplayEvent {
+    /** Fluxer wire dispatch name, such as MESSAGE_CREATE (as in scrubbed gateway capture fixtures) */
+    readonly event?: string
+    /** Alias for event naming the Fluxer wire dispatch type */
+    readonly type?: string
+    /** Wire dispatch name alias matching raw gateway frames */
+    readonly t?: string
+    /** Wire dispatch body */
+    readonly payload?: unknown
+    /** Wire dispatch body alias matching raw gateway frames */
+    readonly d?: unknown
+    /** Relative delay in milliseconds to advance before delivering this event */
+    readonly delayMs?: number
+    /** Absolute offset in milliseconds from replay start before delivering this event */
+    readonly atMs?: number
+    /** Optional target shard ID for this dispatch */
+    readonly shardId?: number
+}
+
+/**
+ * Options controlling deterministic gateway tape replay on a test client
+ *
+ * @category Testing
+ */
+export interface TestReplayOptions extends TestWaitOptions {
+    /** Default delay in milliseconds applied before each event after the first when an entry omits delayMs and atMs */
+    readonly intervalMs?: number
+    /** Whether to wait for the client to settle after each emitted event before advancing to the next, default true */
+    readonly settleEach?: boolean
+    /** Skip dispatches suppressed by the session's gateway.ignoredEvents instead of failing with ConfigurationError, default false */
+    readonly skipIgnored?: boolean
+}
+
+/**
  * Built-in actor personas seeded in a {@link TestWorld}: Community owner, moderator, regular member and a
  * direct-message conversation with the owner
  *
@@ -329,20 +400,20 @@ export type TestPersonaName = "owner" | "moderator" | "member" | "dm"
  * @category Testing
  */
 export interface TestPersona {
-    /** Persona identifier */
-    readonly name: TestPersonaName
+    /** Persona identifier, either a built-in name or a custom name configured in TestWorldOptions.personas */
+    readonly name: string
     /** Account record for this persona */
     readonly user: WireUser
-    /** Community membership for guild personas, omitted for the direct-message persona */
+    /** Community membership for guild personas, omitted for direct-message personas */
     readonly member?: WireMember
     /** Default channel ID where this persona speaks */
     readonly channelId: string
-    /** Community ID for guild personas, omitted for the direct-message persona */
+    /** Community ID for guild personas, omitted for direct-message personas */
     readonly guildId?: string
 }
 
 /**
- * Choose the message a test bot's say delivers and how long say waits for the bot to settle
+ * Choose the message a test bot's say or turn delivers and how long it waits for the bot to settle
  *
  * @category Testing
  */
@@ -354,11 +425,12 @@ export interface TestSayOptions extends TestWaitOptions {
      */
     readonly message?: WireOverrides<WireMessage>
     /**
-     * Built-in world persona speaking this message: "owner", "moderator", "member" or "dm".
-     * Requires an attached world on the test bot and throws ConfigurationError in the default API, or dies with it in
-     * the Effect API, when none is attached. Explicit fields in options.message override the persona defaults
+     * World persona speaking this message: "owner", "moderator", "member", "dm" or any custom persona name configured
+     * in TestWorldOptions.personas. Requires an attached world on the test bot and throws ConfigurationError in the
+     * default API, or dies with it in the Effect API, when none is attached. Explicit fields in options.message
+     * override the persona defaults
      */
-    readonly persona?: TestPersonaName
+    readonly persona?: TestPersonaName | (string & {})
 }
 
 /**
@@ -392,11 +464,11 @@ export interface TestReactOptions extends TestWaitOptions {
     /** Whether to add or remove the reaction, default "add" */
     readonly action?: "add" | "remove"
     /**
-     * Built-in world persona reacting to the message: "owner", "moderator", "member" or "dm".
-     * Requires an attached world on the test bot and throws ConfigurationError in the default API, or dies with it in
-     * the Effect API, when none is attached
+     * World persona reacting to the message: "owner", "moderator", "member", "dm" or any custom persona name
+     * configured in TestWorldOptions.personas. Requires an attached world on the test bot and throws ConfigurationError
+     * in the default API, or dies with it in the Effect API, when none is attached
      */
-    readonly persona?: TestPersonaName
+    readonly persona?: TestPersonaName | (string & {})
     /** Explicit reacting account ID, overriding the persona or default human author */
     readonly userId?: string
     /** Explicit channel ID, overriding the target's channel and the persona or default channel */
@@ -443,6 +515,132 @@ export interface TestRest {
      * Invalid matchers or responses throw ConfigurationError
      */
     respondOnce(matcher: TestRequestMatcher, response: TestResponse | TestResponder): TestRoute
+    /**
+     * Intercept and suspend the next single matching request until release() or reject() is called on the returned
+     * handle. The route disarms synchronously on its first match. Invalid matchers throw ConfigurationError
+     */
+    hold(matcher: TestRequestMatcher): TestHold
+}
+
+/**
+ * One message deletion observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnDeletion {
+    /** Channel snowflake ID containing the deleted message */
+    readonly channelId: string
+    /** Deleted message snowflake ID */
+    readonly messageId: string
+}
+
+/**
+ * One reaction mutation observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnReaction {
+    /** Target channel snowflake ID */
+    readonly channelId: string
+    /** Target message snowflake ID */
+    readonly messageId: string
+    /** Canonical emoji key (Unicode or "name:id"), empty string when clearing every reaction */
+    readonly emoji: string
+    /** Reaction mutation kind: Add, remove one user, clear one emoji or clear all reactions */
+    readonly action: "add" | "remove" | "clear" | "clearAll"
+    /** Target user ID for single-user reaction operations, or "@me" for the bot's own reaction */
+    readonly userId?: string
+}
+
+/**
+ * One member role change observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnRoleChange {
+    /** Community snowflake ID */
+    readonly guildId: string
+    /** Affected member account ID */
+    readonly userId: string
+    /** Role ID added or removed on single-role routes */
+    readonly roleId?: string
+    /** Complete replacement role ID list when updated via PATCH /guilds/:id/members/:userId */
+    readonly roleIds?: readonly string[]
+    /** Role mutation kind: Add one role, remove one role or replace the member's role set */
+    readonly action: "add" | "remove" | "set"
+}
+
+/**
+ * One channel edit or permission-overwrite change observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnChannelEdit {
+    /** Affected channel snowflake ID */
+    readonly channelId: string
+    /** Channel mutation kind: Channel settings edit, overwrite upsert or overwrite removal */
+    readonly action: "edit" | "setOverwrite" | "removeOverwrite"
+    /** Parsed request body for edits and overwrite upserts */
+    readonly body?: unknown
+    /** Target role or member snowflake ID for overwrite mutations */
+    readonly overwriteId?: string
+}
+
+/**
+ * One ban or unban observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnBan {
+    /** Community snowflake ID */
+    readonly guildId: string
+    /** Affected account snowflake ID */
+    readonly userId: string
+    /** Moderation action kind: Ban or unban */
+    readonly action: "ban" | "unban"
+    /** Optional reason taken from the request body or X-Audit-Log-Reason header */
+    readonly reason?: string
+}
+
+/**
+ * One member kick observed during a test bot turn
+ *
+ * @category Testing
+ */
+export interface TestTurnKick {
+    /** Community snowflake ID */
+    readonly guildId: string
+    /** Kicked member account snowflake ID */
+    readonly userId: string
+    /** Optional reason taken from the X-Audit-Log-Reason header */
+    readonly reason?: string
+}
+
+/**
+ * High-level summary returned by TestBot.turn(), grouping the incoming message and every successful bot reply, edit,
+ * deletion, reaction, role change, channel edit, ban and kick recorded while the turn settled
+ *
+ * @category Testing
+ */
+export interface TestTurnResult {
+    /** Incoming human message delivered to the bot during this turn */
+    readonly message: WireMessage
+    /** Messages sent by the bot during this turn (2xx POST /channels/:id/messages), in send order */
+    readonly replies: readonly WireMessage[]
+    /** Messages edited by the bot during this turn (2xx PATCH /channels/:id/messages/:id), in order */
+    readonly edits: readonly WireMessage[]
+    /** Message deletions performed during this turn (2xx single and bulk deletes), in order */
+    readonly deletions: readonly TestTurnDeletion[]
+    /** Reaction additions, removals and clears performed during this turn, in order */
+    readonly reactions: readonly TestTurnReaction[]
+    /** Member role additions, removals and replacements performed during this turn, in order */
+    readonly roleChanges: readonly TestTurnRoleChange[]
+    /** Channel settings edits and permission-overwrite updates performed during this turn, in order */
+    readonly channelEdits: readonly TestTurnChannelEdit[]
+    /** Bans and unbans performed during this turn, in order */
+    readonly bans: readonly TestTurnBan[]
+    /** Kicks performed during this turn, in order */
+    readonly kicks: readonly TestTurnKick[]
 }
 
 /**
@@ -525,6 +723,191 @@ export interface TestWorldHandledEvent {
     readonly editedMessage?: WireMessage
     /** Message ID removed by a DELETE /channels/:id/messages/:id route */
     readonly deletedMessageId?: string
+    /** Recorded capability violation when enforceCapabilities flagged this write */
+    readonly capabilityViolation?: TestWorldCapabilityViolation
+}
+
+/**
+ * Declarative channel permission overwrite accepted by TestWorldOptions and TestWorldGuildOptions.
+ * Accepts either wire values (type 0/1 with decimal string bitfields) or ergonomic SDK values (type "role"/"member"
+ * with bigint bitfields). Passing "@everyone" as id resolves to the community's everyone role ID
+ *
+ * @category Testing
+ */
+export interface TestWorldChannelOverwrite {
+    /** Target role or member snowflake ID, or "@everyone" for the community's default role */
+    readonly id: string
+    /** Overwrite target kind: 0 or "role" for a role, 1 or "member" for a member */
+    readonly type: 0 | 1 | "role" | "member"
+    /** Explicitly allowed permission bits as a bigint or decimal string, default 0n */
+    readonly allow?: bigint | string
+    /** Explicitly denied permission bits as a bigint or decimal string, default 0n */
+    readonly deny?: bigint | string
+}
+
+/**
+ * Declarative configuration for a built-in or custom persona in a {@link TestWorld}
+ *
+ * @category Testing
+ */
+export interface TestWorldPersonaConfig {
+    /** Wire user overrides for this persona's account */
+    readonly user?: WireOverrides<WireUser>
+    /** Wire member overrides for this persona's community membership */
+    readonly member?: WireOverrides<WireMember>
+    /** Role IDs or role names assigned to this persona in the community */
+    readonly roles?: readonly string[]
+    /** Default channel ID where this persona speaks */
+    readonly channelId?: string
+    /** Community ID for guild personas */
+    readonly guildId?: string
+    /** Set true for a direct-message persona without community membership */
+    readonly dm?: boolean
+}
+
+/**
+ * A ban record stored in a {@link TestWorld}, in the wire shape returned by GET /guilds/:id/bans
+ *
+ * @category Testing
+ */
+export interface TestWorldBan {
+    /** Banned account snapshot */
+    readonly user: WireUser
+    /** Acting moderator account ID */
+    readonly moderator_id: string
+    /** ISO 8601 time the ban was placed */
+    readonly banned_at: string
+    /** Optional ban reason, or null when unset */
+    readonly reason: string | null
+    /** ISO 8601 expiry time for temporary bans, or null for permanent bans */
+    readonly expires_at: string | null
+}
+
+/**
+ * One REST write flagged by {@link TestWorldCapabilitiesOptions} because the bot's declared capability mask omitted
+ * one or more Fluxer permissions required by the route
+ *
+ * @category Testing
+ */
+export interface TestWorldCapabilityViolation {
+    /** HTTP method of the flagged write */
+    readonly method: string
+    /** Fluxer API path of the flagged write */
+    readonly path: string
+    /** Permission names Fluxer requires for this write */
+    readonly requiredPermissions: readonly string[]
+    /** Required permission names absent from the bot's declared capability mask */
+    readonly missingPermissions: readonly string[]
+    /** Combined required permission bitmask */
+    readonly requiredBits: bigint
+    /** Declared capability bitmask configured on enforceCapabilities */
+    readonly declaredBits: bigint
+}
+
+/**
+ * Capability enforcement settings for a {@link TestWorld}, checking every REST write against a declared permission mask
+ *
+ * @category Testing
+ */
+export interface TestWorldCapabilitiesOptions {
+    /** Declared permission bitmask the bot claims to require */
+    readonly permissions: bigint
+    /**
+     * Whether undeclared writes are rejected with HTTP 403 MISSING_PERMISSIONS ("reject", default) or only recorded in
+     * world.capabilityViolations() while allowing the write to proceed ("record")
+     */
+    readonly mode?: "reject" | "record"
+}
+
+/**
+ * Options for seeding one community in a {@link TestWorld}, used by both createTestWorld and TestWorld.addGuild
+ *
+ * @category Testing
+ */
+export interface TestWorldGuildOptions {
+    /** Overrides merged into the seeded community record */
+    readonly guild?: WireGuild | WireOverrides<WireGuild>
+    /** Permission bitfield granted to the seeded Bot role, default Permissions.Administrator */
+    readonly botPermissions?: bigint | string
+    /** Hierarchy position of the seeded Bot role, default 3 */
+    readonly botPosition?: number
+    /** Additional roles added alongside the seeded everyone, Moderator and Bot roles */
+    readonly roles?: readonly (WireRole | WireOverrides<WireRole>)[]
+    /** Permission overwrites applied to the community's default text channel */
+    readonly overwrites?: readonly (WirePermissionOverwrite | TestWorldChannelOverwrite)[]
+    /** Additional guild channels added alongside the seeded default text channel */
+    readonly channels?: readonly (WireChannel | WireOverrides<WireChannel>)[]
+    /** Additional active threads seeded in the community */
+    readonly threads?: readonly (WireThread | WireOverrides<WireThread>)[]
+    /** Additional guild members added alongside the seeded personas and bot member */
+    readonly members?: readonly (WireMember | WireOverrides<WireMember>)[]
+    /** Initial messages seeded into this community's default channel */
+    readonly messages?: readonly (WireMessage | WireOverrides<WireMessage>)[]
+    /** Initial bans seeded into this community */
+    readonly bans?: readonly TestWorldBan[]
+}
+
+/**
+ * Per-community state held inside a {@link TestWorld} for both the primary community and communities added via
+ * TestWorldOptions.guilds or TestWorld.addGuild()
+ *
+ * @category Testing
+ */
+export interface TestWorldGuild {
+    /** Seeded community record */
+    readonly guild: WireGuild
+    /** Bot account's membership in this community */
+    readonly botMember: WireMember
+    /** Default text channel in this community */
+    readonly channel: WireChannel
+    /** Community roles keyed by role ID */
+    readonly roles: Map<string, WireRole>
+    /** Community channels keyed by channel ID */
+    readonly channels: Map<string, WireChannel>
+    /** Community threads keyed by thread ID */
+    readonly threads: Map<string, WireThread>
+    /** Community members keyed by user ID */
+    readonly members: Map<string, WireMember>
+    /** Community bans keyed by banned user ID */
+    readonly bans: Map<string, TestWorldBan>
+    /** Synthetic audit-log entries recorded for mutations in this community, oldest first */
+    readonly auditLogs: WireAuditLogEntry[]
+    /** Build a complete GUILD_CREATE payload reflecting this community's current state */
+    guildCreate(): WireGuildCreate
+}
+
+/**
+ * Frozen deep snapshot of a {@link TestWorld}'s current state, returned by TestWorld.snapshot() for assertions
+ *
+ * @category Testing
+ */
+export interface TestWorldSnapshot {
+    /** All communities in the world, keyed by guild ID */
+    readonly guilds: Readonly<Record<string, WireGuild>>
+    /** All roles merged across communities, keyed by role ID, with the primary community winning on collisions */
+    readonly roles: Readonly<Record<string, WireRole>>
+    /** All channels merged across communities, keyed by channel ID, with the primary community winning on collisions */
+    readonly channels: Readonly<Record<string, WireChannel>>
+    /** Direct-message channels, keyed by channel ID */
+    readonly dmChannels: Readonly<Record<string, TestWorldDmChannel>>
+    /** All threads merged across communities, keyed by thread ID, with the primary community winning on collisions */
+    readonly threads: Readonly<Record<string, WireThread>>
+    /** All members merged across communities, keyed by user ID, with the primary community winning on shared user IDs */
+    readonly members: Readonly<Record<string, WireMember>>
+    /** All user accounts, keyed by user ID */
+    readonly users: Readonly<Record<string, WireUser>>
+    /** All stored messages, keyed by message ID */
+    readonly messages: Readonly<Record<string, WireMessage>>
+    /** Pinned message IDs per channel ID, newest pin first */
+    readonly pins: Readonly<Record<string, readonly string[]>>
+    /** Active reaction snapshots per message ID */
+    readonly reactions: Readonly<Record<string, readonly TestWorldReactionState[]>>
+    /** All bans merged across communities, keyed by banned user ID, with the primary community winning on shared user IDs */
+    readonly bans: Readonly<Record<string, TestWorldBan>>
+    /** Synthetic audit-log entries merged across all communities, sorted oldest first by entry ID */
+    readonly auditLogs: readonly WireAuditLogEntry[]
+    /** Recorded capability violations when enforceCapabilities is enabled */
+    readonly capabilityViolations: readonly TestWorldCapabilityViolation[]
 }
 
 /**
@@ -541,6 +924,14 @@ export interface TestWorldInstallOptions {
     readonly statefulMessages?: boolean
     /** Optional callback invoked synchronously whenever a world route handles a request */
     readonly onHandled?: (event: TestWorldHandledEvent) => void
+    /** Override whether Fluxer permission and role-hierarchy enforcement runs on stateful writes */
+    readonly enforcePermissions?: boolean
+    /** Override declared capability checking on stateful REST writes */
+    readonly enforceCapabilities?: TestWorldCapabilitiesOptions
+    /** Override whether stateful mutations dispatch matching gateway events through emit */
+    readonly syncGateway?: boolean
+    /** Optional gateway dispatch callback used when syncGateway is enabled */
+    readonly emit?: (type: string, payload: unknown) => void
 }
 
 /**
@@ -561,75 +952,137 @@ export interface TestWorldRestTarget {
 }
 
 /**
- * Options for seeding a {@link TestWorld} with custom fixtures, community metadata, bot account, roles, channels,
- * members and messages
+ * Options for seeding a {@link TestWorld} with custom fixtures, community metadata, bot account, permissions, role
+ * hierarchy, overwrites, personas, additional guilds, messages and opt-in permission, capability and gateway sync modes
  *
  * @category Testing
  */
-export interface TestWorldOptions {
+export interface TestWorldOptions extends TestWorldGuildOptions {
     /** Existing fixture set to share IDs with, default a fresh createFixtures() set */
     readonly fixtures?: Fixtures
-    /** Overrides merged into the seeded community record */
-    readonly guild?: WireGuild | WireOverrides<WireGuild>
     /** Overrides merged into the seeded bot account */
     readonly botUser?: WireUser | WireOverrides<WireUser>
-    /** Additional roles added alongside the seeded everyone, Moderator and Bot roles */
-    readonly roles?: readonly (WireRole | WireOverrides<WireRole>)[]
-    /** Additional guild channels added alongside the seeded default text channel */
-    readonly channels?: readonly (WireChannel | WireOverrides<WireChannel>)[]
-    /** Additional guild members added alongside the seeded personas and bot member */
-    readonly members?: readonly (WireMember | WireOverrides<WireMember>)[]
-    /** Initial messages seeded into the world's stateful message store */
-    readonly messages?: readonly (WireMessage | WireOverrides<WireMessage>)[]
+    /** Additional communities seeded alongside the primary community, visible through GET /users/@me/guilds */
+    readonly guilds?: readonly TestWorldGuildOptions[]
+    /** Built-in persona overrides or additional custom personas keyed by persona name */
+    readonly personas?: Readonly<Record<string, TestWorldPersonaConfig>>
+    /**
+     * When true, stateful REST writes check Fluxerly's real permission calculation and role-hierarchy rules against
+     * the world's current roles, overwrites and memberships, returning HTTP 403 MISSING_PERMISSIONS on unauthorized
+     * writes. Default false
+     */
+    readonly enforcePermissions?: boolean
+    /**
+     * When supplied, flag stateful REST writes whose required Fluxer permission is not declared in the given bitmask.
+     * Defaults to rejecting undeclared writes with HTTP 403 MISSING_PERMISSIONS and recording them in
+     * world.capabilityViolations()
+     */
+    readonly enforceCapabilities?: TestWorldCapabilitiesOptions
+    /**
+     * When true and attached to a test client or bot, emit GUILD_CREATE after ready() and dispatch gateway events
+     * such as CHANNEL_UPDATE, GUILD_MEMBER_UPDATE and MESSAGE_DELETE when stateful REST routes mutate world state.
+     * Default false
+     */
+    readonly syncGateway?: boolean
 }
 
 /**
- * An in-memory seeded Fluxer community with roles, channels, personas, members, users, direct messages, stateful
- * messages and reaction tracking. Attach to a test client through the world option or install its REST routes manually
- * with install()
+ * An in-memory seeded Fluxer server with multi-guild state, roles, channels, threads, personas, members, users, direct
+ * messages, bans, pins, audit logs, stateful messages, reaction tracking and opt-in permission, capability and gateway
+ * synchronization. Attach to a test client through the world option or install its REST routes manually with install()
  *
  * @category Testing
  */
 export interface TestWorld {
     /** Fixture set backing this world's deterministic snowflake IDs */
     readonly fixtures: Fixtures
-    /** Seeded community record */
+    /** Seeded primary community record */
     readonly guild: WireGuild
+    /** All communities in this world, keyed by guild ID */
+    readonly guilds: Map<string, WireGuild>
     /** Seeded bot account */
     readonly botUser: WireUser
-    /** Bot account's membership in the seeded community */
+    /** Bot account's membership in the seeded primary community */
     readonly botMember: WireMember
     /** Seeded bot application metadata answered by GET /oauth2/applications/@me */
     readonly application: TestWorldApplication
-    /** Built-in owner, moderator, member and direct-message personas */
-    readonly personas: Readonly<Record<TestPersonaName, TestPersona>>
-    /** Default text channel in the seeded community */
+    /** Built-in owner, moderator, member and direct-message personas plus any custom personas */
+    readonly personas: Readonly<Record<TestPersonaName, TestPersona>> & Readonly<Record<string, TestPersona>>
+    /** Default text channel in the seeded primary community */
     readonly channel: WireChannel
     /** Default direct-message channel paired with the dm persona */
     readonly dmChannel: TestWorldDmChannel
-    /** Seeded community roles, keyed by role ID */
+    /** Seeded primary community roles, keyed by role ID */
     readonly roles: Map<string, WireRole>
-    /** Seeded community channels, keyed by channel ID */
+    /** Seeded primary community channels, keyed by channel ID */
     readonly channels: Map<string, WireChannel>
     /** Seeded direct-message channels, keyed by channel ID */
     readonly dmChannels: Map<string, TestWorldDmChannel>
-    /** Seeded community members, keyed by user ID */
+    /** Seeded primary community threads, keyed by thread ID */
+    readonly threads: Map<string, WireThread>
+    /** Seeded primary community members, keyed by user ID */
     readonly members: Map<string, WireMember>
-    /** Seeded user accounts, keyed by user ID */
+    /** Seeded user accounts across all communities, keyed by user ID */
     readonly users: Map<string, WireUser>
     /** Stateful message store keyed by message ID, updated by seeded messages, sends, edits and deletes */
     readonly messages: Map<string, WireMessage>
-    /** Build a complete GUILD_CREATE payload reflecting the world's current guild, roles, channels and members */
-    guildCreate(): WireGuildCreate
+    /** Seeded primary community bans, keyed by banned user ID */
+    readonly bans: Map<string, TestWorldBan>
+    /** Synthetic audit-log entries recorded for mutations in the primary community, oldest first */
+    readonly auditLogs: WireAuditLogEntry[]
+    /** Whether gateway synchronization is enabled on this world */
+    readonly syncGateway: boolean
+    /** Add another seeded community to this world, making it visible to GET /users/@me/guilds and guild routes */
+    addGuild(options?: TestWorldGuildOptions): TestWorldGuild
+    /** Look up per-community state for any guild ID in this world, or undefined when absent */
+    getGuild(guildId: string): TestWorldGuild | undefined
+    /** Build a complete GUILD_CREATE payload reflecting the named community's (or primary community's) current state */
+    guildCreate(guildId?: string): WireGuildCreate
     /** Read current reaction counts and reacting user IDs on a message */
     reactions(messageId: string): readonly TestWorldReactionState[]
     /** Record a user or bot reaction addition or removal on a message in the world's reaction state */
     recordReaction(messageId: string, emoji: string, userId: string, action: "add" | "remove"): void
     /** Clear all recorded reactions for one emoji on a message, or for every emoji when emoji is omitted */
     clearReactions(messageId: string, emoji?: string): void
+    /** Return a deep frozen snapshot of the world's current guilds, roles, channels, threads, members, messages, pins, reactions, bans, audit logs and capability violations */
+    snapshot(): TestWorldSnapshot
+    /** Return all capability violations recorded so far when enforceCapabilities is enabled */
+    capabilityViolations(): readonly TestWorldCapabilityViolation[]
     /**
      * Install the world's REST routes onto a test client's rest registry (default or native) and return a callback
      * that removes every installed route
      */
     install(rest: TestWorldRestTarget, options?: TestWorldInstallOptions): () => void
+}
+
+/**
+ * Options configuring {@link createDryRunTransport}
+ *
+ * @category Testing
+ */
+export interface DryRunTransportOptions {
+    /** Fixture set used to synthesize IDs and wire responses for intercepted writes */
+    readonly fixtures?: Fixtures
+    /** Bot account placed as author on synthesized message writes */
+    readonly author?: WireUser
+    /** Optional custom responder returning a TestResponse for an intercepted write, or undefined to use the default synthetic response */
+    readonly respond?: (request: TestRequest) => TestResponse | undefined | Promise<TestResponse | undefined>
+    /** Optional observer invoked whenever a write request is intercepted */
+    readonly onWrite?: (request: TestRequest) => void
+}
+
+/**
+ * A dry-run client transport wrapper that forwards GET and HEAD requests to the underlying transport while intercepting
+ * every POST, PUT, PATCH and DELETE request, recording it in writes() and returning a synthetic response with zero
+ * mutations sent to Fluxer. Pass it directly as createClient's transport option or read its transport property
+ *
+ * @category Testing
+ */
+export interface DryRunTransport extends TransportOptions {
+    /** Clean TransportOptions object containing only fetch, and any webSocket and userAgent from the base transport */
+    readonly transport: TransportOptions
+    /** Intercepted write requests (POST, PUT, PATCH and DELETE) recorded so far, in order, without credentials */
+    writes(): readonly TestRequest[]
+    /** Clear all recorded write requests */
+    clearWrites(): void
 }

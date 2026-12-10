@@ -8,8 +8,10 @@ import { nativeCommands } from "#sdk/native-commands"
  * The router does not connect the client or create a separate SDK runtime.
  * Guards, cooldown keys, unmatched feedback and handler Effects remain application-owned, with built-in `guards` for common checks.
  * The router does not retry failures, and it replies on its own only when `onReject: "reply"` is selected.
- * Groups optionally organize command paths and help pages.
- * Flat commands remain independent, and each protected command still needs its own guard
+ * Groups optionally organize command paths and help pages, and can define shared `guard` and `cooldown` settings
+ * inherited by commands registered inside them, evaluated outermost group first before each command's own guard and
+ * cooldown.
+ * Flat commands remain independent, and each protected command outside a guarded group needs its own guard
  *
  * @example
  * ```ts
