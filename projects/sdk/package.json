@@ -29,7 +29,7 @@
         "effect",
         "effect-ts"
     ],
-    "version": "1008.0.0",
+    "version": "1008.1.0",
     "private": true,
     "type": "module",
     "sideEffects": [
