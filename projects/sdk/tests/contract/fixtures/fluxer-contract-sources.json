@@ -1,20 +1,20 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "303b2e973f7815b55bc6e6516ebe671c929d2973",
+    "commit": "eaa1cd22808bcad47facd4b1eb25f27d730ad4b6",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "fd76f5231daecc930dfbc0f573a0cfb637328a11ca5532b5b9c08ef2f99bdb8d"
+        "sha256": "41b5c273ce435023bc42397bd058cc3f13b1c12d9e02784511aee1c61a2b3d2c"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "packages/constants/src/ApiErrorCodes.ts",
-            "sha256": "cfcd937a736f0a7541ad932fb068bcc1f682d511107273f7aa02c3ea2a65244c"
+            "sha256": "9ebf383094311c9a9ac984cae31ec7874026742d38686bcad06b45593bb367fa"
         },
         {
             "key": "validationErrorCodes",
             "path": "packages/constants/src/ValidationErrorCodes.ts",
-            "sha256": "e1fd21b0f5b3f8005ad9214daabb8dcdc501e8673dd6d7dfced9deceb99868e5"
+            "sha256": "0eb15ff5705c2168fa83a4421ca8090a24ca1a0a4a6d45f287fe2e7f7c86bda5"
         },
         {
             "key": "channelConstants",
@@ -44,7 +44,7 @@
         {
             "key": "userConstants",
             "path": "packages/constants/src/UserConstants.ts",
-            "sha256": "514d5be7d8361ee3bc055e230b1b09b36b78f04c24517a904479890045f0be76"
+            "sha256": "c2af7f75a51b416a7233104939cb7960cc0f67730317d7c0423285167ffaf999"
         },
         {
             "key": "auditLogActionType",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "26678e8938156e3e0713cb98f7d14873b3c46e341884ab962369fb2c745013a8"
+            "sha256": "5a2dd8ccd3ead727971a3f366eb2dd9cbe9c97d27d047a2e139c128bf155e031"
         },
         {
             "key": "gatewayOpcode",
@@ -185,10 +185,6 @@
             "DISCOVERY_INSUFFICIENT_MEMBERS",
             "DISCOVERY_NOT_DISCOVERABLE",
             "DISCRIMINATOR_REQUIRED",
-            "DONATION_AMOUNT_INVALID",
-            "DONATION_MAGIC_LINK_EXPIRED",
-            "DONATION_MAGIC_LINK_INVALID",
-            "DONATION_MAGIC_LINK_USED",
             "EMAIL_CODES_UNAVAILABLE",
             "EMAIL_CODE_RESEND_COOLDOWN",
             "EMAIL_DELIVERY_OFF",
@@ -399,11 +395,6 @@
             "STAGE_REQUEST_QUEUE_FULL",
             "STAGE_SPEAKERS_FULL",
             "STAGE_UNAVAILABLE",
-            "STORE_BILLING_UNAVAILABLE",
-            "STORE_NOTIFICATION_UNAUTHORIZED",
-            "STORE_PURCHASE_INVALID",
-            "STORE_PURCHASE_OWNED_BY_OTHER_ACCOUNT",
-            "STORE_PURCHASE_SANDBOX_NOT_ENTITLED",
             "STREAM_KEY_CHANNEL_MISMATCH",
             "STREAM_KEY_SCOPE_MISMATCH",
             "STRIPE_BILLING_CYCLE_CHANGE_NEEDS_RESUBSCRIBE",
@@ -478,7 +469,6 @@
             "UNKNOWN_SIGN_IN_TICKET",
             "UNKNOWN_STAGE_INSTANCE",
             "UNKNOWN_STICKER",
-            "UNKNOWN_STORE_PURCHASE",
             "UNKNOWN_THREAD_MEMBER",
             "UNKNOWN_USER",
             "UNKNOWN_USER_FLAG",
@@ -582,6 +572,7 @@
             "EMBEDS_EXCEED_MAX_CHARACTERS",
             "EMBED_INDEX_OUT_OF_BOUNDS",
             "EMBED_SPLASH_REQUIRES_FEATURE",
+            "ENFORCEMENT_AUTOMATION_NOT_ALLOWED",
             "ENFORCEMENT_CONFIRMATIONS_REQUIRED",
             "ENFORCEMENT_EVIDENCE_DM_UNREPORTED",
             "ENFORCEMENT_EVIDENCE_NOT_ALLOWED",
@@ -975,7 +966,9 @@
                 "ACCOUNT_LIMITED": "1125899906842624",
                 "HAS_DISMISSED_PREMIUM_ONBOARDING": "2251799813685248",
                 "APP_STORE_REVIEWER": "9007199254740992",
+                "SUPPRESS_UNPRIVILEGED_MENTIONS": "18014398509481984",
                 "MATURE_CONTENT_UNLOCKED": "1152921504606846976",
+                "LEGAL_HOLD": "2305843009213693952",
                 "LIMIT_EXEMPT": "4611686018427387904"
             },
             "PublicUserFlags": {
@@ -2567,7 +2560,8 @@
                     "expires_in",
                     "guild_id",
                     "idempotency_key",
-                    "non_premium_only"
+                    "non_premium_only",
+                    "recipient_user_id"
                 ],
                 "CreateGiftLinksResponse": ["gifts", "requested"],
                 "CreatePrivateChannelRequest": ["recipient_id", "recipients"],
@@ -2624,6 +2618,8 @@
                 "DomainMigrationDiscoveryResponse": [
                     "anonymous_rollout_basis_points",
                     "enabled",
+                    "moved_web_origins",
+                    "passkey_migration_rp_id",
                     "rollout_salt",
                     "standalone_forwarding"
                 ],
@@ -3843,6 +3839,7 @@
                     "price_minor",
                     "purchase_blocked_reason",
                     "quote",
+                    "seller_phone",
                     "withdrawal_rule"
                 ],
                 "OperatorPassUnitResponse": [
@@ -3987,7 +3984,15 @@
                     "yearly_ceiling_minor"
                 ],
                 "PremiumPricingState": ["announcement", "country_code", "localized"],
-                "PremiumStateResponse": ["actual", "billing", "effective", "pricing", "store", "subscription_provider"],
+                "PremiumStateResponse": [
+                    "actual",
+                    "billing",
+                    "effective",
+                    "extensions",
+                    "pricing",
+                    "store",
+                    "subscription_provider"
+                ],
                 "PremiumStoreSubscriptionState": [
                     "billing_cycle",
                     "environment",
@@ -4549,6 +4554,7 @@
                     "discriminator",
                     "email",
                     "email_bounced",
+                    "extensions",
                     "flags",
                     "global_name",
                     "has_age_range",
@@ -4653,8 +4659,6 @@
                     "status",
                     "status_resets_at",
                     "status_resets_to",
-                    "suppress_unprivileged_self_mentions",
-                    "suppress_unprivileged_self_mentions_bypass_user_ids",
                     "synced_preferences",
                     "theme",
                     "time_format",
@@ -4698,8 +4702,6 @@
                     "status",
                     "status_resets_at",
                     "status_resets_to",
-                    "suppress_unprivileged_self_mentions",
-                    "suppress_unprivileged_self_mentions_bypass_user_ids",
                     "synced_preferences",
                     "synced_preferences_base_hash",
                     "theme",
@@ -4727,6 +4729,7 @@
                     "discriminator",
                     "email",
                     "email_bounced",
+                    "extensions",
                     "flags",
                     "global_name",
                     "has_age_range",

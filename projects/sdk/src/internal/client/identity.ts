@@ -120,6 +120,7 @@ export class BotIdentity {
                   ? String(payload.longitude)
                   : undefined
         const stageChannels = payload?.stage_channels === true
+        const stageChannelsEveryone = stageChannels && payload?.stage_channels_everyone === true
         const shardTuple =
             payload &&
             Array.isArray(payload.shard) &&
@@ -144,6 +145,7 @@ export class BotIdentity {
             ...(latitude === undefined ? {} : { latitude }),
             ...(longitude === undefined ? {} : { longitude }),
             stageChannels,
+            stageChannelsEveryone,
             ...(shardTuple === undefined ? {} : { shard: shardTuple }),
         })
         this.#readyInfo.set(shardId, info)

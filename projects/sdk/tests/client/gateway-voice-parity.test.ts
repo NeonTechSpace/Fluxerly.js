@@ -781,6 +781,7 @@ describeBothApis("Phase 2: READY metadata, private_channels seeding, getSessionI
                                 latitude: "52.52",
                                 longitude: "13.405",
                                 stage_channels: true,
+                                stage_channels_everyone: true,
                                 private_channels: [
                                     {
                                         id: "900",
@@ -820,6 +821,7 @@ describeBothApis("Phase 2: READY metadata, private_channels seeding, getSessionI
             latitude: "52.52",
             longitude: "13.405",
             stageChannels: true,
+            stageChannelsEveryone: true,
             rtcRegions: [{ id: "eu-west", name: "EU West", emoji: "🇪🇺" }],
         })
         expect("sessionId" in (info ?? {})).toBe(false)
@@ -841,6 +843,72 @@ describeBothApis("Phase 2: READY metadata, private_channels seeding, getSessionI
         await settle(client.shutdown())
         expect(await readLocal(mode, () => client.gateway.getReadyInfo())).toBeUndefined()
         expect(await readLocal(mode, () => client.gateway.getSessionId())).toBeUndefined()
+    })
+
+    test.each([
+        {
+            label: "both flags true",
+            wire: { stage_channels: true, stage_channels_everyone: true },
+            expected: { stageChannels: true, stageChannelsEveryone: true },
+        },
+        {
+            label: "instance enabled and everyone false",
+            wire: { stage_channels: true, stage_channels_everyone: false },
+            expected: { stageChannels: true, stageChannelsEveryone: false },
+        },
+        {
+            label: "instance enabled and everyone omitted",
+            wire: { stage_channels: true },
+            expected: { stageChannels: true, stageChannelsEveryone: false },
+        },
+        {
+            label: "both flags omitted",
+            wire: {},
+            expected: { stageChannels: false, stageChannelsEveryone: false },
+        },
+        {
+            label: "stage_channels false clamps stage_channels_everyone true to false",
+            wire: { stage_channels: false, stage_channels_everyone: true },
+            expected: { stageChannels: false, stageChannelsEveryone: false },
+        },
+    ])("decodes READY stageChannelsEveryone accurately when $label", async ({ wire, expected }) => {
+        const readyEvents: ShardReadyEvent[] = []
+        const { client } = await start(
+            mode,
+            {},
+            {
+                autoReady: false,
+                onCommand: (command, socket) => {
+                    if (command.op !== Opcode.identify) return
+                    socket.send(
+                        JSON.stringify({
+                            op: Opcode.dispatch,
+                            s: 1,
+                            t: "READY",
+                            d: {
+                                v: 1,
+                                session_id: "stage-flags-session",
+                                user: { id: "50", username: "botuser", discriminator: "0001", bot: true },
+                                guilds: [],
+                                ...wire,
+                            },
+                        }),
+                    )
+                },
+            },
+            (c) => {
+                listen(mode, c, "shardReady", (event) => {
+                    readyEvents.push(event)
+                })
+            },
+        )
+
+        await settle(client.connect())
+        await vi.waitFor(() => expect(readyEvents).toHaveLength(1))
+
+        expect(readyEvents[0]).toMatchObject(expected)
+        expect(await readLocal(mode, () => client.gateway.getReadyInfo())).toMatchObject(expected)
+        await settle(client.shutdown())
     })
 
     test("emits rateLimited for both pre-READY opcode 2 and post-READY opcode 8 dispatches", async () => {

@@ -4,21 +4,18 @@ packages:
   - release
 allowBuilds:
   esbuild: true
-  msgpackr-extract: false
   workerd: true
   sharp: true
 # Security fixes for parents that pin a vulnerable version. Remove each once its parent's own range allows the fix
-minimumReleaseAgeExclude:
-  - '@cloudflare/workers-utils@0.57.0'
-  - miniflare@5.20261123.1-beta
-  - wrangler@4.168.0
-  - '@types/node@26.6.7'
 overrides:
-  # TypeDoc 0.28 allows only minimatch 10, which every advisory below 11.0.8 covers. Its patch below replaces the one call
+  # TypeDoc 0.28 allows only minimatch 10, which advisories below 11.0.12 cover. Its patch below replaces the one call
   # minimatch 11 removed
-  typedoc>minimatch: 11.0.9
-  # Miniflare 5.20261123.1-beta pins ws 8.21.0, which has a high-severity pong memory DoS advisory fixed in 8.23.0
-  miniflare>ws: 8.23.0
+  typedoc>minimatch: 11.0.12
+  # Miniflare pins ws 8.23.1, which has two high-severity DoS advisories fixed in 8.23.2
+  miniflare>ws: 8.23.2
+  # SVGO 4.1.0 depends on css-what ^7.0.0, which has three moderate advisories fixed in 8.1.0
+  svgo>css-what: 8.1.0
+  css-select>css-what: 8.1.0
 patchedDependencies:
   # Uses minimatch 11's partial match where TypeDoc 0.28.20 calls the removed matchOne. Drop it with the override above
   typedoc@0.28.20: patches/typedoc@0.28.20.patch

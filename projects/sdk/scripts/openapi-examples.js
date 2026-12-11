@@ -50,6 +50,7 @@ const knownKeywords = new Set([
     "example",
     "deprecated",
 ])
+const annotationKeywords = new Set(["description", "title", "default", "examples", "example", "deprecated"])
 const stringFormats = new Set([undefined, "date-time", "snowflake", "uri", "int64"])
 
 /**
@@ -232,7 +233,7 @@ function schemaExamples(spec, root, facts = []) {
             .filter((/** @type {number} */ index) => index !== nullable)
         const index = choose(context, `${at.owner}${at.local}`, options, (item) => label(union[item]))
         const { anyOf: _anyOf, ...siblings } = schema
-        const value = build({ ...siblings, ...union[index] }, context, at)
+        const value = build({ ...siblings, ...union[index] }, context, at, notNull)
         return value === missing && nullable >= 0 ? null : value
     }
 
@@ -254,7 +255,7 @@ function schemaExamples(spec, root, facts = []) {
             types.map((/** @type {string} */ _, /** @type {number} */ index) => index),
             (item) => types[item],
         )
-        const value = build({ ...schema, type: types[index] }, context, at)
+        const value = build({ ...schema, type: types[index] }, context, at, notNull)
         return value === missing && nullable ? null : value
     }
 
@@ -266,6 +267,7 @@ function schemaExamples(spec, root, facts = []) {
      * @returns {unknown}
      */
     const build = (schema, context, at, notNull = false) => {
+        if (schema === true) return context.nulls && !notNull ? null : "value"
         if (!isObject(schema)) throw new Error(`Unsupported schema at ${at.owner}${at.local}`)
         const unknown = Object.keys(schema).find((key) => !knownKeywords.has(key) && !key.startsWith("x-"))
         if (unknown !== undefined) throw new Error(`Unsupported schema keyword ${unknown} at ${at.owner}${at.local}`)
@@ -276,6 +278,9 @@ function schemaExamples(spec, root, facts = []) {
         const union = schema.anyOf
         if (Array.isArray(union)) return buildUnion(schema, context, at, notNull)
         if (Array.isArray(schema.type)) return buildTypeList(schema, context, at, notNull)
+        // An unconstrained schema ({} or annotation-only) allows any JSON value
+        if (Object.keys(schema).every((key) => annotationKeywords.has(key) || key.startsWith("x-")))
+            return context.nulls && !notNull ? null : "value"
         switch (schema.type) {
             case "object":
                 return object(schema, context, at)
@@ -332,7 +337,11 @@ function schemaExamples(spec, root, facts = []) {
         }
         for (const key of required) if (!Object.hasOwn(value, key)) throw new Error(`Required ${key} has no schema`)
         // Fluxer keys its maps by ID, such as nicknames by user ID, so a map entry gets an ID key
-        if (context.mode === "full" && isObject(schema.additionalProperties)) {
+        const hasProperties = Object.keys(schema.properties ?? {}).length > 0
+        if (
+            context.mode === "full" &&
+            (isObject(schema.additionalProperties) || (!hasProperties && schema.additionalProperties === true))
+        ) {
             const { type = "string", pattern = snowflakePattern, description: _, ...other } = schema.propertyNames ?? {}
             if (type !== "string" || pattern !== snowflakePattern || Object.keys(other).length > 0)
                 throw new Error(`Unsupported map keys at ${at.owner}${at.local}`)

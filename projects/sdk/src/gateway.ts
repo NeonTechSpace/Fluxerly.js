@@ -233,8 +233,10 @@ export interface GatewayReadyInfo {
     readonly latitude?: string
     /** Longitude of the connecting address as a decimal string, when supplied */
     readonly longitude?: string
-    /** Whether Fluxer advertised stage channel support in READY.stage_channels */
+    /** Whether Fluxer advertised stage channel support on the instance in READY.stage_channels. Defaults to false when omitted */
     readonly stageChannels: boolean
+    /** Whether Fluxer advertised instance-wide stage channels in READY.stage_channels_everyone for communities without STAGE_CHANNELS_DISABLED rather than only communities with STAGE_CHANNELS. Always false when stageChannels is false or when omitted */
+    readonly stageChannelsEveryone: boolean
     /** Accepted [shardId, totalShards] tuple when Identify sent a shard tuple */
     readonly shard?: readonly [shardId: number, totalShards: number]
 }

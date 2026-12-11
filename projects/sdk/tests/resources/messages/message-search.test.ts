@@ -476,3 +476,40 @@ test.each(modes)(
         ])
     },
 )
+
+test.each(modes)("%s preserves frozen referencedMessage snapshots and null tombstones in search hits", async (mode) => {
+    const client = await setup(mode)
+    const repliedTarget = wire("9")
+    stubFetchWithHostedDiscovery(async () =>
+        Response.json(
+            page([
+                {
+                    ...wire("10"),
+                    message_reference: { channel_id: "20", message_id: "9", guild_id: "40", type: 0 },
+                    referenced_message: repliedTarget,
+                },
+                {
+                    ...wire("11"),
+                    message_reference: { channel_id: "20", message_id: "8", guild_id: "40", type: 0 },
+                    referenced_message: null,
+                },
+                wire("12"),
+            ]),
+        ),
+    )
+
+    const result = await settle(client.messages.search({ guildId: "40" }))
+    if (result.indexing) throw new Error("Expected result page")
+
+    const [withReply, deletedReply, withoutReply] = result.messages
+    expect(withReply?.referencedMessage).toMatchObject({
+        id: "9",
+        channelId: "20",
+        content: "indexed fixture",
+        author: { id: "30", username: "fixture", isBot: false },
+    })
+    expect(Object.isFrozen(withReply?.referencedMessage)).toBe(true)
+    expect(Object.isFrozen(withReply?.referencedMessage?.author)).toBe(true)
+    expect(deletedReply?.referencedMessage).toBeNull()
+    expect("referencedMessage" in (withoutReply ?? {})).toBe(false)
+})

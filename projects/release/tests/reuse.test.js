@@ -411,8 +411,11 @@ test("Certificate reads use 4-way bounded concurrency and polling uses a 15-seco
     const runs = Array.from({ length: 12 }, (_, index) => run(index + 1))
     let active = 0
     let peak = 0
-    const started = performance.now()
-    const found = await findReusableCheck({
+    /** @type {Array<() => void>} */
+    const release = []
+    /** @type {Array<number>} */
+    const waveSizes = []
+    const search = findReusableCheck({
         tree,
         runId: 100,
         runStartedAt: timestamp(100),
@@ -421,18 +424,24 @@ test("Certificate reads use 4-way bounded concurrency and polling uses a 15-seco
         readCertificate: async (entry) => {
             active += 1
             peak = Math.max(peak, active)
-            await new Promise((resolve) => setTimeout(resolve, 25))
+            await new Promise((resolve) => {
+                release.push(() => resolve(undefined))
+            })
             active -= 1
             return derive(entry)
         },
     })
-    const elapsedMs = performance.now() - started
+    for (let wave = 0; wave < 3; wave += 1) {
+        for (let tries = 0; release.length < 4 && tries < 50; tries += 1) await Promise.resolve()
+        waveSizes.push(active)
+        assert.equal(release.length, 4, "Expected exactly 4 concurrent certificate reads per wave")
+        const batch = release.splice(0, 4)
+        for (const finish of batch) finish()
+    }
+    const found = await search
     assert.deepEqual(found, reference(12))
     assert.equal(peak, 4)
-    assert.ok(
-        elapsedMs < 200,
-        `Expected 4-way concurrent certificate reads to finish well under serial 300ms, got ${elapsedMs}ms`,
-    )
+    assert.deepEqual(waveSizes, [4, 4, 4])
 
     const sleeps = []
     let clock = 0

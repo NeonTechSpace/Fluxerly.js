@@ -2077,6 +2077,7 @@ field|shared|GatewayReadyInfo.sessionEpoch|number|optional=false|nullable=false
 field|shared|GatewayReadyInfo.shard|readonly [shardId: number, totalShards: number] | undefined|optional=true|nullable=false
 field|shared|GatewayReadyInfo.shardId|number|optional=false|nullable=false
 field|shared|GatewayReadyInfo.stageChannels|boolean|optional=false|nullable=false
+field|shared|GatewayReadyInfo.stageChannelsEveryone|boolean|optional=false|nullable=false
 field|shared|GatewayReadyInfo.user|User | undefined|optional=true|nullable=false
 field|shared|GatewayReadyInfo.version|number | undefined|optional=true|nullable=false
 field|shared|GatewaySendError._tag|"GatewaySendError"|optional=false|nullable=false
@@ -4146,6 +4147,7 @@ field|shared|ShardReadyEvent.sessionEpoch|number|optional=false|nullable=false
 field|shared|ShardReadyEvent.shard|readonly [shardId: number, totalShards: number] | undefined|optional=true|nullable=false
 field|shared|ShardReadyEvent.shardId|number|optional=false|nullable=false
 field|shared|ShardReadyEvent.stageChannels|boolean|optional=false|nullable=false
+field|shared|ShardReadyEvent.stageChannelsEveryone|boolean|optional=false|nullable=false
 field|shared|ShardReadyEvent.user|User | undefined|optional=true|nullable=false
 field|shared|ShardReadyEvent.version|number | undefined|optional=true|nullable=false
 field|shared|ShardRecoveryDiagnostic.attempt|number|optional=false|nullable=false

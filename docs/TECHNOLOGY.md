@@ -26,15 +26,15 @@ TypeScript 6 and earlier are outside the SDK's support policy.
 JavaScript consumers do not need a TypeScript installation
 
 Bots require Node.js 26.13.0 or newer, the first Node.js 26 Active LTS release.
-The repository's tested development version in [projects/.node-version](/projects/.node-version) can move ahead to newer LTS releases without raising the minimum Node.js version required to build or run a bot.
-That minimum rises only when Fluxerly requires a feature from a newer Node.js release.
-Use current security updates within a supported Node.js release line
+The repository's tested development version in [projects/.node-version](/projects/.node-version) can move ahead within the supported Node.js release line or to a newer LTS release without raising the minimum Node.js version required to build or run a bot.
+That minimum rises only when Fluxerly requires a feature or bug fix from a newer Node.js release, or when support moves to the latest Active LTS line.
+Use current security updates within the supported Node.js release line
 
 ### Support policy
 
-- Raising the minimum Node.js version happens only when Fluxerly requires a feature from a newer Node.js release and is a breaking change that increases MAJOR
-- A Node.js release line is dropped no sooner than six months after its end of life
-- The Effect peer accepts releases of one Effect major starting at the supported minimum, independently of the development dependency. Raising that minimum or changing the Effect major is a breaking change that increases MAJOR
+- Node.js support targets only the latest Active LTS release line (currently Node.js 26, starting at `26.13.0`)
+- Raising the minimum Node.js version happens only when Fluxerly requires a feature or bug fix from a newer release, or when support moves to the latest Active LTS line, and is a breaking change that increases MAJOR
+- The Effect peer accepts releases of one Effect major starting at the supported minimum, independently of the development dependency. Raising that minimum happens only when Fluxerly requires a feature or bug fix from a newer Effect release, and raising it or changing the Effect major is a breaking change that increases MAJOR
 
 ### Versioning and release stages
 
@@ -96,7 +96,7 @@ The [SDK contracts](/docs/SDK-CONTRACTS.md) define shared ownership, failure and
 
 The SDK development dependency pins an exact stable Effect 4 version within the required peer range.
 Packed consumers separately test the range's minimum, such as `4.1.2` for `^4.1.2`: The core native consumer compiles with `ES2024`, `ESNext.Disposable`, `DOM` and `types: []`, while the strict example and guide tsconfigs compile with `ES2024`, `types: ["node"]`, `erasableSyntaxOnly: true` and no DOM library.
-Updating the development dependency does not raise that minimum. Other releases within the range are accepted, and only the newest one is checked daily, as described under [shared development tooling](/docs/TECHNOLOGY.md#shared-development-tooling). Effect 3 and Effect 4 prereleases are unsupported
+Updating the development dependency does not raise that minimum, which rises only when Fluxerly requires a feature or bug fix from a newer Effect release. Other releases within the range are accepted, and only the newest one is checked daily, as described under [shared development tooling](/docs/TECHNOLOGY.md#shared-development-tooling). Effect 3 and Effect 4 prereleases are unsupported
 
 Modern npm, pnpm and Bun install required peers automatically by default.
 Consumers that disable peer installation must install an Effect version within the declared range themselves
@@ -109,7 +109,7 @@ Validate the packed artifacts through default JavaScript, TypeScript 7 and nativ
 
 The SDK source manifest stays private and records the version used for local package checks and release preparation.
 Its tarball includes readable compiled output (including `dist/cli.js` for the `fluxerly` binary), public declarations, JavaScript and declaration maps, and sources for navigation.
-The staged npm package also includes all 6 bundled example folders (`examples/*/*.{js,ts}`), `esm-only.cjs`, the package README, `agents/AGENTS.md`, `agents/TRIAGE.md` and the Apache-2.0 license, plus `CHANGELOG.md` when present
+The staged npm package also includes all 6 bundled example folders (`examples/*/*.{js,ts}`), `esm-only.cjs`, the package README, `agents/AGENTS.md`, `agents/SKILL.md`, `agents/TRIAGE.md` and the Apache-2.0 license, plus `CHANGELOG.md` when present
 
 The staged npm manifest takes its public package name and release version from the private SDK source manifest.
 TypeScript 7 remains authoritative for SDK compilation and consumer checks.
@@ -193,7 +193,7 @@ Documentation placement and the public API documentation completion gate are in 
 | Git line endings | [Git attributes](/.gitattributes) |
 | License | [Apache-2.0](/LICENSE) for the SDK, website code and authored documentation |
 
-The development Node version is pinned in `.node-version` for contributor and CI runs and does not define the minimum Node.js version required to build a bot. Updating `.node-version` to a newer LTS release keeps the SDK's consumer floor unchanged unless Fluxerly requires a Node.js feature from that release
+The development Node version is pinned in `.node-version` for contributor and CI runs and does not define the minimum Node.js version required to build a bot. Updating `.node-version` to a newer LTS release keeps the SDK's consumer floor unchanged unless Fluxerly requires a feature or bug fix from that release or support moves to the latest Active LTS line
 
 The workspace declares the pnpm range `>=12 <13` through `devEngines.packageManager` in [projects/package.json](/projects/package.json).
 The shared lockfile records the resolved pnpm version, which is reused while it satisfies that range.
@@ -249,7 +249,7 @@ Tests turn both rules off.
 Type tests build Effect values without running them, so they also skip `floatingEffect` and `missingEffectContext`
 
 The SDK build and test tools are installed and configured.
-The workspace's `allowBuilds` policy enables the `esbuild`, `sharp` and `workerd` install scripts and explicitly disables the optional transitive `msgpackr-extract` script.
+The workspace's `allowBuilds` policy enables only the `esbuild`, `sharp` and `workerd` install scripts.
 Unreviewed dependency builds still fail installation rather than being enabled globally
 
 Twelve workflows are configured under [.github/workflows](/.github/workflows/): Check, Contribution permissions, Dependency release note, Release version PR, Version PR closed, Release prepare, Release publish, Website, Screens, Upstream drift (three times a week), Effect drift (daily) and Deep verify (weekly).

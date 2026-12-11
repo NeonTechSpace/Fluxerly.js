@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "303b2e973f7815b55bc6e6516ebe671c929d2973",
+        "commit": "eaa1cd22808bcad47facd4b1eb25f27d730ad4b6",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "cb683ced1605e230cb4e4e8715dc2768fd3595cdfe6adecd4f3dd187adcd9433"
+        "sha256": "ed1cec46d425ef3699b6d5aea1c3a5e1a00ff8ff05f9841c773e40a7d1b46640"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -416,7 +416,7 @@
         "GUILD_BAN_ADD": {
             "file": "events.md",
             "anchor": "guild-ban-add",
-            "scope": "Guild connection",
+            "scope": "Holders of `BAN_MEMBERS`",
             "prose": "A user was banned.",
             "fields": [
                 {
@@ -438,7 +438,7 @@
         "GUILD_BAN_REMOVE": {
             "file": "events.md",
             "anchor": "guild-ban-remove",
-            "scope": "Guild connection",
+            "scope": "Holders of `BAN_MEMBERS`",
             "prose": "A ban was removed.",
             "fields": [
                 {
@@ -1617,6 +1617,13 @@
                     "optional": true,
                     "type": "boolean",
                     "description": "`true` when the Gateway supports stage channels",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "stage_channels_everyone",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` when stage channels are on for every guild without `STAGE_CHANNELS_DISABLED`, not only guilds with `STAGE_CHANNELS`",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -7102,20 +7109,6 @@
                     "type": "boolean",
                     "description": "Whether the iOS app allows 18+ communities, channels and the \"Show\" media option. Only adults can turn it on",
                     "shape": { "kind": "boolean" }
-                },
-                {
-                    "name": "suppress_unprivileged_self_mentions",
-                    "optional": false,
-                    "type": "boolean",
-                    "description": "Whether direct and reply mentions from unprivileged users are suppressed",
-                    "shape": { "kind": "boolean" }
-                },
-                {
-                    "name": "suppress_unprivileged_self_mentions_bypass_user_ids",
-                    "optional": false,
-                    "type": "array[snowflake]",
-                    "description": "The users exempt from mention suppression",
-                    "shape": { "kind": "array", "item": { "kind": "snowflake" } }
                 },
                 {
                     "name": "staff_dm_access_user_ids",

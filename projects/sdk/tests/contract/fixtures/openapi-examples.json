@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "303b2e973f7815b55bc6e6516ebe671c929d2973",
+        "commit": "eaa1cd22808bcad47facd4b1eb25f27d730ad4b6",
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "fd76f5231daecc930dfbc0f573a0cfb637328a11ca5532b5b9c08ef2f99bdb8d"
+        "sha256": "41b5c273ce435023bc42397bd058cc3f13b1c12d9e02784511aee1c61a2b3d2c"
     },
     "factsSha256": "1c5dc749b0029fa05b6eb765898ff9d04da7b040e5705b09579e05c263caaa21",
     "schemas": {
@@ -6886,6 +6886,7 @@
                     "mature_content_unlocked": true,
                     "terms_agreed_at": "2026-01-01T00:00:00.000Z",
                     "privacy_agreed_at": "2026-01-01T00:00:00.000Z",
+                    "extensions": { "148327913702564850": { "148327913702564850": "value" } },
                     "claimed": true,
                     "account_tier": "verified",
                     "verification_need": "password",
@@ -6958,6 +6959,7 @@
                     "mature_content_unlocked": true,
                     "terms_agreed_at": null,
                     "privacy_agreed_at": null,
+                    "extensions": { "148327913702564850": { "148327913702564850": null } },
                     "claimed": true,
                     "account_tier": "verified",
                     "verification_need": null,
@@ -9104,6 +9106,87 @@
                                 "default_sort_order": 2147483647,
                                 "default_forum_layout": 2147483647,
                                 "default_tag_setting": "match_all"
+                            },
+                            "referenced_message": {
+                                "id": "744805132688845628",
+                                "channel_id": "203993386151914288",
+                                "author": {
+                                    "id": "744805132688845628",
+                                    "username": "username",
+                                    "discriminator": "discriminator",
+                                    "global_name": "global_name",
+                                    "avatar": "avatar",
+                                    "avatar_color": 0,
+                                    "flags": 0
+                                },
+                                "webhook_id": "263827099541164160",
+                                "type": 31,
+                                "flags": 2147483647,
+                                "content": "content",
+                                "timestamp": "2026-01-01T00:00:00.000Z",
+                                "edited_timestamp": "2026-01-01T00:00:00.000Z",
+                                "pinned": true,
+                                "mention_everyone": true,
+                                "tts": true,
+                                "mentions": [
+                                    {
+                                        "id": "744805132688845628",
+                                        "username": "username",
+                                        "discriminator": "discriminator",
+                                        "global_name": "global_name",
+                                        "avatar": "avatar",
+                                        "avatar_color": 0,
+                                        "flags": 0
+                                    }
+                                ],
+                                "mention_roles": ["1048715960935116690"],
+                                "mention_channels": [{ "id": "744805132688845628", "name": "name", "type": 0 }],
+                                "users": [
+                                    {
+                                        "id": "744805132688845628",
+                                        "username": "username",
+                                        "discriminator": "discriminator",
+                                        "global_name": "global_name",
+                                        "avatar": "avatar",
+                                        "avatar_color": 0,
+                                        "flags": 0
+                                    }
+                                ],
+                                "embeds": [{ "type": "type" }],
+                                "attachments": [
+                                    { "id": "744805132688845628", "filename": "filename", "size": 0, "flags": 0 }
+                                ],
+                                "stickers": [{ "id": "744805132688845628", "name": "name", "animated": false }],
+                                "reactions": [{ "emoji": { "name": "name" }, "count": 0, "me": false }],
+                                "message_reference": {
+                                    "channel_id": "203993386151914288",
+                                    "message_id": "239773584093189224",
+                                    "guild_id": "659151529485536853",
+                                    "type": 1
+                                },
+                                "message_snapshots": [
+                                    { "timestamp": "2026-01-01T00:00:00.000Z", "type": 0, "flags": 0 }
+                                ],
+                                "nonce": "nonce",
+                                "call": {
+                                    "participants": ["participants"],
+                                    "ended_timestamp": "2026-01-01T00:00:00.000Z"
+                                },
+                                "thread": {
+                                    "id": "744805132688845628",
+                                    "guild_id": "659151529485536853",
+                                    "name": "name",
+                                    "owner_id": "628332028033494602",
+                                    "type": 10,
+                                    "parent_id": "555425466986151037",
+                                    "thread_metadata": {
+                                        "archived": false,
+                                        "auto_archive_duration": 0,
+                                        "archive_timestamp": "2026-01-01T00:00:00.000Z",
+                                        "locked": false,
+                                        "create_timestamp": "2026-01-01T00:00:00.000Z"
+                                    }
+                                }
                             }
                         }
                     ],
@@ -9359,7 +9442,8 @@
                                 "default_sort_order": null,
                                 "default_forum_layout": 2147483647,
                                 "default_tag_setting": "match_all"
-                            }
+                            },
+                            "referenced_message": null
                         }
                     ],
                     "channels": [
