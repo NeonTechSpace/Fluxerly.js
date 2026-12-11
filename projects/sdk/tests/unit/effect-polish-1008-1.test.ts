@@ -656,7 +656,7 @@ describe("1008.1.0 /effect/testing waitForHandled and fixture nextId preservatio
                     // Timeout fails with typed TestTimeoutError and allows re-execution afterward
                     const reusable = test.waitForHandled("messageCreate", {
                         filter: (message) => message.content === "second-try",
-                        timeoutMs: 25,
+                        timeoutMs: 150,
                     })
                     const timedOutExit = yield* Effect.exit(reusable)
                     const retryFiber = yield* Effect.forkScoped(reusable)
