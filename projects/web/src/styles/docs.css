@@ -2254,11 +2254,12 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 /* A version with a label, such as Stable or Nightly, reads whole on its own line under the label, a size smaller, since a nightly's
-   number is too long to share a line with its label in the sidebar. Every labelled row and the button keep this one shape */
+   number is too long to share a line with its label in the sidebar. Summary and single-version buttons keep their status badge
+   vertically centered beside the caret across both lines */
 .version-menu summary,
 .version-single {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     gap: 2px 10px;
     min-height: 44px;
@@ -2268,6 +2269,32 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: inset 0 0 0 1px var(--hair);
+}
+
+.version-menu summary:has(:is(.version-deprecated, .version-removed, .version-nightly-ahead, .version-matches-stable)),
+.version-single:has(:is(.version-deprecated, .version-removed, .version-nightly-ahead, .version-matches-stable)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.version-menu summary .version-label,
+.version-single .version-label {
+    grid-column: 1;
+    grid-row: 1;
+}
+
+.version-menu summary .version-number,
+.version-single .version-number {
+    grid-column: 1;
+    grid-row: 2;
+}
+
+.version-menu summary :is(.version-deprecated, .version-removed, .version-nightly-ahead, .version-matches-stable),
+.version-single :is(.version-deprecated, .version-removed, .version-nightly-ahead, .version-matches-stable) {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    justify-self: end;
+    margin-left: 0;
 }
 
 /* The caret keeps the right edge, beside however many lines the version takes */
@@ -2430,10 +2457,14 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 /* A version npm marks as deprecated or no longer publishes says so beside its number, quietly enough to leave the number first */
 .version-deprecated,
 .version-removed {
+    display: inline-flex;
     flex: none;
+    align-items: center;
     padding: 1px 7px;
     font-size: var(--type-micro);
     font-weight: var(--weight-medium);
+    line-height: 1.35;
+    white-space: nowrap;
     border-radius: var(--corner-small);
     corner-shape: squircle;
 }

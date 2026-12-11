@@ -858,15 +858,22 @@ async function main() {
                                         const summary = document.querySelector(".version-menu summary")
                                         const summaryBox = summary.getBoundingClientRect()
                                         const labelBox = summary.querySelector(".version-label").getBoundingClientRect()
+                                        const numberBox = summary
+                                            .querySelector(".version-number")
+                                            .getBoundingClientRect()
                                         const pill = summary.querySelector(".version-nightly-ahead")
                                         const pillBox = pill.getBoundingClientRect()
                                         const caretBox = summary.querySelector(".version-caret").getBoundingClientRect()
                                         if (pill.scrollWidth > pill.clientWidth + 1 || !inside(pillBox, summaryBox))
                                             return "Newer Nightly pill is cut"
-                                        if (meets(pillBox, labelBox) || meets(pillBox, caretBox))
-                                            return "Newer Nightly pill overlaps label or caret"
+                                        if (meets(pillBox, labelBox) || meets(pillBox, numberBox) || meets(pillBox, caretBox))
+                                            return "Newer Nightly pill overlaps label, number or caret"
                                         if (pillBox.top >= labelBox.bottom - 1)
                                             return "Newer Nightly pill wrapped onto a second line"
+                                        const pillCenter = (pillBox.top + pillBox.bottom) / 2
+                                        const caretCenter = (caretBox.top + caretBox.bottom) / 2
+                                        if (Math.abs(pillCenter - caretCenter) > 1.5)
+                                            return `Newer Nightly pill center ${pillCenter.toFixed(1)} is not aligned with caret center ${caretCenter.toFixed(1)}`
                                         if (Math.abs(summaryBox.height - expectedHeight) > 1.5)
                                             return `Stable summary height ${summaryBox.height.toFixed(1)} differs from Nightly ${expectedHeight.toFixed(1)}`
                                         return ""
