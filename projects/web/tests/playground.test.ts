@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
-import { constants as zlibConstants, crc32 as zlibCrc32, gunzipSync } from "node:zlib"
+import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
 import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
@@ -2290,7 +2290,7 @@ function bundlePlaygroundCjs(): Promise<string> {
 }
 
 interface PlaygroundHarnessOptions {
-    readonly compression?: boolean
+    readonly timeout?: (milliseconds: number) => AbortSignal
     readonly fetch?: (
         url: string,
         init?: unknown,
@@ -2417,7 +2417,7 @@ function mountPlaygroundHarness(
                 navigator: { platform: "Linux", userAgent: "Node" },
                 CustomEvent,
                 fetch: mockFetch,
-                ...(options.compression ? { DecompressionStream, Response } : {}),
+                AbortSignal: options.timeout ? { timeout: options.timeout } : AbortSignal,
             },
         },
     )
@@ -3949,13 +3949,11 @@ test("built playground emits hashed runtime asset, WebApplication JSON-LD withou
     assert.ok(hashedRuntimeMatch, "Expected content-hashed /playground/runtime-<8-hex>.js URL in built HTML")
     const expectedBundle = await bundlePlaygroundRuntime({ minify: true })
     assert.equal(hashedRuntimeMatch[1], runtimeFileName(expectedBundle, "stable"))
-    const compressed = readFileSync(new URL(`../dist/playground/${hashedRuntimeMatch[1]!.replace(/\.js$/, ".bin")}`, import.meta.url))
-    assert.ok(compressed.byteLength < 2_000_000)
-    assert.equal(gunzipSync(compressed).toString("utf8"), expectedBundle)
-    assert.ok(
-        existsSync(new URL(`../dist/playground/${hashedRuntimeMatch[1]}`, import.meta.url)),
-        `Expected dist/playground/${hashedRuntimeMatch[1]} to exist`,
-    )
+    const assets = new URL("../dist/playground/", import.meta.url)
+    const emitted = readFileSync(new URL(hashedRuntimeMatch[1]!, assets))
+    assert.ok(emitted.byteLength < 2_000_000)
+    assert.equal(emitted.toString("utf8"), expectedBundle)
+    assert.deepEqual(readdirSync(assets).filter((file) => /^runtime-.*\.bin$/.test(file)), [])
     assert.equal(
         existsSync(new URL("../dist/playground/runtime.js", import.meta.url)),
         false,
@@ -3964,7 +3962,7 @@ test("built playground emits hashed runtime asset, WebApplication JSON-LD withou
 })
 
 test("Playground fetches content-hashed runtime URLs without cache bypass so immutable caching applies", async () => {
-    const fetchCalls: { readonly url: string; readonly init: unknown }[] = []
+    const fetchCalls: { readonly url: string; readonly cache?: RequestCache }[] = []
     const hashedStable = "/playground/runtime-a1b2c3d4.js"
     const hashedNightly = "/playground/runtime-nightly-12345678.js"
     const harness = mountPlaygroundHarness(
@@ -3977,14 +3975,14 @@ test("Playground fetches content-hashed runtime URLs without cache bypass so imm
         },
         {
             fetch: (url, init) => {
-                fetchCalls.push({ url, init })
+                fetchCalls.push({ url, cache: (init as RequestInit)?.cache })
                 return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(`// mock ${url}`) })
             },
         },
     )
     try {
         await harness.settle()
-        assert.deepEqual(fetchCalls, [{ url: hashedStable, init: undefined }])
+        assert.deepEqual(fetchCalls, [{ url: hashedStable, cache: "default" }])
 
         const nightlyBtn = findElements(
             harness.getTree(),
@@ -3995,28 +3993,46 @@ test("Playground fetches content-hashed runtime URLs without cache bypass so imm
         await harness.settle()
 
         assert.deepEqual(fetchCalls, [
-            { url: hashedStable, init: undefined },
-            { url: hashedNightly, init: undefined },
+            { url: hashedStable, cache: "default" },
+            { url: hashedNightly, cache: "default" },
         ])
     } finally {
         harness.unmount()
     }
 })
 
-test("The sandbox falls back to JavaScript for a missing packed runtime and stops after a rate limit", async () => {
+test("Both runtime channels enforce the decoded byte limit before hashing", () => {
+    const belowLimit = "é".repeat(999_999)
+    for (const channel of ["stable", "nightly"] as const) {
+        assert.doesNotThrow(() => runtimeFileName(belowLimit + "a", channel))
+        assert.throws(() => runtimeFileName(belowLimit + "é", channel), /2 MB/)
+    }
+})
+
+test("The sandbox makes one bounded JavaScript request and stops on a failed or rate-limited response", async () => {
     const source = await bundlePlaygroundCjs()
     const stableRuntimeUrl = "/playground/runtime-a1b2c3d4.js"
-    const packed = "/playground/runtime-a1b2c3d4.bin"
     for (const status of [404, 429]) {
+        const controller = new AbortController()
+        const deadlines: number[] = []
+        let signal: AbortSignal | null | undefined
         const harness = mountPlaygroundHarness(source, { stableRuntimeUrl }, {
-            compression: true,
-            fetch: async (url) => new Response("// example", { status: url === packed ? status : 200 }),
+            timeout: (ms) => {
+                deadlines.push(ms)
+                return controller.signal
+            },
+            fetch: async (_url, init) => {
+                signal = (init as RequestInit).signal
+                return new Response("", { status })
+            },
         })
         try {
             const tree = await harness.settle()
-            const frame = findElement(tree, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
-            assert.deepEqual(harness.fetchedUrls, status === 429 ? [packed] : [packed, stableRuntimeUrl])
-            assert.equal(Boolean(frame), status === 404)
+            assert.deepEqual(deadlines, [20_000])
+            assert.equal(signal, controller.signal)
+            assert.deepEqual(harness.fetchedUrls, [stableRuntimeUrl])
+            assert.equal(findElement(tree, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame"), undefined)
+            assert.equal(findElement(tree, (el) => el.props?.className === "pg-status-pill")?.props?.["data-tone"], "error")
         } finally {
             harness.unmount()
         }

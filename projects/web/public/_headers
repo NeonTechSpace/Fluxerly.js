@@ -24,10 +24,6 @@
 /playground/runtime-*.js
   Cache-Control: public, max-age=31536000, immutable
 
-/playground/runtime-*.bin
-  Cache-Control: public, max-age=31536000, immutable
-  X-Robots-Tag: noindex, nofollow
-
 /playground/runtime-nightly.js
   ! Cache-Control
   Cache-Control: public, max-age=0, must-revalidate

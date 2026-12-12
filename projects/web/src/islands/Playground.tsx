@@ -148,21 +148,8 @@ async function fetchRuntime(url: string): Promise<string> {
     const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
         ? AbortSignal.timeout(20_000)
         : undefined
-    if (hashed && typeof DecompressionStream === "function") {
-        const packed = await fetch(url.replace(/\.js$/, ".bin"), { signal }).catch(() => undefined)
-        if (packed?.status === 429) throw new Error("Playground download rate limited")
-        if (packed?.ok && packed.body) {
-            try {
-                const stream = packed.body.pipeThrough(new DecompressionStream("gzip"))
-                return await new Response(stream).text()
-            } catch {
-                // Older deployments or incomplete transfers can still use the original script.
-            }
-        }
-        signal?.throwIfAborted()
-    }
-    const init: RequestInit | undefined = hashed ? (signal ? { signal } : undefined) : { cache: "no-cache", signal }
-    const response = await fetch(url, init)
+    // The CDN negotiates compression. Only unhashed development URLs need revalidation.
+    const response = await fetch(url, { signal, cache: hashed ? "default" : "no-cache" })
     if (!response.ok) throw new Error(`Could not load playground runtime (HTTP ${response.status})`)
     return response.text()
 }

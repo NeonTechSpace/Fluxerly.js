@@ -56,7 +56,9 @@ Guide Markdown markers and code fences are expanded by [remark-guides.mjs](/proj
 
 The [playgroundRuntime](/projects/web/scripts/playground-runtime.mjs) Astro integration runs during `astro build` and `astro dev` to bundle the real `@neontechspace/fluxerly` SDK, `createTestBot` and Sucrase with esbuild into one self-contained browser runtime for the isolated `/playground/` iframe, with no external CDNs or server functions. Alongside it, [playground-ts-assets.mjs](/projects/web/scripts/playground-ts-assets.mjs) builds the static TypeScript 6 Language Service Web Worker and two-tier virtual `.d.ts` bundles for the CodeMirror 6 editor
 
-The production build also writes a gzip copy of the isolated runtime as a content-hashed binary. Browsers with native gzip support use that smaller download and fall back to the original script on decoding failure. The guide remains readable if the runtime cannot start. The build checks the binary size and the sitemap tests check the HTML size against a 2 MB per-resource budget
+Each channel ships one content-hashed runtime script. Cloudflare negotiates compression with the browser. The browser allows 20 seconds for the request where timeout signals are supported, and Reset can retry a failed load. The guide remains readable if the runtime cannot start
+
+The build checks decoded runtime bytes and the sitemap tests check HTML bytes against a 2 MB per-resource budget. For download comparisons, measure the same deployed route before and after with the same browser, accepted encodings and cache state. Record the response encoding, transferred body bytes and decoded size separately. Check a repeat visit for cache reuse
 
 The site's art in `projects/web/public/art/` is cut by `pnpm --filter fluxerly-docs prepare:art` from the originals in [art-source](/projects/web/art-source/), which keeps only the files that [prepare-art.mjs](/projects/web/scripts/prepare-art.mjs) reads. The built site does not include them
 
