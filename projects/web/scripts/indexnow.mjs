@@ -1,3 +1,4 @@
+import { changedPages } from "./indexnow-state.mjs"
 import { execFileSync } from "node:child_process"
 import { appendFile, readFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -101,10 +102,12 @@ export async function submitIndexNow(options = {}, io = {}) {
     const sitemapXml = await read(join(distDir, "sitemap.xml"), "utf8")
     const entries = parseSitemapEntries(sitemapXml, origin)
     let since = options.since && isoDate.test(options.since) ? options.since : undefined
-    if (!since && changed) {
+    if (!options.stateDir && !since && changed) {
         since = resolveCommitDate(options.previousCommit ?? "HEAD", exec)
     }
-    const urls = changed || since ? filterChangedSitemapUrls(entries, { since }) : entries.map((entry) => entry.url)
+    const urls = options.stateDir
+        ? await changedPages(entries.map((entry) => entry.url), origin, distDir, options.stateDir)
+        : changed || since ? filterChangedSitemapUrls(entries, { since }) : entries.map((entry) => entry.url)
     const payload = buildIndexNowPayload(origin, verifiedKey, urls)
 
     if (!urls.length) {
@@ -148,6 +151,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         const changedArg = args.includes("--changed") || process.env.INDEXNOW_CHANGED === "1"
         const ciAutoChanged = !args.includes("--all") && process.env.GITHUB_ACTIONS === "true"
         const result = await submitIndexNow({
+            stateDir: process.env.INDEXNOW_STATE_DIR,
             changed: changedArg || ciAutoChanged,
             since: sinceArg,
             previousCommit: process.env.INDEXNOW_BASE_REF || undefined,

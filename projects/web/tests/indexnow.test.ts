@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -147,5 +147,55 @@ test("changed-only mode submits only recently modified URLs and skips when nothi
         assert.equal(posted.length, 1)
     } finally {
         rmSync(distDir, { recursive: true, force: true })
+    }
+})
+
+test("Deployment notifications compare actual content, skip unchanged builds and retry unacknowledged changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "indexnow-state-"))
+    const origin = "https://example.test"
+    const opts = { origin, distDir: dir, stateDir: dir }
+    const root = origin + "/"
+    const docs = origin + "/docs/"
+    const page = (text: string, asset: string) =>
+        '<html><head><title>Guide</title><script src="' + asset + '"></script></head><body><main>' + text + "</main></body></html>"
+    const initial = join(dir, "previous.json")
+    const accept = () => writeFileSync(initial, readFileSync(join(dir, "indexnow.json")))
+    const posted: string[][] = []
+    const send = async () => submitIndexNow(opts, {
+        fetch: async (_url: string, init: { body: string }) => {
+            posted.push(JSON.parse(init.body).urlList)
+            return new Response("", { status: 200 })
+        },
+    })
+    try {
+        mkdirSync(join(dir, "docs"))
+        writeFileSync(join(dir, indexNowKey + ".txt"), indexNowKey)
+        writeFileSync(initial, "{}")
+        const sitemap = join(dir, "sitemap.xml")
+        const entry = (url: string) => "<url><loc>" + url + "</loc><lastmod>2020-01-01</lastmod></url>"
+        writeFileSync(sitemap, "<urlset>" + entry(root) + entry(docs) + "</urlset>")
+        writeFileSync(join(dir, "index.html"), page("Home", "old.js"))
+        writeFileSync(join(dir, "docs/index.html"), page("Guide", "old.js"))
+        await send()
+        assert.deepEqual(posted.shift(), [root, docs])
+        accept()
+        writeFileSync(join(dir, "index.html"), page("Home", "new.js"))
+        assert.equal((await send()).skipped, true)
+        assert.equal(posted.length, 0)
+        writeFileSync(join(dir, "docs/index.html"), page("New content", "new.js"))
+        await assert.rejects(submitIndexNow(opts, { fetch: async () => new Response("", { status: 503 }) }), /503/)
+        await send()
+        assert.deepEqual(posted.shift(), [docs])
+        accept()
+        writeFileSync(sitemap, "<urlset>" + entry(root) + "</urlset>")
+        await send()
+        assert.deepEqual(posted.shift(), [docs])
+        accept()
+        assert.equal((await send()).skipped, true)
+        writeFileSync(initial, JSON.stringify({ "https://other.example/": "unknown" }))
+        await assert.rejects(send(), /Unexpected URL/)
+        assert.equal(posted.length, 0)
+    } finally {
+        rmSync(dir, { recursive: true, force: true })
     }
 })

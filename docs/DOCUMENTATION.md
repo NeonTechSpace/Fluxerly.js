@@ -56,6 +56,8 @@ Guide Markdown markers and code fences are expanded by [remark-guides.mjs](/proj
 
 The [playgroundRuntime](/projects/web/scripts/playground-runtime.mjs) Astro integration runs during `astro build` and `astro dev` to bundle the real `@neontechspace/fluxerly` SDK, `createTestBot` and Sucrase with esbuild into one self-contained browser runtime for the isolated `/playground/` iframe, with no external CDNs or server functions. Alongside it, [playground-ts-assets.mjs](/projects/web/scripts/playground-ts-assets.mjs) builds the static TypeScript 6 Language Service Web Worker and two-tier virtual `.d.ts` bundles for the CodeMirror 6 editor
 
+The production build also writes a gzip copy of the isolated runtime as a content-hashed binary. Browsers with native gzip support use that smaller download and fall back to the original script on decoding failure. The guide remains readable if the runtime cannot start. The build checks the binary size and the sitemap tests check the HTML size against a 2 MB per-resource budget
+
 The site's art in `projects/web/public/art/` is cut by `pnpm --filter fluxerly-docs prepare:art` from the originals in [art-source](/projects/web/art-source/), which keeps only the files that [prepare-art.mjs](/projects/web/scripts/prepare-art.mjs) reads. The built site does not include them
 
 ### Machine-readable endpoints for AI tools
@@ -187,7 +189,7 @@ The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the
 
 - **Pre-upload checks and upload:** Validates the Workers subdomain, custom-domain ownership, source marker, sitemap, redirects and 404 page, then uploads `dist/` and [worker.ts](/projects/web/functions/worker.ts) with Wrangler from `projects/web` using [wrangler.jsonc](/projects/web/wrangler.jsonc)
 - **Post-upload verification:** Confirms the uploaded Worker version serves 100% of traffic, confirms `fluxerly.neontechspace.com` is bound to that Worker, and verifies both the exact version preview URL and `https://fluxerly.neontechspace.com` for the source marker, `/docs/latest/` redirect, `/api/npm-downloads` JSON response and `/docs/` being open to search engines. Cloudflare bot protection on the custom domain counts as a warning, and a plain access denial as a failure
-- **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) on a best-effort basis to submit `dist/sitemap.xml` URLs to IndexNow without failing a verified deployment if IndexNow is unavailable. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
+- **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) to compare the published sitemap pages with the last acknowledged `indexnow-pages` artifact. The first run submits the full sitemap. Later runs report new, changed and removed URLs, including changes whose source dates predate the release. A failed notification preserves the previous snapshot and does not fail the site deployment. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 
 Set these in GitHub Settings, Environments, `website`:
 

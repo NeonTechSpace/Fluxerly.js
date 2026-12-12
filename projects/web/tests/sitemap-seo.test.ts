@@ -260,12 +260,15 @@ test("structured data includes alternate brand names, version, dates and zero da
     assert.deepEqual(website?.alternateName, ["Fluxerly", "FluxerlyJS", "@neontechspace/fluxerly"])
     assert.deepEqual(sdk?.alternateName, ["Fluxerly", "FluxerlyJS", "@neontechspace/fluxerly"])
     assert.ok(typeof sdk?.softwareVersion === "string" && sdk.softwareVersion.length > 0)
-    assert.ok(Array.isArray(org?.sameAs) && org.sameAs.length >= 2)
-    assert.equal(
-        Array.isArray(org?.sameAs) && org.sameAs.includes(String(org?.url)),
-        false,
-        "Organization.sameAs must not duplicate Organization.url",
-    )
+    assert.equal(org?.["@id"], "https://github.com/NeonTechSpace#organization")
+    assert.equal(org?.url, "https://github.com/NeonTechSpace")
+    assert.deepEqual(org?.sameAs, ["https://www.npmjs.com/org/neontechspace"])
+    assert.deepEqual(org?.logo, {
+        "@type": "ImageObject",
+        url: "https://avatars.githubusercontent.com/u/270910665?v=4",
+        width: 460,
+        height: 460,
+    })
     assert.deepEqual(findDanglingIds(homeGraph), [])
 
     const article = techArticleGraph({
@@ -438,6 +441,7 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
         assert.ok(existsSync(htmlPath), `sitemap page missing on disk: ${pathname}`)
         const html = readFileSync(htmlPath, "utf8")
 
+        assert.ok(Buffer.byteLength(html) < 2_000_000, `Split the oversized page at ${pathname} before publishing`)
         assert.equal(hasAlternateTextLink(html), false, `${pathname} must not emit rel="alternate" links to llms.txt or .md/.txt files`)
         assert.doesNotMatch(html, /<meta\b[^>]*\bname="robots"[^>]*\bnoindex/i, `${pathname} is in sitemap.xml and must not be noindex`)
         assert.ok(html.includes(`<link rel="canonical" href="${address}"`), `${pathname} canonical does not match sitemap URL`)

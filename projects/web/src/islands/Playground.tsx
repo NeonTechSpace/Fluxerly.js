@@ -143,22 +143,37 @@ function runtimeUrlForChannel(
         : (urls.stableRuntimeUrl || "/playground/runtime.js")
 }
 
+async function fetchRuntime(url: string): Promise<string> {
+    const hashed = hashedRuntimeUrlPattern.test(url)
+    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(20_000)
+        : undefined
+    if (hashed && typeof DecompressionStream === "function") {
+        const packed = await fetch(url.replace(/\.js$/, ".bin"), { signal }).catch(() => undefined)
+        if (packed?.status === 429) throw new Error("Playground download rate limited")
+        if (packed?.ok && packed.body) {
+            try {
+                const stream = packed.body.pipeThrough(new DecompressionStream("gzip"))
+                return await new Response(stream).text()
+            } catch {
+                // Older deployments or incomplete transfers can still use the original script.
+            }
+        }
+        signal?.throwIfAborted()
+    }
+    const init: RequestInit | undefined = hashed ? (signal ? { signal } : undefined) : { cache: "no-cache", signal }
+    const response = await fetch(url, init)
+    if (!response.ok) throw new Error(`Could not load playground runtime (HTTP ${response.status})`)
+    return response.text()
+}
+
 function loadRuntimeScript(url: string): Promise<string> {
     let pending = runtimeScriptPromises.get(url)
     if (!pending) {
-        // Content-hashed runtime bundles carry immutable 1-year Cache-Control headers; only unhashed dev URLs bypass cache
-        const fetchInit: RequestInit | undefined = hashedRuntimeUrlPattern.test(url)
-            ? undefined
-            : { cache: "no-cache" }
-        pending = (fetchInit ? fetch(url, fetchInit) : fetch(url))
-            .then(async (response) => {
-                if (!response.ok) throw new Error(`Could not load playground runtime (HTTP ${response.status})`)
-                return response.text()
-            })
-            .catch((error: unknown) => {
-                runtimeScriptPromises.delete(url)
-                throw error
-            })
+        pending = fetchRuntime(url).catch((error: unknown) => {
+            runtimeScriptPromises.delete(url)
+            throw error
+        })
         runtimeScriptPromises.set(url, pending)
     }
     return pending

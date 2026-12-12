@@ -101,12 +101,42 @@ jobs:
           CLOUDFLARE_WORKER: ${{ vars.CLOUDFLARE_WORKER }}
           CLOUDFLARE_KV_NPM_DOWNLOADS_ID: ${{ vars.CLOUDFLARE_KV_NPM_DOWNLOADS_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Find the last successful IndexNow snapshot
+        id: baseline
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/indexnow"
+          mkdir -p "$dir"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/website.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=100" --jq '[.workflow_runs[].id]')
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=indexnow-pages&per_page=100" |
+            jq -r --argjson runs "$runs" '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(. as $id | $runs | index($id))] | max // empty')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --name indexnow-pages --dir "$dir"
+            mv "$dir/indexnow.json" "$dir/previous.json"
+          else
+            echo '{}' > "$dir/previous.json"
+          fi
       - name: Notify search engines with IndexNow
         id: indexnow
+        if: steps.baseline.outcome == 'success'
+        env:
+          INDEXNOW_STATE_DIR: ${{ runner.temp }}/indexnow
         # IndexNow being unavailable shouldn't fail a verified website deployment
         continue-on-error: true
         run: node scripts/indexnow.mjs
         working-directory: projects/web
+      - name: Retain the acknowledged IndexNow snapshot
+        if: steps.indexnow.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: indexnow-pages
+          path: ${{ runner.temp }}/indexnow/indexnow.json
+          if-no-files-found: error
+          overwrite: true
       - name: Summarize website delivery
         if: always()
         uses: $/.github/actions/summary

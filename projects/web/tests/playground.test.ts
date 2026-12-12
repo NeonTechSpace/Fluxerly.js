@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
-import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
+import { constants as zlibConstants, crc32 as zlibCrc32, gunzipSync } from "node:zlib"
 import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
@@ -2290,6 +2290,7 @@ function bundlePlaygroundCjs(): Promise<string> {
 }
 
 interface PlaygroundHarnessOptions {
+    readonly compression?: boolean
     readonly fetch?: (
         url: string,
         init?: unknown,
@@ -2416,6 +2417,7 @@ function mountPlaygroundHarness(
                 navigator: { platform: "Linux", userAgent: "Node" },
                 CustomEvent,
                 fetch: mockFetch,
+                ...(options.compression ? { DecompressionStream, Response } : {}),
             },
         },
     )
@@ -3947,6 +3949,9 @@ test("built playground emits hashed runtime asset, WebApplication JSON-LD withou
     assert.ok(hashedRuntimeMatch, "Expected content-hashed /playground/runtime-<8-hex>.js URL in built HTML")
     const expectedBundle = await bundlePlaygroundRuntime({ minify: true })
     assert.equal(hashedRuntimeMatch[1], runtimeFileName(expectedBundle, "stable"))
+    const compressed = readFileSync(new URL(`../dist/playground/${hashedRuntimeMatch[1]!.replace(/\.js$/, ".bin")}`, import.meta.url))
+    assert.ok(compressed.byteLength < 2_000_000)
+    assert.equal(gunzipSync(compressed).toString("utf8"), expectedBundle)
     assert.ok(
         existsSync(new URL(`../dist/playground/${hashedRuntimeMatch[1]}`, import.meta.url)),
         `Expected dist/playground/${hashedRuntimeMatch[1]} to exist`,
@@ -3995,5 +4000,25 @@ test("Playground fetches content-hashed runtime URLs without cache bypass so imm
         ])
     } finally {
         harness.unmount()
+    }
+})
+
+test("The sandbox falls back to JavaScript for a missing packed runtime and stops after a rate limit", async () => {
+    const source = await bundlePlaygroundCjs()
+    const stableRuntimeUrl = "/playground/runtime-a1b2c3d4.js"
+    const packed = "/playground/runtime-a1b2c3d4.bin"
+    for (const status of [404, 429]) {
+        const harness = mountPlaygroundHarness(source, { stableRuntimeUrl }, {
+            compression: true,
+            fetch: async (url) => new Response("// example", { status: url === packed ? status : 200 }),
+        })
+        try {
+            const tree = await harness.settle()
+            const frame = findElement(tree, (el) => el.type === "iframe" && el.props?.className === "pg-sandbox-frame")
+            assert.deepEqual(harness.fetchedUrls, status === 429 ? [packed] : [packed, stableRuntimeUrl])
+            assert.equal(Boolean(frame), status === 404)
+        } finally {
+            harness.unmount()
+        }
     }
 })

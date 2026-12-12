@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { gzipSync } from "node:zlib"
 import { build } from "esbuild"
 import {
     buildPlaygroundTsAssets,
@@ -376,8 +377,18 @@ export default function playgroundRuntime() {
                           })
                         : tsAssets.manifestJson
                 await mkdir(outDir, { recursive: true })
+                // The sandbox reads the script as data and hands it to a worker. Serve a
+                // compact copy for browsers with native gzip decoding and keep the JS fallback.
+                const writeRuntime = (file, source) => {
+                    const packed = gzipSync(source, { level: 9 })
+                    if (packed.byteLength >= 2_000_000) throw new Error("Playground download exceeds the crawler resource budget")
+                    return Promise.all([
+                        writeFile(join(outDir, file), source, "utf8"),
+                        writeFile(join(outDir, file.replace(/\.js$/, ".bin")), packed),
+                    ])
+                }
                 const writes = [
-                    writeFile(join(outDir, stableFile), code, "utf8"),
+                    writeRuntime(stableFile, code),
                     writeFile(join(outDir, "ts-manifest.json"), manifestJson, "utf8"),
                     writeFile(join(outDir, tsAssets.workerFile), tsAssets.workerCode, "utf8"),
                     writeFile(join(outDir, tsAssets.coreFile), tsAssets.coreJson, "utf8"),
@@ -385,7 +396,7 @@ export default function playgroundRuntime() {
                 ]
                 if (nightlyCode && nightlyFile && tsAssets.nightly) {
                     writes.push(
-                        writeFile(join(outDir, nightlyFile), nightlyCode, "utf8"),
+                        writeRuntime(nightlyFile, nightlyCode),
                         writeFile(join(outDir, tsAssets.nightly.coreFile), tsAssets.nightly.coreJson, "utf8"),
                         writeFile(join(outDir, tsAssets.nightly.effectFile), tsAssets.nightly.effectJson, "utf8"),
                     )

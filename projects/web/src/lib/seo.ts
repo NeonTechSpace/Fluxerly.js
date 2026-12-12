@@ -26,11 +26,16 @@ type Node = Record<string, unknown>
 
 export const org: Node = {
     "@type": "Organization",
-    "@id": `${siteUrl}/#org`,
+    "@id": "https://github.com/NeonTechSpace#organization",
     name: "NeonTechSpace",
     url: "https://github.com/NeonTechSpace",
-    logo: `${siteUrl}/icon-512.png`,
-    sameAs: ["https://www.npmjs.com/org/neontechspace", links.github],
+    logo: {
+        "@type": "ImageObject",
+        url: "https://avatars.githubusercontent.com/u/270910665?v=4",
+        width: 460,
+        height: 460,
+    },
+    sameAs: ["https://www.npmjs.com/org/neontechspace"],
 }
 
 const website: Node = {
@@ -107,7 +112,7 @@ function collectIdRefs(value: unknown, refs: Set<string>, isRootNode = false): v
     }
 }
 
-// Ensures every @id reference to shared site entities (#website, #sdk, #org) resolves inside the same @graph
+// Ensures every @id reference to shared site entities (website, SDK and publisher) resolves inside the same @graph
 export function completeGraph(nodes: readonly Node[]): Node[] {
     if (!nodes.length) return []
     const result: Node[] = []
