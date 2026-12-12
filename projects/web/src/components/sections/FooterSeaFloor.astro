@@ -276,16 +276,35 @@ const bubbles = columns.map((x, index) => ({
                 }
                 return stops[stops.length - 1]![1]
             }
+            const edgeLutSize = 1024
+            const edgeLut = new Float32Array(edgeLutSize + 1)
+            for (let i = 0; i <= edgeLutSize; i++) {
+                edgeLut[i] = sampleStops(edgeStops, i / edgeLutSize)
+            }
+            const maskFactor = (hFrac: number) => {
+                if (hFrac <= 0 || hFrac >= 1) return 0
+                if (hFrac < 0.13) return hFrac / 0.13
+                if (hFrac <= 0.74) return 1
+                return (1 - hFrac) / 0.26
+            }
             const spriteW = 160
             const spriteH = 180
-            const makeBeamSprite = (tone: keyof typeof beamPalette, spread: number) => {
-                const offscreen = document.createElement("canvas")
-                offscreen.width = spriteW
-                offscreen.height = spriteH
-                const sctx = offscreen.getContext("2d")
-                if (!sctx) return offscreen
-                const { rgb, light } = beamPalette[tone]
-                const reach = Math.tan((spread / 2) * (Math.PI / 180)) * 112
+            interface BeamSprite {
+                canvas: HTMLCanvasElement
+                u0: number
+                v0: number
+                uw: number
+                vh: number
+            }
+            // Bake the vertical floor-and-top fade directly into each beam sprite using a precomputed edge
+            // lookup table, crop each sprite to its tight non-zero alpha box so drawBeams skips empty outer
+            // padding (~65% fewer blended pixels at full canvas resolution) and needs no destination-in pass
+            const makeBeamSprite = (beam: (typeof beamDefs)[number]): BeamSprite => {
+                const { rgb, light } = beamPalette[beam.tone]
+                const r = rgb[0]
+                const g = rgb[1]
+                const b = rgb[2]
+                const reach = Math.tan((beam.width / 2) * (Math.PI / 180)) * 112
                 const outerLen = Math.hypot(100, reach)
                 const outerNx = 100 / outerLen / edgeSpan
                 const outerNy = -reach / outerLen / edgeSpan
@@ -293,54 +312,130 @@ const bubbles = columns.map((x, index) => ({
                 const innerLen = Math.hypot(100, innerHalf)
                 const innerNx = 100 / innerLen / edgeSpan
                 const innerNy = -innerHalf / innerLen / edgeSpan
-                const image = sctx.createImageData(spriteW, spriteH)
-                const data = image.data
+                const midRad = (((beam.from + beam.to) * 0.5) * Math.PI) / 180
+                const cosMid = Math.cos(midRad)
+                const sinMid = Math.sin(midRad)
+                const minAbsDeg = beam.from <= 0 && beam.to >= 0 ? 0 : Math.min(Math.abs(beam.from), Math.abs(beam.to))
+                const cosTop = Math.cos((minAbsDeg * Math.PI) / 180)
+                const full = new Uint8ClampedArray(spriteW * spriteH * 4)
+                const invW = 100 / spriteW
+                const invH = 100 / spriteH
+                const halfOuterNx = 0.5 * outerNx
+                const halfInnerNx = 0.5 * innerNx
+                let minPx = spriteW
+                let maxPx = -1
+                let minPy = spriteH
+                let maxPy = -1
                 for (let py = 0; py < spriteH; py++) {
-                    const vy = ((py + 0.5) / spriteH) * 100
+                    const vy = (py + 0.5) * invH
                     const vAlpha = sampleStops(verticalStops, vy) * light
                     if (vAlpha <= 0) continue
                     const dy = vy - 100
-                    const outerDy = dy * outerNy
-                    const innerDy = dy * innerNy
+                    const outerBase = 0.5 + 0.5 * dy * outerNy
+                    // Row pixels with outerMask > 0 satisfy |dx| * halfOuterNx < outerBase
+                    if (outerBase <= 0) continue
+                    const maxDx = outerBase / halfOuterNx
+                    const pxMin = Math.max(0, Math.floor((50 - maxDx) / invW - 0.5))
+                    const pxMax = Math.min(spriteW - 1, Math.ceil((50 + maxDx) / invW - 0.5))
+                    const innerBase = 0.5 + 0.5 * dy * innerNy
+                    const up = (1 - vy * 0.01) * 1.18
+                    const hMidBase = -0.18 + up * cosMid
+                    const hTopBase = -0.18 + up * cosTop
                     const rowOffset = py * spriteW * 4
-                    for (let px = 0; px < spriteW; px++) {
-                        const vx = ((px + 0.5) / spriteW) * 100
+                    for (let px = pxMin; px <= pxMax; px++) {
+                        const vx = (px + 0.5) * invW
                         const dx = vx - 50
+                        const oA = outerBase + dx * halfOuterNx
+                        const oB = outerBase - dx * halfOuterNx
+                        if (oA <= 0 || oB <= 0) continue
                         const outerMask =
-                            sampleStops(edgeStops, 0.5 + 0.5 * (dx * outerNx + outerDy)) *
-                            sampleStops(edgeStops, 0.5 + 0.5 * (-dx * outerNx + outerDy))
+                            edgeLut[oA >= 1 ? edgeLutSize : (oA * edgeLutSize) | 0]! *
+                            edgeLut[oB >= 1 ? edgeLutSize : (oB * edgeLutSize) | 0]!
                         if (outerMask <= 0) continue
+                        const iA = innerBase + dx * halfInnerNx
+                        const iB = innerBase - dx * halfInnerNx
                         const innerMask =
-                            sampleStops(edgeStops, 0.5 + 0.5 * (dx * innerNx + innerDy)) *
-                            sampleStops(edgeStops, 0.5 + 0.5 * (-dx * innerNx + innerDy))
-                        const a1 = vAlpha * 0.5 * outerMask
-                        const a2 = vAlpha * 0.6 * innerMask
-                        const alpha = a1 + a2 * (1 - a1)
+                            iA > 0 && iB > 0
+                                ? edgeLut[iA >= 1 ? edgeLutSize : (iA * edgeLutSize) | 0]! *
+                                  edgeLut[iB >= 1 ? edgeLutSize : (iB * edgeLutSize) | 0]!
+                                : 0
+                        const xShift = (vx * 0.01 - 0.5) * 1.05 * sinMid
+                        const vMask = Math.min(maskFactor(hMidBase - xShift), maskFactor(hTopBase - xShift))
+                        if (vMask <= 0) continue
+                        const effV = vAlpha * vMask
+                        const a1 = effV * 0.5 * outerMask
+                        const a2 = effV * 0.6 * innerMask
+                        const alphaByte = Math.round(Math.min(1, a1 + a2 * (1 - a1)) * 255)
+                        if (alphaByte <= 0) continue
                         const at = rowOffset + px * 4
-                        data[at] = rgb[0]
-                        data[at + 1] = rgb[1]
-                        data[at + 2] = rgb[2]
-                        data[at + 3] = Math.round(Math.min(1, alpha) * 255)
+                        full[at] = r
+                        full[at + 1] = g
+                        full[at + 2] = b
+                        full[at + 3] = alphaByte
+                        if (px < minPx) minPx = px
+                        if (px > maxPx) maxPx = px
+                        if (py < minPy) minPy = py
+                        if (py > maxPy) maxPy = py
                     }
                 }
-                sctx.putImageData(image, 0, 0)
-                return offscreen
-            }
-            let beamSprites: HTMLCanvasElement[] | null = null
-            const ensureBeamSprites = () => {
-                if (beamSprites) return beamSprites
-                const cache = new Map<string, HTMLCanvasElement>()
-                beamSprites = beamDefs.map((beam) => {
-                    const key = `${beam.tone}:${beam.width}`
-                    let sprite = cache.get(key)
-                    if (!sprite) {
-                        sprite = makeBeamSprite(beam.tone, beam.width)
-                        cache.set(key, sprite)
+                const offscreen = document.createElement("canvas")
+                if (maxPx < minPx || maxPy < minPy) {
+                    offscreen.width = 1
+                    offscreen.height = 1
+                    return { canvas: offscreen, u0: 0, v0: 0, uw: 0, vh: 0 }
+                }
+                // Keep a 1px transparent border around the tight crop so bilinear filtering stays soft at edges
+                const cropX = Math.max(0, minPx - 1)
+                const cropY = Math.max(0, minPy - 1)
+                const cropW = Math.min(spriteW - cropX, maxPx - cropX + 2)
+                const cropH = Math.min(spriteH - cropY, maxPy - cropY + 2)
+                offscreen.width = cropW
+                offscreen.height = cropH
+                const sctx = offscreen.getContext("2d")
+                if (sctx) {
+                    const image = sctx.createImageData(cropW, cropH)
+                    const out = image.data
+                    const srcStride = spriteW * 4
+                    const dstStride = cropW * 4
+                    for (let y = 0; y < cropH; y++) {
+                        const srcStart = (cropY + y) * srcStride + cropX * 4
+                        out.set(full.subarray(srcStart, srcStart + dstStride), y * dstStride)
                     }
-                    return sprite
-                })
-                return beamSprites
+                    sctx.putImageData(image, 0, 0)
+                }
+                return {
+                    canvas: offscreen,
+                    u0: cropX / spriteW - 0.5,
+                    v0: cropY / spriteH - 1,
+                    uw: cropW / spriteW,
+                    vh: cropH / spriteH,
+                }
             }
+            const beamSprites: (BeamSprite | null)[] = beamDefs.map(() => null)
+            let spritesReady = false
+            const ensureBeamSprites = () => {
+                if (spritesReady) return beamSprites as BeamSprite[]
+                for (let i = 0; i < beamDefs.length; i++) {
+                    beamSprites[i] ??= makeBeamSprite(beamDefs[i]!)
+                }
+                spritesReady = true
+                return beamSprites as BeamSprite[]
+            }
+            // Warm one beam sprite per idle slice after load so scrolling to the footer never stalls
+            let nextWarmSprite = 0
+            const warmNextSprite = () => {
+                if (spritesReady || nextWarmSprite >= beamDefs.length) return
+                beamSprites[nextWarmSprite] ??= makeBeamSprite(beamDefs[nextWarmSprite]!)
+                nextWarmSprite++
+                if (nextWarmSprite >= beamDefs.length) {
+                    spritesReady = true
+                    return
+                }
+                if (window.requestIdleCallback) window.requestIdleCallback(warmNextSprite, { timeout: 3000 })
+                else window.setTimeout(warmNextSprite, 120)
+            }
+            if (window.requestIdleCallback) window.requestIdleCallback(warmNextSprite, { timeout: 2500 })
+            else window.setTimeout(warmNextSprite, 800)
 
             const maxBeamsWidth = 960
             const maxBeamsHeight = 560
@@ -348,7 +443,6 @@ const bubbles = columns.map((x, index) => ({
             const coarsePointer = window.matchMedia("(any-pointer: coarse)")
             let cw = 0
             let ch = 0
-            let maskGradient: CanvasGradient | null = null
             let painted = false
             let beamsOn = false
             let beamsFrame = 0
@@ -374,9 +468,9 @@ const bubbles = columns.map((x, index) => ({
             }
 
             const drawBeams = (seconds: number) => {
-                if (cw <= 0 || ch <= 0 || !maskGradient) return
+                if (cw <= 0 || ch <= 0) return
                 const sprites = ensureBeamSprites()
-                ctx.globalCompositeOperation = "source-over"
+                ctx.setTransform(1, 0, 0, 1, 0, 0)
                 ctx.globalAlpha = 1
                 ctx.clearRect(0, 0, cw, ch)
                 const beamW = ch * 1.05
@@ -384,20 +478,17 @@ const bubbles = columns.map((x, index) => ({
                 const pivotX = cw * 0.5
                 const pivotY = ch * 1.18
                 for (let i = 0; i < beamDefs.length; i++) {
-                    const beam = beamDefs[i]!
-                    const { angle, opacity } = beamPose(beam, seconds)
-                    ctx.save()
-                    ctx.translate(pivotX, pivotY)
-                    ctx.rotate((angle * Math.PI) / 180)
+                    const sprite = sprites[i]!
+                    if (sprite.uw <= 0 || sprite.vh <= 0) continue
+                    const { angle, opacity } = beamPose(beamDefs[i]!, seconds)
+                    const rad = (angle * Math.PI) / 180
+                    const cos = Math.cos(rad)
+                    const sin = Math.sin(rad)
+                    ctx.setTransform(cos, sin, -sin, cos, pivotX, pivotY)
                     ctx.globalAlpha = opacity
-                    ctx.drawImage(sprites[i]!, -beamW * 0.5, -beamH, beamW, beamH)
-                    ctx.restore()
+                    ctx.drawImage(sprite.canvas, sprite.u0 * beamW, sprite.v0 * beamH, sprite.uw * beamW, sprite.vh * beamH)
                 }
-                ctx.globalCompositeOperation = "destination-in"
-                ctx.globalAlpha = 1
-                ctx.fillStyle = maskGradient
-                ctx.fillRect(0, 0, cw, ch)
-                ctx.globalCompositeOperation = "source-over"
+                ctx.setTransform(1, 0, 0, 1, 0, 0)
                 if (!painted) {
                     painted = true
                     beamsEl.dataset.painted = ""
@@ -454,11 +545,6 @@ const bubbles = columns.map((x, index) => ({
                     ch = nextH
                     beamsCanvas.width = cw
                     beamsCanvas.height = ch
-                    maskGradient = ctx.createLinearGradient(0, ch, 0, 0)
-                    maskGradient.addColorStop(0, "rgba(0, 0, 0, 0)")
-                    maskGradient.addColorStop(0.13, "rgba(0, 0, 0, 1)")
-                    maskGradient.addColorStop(0.74, "rgba(0, 0, 0, 1)")
-                    maskGradient.addColorStop(1, "rgba(0, 0, 0, 0)")
                     drawBeams(elapsed)
                 }
                 syncBeams()
@@ -490,7 +576,7 @@ const bubbles = columns.map((x, index) => ({
                 abyss.toggleAttribute("data-on", on)
                 if (abyss === beamsEl) setBeamsOn?.(on)
             },
-            { rootMargin: abyss === beamsEl ? "400px" : "200px" },
+            { rootMargin: abyss === beamsEl ? "120px" : "200px" },
         ).observe(abyss)
     }
 </script>
@@ -513,8 +599,6 @@ const bubbles = columns.map((x, index) => ({
         height: var(--reach);
         overflow: clip;
         pointer-events: none;
-        /* The light comes out of nothing at the floor and ends in nothing at the top, so no straight edge shows either way */
-        mask-image: linear-gradient(to top, transparent, #000 13%, #000 74%, transparent);
     }
 
     .floor-light {
@@ -591,15 +675,16 @@ const bubbles = columns.map((x, index) => ({
         display: block;
         opacity: 0;
         filter: none;
-        animation: bubble-rise var(--rise-for) linear var(--wait) infinite paused;
+        transform: translate(0, 0);
     }
 
     :global(html:not([data-still])) .bubble[data-bubble="gold"] {
         filter: drop-shadow(0 0 6px color-mix(in srgb, var(--color-gold) 55%, transparent));
     }
 
+    /* Attach bubble-rise only while the sea floor is near the viewport so offscreen bubbles hold no layers */
     :global(html:not([data-still])) .abyss[data-on] .bubble {
-        animation-play-state: running;
+        animation: bubble-rise var(--rise-for) linear var(--wait) infinite;
     }
 
     /* On tablets and coarse pointers the sea floor keeps a shorter band, and the floor's own glow stays low */
@@ -632,18 +717,19 @@ const bubbles = columns.map((x, index) => ({
         }
     }
 
+    /* Vertical entry and exit fades match the sea floor's 13% bottom and 74% top band without a container mask */
     @keyframes bubble-rise {
         0% {
             transform: translate3d(0, 0, 0) rotate(0deg) scale(0.7);
             opacity: 0;
         }
-        8% {
+        13% {
             opacity: var(--bubble-peak, 0.9);
         }
         50% {
             transform: translate3d(var(--sway), calc(var(--reach) * -0.5), 0) rotate(calc(var(--turn) * 0.5)) scale(1);
         }
-        82% {
+        74% {
             opacity: var(--bubble-late, 0.55);
         }
         100% {
@@ -803,77 +889,92 @@ const bubbles = columns.map((x, index) => ({
         animation-range: entry 0% entry 100%;
     }
 
-    .afloat {
-        animation: ending-float 12.2s ease-in-out infinite paused;
+    /* Keep a permanent 2D identity transform on animated ending layers so attaching animations under
+       .ending[data-on] never flips containing blocks or triggers layout when approaching the footer */
+    .afloat,
+    .cap,
+    .looks,
+    .conductor .fan,
+    .conductor .fold,
+    .conductor .eye,
+    .conductor .brow,
+    .conductor .cheek,
+    .conductor .hole-flow,
+    .conductor .hole-violet,
+    .hole-ring {
+        transform: translate(0, 0);
     }
 
-    .cap {
-        animation: cap-fill 8.6s ease-in-out infinite paused;
+    /* Attach ending animations only while the sea floor is near the viewport so offscreen parts hold no layers */
+    :global(html:not([data-still])) .ending[data-on] .afloat {
+        animation: ending-float 12.2s ease-in-out infinite;
     }
 
-    .conductor .fan {
-        animation: cap-fan-fill 3.1s ease-in-out infinite alternate paused;
+    :global(html:not([data-still])) .ending[data-on] .cap {
+        animation: cap-fill 8.6s ease-in-out infinite;
     }
 
-    .conductor .fold {
-        animation: cap-fold-fill 3.7s ease-in-out infinite alternate paused;
+    :global(html:not([data-still])) .ending[data-on] .conductor .fan {
+        animation: cap-fan-fill 3.1s ease-in-out infinite alternate;
+    }
+
+    :global(html:not([data-still])) .ending[data-on] .conductor .fold {
+        animation: cap-fold-fill 3.7s ease-in-out infinite alternate;
     }
 
     /* The eyes rest on a place, then glide to the next in about a third of a second, starting and landing softly as the hero's do */
-    .alive[data-live] .looks {
-        animation: ending-look 11s cubic-bezier(0.45, 0, 0.2, 1) infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .looks {
+        animation: ending-look 11s cubic-bezier(0.45, 0, 0.2, 1) infinite;
     }
 
-    .alive[data-live] .eye {
-        animation: ending-blink 5.3s linear infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .eye {
+        animation: ending-blink 5.3s linear infinite;
     }
 
-    .alive[data-live] .brow {
-        animation: ending-brow 7.3s ease-in-out infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .brow {
+        animation: ending-brow 7.3s ease-in-out infinite;
     }
 
-    .alive[data-live] .brow-right {
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .brow-right {
         animation-duration: 9.1s;
         animation-delay: -3s;
     }
 
-    .alive[data-live] .cheek {
-        animation: ending-cheek 4.7s ease-in-out infinite alternate paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .cheek {
+        animation: ending-cheek 4.7s ease-in-out infinite alternate;
     }
 
-    .alive[data-live] .cheek-right {
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .cheek-right {
         animation-duration: 5.9s;
         animation-direction: alternate-reverse;
     }
 
-    .alive[data-live] .hole-flow {
-        animation: ending-disk 4.9s ease-in-out infinite alternate paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .hole-flow {
+        animation: ending-disk 4.9s ease-in-out infinite alternate;
     }
 
-    .alive[data-live] .hole-violet {
-        animation: ending-disk 6.3s ease-in-out infinite alternate-reverse paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .hole-violet {
+        animation: ending-disk 6.3s ease-in-out infinite alternate-reverse;
     }
 
     .alive[data-live] .hole-ring {
         opacity: 1;
-        animation: ending-spin 5.3s linear infinite paused;
     }
 
-    .alive[data-live] .charge {
-        animation: ending-charge-show 8s linear infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .hole-ring {
+        animation: ending-spin 5.3s linear infinite;
     }
 
-    .alive[data-live] .charge-glow {
-        animation: ending-charge-glow 8s ease-in-out infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .charge {
+        animation: ending-charge-show 8s linear infinite;
     }
 
-    .alive[data-live] .charge i {
-        animation: ending-charge-run 8s cubic-bezier(0.3, 0.1, 0.4, 1) infinite paused;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .charge-glow {
+        animation: ending-charge-glow 8s ease-in-out infinite;
     }
 
-    /* Only while it can be seen */
-    :global(html:not([data-still])) .ending[data-on] :is(.afloat, .cap, .fan, .fold, .looks, .eye, .brow, .cheek, .hole-flow, .hole-violet, .hole-ring, .charge, .charge-glow, .charge i) {
-        animation-play-state: running;
+    :global(html:not([data-still])) .ending[data-on] .alive[data-live] .charge i {
+        animation: ending-charge-run 8s cubic-bezier(0.3, 0.1, 0.4, 1) infinite;
     }
 
     @keyframes ending-rise {
@@ -917,7 +1018,7 @@ const bubbles = columns.map((x, index) => ({
         66%,
         81%,
         100% {
-            transform: none;
+            transform: translate3d(0, 0, 0);
         }
         25%,
         41% {
@@ -937,7 +1038,7 @@ const bubbles = columns.map((x, index) => ({
         0%,
         90%,
         100% {
-            transform: none;
+            transform: translate3d(0, 0, 0);
             clip-path: inset(0% 0% 0% 0% round 0%);
             opacity: 1;
         }
@@ -963,7 +1064,7 @@ const bubbles = columns.map((x, index) => ({
         0%,
         58%,
         100% {
-            transform: none;
+            transform: translate3d(0, 0, 0);
         }
         72% {
             transform: translate3d(0, -14%, 0) rotate(-3deg);
@@ -992,6 +1093,10 @@ const bubbles = columns.map((x, index) => ({
     }
 
     @keyframes ending-spin {
+        /* Match transform functions so a full turn cannot collapse to the identity matrix. */
+        from {
+            transform: rotate(0deg);
+        }
         to {
             transform: rotate(360deg);
         }
@@ -1034,7 +1139,7 @@ const bubbles = columns.map((x, index) => ({
 
     @keyframes cap-fan-fill {
         0% {
-            transform: none;
+            transform: scale(1, 1) rotate(0deg);
         }
         48% {
             transform: scale(1.03, 1.09) rotate(1deg);
@@ -1049,7 +1154,7 @@ const bubbles = columns.map((x, index) => ({
 
     @keyframes cap-fold-fill {
         0% {
-            transform: none;
+            transform: scale(1, 1) rotate(0deg);
         }
         60% {
             transform: scale(1.015, 1.035) rotate(-0.5deg);

@@ -237,6 +237,11 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         delete document.documentElement.dataset.heroGliding
         delete hero.dataset.gliding
         lastHeaderTransform = ""
+        syncWheelListener()
+        if (partsDeferred && !partsStarted && inView) {
+            partsDeferred = false
+            scheduleParts()
+        }
         queueMicrotask(() => {
             if (!glideActive && !released) window.dispatchEvent(new Event("fluxerly:hero-glide"))
         })
@@ -248,10 +253,15 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         glideVel = 0
         glideFromVel = 0
         nativeScrollVel = 0
+        syncWheelListener()
         if (wasActive) {
             delete document.documentElement.dataset.heroGliding
             delete hero.dataset.gliding
             lastHeaderTransform = ""
+            if (partsDeferred && !partsStarted && inView) {
+                partsDeferred = false
+                scheduleParts()
+            }
             window.dispatchEvent(new Event("fluxerly:hero-glide"))
         }
     }
@@ -266,6 +276,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         const dir = goingDown ? 1 : -1
         const glideDir = goingDown ? "down" : "up"
         glideActive = true
+        syncWheelListener()
         document.documentElement.dataset.heroGliding = glideDir
         hero.dataset.gliding = glideDir
         window.dispatchEvent(new Event("fluxerly:hero-glide"))
@@ -411,7 +422,10 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
         if (trackPointer && immersive && inView && world.layout && pointer.inside) watchPointer()
     }
-    const onScroll = () => syncScroll(true)
+    const onScroll = () => {
+        if (glideWriting) return
+        syncScroll(true)
+    }
     window.addEventListener("scroll", onScroll, { passive: true })
 
     const measurePage = () => {
@@ -861,6 +875,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         } else if (prevStacked) {
             scheduleWarmUnderwater()
         }
+        syncWheelListener()
     }
 
     const start = () => {
@@ -887,6 +902,11 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         const didRelayout = needsRelayout && loaded && !released && !disposed
         if (didRelayout) applyRelayout()
         world.setInView(true)
+        syncWheelListener()
+        if (partsDeferred && !partsStarted && inView && !glideActive) {
+            partsDeferred = false
+            scheduleParts()
+        }
         if (syncScrollNow && immersive) onScroll()
         if (didRelayout && inView && !document.hidden && !disposed && !released) {
             tick(nowSeconds())
@@ -915,6 +935,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             } else {
                 world.setInView(false)
                 cancelGlide()
+                syncWheelListener()
                 stop()
                 // Only park DOM back to rest when scrolled to top; never un-hide copy while scrolled below Hero
                 if (!disposed && conductorOwner === owner && pageY <= heroTop + 4 && Math.abs(pose.lift) > 1) {
@@ -1179,6 +1200,23 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     ]
 
     let immersive = false
+    let wheelListening = false
+    // Attach the non-passive wheel listener only while the wide Hero is near the viewport or gliding, so
+    // scrolling anywhere down in Night or the footer stays on the compositor thread without main-thread hit-tests
+    const syncWheelListener = () => {
+        const want =
+            immersive &&
+            !disposed &&
+            !released &&
+            supportsScrollTimeline &&
+            Boolean(world.layout && !world.layout.stacked) &&
+            (inView || glideActive)
+        if (want === wheelListening) return
+        wheelListening = want
+        if (want) window.addEventListener("wheel", onWheel, { passive: false })
+        else window.removeEventListener("wheel", onWheel)
+    }
+
     const setImmersive = (on: boolean) => {
         if (on === immersive) return
         immersive = on
@@ -1186,11 +1224,8 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             if (on) target?.addEventListener(type, listener, { passive: true })
             else target?.removeEventListener(type, listener)
         }
-        if (on) window.addEventListener("wheel", onWheel, { passive: false })
-        else {
-            window.removeEventListener("wheel", onWheel)
-            cancelGlide()
-        }
+        if (!on) cancelGlide()
+        syncWheelListener()
         tweenTo("immerse", on ? 1 : 0, 1.2, power2InOut)
         if (!on) {
             exploreHovered = false
@@ -1229,6 +1264,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
         cancelGlide()
         setImmersive(false)
+        syncWheelListener()
         killAllTweens()
         document.removeEventListener("visibilitychange", onVisibility)
         viewObserver.disconnect()
@@ -1282,9 +1318,15 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     let faceStarted = false
     let partsStarted = false
+    let partsDeferred = false
 
     const startParts = () => {
         if (partsStarted || disposed || released || conductorOwner !== owner) return
+        if (glideActive || !inView) {
+            partsDeferred = true
+            return
+        }
+        partsDeferred = false
         partsStarted = true
         cancelDeferredParts()
         world.loadParts().catch((reason) => {

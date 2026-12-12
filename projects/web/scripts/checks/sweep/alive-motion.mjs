@@ -467,6 +467,12 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                             return true
                         }))
                     if (headBelow) {
+                        await frames(page)
+                        const angle = await page.locator(".hole-ring").evaluate((ring) => {
+                            const m = new DOMMatrix(getComputedStyle(ring).transform)
+                            return (Math.atan2(m.b, m.a) * 180 / Math.PI + 360) % 360
+                        })
+                        if (Math.abs(angle - 200) > 1) report(`The fallback rim stopped turning at ${angle.toFixed(1)} degrees`, "/")
                         const box = await page.locator(".hole-rim").boundingBox()
                         const picture = async () =>
                             sharp(await page.screenshot({ clip: box }))
@@ -545,6 +551,17 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                             { timeout: 60000, polling: 100 },
                         )
                         .catch(() => {})
+                    // A non-passive listener on window would force every wheel event through the
+                    // main thread even here, far beyond the hero's scroll interaction.
+                    const cdp = await context.newCDPSession(page)
+                    try {
+                        const { result } = await cdp.send("Runtime.evaluate", { expression: "window" })
+                        const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId, depth: 0 })
+                        if (listeners.some((listener) => listener.type === "wheel" && !listener.passive))
+                            report("A blocking wheel listener is still attached at the footer", "/")
+                    } finally {
+                        await cdp.detach()
+                    }
                     const shaders = await page.evaluate(() => {
                         const sources = (canvas) => {
                             const gl = canvas?.getContext("webgl2")
@@ -613,7 +630,9 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         // Back at the top with the page end held on screen too
                         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))
                         await page.addStyleTag({
-                            content: ".ending{position:fixed!important;left:0;right:0;bottom:0;z-index:50}",
+                            // CSS animations are recreated when the footer comes back into view.
+                            // Hold their position too, so both samples measure only the WebGL shader.
+                            content: ".ending{position:fixed!important;left:0;right:0;bottom:0;z-index:50}.ending *{animation-play-state:paused!important}",
                         })
                         const shown = await page.evaluate(() => {
                             const box = document.querySelector(".hole-face").getBoundingClientRect()

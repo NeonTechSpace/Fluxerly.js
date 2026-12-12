@@ -8,6 +8,17 @@ import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
 import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
+import {
+    clampSplit,
+    defaultWideMidPct,
+    defaultWideSplitPct,
+    maxSplitPct,
+    minSplitPct,
+    parseStoredPanePref,
+    parseStoredSplitPct,
+    parseStoredWideSplits,
+    resolveEffectivePanes,
+} from "../src/lib/playground-layout.ts"
 import { relative as shimRelative, resolve as shimResolve } from "../src/playground-runtime/shims/node-misc.ts"
 import { attrValue, hasClass } from "./support/html-markup.ts"
 import {
@@ -4037,4 +4048,41 @@ test("The sandbox makes one bounded JavaScript request and stops on a failed or 
             harness.unmount()
         }
     }
+})
+
+test("playground-layout helpers parse, clamp and resolve stored pane preferences consistently", () => {
+    assert.equal(parseStoredPanePref("1"), "1")
+    assert.equal(parseStoredPanePref("2"), "2")
+    assert.equal(parseStoredPanePref("3"), "3")
+    for (const invalid of [null, "", "0", "4", " 1 ", "single"]) {
+        assert.equal(parseStoredPanePref(invalid), null)
+    }
+
+    assert.equal(parseStoredSplitPct("54"), 54)
+    assert.equal(parseStoredSplitPct("34"), 34)
+    assert.equal(parseStoredSplitPct("66"), 66)
+    assert.equal(parseStoredSplitPct(" 62.34 "), 62.3)
+    assert.equal(clampSplit(10), minSplitPct)
+    assert.equal(clampSplit(90), maxSplitPct)
+    for (const invalid of [null, "", "   ", "33.9", "66.1", "abc", "NaN", "Infinity"]) {
+        assert.equal(parseStoredSplitPct(invalid), null)
+    }
+
+    assert.equal(parseStoredWideSplits(null, null), null)
+    assert.deepEqual(parseStoredWideSplits("34", "28"), { wideSplitPct: 34, wideMidPct: 28 })
+    assert.deepEqual(parseStoredWideSplits("50", "40"), { wideSplitPct: 50, wideMidPct: 26 })
+    assert.deepEqual(parseStoredWideSplits("abc", "99"), {
+        wideSplitPct: defaultWideSplitPct,
+        wideMidPct: defaultWideMidPct,
+    })
+
+    assert.equal(resolveEffectivePanes("1", true, false), 1)
+    assert.equal(resolveEffectivePanes("2", true, true), 1)
+    assert.equal(resolveEffectivePanes("3", true, true), 1)
+    assert.equal(resolveEffectivePanes("1", false, false), 1)
+    assert.equal(resolveEffectivePanes("2", false, false), 2)
+    assert.equal(resolveEffectivePanes("3", false, false), 2)
+    assert.equal(resolveEffectivePanes("1", false, true), 1)
+    assert.equal(resolveEffectivePanes("2", false, true), 2)
+    assert.equal(resolveEffectivePanes("3", false, true), 3)
 })

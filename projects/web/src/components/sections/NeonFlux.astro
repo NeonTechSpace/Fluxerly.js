@@ -685,6 +685,7 @@ const proofs = [
         width: var(--orbit-icon);
         height: auto;
         margin: calc(var(--orbit-icon) / -2);
+        transform: translate(0, 0);
     }
 
     .orbit img:nth-child(1) {
@@ -707,17 +708,13 @@ const proofs = [
         left: 0;
     }
 
-    .orbit {
-        animation: nf-orbit 54s linear infinite paused;
+    /* Attach the orbit rotation only while the ring is on screen so scrolling above it holds no active layers */
+    :global(html:not([data-still])) .orbit[data-seen] {
+        animation: nf-orbit 54s linear infinite;
     }
 
-    .orbit img {
-        animation: nf-orbit 54s linear infinite reverse paused;
-    }
-
-    :global(html:not([data-still])) .orbit[data-seen],
     :global(html:not([data-still])) .orbit[data-seen] img {
-        animation-play-state: running;
+        animation: nf-orbit 54s linear infinite reverse;
     }
 
     /* Keep initial tab messages readable without scrolling; animate staggered arrivals only when switching tabs in Motion */

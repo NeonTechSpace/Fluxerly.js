@@ -37,6 +37,25 @@ const oceanPlankton = [
     { x: 82, d: 36, w: -5, s: 3.5, sway: 20 },
     { x: 92, d: 40, w: -18, s: 3, sway: -18 },
 ] as const
+
+// Sparse marine snow dots matching the 640x480 tile pattern across wide viewports without a full-viewport
+// semi-transparent composited SVG layer
+const marineSnowTile = [
+    { x: 72, y: 110, r: 1.8, color: "rgb(156 232 252 / 0.218)" },
+    { x: 236, y: 292, r: 1.4, color: "rgb(120 210 245 / 0.185)" },
+    { x: 404, y: 58, r: 2.1, color: "rgb(172 242 255 / 0.202)" },
+    { x: 518, y: 226, r: 1.6, color: "rgb(146 218 250 / 0.185)" },
+    { x: 332, y: 412, r: 1.9, color: "rgb(165 194 255 / 0.185)" },
+    { x: 154, y: 440, r: 1.3, color: "rgb(134 224 248 / 0.151)" },
+    { x: 594, y: 374, r: 1.6, color: "rgb(165 202 255 / 0.168)" },
+] as const
+const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
+    Array.from({ length: 3 }, (_, ty) =>
+        marineSnowTile
+            .map((dot) => ({ x: tx * 640 + dot.x, y: ty * 480 + dot.y, r: dot.r, color: dot.color }))
+            .filter((dot) => dot.x <= 2540 && dot.y <= 1360),
+    ).flat(),
+).flat()
 ---
 
 <div class="night" data-night>
@@ -71,8 +90,17 @@ const oceanPlankton = [
             }
         </div>
     </div>
-    <!-- Suspended aquatic marine snow at two parallax depths (GPU scroll timeline, 0ms JS) -->
-    <div class="field field-far" aria-hidden="true"></div>
+    <!-- Suspended aquatic marine snow rendered as sparse dots so scrolling never composites a full-viewport SVG texture -->
+    <div class="field field-far" aria-hidden="true">
+        {
+            marineSnowDots.map((dot) => (
+                <i
+                    class="snow-dot"
+                    style={`left: ${(dot.x - dot.r).toFixed(1)}px; top: ${(dot.y - dot.r).toFixed(1)}px; width: ${(dot.r * 2).toFixed(1)}px; height: ${(dot.r * 2).toFixed(1)}px; background: ${dot.color}`}
+                />
+            ))
+        }
+    </div>
     <div class="field field-near" aria-hidden="true"></div>
     <!-- Static 300px top feather in exact shallow-ocean color so Hero's bottom edge meets Night with zero seam -->
     <div class="night-surface-blend" aria-hidden="true"></div>
@@ -134,6 +162,8 @@ const oceanPlankton = [
         const isHeroGliding = () => Boolean(document.documentElement.dataset.heroGliding)
         // Content rises into view once, the first time the visitor sees it
         const riseItems = Array.from(night.querySelectorAll<HTMLElement>("[data-rise]"))
+        const riseTops = new Float32Array(riseItems.length).fill(Number.POSITIVE_INFINITY)
+        let riseMeasured = false
         let remainingRise = riseItems.length
         const markRisen = (element: Element) => {
             if (element.classList.contains("is-in")) return
@@ -151,12 +181,40 @@ const oceanPlankton = [
         )
         for (const element of riseItems) seen.observe(element)
 
+        const measureRiseTops = () => {
+            if (remainingRise <= 0) {
+                riseMeasured = true
+                return
+            }
+            const y = window.scrollY
+            for (let i = 0; i < riseItems.length; i++) {
+                const element = riseItems[i]!
+                if (element.classList.contains("is-in")) continue
+                riseTops[i] = element.getBoundingClientRect().top + y
+            }
+            riseMeasured = true
+        }
+
         const revealPassedRise = () => {
             if (remainingRise <= 0) return
             const limit = window.scrollY > 24 ? window.innerHeight + 48 : window.innerHeight * 0.92
             for (const element of riseItems) {
                 if (element.classList.contains("is-in")) continue
                 if (element.getBoundingClientRect().top <= limit) markRisen(element)
+            }
+        }
+
+        const revealPassedRiseCached = (y: number) => {
+            if (remainingRise <= 0) return
+            if (!riseMeasured) {
+                revealPassedRise()
+                return
+            }
+            const limit = y + (y > 24 ? viewport + 48 : viewport * 0.92)
+            for (let i = 0; i < riseItems.length; i++) {
+                const element = riseItems[i]!
+                if (element.classList.contains("is-in")) continue
+                if (riseTops[i]! <= limit) markRisen(element)
             }
         }
 
@@ -201,10 +259,17 @@ const oceanPlankton = [
 
         const backdrop = night.querySelector<HTMLElement>("[data-night-backdrop]")
         const fieldFar = night.querySelector<HTMLElement>(":scope > .field-far")
-        const camPlanes = [
-            { element: fieldFar, mx: -8, my: -5 },
-            { element: night.querySelector<HTMLElement>(":scope > .near"), mx: 22, my: 14 },
-        ]
+        const nearEl = night.querySelector<HTMLElement>(":scope > .near")
+        const nearNodes = nearEl ? Array.from(nearEl.querySelectorAll<HTMLElement>(":scope > .seed, :scope > .cloud")) : []
+        const nearNodeTop = new Float32Array(nearNodes.length)
+        const nearNodeTranslated = new Uint8Array(nearNodes.length)
+        const measureNearNodes = () => {
+            const y = scrollTop
+            for (let i = 0; i < nearNodes.length; i++) {
+                const rect = nearNodes[i]!.getBoundingClientRect()
+                nearNodeTop[i] = rect.top + y
+            }
+        }
         // The line runs from the npm coin at the horizon through every station to the last one
         const reveal = night.querySelector<HTMLElement>("[data-thread-reveal]")
         const svg = night.querySelector<SVGSVGElement>("[data-thread]")
@@ -480,6 +545,8 @@ const oceanPlankton = [
             collectPanels()
             measurePanels()
             measureFloats()
+            measureNearNodes()
+            measureRiseTops()
             sectionTops = sections.map((section) => section.getBoundingClientRect().top + window.scrollY)
             pageHeight = document.documentElement.scrollHeight
             // Beads are made again only for a stretch of line that changed, so a rebuild leaves the rest of them running
@@ -533,14 +600,14 @@ const oceanPlankton = [
         let beadStart: number | null = null
         let beadPausedAt: number | null = null
         // Each bead with the stretch of the night its animation covers, top and bottom in viewport pixels
-        let beads: { element: HTMLElement; animation: Animation; top: number; bottom: number; running: boolean }[] = []
+        let beads: { element: HTMLElement; frames: Keyframe[]; animation: Animation | null; top: number; bottom: number; active: boolean; running: boolean; frozen: boolean }[] = []
         let lastBeadKey = ""
 
         // A bead whose whole stretch lies within the first `unchanged` table entries stays as it is
         const makeBeads = (unchanged: number) => {
             const kept = threadShown ? beads.filter((_, k) => (((k + 1) * beadSpacing + beadLength / 2 + 3) / tableStep) + 1 < unchanged) : []
             for (const bead of beads.slice(kept.length)) {
-                bead.animation.cancel()
+                bead.animation?.cancel()
                 bead.element.remove()
             }
             beads = kept
@@ -578,29 +645,73 @@ const oceanPlankton = [
                 const bead = document.createElement("i")
                 bead.className = "bead"
                 beadLayer.append(bead)
-                const animation = bead.animate(frames, { duration: beadLoop, iterations: Infinity, easing: "linear" })
-                animation.pause()
-                animation.currentTime = 0
-                beads.push({ element: bead, animation, top, bottom, running: false })
+                beads.push({ element: bead, frames, animation: null, top, bottom, active: false, running: false, frozen: false })
             }
             runBeads()
         }
 
-        // A bead runs while its stretch of line is within a screen of the view, rejoining the shared stream
-        // where it stands now. Pausing into Still freezes beads in place rather than snapping them back to 0
+        // Only beads within the visible band keep an attached animation and compositor layer, rejoining the
+        // shared stream on entry and cancelling cleanly off screen. Still places visible beads statically without
+        // creating or cancelling animations while scrolling
         const runBeads = () => {
             const still = night.hasAttribute("data-still")
-            const viewTop = scrollTop - nightTop - viewport * 0.4
-            const viewBottom = scrollTop - nightTop + viewport * 1.4
+            const viewTop = scrollTop - nightTop - viewport * 0.15
+            const viewBottom = scrollTop - nightTop + viewport * 1.15
+            const pausedFraction = beadPausedAt !== null && beadStart !== null ? (Math.max(0, beadPausedAt - beadStart) % beadLoop) / beadLoop : 0
+            const pausedFrameIndex = Math.min(beadSteps, Math.round(pausedFraction * beadSteps))
             for (const bead of beads) {
-                const run = !still && bead.bottom >= viewTop && bead.top <= viewBottom
-                if (run === bead.running) continue
-                bead.running = run
-                if (run) {
+                const inBand = bead.bottom >= viewTop && bead.top <= viewBottom
+                if (!inBand) {
+                    if (bead.animation) {
+                        bead.animation.cancel()
+                        bead.animation = null
+                    }
+                    if (bead.frozen) {
+                        bead.frozen = false
+                        bead.element.style.transform = ""
+                        bead.element.style.opacity = ""
+                    }
+                    if (bead.active) {
+                        bead.active = false
+                        bead.element.removeAttribute("data-active")
+                    }
+                    bead.running = false
+                    continue
+                }
+                if (!bead.active) {
+                    bead.active = true
+                    bead.element.setAttribute("data-active", "")
+                }
+                if (still) {
+                    if (bead.animation) {
+                        bead.animation.pause()
+                        bead.running = false
+                    } else if (!bead.frozen) {
+                        const frame = bead.frames[pausedFrameIndex] ?? bead.frames[0]
+                        if (frame) {
+                            bead.element.style.transform = String(frame.transform ?? "")
+                            bead.element.style.opacity = String(frame.opacity ?? "1")
+                        }
+                        bead.frozen = true
+                        bead.running = false
+                    }
+                    continue
+                }
+                if (bead.frozen) {
+                    bead.frozen = false
+                    bead.element.style.transform = ""
+                    bead.element.style.opacity = ""
+                }
+                if (!bead.animation) {
+                    const animation = bead.element.animate(bead.frames, { duration: beadLoop, iterations: Infinity, easing: "linear" })
+                    animation.startTime = beadStart
+                    bead.animation = animation
+                    bead.running = true
+                    continue
+                }
+                if (!bead.running) {
+                    bead.running = true
                     bead.animation.startTime = beadStart
-                } else {
-                    bead.animation.pause()
-                    if (!still) bead.animation.currentTime = 0
                 }
             }
         }
@@ -648,8 +759,10 @@ const oceanPlankton = [
                 section?.toggleAttribute("data-reached", on)
                 if (section) {
                     if (on && allowSweep && !still) {
+                        const headingTop = sectionTops[index] ?? 0
+                        const headingVisible = headingTop >= scrollY - 220 && headingTop <= scrollY + viewport + 120
                         if (isHeroGliding()) pendingSweeps.add(section)
-                        else section.setAttribute("data-light-sweep", "")
+                        else if (headingVisible) section.setAttribute("data-light-sweep", "")
                     } else if (!on) {
                         pendingSweeps.delete(section)
                         section.removeAttribute("data-light-sweep")
@@ -679,6 +792,7 @@ const oceanPlankton = [
                     else link.removeAttribute("aria-current")
                 }
             }
+            if (remainingRise > 0) revealPassedRiseCached(scrollY)
             runBeads()
             if (nearCount > 0 && drawnLength > 0) wakeSignal()
             // The page moves under a resting pointer, so what the reader's light touches changes
@@ -687,6 +801,7 @@ const oceanPlankton = [
 
         // Companions turn a little toward the reader's light. Their centers on the page, measured with the line
         const floats = Array.from(night.querySelectorAll<HTMLElement>("[data-float]"))
+        const floatInners = floats.map((element) => element.querySelector<HTMLElement>(".float"))
         let floatBox = new Float32Array(0)
         const floatWritten: { tx: number; ty: number; rx: number; ry: number; lit: number }[] = floats.map(() => ({ tx: 0, ty: 0, rx: 0, ry: 0, lit: 0 }))
         const measureFloats = () => {
@@ -714,9 +829,22 @@ const oceanPlankton = [
         const writeCam = (x: number, y: number) => {
             if (Math.abs(x - camWritten.x) < 0.002 && Math.abs(y - camWritten.y) < 0.002) return
             const zero = (x === 0 && y === 0) || coarsePointer.matches
-            for (const plane of camPlanes) {
-                if (!plane.element) continue
-                plane.element.style.translate = zero ? "" : `${(x * plane.mx).toFixed(2)}px ${(y * plane.my).toFixed(2)}px`
+            if (fieldFar) {
+                fieldFar.style.translate = zero ? "" : `${(x * -8).toFixed(2)}px ${(y * -5).toFixed(2)}px`
+            }
+            const nearValue = zero ? "" : `${(x * 22).toFixed(2)}px ${(y * 14).toFixed(2)}px`
+            const bandTop = scrollTop - viewport * 0.6
+            const bandBottom = scrollTop + viewport * 1.6
+            for (let i = 0; i < nearNodes.length; i++) {
+                const node = nearNodes[i]!
+                const inView = !zero && nearNodeTop[i]! >= bandTop && nearNodeTop[i]! <= bandBottom
+                if (inView) {
+                    node.style.translate = nearValue
+                    nearNodeTranslated[i] = 1
+                } else if (nearNodeTranslated[i]) {
+                    node.style.translate = ""
+                    nearNodeTranslated[i] = 0
+                }
             }
             camWritten = { x, y }
         }
@@ -793,10 +921,23 @@ const oceanPlankton = [
         let writtenLevel = new Float32Array(0)
         let writtenX = new Float32Array(0)
         let writtenY = new Float32Array(0)
+        let writtenTorchX = new Float32Array(0)
+        let writtenTorchY = new Float32Array(0)
+        let panelLooks: { borderRadius: string; cornerShape: string; lightColor: string }[] = []
         // The light over each panel, made the first time a bead or the reader's light reaches it: a rim along
         // the panel's edge and a soft glow over its glass, each with one dot of light per slot, and the
         // reader's light on the glass
-        type PanelLight = { holder: HTMLElement; beads: HTMLElement[]; rim: HTMLElement[]; glow: HTMLElement[]; torch: HTMLElement; torchLayer: HTMLElement; beadLit: boolean; torchLit: boolean }
+        type PanelLight = {
+            holder: HTMLElement
+            beads: HTMLElement[]
+            rim: HTMLElement[]
+            glow: HTMLElement[]
+            slotOn: Uint8Array
+            torch: HTMLElement
+            torchLayer: HTMLElement
+            beadLit: boolean
+            torchLit: boolean
+        }
         let lights: (PanelLight | null)[] = []
         let drawnLength = 0
         let threadShown = false
@@ -840,6 +981,17 @@ const oceanPlankton = [
             writtenLevel = new Float32Array(count * slots)
             writtenX = new Float32Array(count * slots).fill(Number.NaN)
             writtenY = new Float32Array(count * slots).fill(Number.NaN)
+            writtenTorchX = new Float32Array(count).fill(Number.NaN)
+            writtenTorchY = new Float32Array(count).fill(Number.NaN)
+            // Read each panel's border and accent once during build so scrolling never calls getComputedStyle mid-frame
+            panelLooks = panels.map((panel) => {
+                const look = getComputedStyle(panel)
+                return {
+                    borderRadius: look.borderRadius,
+                    cornerShape: look.getPropertyValue("corner-shape").trim(),
+                    lightColor: look.getPropertyValue("--accent").trim() || "#46e3ef",
+                }
+            })
             for (const panel of panels) nearObserver.observe(panel)
         }
 
@@ -877,27 +1029,31 @@ const oceanPlankton = [
         }
 
         const makeLight = (index: number) => {
-            const panel = panels[index]
-            const look = getComputedStyle(panel)
+            const look = panelLooks[index] ?? { borderRadius: "", cornerShape: "", lightColor: "#46e3ef" }
             const holder = document.createElement("span")
             holder.className = "panel-light"
             holder.setAttribute("aria-hidden", "true")
-            holder.hidden = true
             holder.style.borderRadius = look.borderRadius
-            const cornerShape = look.getPropertyValue("corner-shape").trim()
-            if (cornerShape) holder.style.setProperty("corner-shape", cornerShape)
+            if (look.cornerShape) holder.style.setProperty("corner-shape", look.cornerShape)
             // The section's voice, which the layer does not inherit from outside the section
-            holder.style.setProperty("--light", look.getPropertyValue("--accent").trim() || "#46e3ef")
+            holder.style.setProperty("--light", look.lightColor)
             const torchLayer = document.createElement("span")
             torchLayer.className = "panel-light-torch"
-            torchLayer.hidden = true
             const glowLayer = document.createElement("span")
             glowLayer.className = "panel-light-glow"
-            glowLayer.hidden = true
             const rimLayer = document.createElement("span")
             rimLayer.className = "panel-light-rim"
-            rimLayer.hidden = true
-            const light: PanelLight = { holder, beads: [glowLayer, rimLayer], rim: [], glow: [], torch: torchLayer.appendChild(document.createElement("b")), torchLayer, beadLit: false, torchLit: false }
+            const light: PanelLight = {
+                holder,
+                beads: [glowLayer, rimLayer],
+                rim: [],
+                glow: [],
+                slotOn: new Uint8Array(slots),
+                torch: torchLayer.appendChild(document.createElement("b")),
+                torchLayer,
+                beadLit: false,
+                torchLit: false,
+            }
             for (let slot = 0; slot < slots; slot++) {
                 light.glow.push(glowLayer.appendChild(document.createElement("i")))
                 light.rim.push(rimLayer.appendChild(document.createElement("i")))
@@ -909,17 +1065,25 @@ const oceanPlankton = [
             return light
         }
 
-        // A panel's light layer shows while a bead or the reader's light is on it
+        // Toggle visibility via data-on instead of display:none (.hidden) so waking or hiding a panel light never triggers layout
         const showLight = (light: PanelLight) => {
             const on = light.beadLit || light.torchLit
-            if (light.holder.hidden === on) light.holder.hidden = !on
+            if (light.holder.hasAttribute("data-on") !== on) light.holder.toggleAttribute("data-on", on)
         }
 
         const setBeadLit = (light: PanelLight, on: boolean) => {
             if (light.beadLit === on) return
             light.beadLit = on
-            for (const layer of light.beads) layer.hidden = !on
+            for (const layer of light.beads) layer.toggleAttribute("data-on", on)
             showLight(light)
+        }
+
+        const setSlotOn = (light: PanelLight, slot: number, on: boolean) => {
+            const flag = on ? 1 : 0
+            if (light.slotOn[slot] === flag) return
+            light.slotOn[slot] = flag
+            light.rim[slot]!.toggleAttribute("data-on", on)
+            light.glow[slot]!.toggleAttribute("data-on", on)
         }
 
         const darkenPanels = () => {
@@ -929,8 +1093,9 @@ const oceanPlankton = [
             for (const light of lights) {
                 if (!light) continue
                 for (let slot = 0; slot < slots; slot++) {
-                    light.rim[slot].style.opacity = "0"
-                    light.glow[slot].style.opacity = "0"
+                    light.rim[slot]!.style.opacity = "0"
+                    light.glow[slot]!.style.opacity = "0"
+                    setSlotOn(light, slot, false)
                 }
                 setBeadLit(light, false)
             }
@@ -1032,8 +1197,9 @@ const oceanPlankton = [
                     const light = lights[p]
                     if (light) {
                         for (let slot = 0; slot < slots; slot++) {
-                            light.rim[slot].style.opacity = "0"
-                            light.glow[slot].style.opacity = "0"
+                            light.rim[slot]!.style.opacity = "0"
+                            light.glow[slot]!.style.opacity = "0"
+                            setSlotOn(light, slot, false)
                         }
                         setBeadLit(light, false)
                     }
@@ -1047,20 +1213,21 @@ const oceanPlankton = [
                 setBeadLit(light, true)
                 for (let slot = 0; slot < slots; slot++) {
                     const index = base + slot
-                    const level = slotLevel[index]
-                    if (Math.abs(level - writtenLevel[index]) > 0.005 || (level === 0 && writtenLevel[index] !== 0) || !shown) {
+                    const level = slotLevel[index]!
+                    setSlotOn(light, slot, level > 0)
+                    if (Math.abs(level - writtenLevel[index]!) > 0.005 || (level === 0 && writtenLevel[index] !== 0) || !shown) {
                         const opacity = level.toFixed(3)
-                        light.rim[slot].style.opacity = opacity
-                        light.glow[slot].style.opacity = opacity
+                        light.rim[slot]!.style.opacity = opacity
+                        light.glow[slot]!.style.opacity = opacity
                         writtenLevel[index] = level
                     }
-                    if (level > 0 && (!(Math.abs(slotX[index] - writtenX[index]) <= 0.4) || !(Math.abs(slotY[index] - writtenY[index]) <= 0.4) || !shown)) {
+                    if (level > 0 && (!(Math.abs(slotX[index]! - writtenX[index]!) <= 0.4) || !(Math.abs(slotY[index]! - writtenY[index]!) <= 0.4) || !shown)) {
                         // Panel pixels inside the zoomed page
-                        const place = `translate3d(${(slotX[index] / zoom).toFixed(2)}px, ${(slotY[index] / zoom).toFixed(2)}px, 0)`
-                        light.rim[slot].style.transform = place
-                        light.glow[slot].style.transform = place
-                        writtenX[index] = slotX[index]
-                        writtenY[index] = slotY[index]
+                        const place = `translate3d(${(slotX[index]! / zoom).toFixed(2)}px, ${(slotY[index]! / zoom).toFixed(2)}px, 0)`
+                        light.rim[slot]!.style.transform = place
+                        light.glow[slot]!.style.transform = place
+                        writtenX[index] = slotX[index]!
+                        writtenY[index] = slotY[index]!
                     }
                 }
             }
@@ -1120,11 +1287,14 @@ const oceanPlankton = [
                 ) {
                     return
                 }
-                element.style.setProperty("--tx", `${tx.toFixed(2)}px`)
-                element.style.setProperty("--ty", `${ty.toFixed(2)}px`)
-                element.style.setProperty("--rx", `${rx.toFixed(2)}deg`)
-                element.style.setProperty("--ry", `${ry.toFixed(2)}deg`)
-                element.style.setProperty("--lit", pull.toFixed(2))
+                const inner = floatInners[index]
+                if (pull > 0.005) {
+                    element.style.transform = `perspective(820px) translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
+                    if (inner) inner.style.filter = `brightness(${(1 + pull * 0.18).toFixed(3)})`
+                } else {
+                    element.style.transform = ""
+                    if (inner) inner.style.filter = ""
+                }
                 // Brightening is a filter on the moving layer, which costs a pass on every frame, so it is on only while lit
                 element.toggleAttribute("data-lit", pull > 0.005)
                 floatWritten[index] = { tx, ty, rx, ry, lit: pull }
@@ -1140,11 +1310,17 @@ const oceanPlankton = [
                 if (on || light?.torchLit) {
                     light ??= makeLight(index)
                     if (on) {
-                        light.torch.style.transform = `translate3d(${((lx - left) / zoom).toFixed(1)}px, ${((ly - top) / zoom).toFixed(1)}px, 0)`
+                        const tx = (lx - left) / zoom
+                        const ty = (ly - top) / zoom
+                        if (!(Math.abs(tx - writtenTorchX[index]!) <= 0.3) || !(Math.abs(ty - writtenTorchY[index]!) <= 0.3)) {
+                            light.torch.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`
+                            writtenTorchX[index] = tx
+                            writtenTorchY[index] = ty
+                        }
                     }
                     if (light.torchLit !== on) {
                         light.torchLit = on
-                        light.torchLayer.hidden = !on
+                        light.torchLayer.toggleAttribute("data-on", on)
                         showLight(light)
                     }
                 }
@@ -1225,7 +1401,7 @@ const oceanPlankton = [
 
         const onScroll = () => {
             scrollTop = window.scrollY
-            if (remainingRise > 0) revealPassedRise()
+            if (isHeroGliding()) return
             if (!built) {
                 ensureBuilt()
                 return
@@ -1302,6 +1478,8 @@ const oceanPlankton = [
             measureScroll()
             syncBackdropHeight(night.getBoundingClientRect().height)
             measureFloats()
+            measureNearNodes()
+            measureRiseTops()
             sectionTops = sections.map((section) => section.getBoundingClientRect().top + window.scrollY)
             pageHeight = document.documentElement.scrollHeight
             reach()
@@ -1385,7 +1563,12 @@ const oceanPlankton = [
         if (nearFold) {
             build()
         } else {
-            window.addEventListener("scroll", ensureBuilt, { once: true, passive: true })
+            const onFirstScroll = () => {
+                if (isHeroGliding()) return
+                window.removeEventListener("scroll", onFirstScroll)
+                ensureBuilt()
+            }
+            window.addEventListener("scroll", onFirstScroll, { passive: true })
             window.addEventListener(
                 "fluxerly:hero-ready",
                 () => {
@@ -1395,10 +1578,18 @@ const oceanPlankton = [
                     deferredTimer = window.setTimeout(() => {
                         deferredTimer = 0
                         if (built) return
+                        if (isHeroGliding()) {
+                            pendingRebuild = true
+                            return
+                        }
                         if (window.requestIdleCallback) {
                             deferredIdle = window.requestIdleCallback(
                                 () => {
                                     deferredIdle = 0
+                                    if (isHeroGliding()) {
+                                        pendingRebuild = true
+                                        return
+                                    }
                                     ensureBuilt()
                                 },
                                 { timeout: 1200 },
@@ -1410,7 +1601,14 @@ const oceanPlankton = [
                 },
                 { once: true },
             )
-            deferredTimer = window.setTimeout(ensureBuilt, 4000)
+            deferredTimer = window.setTimeout(() => {
+                deferredTimer = 0
+                if (isHeroGliding()) {
+                    pendingRebuild = true
+                    return
+                }
+                ensureBuilt()
+            }, 4000)
         }
     }
 </script>
@@ -1525,6 +1723,7 @@ const oceanPlankton = [
         border-radius: 50%;
         background: radial-gradient(circle, rgb(172 242 255 / 0.56) 0%, rgb(92 212 242 / 0.18) 38%, transparent 72%);
         opacity: 0;
+        transform: translate(0, 0);
         animation: plankton-drift var(--d) linear var(--w) infinite paused;
     }
 
@@ -1561,6 +1760,7 @@ const oceanPlankton = [
         width: var(--size);
         height: var(--size);
         opacity: 0;
+        transform: translate(0, 0);
         animation: ocean-bubble-rise var(--rise-for) linear var(--wait) infinite paused;
     }
 
@@ -1628,10 +1828,19 @@ const oceanPlankton = [
         bottom: auto;
         height: calc(100lvh / var(--page-zoom, 1));
         margin-bottom: calc(-100lvh / var(--page-zoom, 1));
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='480'%3E%3Ccircle cx='72' cy='110' r='1.8' fill='rgb(156,232,252)' fill-opacity='0.26'/%3E%3Ccircle cx='236' cy='292' r='1.4' fill='rgb(120,210,245)' fill-opacity='0.22'/%3E%3Ccircle cx='404' cy='58' r='2.1' fill='rgb(172,242,255)' fill-opacity='0.24'/%3E%3Ccircle cx='518' cy='226' r='1.6' fill='rgb(146,218,250)' fill-opacity='0.22'/%3E%3Ccircle cx='332' cy='412' r='1.9' fill='rgb(165,194,255)' fill-opacity='0.22'/%3E%3Ccircle cx='154' cy='440' r='1.3' fill='rgb(134,224,248)' fill-opacity='0.18'/%3E%3Ccircle cx='594' cy='374' r='1.6' fill='rgb(165,202,255)' fill-opacity='0.20'/%3E%3C/svg%3E");
-        background-size: 640px 480px;
-        opacity: 0.84;
+        overflow: hidden;
+        contain: strict;
+        background-image: none;
+        opacity: 1;
+        translate: 0 0;
+        will-change: auto;
         animation: none;
+    }
+
+    .snow-dot {
+        position: absolute;
+        border-radius: 50%;
+        pointer-events: none;
     }
 
     .night > :global(.field-near) {
@@ -1712,7 +1921,15 @@ const oceanPlankton = [
         position: absolute;
         z-index: 3;
         corner-shape: squircle;
+        contain: layout style paint;
         pointer-events: none;
+    }
+
+    .night :global(.panel-light:not([data-on])),
+    .night :global(.panel-light-torch:not([data-on])),
+    .night :global(.panel-light-glow:not([data-on])),
+    .night :global(.panel-light-rim:not([data-on])) {
+        visibility: hidden;
     }
 
     .night :global(.panel-light-rim),
@@ -1748,6 +1965,12 @@ const oceanPlankton = [
         border-radius: 50%;
         background: radial-gradient(closest-side, var(--light), transparent);
         opacity: 0;
+        visibility: hidden;
+        transform: translate(0, 0);
+    }
+
+    .night :global(.panel-light i[data-on]) {
+        visibility: visible;
         will-change: transform, opacity;
     }
 
@@ -1779,6 +2002,20 @@ const oceanPlankton = [
         height: 320px;
         margin: -160px 0 0 -220px;
         background: radial-gradient(closest-side, rgb(70 227 239 / 0.1), transparent 70%);
+        transform: translate(0, 0);
+    }
+
+    .night :global(.panel-light-torch[data-on] b) {
+        will-change: transform;
+    }
+
+    /* Keep section headings as stable transform containing blocks so toggling the 1.5s light sweep
+       isolates paint onto its own layer without triggering layout */
+    .night :global(section .section-title) {
+        transform: translate(0, 0);
+    }
+
+    :global(html:not([data-still])) .night:not([data-still]) :global(section[data-light-sweep] .section-title) {
         will-change: transform;
     }
 
@@ -1786,16 +2023,19 @@ const oceanPlankton = [
         display: none;
     }
 
-    /* The thread sits under the content and over the backgrounds. Its window reaches from far above the
-       night down to the reading line, and the scroll moves the window down the page while the line inside
-       it holds still, so the drawn line grows exactly as the page moves. Nothing is painted again for it */
+    /* The thread sits under the content and over the backgrounds. Its window reaches from above the night
+       down to the reading line, and the scroll moves the window down the page while the line inside it holds
+       still, so the drawn line grows exactly as the page moves. Keeping the hold layer at 1x height halves
+       its composited backing area without changing the clip geometry */
     .thread-reveal {
+        --thread-window: calc(var(--thread-height, 100%) + 100lvh / var(--page-zoom, 1));
+
         position: absolute;
         top: 0;
         left: 0;
         z-index: 1;
         width: 100%;
-        height: calc(var(--thread-height, 100%) * 2);
+        height: var(--thread-window);
         overflow: clip;
         pointer-events: none;
         animation-name: thread-window;
@@ -1805,7 +2045,11 @@ const oceanPlankton = [
 
     .thread-hold {
         position: absolute;
-        inset: 0;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: var(--thread-height, 100%);
+        contain: layout style;
         animation-name: thread-stay;
         animation-timeline: scroll(root);
         animation-range: 0px var(--follow);
@@ -1815,19 +2059,19 @@ const oceanPlankton = [
        window's own height */
     @keyframes thread-window {
         from {
-            transform: translate3d(0, calc((var(--reading-line) - var(--night-top)) / var(--page-zoom) - 100%), 0);
+            transform: translate3d(0, calc((var(--reading-line) - var(--night-top)) / var(--page-zoom) - var(--thread-window)), 0);
         }
         to {
-            transform: translate3d(0, calc((var(--reading-line) - var(--night-top)) / var(--page-zoom) - 100% + var(--follow)), 0);
+            transform: translate3d(0, calc((var(--reading-line) - var(--night-top)) / var(--page-zoom) - var(--thread-window) + var(--follow)), 0);
         }
     }
 
     @keyframes thread-stay {
         from {
-            transform: translate3d(0, calc((var(--night-top) - var(--reading-line)) / var(--page-zoom) + 100%), 0);
+            transform: translate3d(0, calc((var(--night-top) - var(--reading-line)) / var(--page-zoom) + var(--thread-window)), 0);
         }
         to {
-            transform: translate3d(0, calc((var(--night-top) - var(--reading-line)) / var(--page-zoom) + 100% - var(--follow)), 0);
+            transform: translate3d(0, calc((var(--night-top) - var(--reading-line)) / var(--page-zoom) + var(--thread-window) - var(--follow)), 0);
         }
     }
 
@@ -1847,10 +2091,10 @@ const oceanPlankton = [
         pointer-events: none;
     }
 
-    /* The window is twice the night's height, the line inside it covers the night. Top fade is baked into
-       the SVG #thread-fade gradient to avoid allocating a full-page CSS mask surface */
+    /* The hold layer matches the night's height directly. Top fade is baked into the SVG #thread-fade
+       gradient to avoid allocating a full-page CSS mask surface */
     .thread {
-        height: 50%;
+        height: 100%;
     }
 
     .thread-stations {
@@ -1892,8 +2136,13 @@ const oceanPlankton = [
         position: absolute;
         top: 0;
         left: 0;
+        width: 100%;
+        height: 100%;
+        contain: layout style;
     }
 
+    /* Keep a permanent 2D identity transform so attaching or cancelling the WAAPI transform animation
+       never changes the bead's containing block or triggers layout during scroll */
     .beads :global(.bead) {
         position: absolute;
         top: 0;
@@ -1904,8 +2153,13 @@ const oceanPlankton = [
         border-radius: calc(1.5px / var(--page-zoom));
         background: var(--color-cyan-pale);
         box-shadow: 0 0 calc(12px / var(--page-zoom)) rgb(70 227 239 / 0.9);
-        /* A resting bead keeps its own layer, so stopping or starting it never paints the line again */
-        will-change: transform;
+        transform: translate(0, 0);
+        visibility: hidden;
+    }
+
+    /* Only beads inside the active viewport band show; WAAPI promotes active transforms automatically */
+    .beads :global(.bead[data-active]) {
+        visibility: visible;
     }
 
     .thread-stations :global(.station-halo) {
@@ -2185,6 +2439,7 @@ const oceanPlankton = [
             inset-inline: auto;
         }
 
+        .ocean-water,
         .ocean-plankton,
         .ocean-bubbles {
             animation: none;

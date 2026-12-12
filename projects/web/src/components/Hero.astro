@@ -280,9 +280,10 @@ const place = (b: ArtBox) =>
     }
 
     /* When either the live WebGL scene or its captured 2D still frame is painted, the Hero shader
-       blends smoothly into Night's exact dark midnight ocean top edge without a CSS seam band */
+       blends smoothly into Night's exact dark midnight ocean top edge without a CSS seam band.
+       Removing the pseudo-element from layout keeps Blink from merging Night into an overlap layer */
     .hero:is([data-scene="live"], [data-scene="frame"]) .stage-pin::after {
-        opacity: 0;
+        display: none;
     }
 
     .stage {

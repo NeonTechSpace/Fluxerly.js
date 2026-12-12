@@ -6,6 +6,19 @@ import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
 import PlaygroundIsland from "../islands/Playground"
 import { guide } from "../lib/links"
+import {
+    defaultWideMidPct,
+    defaultWideSplitPct,
+    layoutStorageKey,
+    maxSplitPct,
+    maxTriCombinedPct,
+    maxWideSplitPct,
+    minSplitPct,
+    minTriPanePct,
+    splitStorageKey,
+    wideInspectorSplitStorageKey,
+    wideSplitStorageKey,
+} from "../lib/playground-layout"
 import { breadcrumbs, org, shareImage, siteName, siteUrl } from "../lib/seo"
 
 const title = "Fluxerly.js SDK Sandbox · Run Bots in the Browser"
@@ -194,6 +207,53 @@ const capabilityCards: readonly {
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
             <div class="pg-ambient-aurora" aria-hidden="true"></div>
             <div class="playground-shell">
+                <!-- Applies saved pane layout and split ratios before first paint without mutating React island DOM -->
+                <script
+                    is:inline
+                    define:vars={{
+                        layoutKey: layoutStorageKey,
+                        splitKey: splitStorageKey,
+                        wideSplitKey: wideSplitStorageKey,
+                        wideMidKey: wideInspectorSplitStorageKey,
+                        minSplit: minSplitPct,
+                        maxSplit: maxSplitPct,
+                        defaultWide: defaultWideSplitPct,
+                        defaultMid: defaultWideMidPct,
+                        minTri: minTriPanePct,
+                        maxTriCombined: maxTriCombinedPct,
+                        maxWide: maxWideSplitPct,
+                    }}
+                >
+                    {
+                        const shell = document.currentScript?.parentElement
+                        if (shell) {
+                            let pref = "3"
+                            try {
+                                const storage = window.localStorage
+                                const saved = storage.getItem(layoutKey)
+                                if (saved === "1" || saved === "2") pref = saved
+                                const readPercent = (key, min, max, fallback) => {
+                                    const value = Number(storage.getItem(key))
+                                    return value >= min && value <= max ? Math.round(value * 10) / 10 : fallback
+                                }
+                                const left = readPercent(splitKey, minSplit, maxSplit, null)
+                                if (left !== null) {
+                                    shell.dataset.pgSplitLeft = String(left)
+                                    shell.style.setProperty("--pg-init-split-left", `${left}%`)
+                                }
+                                if (pref === "3") {
+                                    const wide = readPercent(wideSplitKey, minTri, maxWide, defaultWide)
+                                    const mid = readPercent(wideMidKey, minTri, maxWide, defaultMid)
+                                    shell.style.setProperty("--pg-init-split-wide", `${wide}%`)
+                                    shell.style.setProperty("--pg-init-split-mid", `${Math.min(mid, maxTriCombined - wide)}%`)
+                                }
+                            } catch {
+                                // Blocked storage keeps the responsive default.
+                            }
+                            shell.dataset.pgPref = pref
+                        }
+                    }
+                </script>
                 <PlaygroundIsland
                     client:idle
                     stableVersion={stableVersion}

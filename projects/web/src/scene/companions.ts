@@ -140,16 +140,30 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
     const uploadQueue: (() => void)[] = []
     let uploadRaf = 0
 
+    const canUpload = () => inView && !(typeof document !== "undefined" && document.documentElement?.dataset?.heroGliding)
+
     const flushUploads = () => {
         uploadRaf = 0
         if (disposed) {
             while (uploadQueue.length > 0) uploadQueue.shift()!()
             return
         }
+        if (!canUpload()) return
         for (let count = 0; count < 2 && uploadQueue.length > 0; count++) {
             uploadQueue.shift()!()
         }
         if (uploadQueue.length > 0) uploadRaf = requestAnimationFrame(flushUploads)
+    }
+
+    const scheduleUploads = () => {
+        if (!uploadRaf && !disposed && uploadQueue.length > 0 && canUpload()) {
+            uploadRaf = requestAnimationFrame(flushUploads)
+        }
+    }
+
+    const onHeroGlide = () => scheduleUploads()
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("fluxerly:hero-glide", onHeroGlide)
     }
 
     const enqueueUpload = (task: () => void) =>
@@ -162,7 +176,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 if (!disposed) task()
                 resolve()
             })
-            if (!uploadRaf) uploadRaf = requestAnimationFrame(flushUploads)
+            scheduleUploads()
         })
 
     return {
@@ -338,7 +352,10 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
 
         setInView(visible) {
             inView = visible
-            if (visible && !disposed) tryPendingUnstack?.()
+            if (visible && !disposed) {
+                tryPendingUnstack?.()
+                scheduleUploads()
+            }
         },
 
         // Runs every frame, so it reads the numbers by index and allocates nothing
@@ -443,6 +460,9 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
 
         dispose() {
             disposed = true
+            if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+                window.removeEventListener("fluxerly:hero-glide", onHeroGlide)
+            }
             if (uploadRaf) {
                 cancelAnimationFrame(uploadRaf)
                 uploadRaf = 0

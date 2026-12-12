@@ -38,6 +38,28 @@ import {
     toRunnableBot,
 } from "../lib/playground-export"
 import { decodeShareState, encodeShareState } from "../lib/playground-share"
+import {
+    clampSplit,
+    defaultSplitPct,
+    defaultWideMidPct,
+    defaultWideSplitPct,
+    layoutStorageKey,
+    maxSplitPct,
+    maxTriCombinedPct,
+    maxWideSplitPct,
+    minSplitPct,
+    minTriPanePct,
+    narrowViewportQuery,
+    parseStoredPanePref,
+    parseStoredSplitPct,
+    parseStoredWideSplits,
+    resolveEffectivePanes,
+    splitStorageKey,
+    wideInspectorSplitStorageKey,
+    wideSplitStorageKey,
+    wideTriPaneQuery,
+    type PanePref,
+} from "../lib/playground-layout"
 import type {
     ParentToSandboxMessage,
     SandboxBotReply,
@@ -74,25 +96,11 @@ import "./playground.css"
 
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
-type PanePref = "1" | "2" | "3"
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 type SignalPulseKind = "boot" | "run" | "send" | "reply" | "retry" | "fault" | "resume" | "error"
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
 const inspectorTabs: readonly InspectorTab[] = ["logs", "rest", "gateway"]
-const wideTriPaneQuery = "(min-width: 1840px) and (min-aspect-ratio: 4/5)"
-const layoutStorageKey = "fluxerly.playground.layout.v1"
-const splitStorageKey = "fluxerly.playground.split.v1"
-const wideSplitStorageKey = "fluxerly.playground.split-wide.v1"
-const wideInspectorSplitStorageKey = "fluxerly.playground.split-wide-ins.v1"
-const defaultSplitPct = 54
-const minSplitPct = 34
-const maxSplitPct = 66
-const defaultWideSplitPct = 40
-const defaultWideMidPct = 32
-const minTriPanePct = 22
-const maxTriCombinedPct = 76
-const maxWideSplitPct = maxTriCombinedPct - minTriPanePct
 
 const initialInspectorAnimateFloor: InspectorAnimateFloor = {
     sdkLogs: 0,
@@ -209,10 +217,6 @@ function buildSandboxSrcDoc(runtimeScript: string): string {
     ].join("")
 }
 
-function clampSplit(value: number, min = minSplitPct, max = maxSplitPct): number {
-    return Math.round(Math.max(min, Math.min(max, value)) * 10) / 10
-}
-
 function offsetToLineCol(source: string, offset: number): { readonly line: number; readonly column: number } {
     const clamped = Math.max(0, Math.min(offset, source.length))
     let line = 1
@@ -245,8 +249,8 @@ export default function Playground({
     const [narrowViewport, setNarrowViewport] = useState(false)
     const [wideViewport, setWideViewport] = useState(false)
     const [panePref, setPanePref] = useState<PanePref>("3")
-    const effectivePanes: 1 | 2 | 3 =
-        narrowViewport || panePref === "1" ? 1 : wideViewport && panePref === "3" ? 3 : 2
+    const [layoutReady, setLayoutReady] = useState(false)
+    const effectivePanes = resolveEffectivePanes(panePref, narrowViewport, wideViewport)
     const singlePane = effectivePanes === 1
     const wideTriPane = effectivePanes === 3
     const [sdkChannel, setSdkChannel] = useState<TsChannel>("stable")
@@ -579,34 +583,28 @@ export default function Playground({
     }, [])
 
     useEffect(() => {
-        const narrowMedia = window.matchMedia("(max-width: 1080px)")
+        const narrowMedia = window.matchMedia(narrowViewportQuery)
         const wideMedia = window.matchMedia(wideTriPaneQuery)
         try {
-            const rawLayout = window.localStorage.getItem(layoutStorageKey)
-            if (rawLayout === "1" || rawLayout === "2" || rawLayout === "3") {
-                panePrefRef.current = rawLayout
-                setPanePref(rawLayout)
+            const savedLayout = parseStoredPanePref(window.localStorage.getItem(layoutStorageKey))
+            if (savedLayout !== null) {
+                panePrefRef.current = savedLayout
+                setPanePref(savedLayout)
             }
-            const saved = Number(window.localStorage.getItem(splitStorageKey))
-            if (Number.isFinite(saved) && saved >= minSplitPct && saved <= maxSplitPct) {
-                setSplitPct(clampSplit(saved))
+            const savedSplit = parseStoredSplitPct(window.localStorage.getItem(splitStorageKey))
+            if (savedSplit !== null) {
+                splitPctRef.current = savedSplit
+                setSplitPct(savedSplit)
             }
-            const rawWide = window.localStorage.getItem(wideSplitStorageKey)
-            const rawMid = window.localStorage.getItem(wideInspectorSplitStorageKey)
-            const parsedWide = rawWide !== null ? Number(rawWide) : Number.NaN
-            const parsedMid = rawMid !== null ? Number(rawMid) : Number.NaN
-            const nextWide =
-                Number.isFinite(parsedWide) && parsedWide >= minTriPanePct && parsedWide <= maxWideSplitPct
-                    ? clampSplit(parsedWide, minTriPanePct, maxWideSplitPct)
-                    : defaultWideSplitPct
-            const maxMid = Math.max(minTriPanePct, maxTriCombinedPct - nextWide)
-            const nextMid =
-                Number.isFinite(parsedMid) && parsedMid >= minTriPanePct && parsedMid <= maxWideSplitPct
-                    ? clampSplit(parsedMid, minTriPanePct, maxMid)
-                    : clampSplit(defaultWideMidPct, minTriPanePct, maxMid)
-            if (rawWide !== null || rawMid !== null) {
-                setWideSplitPct(nextWide)
-                setWideMidPct(nextMid)
+            const savedWideSplits = parseStoredWideSplits(
+                window.localStorage.getItem(wideSplitStorageKey),
+                window.localStorage.getItem(wideInspectorSplitStorageKey),
+            )
+            if (savedWideSplits !== null) {
+                wideSplitPctRef.current = savedWideSplits.wideSplitPct
+                wideMidPctRef.current = savedWideSplits.wideMidPct
+                setWideSplitPct(savedWideSplits.wideSplitPct)
+                setWideMidPct(savedWideSplits.wideMidPct)
             }
         } catch {
             // Ignore blocked storage
@@ -616,8 +614,7 @@ export default function Playground({
             dragCleanupRef.current = null
             const nextNarrow = narrowMedia.matches
             const nextWide = wideMedia.matches
-            const nextEffective: 1 | 2 | 3 =
-                nextNarrow || panePrefRef.current === "1" ? 1 : nextWide && panePrefRef.current === "3" ? 3 : 2
+            const nextEffective = resolveEffectivePanes(panePrefRef.current, nextNarrow, nextWide)
             const nextSingle = nextEffective === 1
             const nextWideTri = nextEffective === 3
             if (!isInitial) {
@@ -670,6 +667,7 @@ export default function Playground({
         }
         const onViewportChange = () => syncViewport(false)
         syncViewport(true)
+        setLayoutReady(true)
         narrowMedia.addEventListener("change", onViewportChange)
         wideMedia.addEventListener("change", onViewportChange)
         syncQuickOverflow()
@@ -2184,18 +2182,16 @@ export default function Playground({
 
     const selectPanePref = useCallback(
         (next: PanePref) => {
-            const prevEffective: 1 | 2 | 3 =
-                narrowViewportRef.current || panePrefRef.current === "1"
-                    ? 1
-                    : wideViewportRef.current && panePrefRef.current === "3"
-                      ? 3
-                      : 2
-            const nextEffective: 1 | 2 | 3 =
-                narrowViewportRef.current || next === "1"
-                    ? 1
-                    : wideViewportRef.current && next === "3"
-                      ? 3
-                      : 2
+            const prevEffective = resolveEffectivePanes(
+                panePrefRef.current,
+                narrowViewportRef.current,
+                wideViewportRef.current,
+            )
+            const nextEffective = resolveEffectivePanes(
+                next,
+                narrowViewportRef.current,
+                wideViewportRef.current,
+            )
             if (next === panePrefRef.current && nextEffective === prevEffective) return
             panePrefRef.current = next
             setPanePref(next)
@@ -2405,7 +2401,12 @@ export default function Playground({
     )
 
     return (
-        <div className="pg" data-still={still || undefined} data-settled={arrivalSettled ? "true" : undefined}>
+        <div
+            className="pg"
+            data-still={still || undefined}
+            data-settled={arrivalSettled ? "true" : undefined}
+            data-layout-ready={layoutReady ? "true" : undefined}
+        >
             {iframeSrcDoc && (
                 <iframe
                     key={iframeKey}
@@ -2433,6 +2434,7 @@ export default function Playground({
                             <button
                                 type="button"
                                 className="pg-channel-btn pg-layout-btn"
+                                data-panes="1"
                                 data-active={effectivePanes === 1 ? "" : undefined}
                                 aria-pressed={effectivePanes === 1}
                                 onClick={() => selectPanePref("1")}
@@ -2442,16 +2444,18 @@ export default function Playground({
                             <button
                                 type="button"
                                 className="pg-channel-btn pg-layout-btn"
+                                data-panes="2"
                                 data-active={effectivePanes === 2 ? "" : undefined}
                                 aria-pressed={effectivePanes === 2}
                                 onClick={() => selectPanePref("2")}
                             >
                                 2 Panes
                             </button>
-                            {wideViewport && (
+                            {(!layoutReady || wideViewport) && (
                                 <button
                                     type="button"
                                     className="pg-channel-btn pg-layout-btn"
+                                    data-panes="3"
                                     data-active={effectivePanes === 3 ? "" : undefined}
                                     aria-pressed={effectivePanes === 3}
                                     onClick={() => selectPanePref("3")}
@@ -3292,6 +3296,48 @@ export default function Playground({
 
                     {!wideTriPane && inspectorPanels}
                 </section>
+
+                {!layoutReady && (
+                    <>
+                        <div className="pg-split-handle pg-split-handle-inspector pg-tri-preview" aria-hidden="true" />
+                        <div className="pg-pane pg-inspector-pane pg-tri-preview" aria-hidden="true">
+                            <div className="pg-pane-head pg-inspector-head">
+                                <div className="pg-view-tabs">
+                                    <span className="pg-vtab" data-preview-active="true">
+                                        Logs
+                                        <span className="pg-vtab-count">0</span>
+                                    </span>
+                                    <span className="pg-vtab">
+                                        REST
+                                        <span className="pg-vtab-count">0</span>
+                                    </span>
+                                    <span className="pg-vtab">
+                                        WS
+                                        <span className="pg-vtab-count">0</span>
+                                    </span>
+                                </div>
+                                <div className="pg-counters">
+                                    <span>429 0</span>
+                                    <span className="pg-counter-sep">·</span>
+                                    <span>Resumes 0</span>
+                                </div>
+                            </div>
+                            <div className="pg-inspector-preview-body">
+                                <div className="pg-logs-filter-bar">
+                                    <span className="pg-filter-btn" data-active="true">
+                                        Info+
+                                    </span>
+                                    <span className="pg-filter-btn">All</span>
+                                    <span className="pg-filter-btn">Warn &amp; Error</span>
+                                    <span className="pg-filter-btn">Console</span>
+                                </div>
+                                <div className="pg-log-list">
+                                    <p className="pg-empty">No console output or SDK logs yet</p>
+                                </div>
+                            </div>
+                        </div>
+                    </>
+                )}
 
                 {wideTriPane && (
                     <>

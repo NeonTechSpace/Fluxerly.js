@@ -6,6 +6,12 @@ import { cpuBudget, parsePositiveInt } from "../../../../scripts/concurrency.mjs
 import { snapshotContent } from "../../docs/snapshot-content.mjs"
 import { channelTargets, validateSnapshot } from "../../versions.js"
 import { areasForChanges, baseFlag, changedPaths, repositoryRoot } from "../changed.mjs"
+import {
+    layoutStorageKey,
+    splitStorageKey,
+    wideInspectorSplitStorageKey,
+    wideSplitStorageKey,
+} from "../../../src/lib/playground-layout.ts"
 import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "../lib.mjs"
 
 // Every check part, longest first, so the long ones start first instead of finishing alone at the end. A misspelled name
@@ -245,14 +251,14 @@ export function watchLine() {
         const night = document.querySelector("[data-night]")
         const svg = night?.querySelector("[data-thread]")
         if (!svg) return
-        let first = true
-        // Night.astro's own observer was made first, so it has seen the same size by the time this one runs
-        new ResizeObserver(() => {
+        // The deferred build can write the current size before ResizeObserver delivers it.
+        // Match the actual viewBox in either callback, regardless of delivery order.
+        const checkSize = () => {
             const box = night.getBoundingClientRect()
-            window.lineDue = !first || svg.getAttribute("viewBox") !== `0 0 ${box.width} ${box.height}`
-            first = false
-        }).observe(night)
-        new MutationObserver(() => (window.lineDue = false)).observe(svg, {
+            window.lineDue = svg.getAttribute("viewBox") !== `0 0 ${box.width} ${box.height}`
+        }
+        new ResizeObserver(checkSize).observe(night)
+        new MutationObserver(checkSize).observe(svg, {
             attributes: true,
             attributeFilter: ["viewBox"],
         })
@@ -271,7 +277,113 @@ export const settle = async (page) => {
 
 // Registers the playground layout, focus and split-resize checks
 export function registerPlaygroundPart(ctx) {
-    const { report, inParallel, part, openPage } = ctx
+    const { report, inParallel, part, newContext, openPage } = ctx
+
+    // Hold the real island until the browser has painted the static editor, then compare the same boxes.
+    const snapshot = (page) => page.evaluate(() => {
+        const rect = (element) => {
+            if (!element) return []
+            const { x, y, width, height } = element.getBoundingClientRect()
+            return width && height ? [x, y, width, height].map(Math.round) : []
+        }
+        const boxes = {}
+        for (const selector of [".pg-workbench", ".pg-split", ".pg-mobile-switcher", ".pg-editor-pane", ".pg-right-pane", ".pg-inspector-pane"]) {
+            boxes[selector] = rect(document.querySelector(selector))
+        }
+        const buttons = [...document.querySelectorAll(".pg-layout-btn")].filter((el) => rect(el).length)
+        for (const button of buttons) boxes[button.dataset.panes] = rect(button)
+        const code = document.querySelector(".cm-line") ?? document.querySelector(".pg-ssr-code")
+        if (code) {
+            const text = document.createTreeWalker(code, NodeFilter.SHOW_TEXT).nextNode()
+            if (text?.length) {
+                const range = document.createRange()
+                range.setStart(text, 0)
+                range.setEnd(text, 1)
+                boxes.firstCharacter = rect(range)
+            }
+        }
+        const headers = [...document.querySelectorAll(".pg-split > .pg-pane > .pg-pane-head")].map(rect).filter((box) => box.length)
+        return {
+            boxes,
+            ready: document.querySelector(".pg")?.hasAttribute("data-layout-ready"),
+            visible: document.querySelector(".pg-workbench")?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+            colors: buttons.map((el) => getComputedStyle(el).backgroundColor),
+            pressed: buttons.find((el) => el.getAttribute("aria-pressed") === "true")?.dataset.panes,
+            handles: [...document.querySelectorAll(".pg-split-handle")].filter((el) => rect(el).length).length,
+            headers: headers.map((box) => box[3]),
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+        }
+    })
+
+    const firstPaint = async (width, height, pref, panes, split) => {
+        const where = `first paint ${width}x${height} preference ${pref} /playground/`
+        const noJs = pref === "no-js"
+        const context = await newContext({ viewport: { width, height }, reducedMotion: "reduce", javaScriptEnabled: !noJs }, { webgl: false })
+        const page = await context.newPage()
+        let release
+        const held = new Promise((resolve) => { release = resolve })
+        try {
+            page.on("pageerror", (e) => report(e.message.slice(0, 140), where))
+            page.on("console", (msg) => {
+                if (msg.type() === "error") report(msg.text().slice(0, 140), where)
+            })
+            await page.addInitScript(({ pref, entries }) => {
+                if (window !== top) return
+                if (pref === "blocked") {
+                    Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Blocked", "SecurityError") } })
+                } else {
+                    for (const [k, v] of entries) localStorage.setItem(k, v)
+                }
+            }, {
+                pref,
+                entries: [[layoutStorageKey, pref], [splitStorageKey, pref === "invalid" ? "99" : "62"],
+                    [wideSplitStorageKey, "34"], [wideInspectorSplitStorageKey, "28"]],
+            })
+            await page.route("**/_astro/Playground*.js", async (route) => {
+                await held
+                await route.continue()
+            })
+            await page.goto(ctx.site.url + "/playground/", { waitUntil: noJs ? "load" : "commit" })
+            if (!noJs) {
+                await page.locator(".pg-ssr-code").waitFor({ state: "visible" })
+                await page.evaluate(() => document.fonts.ready.then(() => {}))
+                await frames(page)
+            }
+            const before = await snapshot(page)
+            const editor = before.boxes[".pg-editor-pane"]
+            if (before.ready || !before.visible || !before.boxes.firstCharacter || before.overflow ||
+                before.handles !== panes - 1 || Boolean(before.boxes[".pg-mobile-switcher"].length) !== (panes === 1) ||
+                Math.abs(editor[2] - before.boxes[".pg-split"][2] * split / 100) > 2 ||
+                before.headers.length !== panes || Math.max(...before.headers) - Math.min(...before.headers) > 2)
+                report(`Wrong layout before hydration: ${JSON.stringify(before)}`, where)
+            if (noJs) {
+                if (!await page.locator(".playground-noscript").isVisible()) report("Missing noscript notice", where)
+                return
+            }
+            if (await page.locator(".pg-tri-preview:not([aria-hidden=true]), .pg-tri-preview [id]").count())
+                report("Preview must stay hidden from assistive technology and avoid duplicate IDs", where)
+            release()
+            await page.locator(".pg[data-layout-ready] .cm-line").first().waitFor({ state: "visible" })
+            await settle(page)
+            const after = await snapshot(page)
+            if (!after.ready || after.overflow || after.handles !== panes - 1 || await page.locator(".pg-tri-preview").count() ||
+                after.pressed !== (width > 1080 ? String(panes) : undefined) ||
+                JSON.stringify(before.colors) !== JSON.stringify(after.colors))
+                report(`Wrong layout after hydration: ${JSON.stringify(after)}`, where)
+            for (const [label, box] of Object.entries(before.boxes)) {
+                const next = after.boxes[label]
+                if (box.length !== next?.length || box.some((n, i) => Math.abs(n - next[i]) > 2))
+                    report(`${label} moved during hydration: ${box} -> ${next}`, where)
+            }
+            if (pref === "blocked") {
+                await page.locator('.pg-layout-btn[data-panes="1"]').click()
+                await page.locator('.pg-split[data-layout="single"]').waitFor()
+            }
+        } finally {
+            release()
+            await context.close()
+        }
+    }
 
     part("playground", ["/playground/"], async () => {
         await inParallel(
@@ -992,6 +1104,16 @@ export function registerPlaygroundPart(ctx) {
                         await context.close()
                     }
                 },
+                () => firstPaint(1440, 900, "1", 1, 100),
+                () => firstPaint(1440, 900, "2", 2, 62),
+                () => firstPaint(1440, 700, "1", 1, 100),
+                () => firstPaint(1920, 1080, "1", 1, 100),
+                () => firstPaint(1920, 1080, "2", 2, 62),
+                () => firstPaint(1920, 1080, "3", 3, 34),
+                () => firstPaint(390, 844, "2", 1, 100),
+                () => firstPaint(1440, 900, "blocked", 2, 54),
+                () => firstPaint(1440, 900, "invalid", 2, 54),
+                () => firstPaint(1440, 900, "no-js", 2, 54),
             ],
             (task) => task(),
         )
