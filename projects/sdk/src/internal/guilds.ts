@@ -1343,7 +1343,7 @@ export function roleDelete(target: RoleReference): GuildValidationResult<void> {
         guildId,
         bucket: "guild:role:delete",
         audited: true,
-        cache: { selection: { kind: "roles", guildId }, mutation: true, roleDeletion: true },
+        cache: { selection: { kind: "roles", guildId }, mutation: true, removedRoleId: id },
         path: `/guilds/${guildId}/roles/${id}`,
         method: "DELETE",
         status: 204,

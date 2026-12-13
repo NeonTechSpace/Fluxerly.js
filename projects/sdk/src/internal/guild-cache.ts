@@ -51,7 +51,7 @@ export type Resources = {
 }
 type Snapshot = Resources[ResourceKind]
 export type ResourceConfiguration = Partial<Record<ResourceKind, Required<ResourceCacheSettings>>>
-type Selection = { kind: ResourceKind; guildId: string; id?: string }
+type Selection = { kind: ResourceKind; guildId: string; id?: string; removedRoleId?: string }
 export type ResourceRequest = {
     selection: Selection
     mutation?: boolean
@@ -59,7 +59,7 @@ export type ResourceRequest = {
     evictOnly?: boolean
     replace?: boolean
     /** A role deletion changes assignments and may prune the guild’s self-assignable sections */
-    roleDeletion?: boolean
+    removedRoleId?: string
     batch?: boolean
     wholeGuild?: boolean
 }
@@ -682,9 +682,13 @@ export class GuildCache {
 
     #selections(request: ResourceRequest): readonly Selection[] {
         if (request.wholeGuild) return kinds.map((kind) => ({ kind, guildId: request.selection.guildId }))
-        if (request.roleDeletion) {
+        if (request.removedRoleId !== undefined) {
             const { guildId } = request.selection
-            return [request.selection, { kind: "members", guildId }, { kind: "guilds", guildId }]
+            return [
+                request.selection,
+                { kind: "members", guildId },
+                { kind: "guilds", guildId, removedRoleId: request.removedRoleId },
+            ]
         }
         return [request.selection]
     }
@@ -707,6 +711,18 @@ export class GuildCache {
             this.#completeRoles.delete(selection.guildId)
         }
         this.#invalidate(selection, except)
+        // Fence in-flight reads even when the last good guild snapshot contains no affected section
+        if (selection.kind === "guilds" && selection.removedRoleId !== undefined) {
+            const sections = this.peek("guilds", selection.guildId)?.selfAssignableRoleSections
+            const id = selection.removedRoleId
+            if (
+                sections?.some(
+                    (section) => section.roles.some((role) => role.id === id) || section.requiredRoleIds.includes(id),
+                )
+            )
+                store.delete(key(selection))
+            return
+        }
         if (selection.id !== undefined) {
             store.delete(key(selection))
             return
@@ -819,8 +835,8 @@ export class GuildCache {
                 this.#observe("roles", role)
             }
         } else if (event === "guildRoleDelete") {
-            const { guildId } = value as EventMap["guildRoleDelete"]
-            this.#evict({ kind: "guilds", guildId })
+            const { guildId, id } = value as EventMap["guildRoleDelete"]
+            this.#evict({ kind: "guilds", guildId, removedRoleId: id })
             this.#evict({ kind: "roles", guildId })
             this.#evict({ kind: "members", guildId })
         }
