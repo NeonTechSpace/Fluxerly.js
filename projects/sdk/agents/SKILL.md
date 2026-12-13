@@ -107,6 +107,10 @@ if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot
 
 ### Bot lifecycle, commands and guards
 
+- Use command-context `ask` for direct replies to one prompt. Check the result reason before reading the answer. Use `commands.parseList` for a bounded list of arguments
+- Review self-assignable sections with `client.guilds.previewSelfAssignableRoles` before applying an approved change with `client.guilds.applySelfAssignableRoles`. The lower-level setter replaces every section
+- Treat unresolved batch member IDs as unknown. Request REST fallback for confirmed absence and check `observedAt` when freshness matters
+
 - **Setup state and lifecycle:** A non-undefined value returned from `setup` flows into `events`, `commands` and `teardown` as typed `state`. The `runBot` function runs `teardown` once after `client.shutdown({ drainMs })`, skips bot messages (`ignoreBots: false` disables), stops on SIGINT and SIGTERM (`processSignals: false` disables), logs fatal failures once and sets exit code 1
 - **Events and reactions:** Use `onReactionAdd(client, handler, { ignoreSelf })` for unified single and batched reaction additions, `client.onMany(events, handler, { partition })` for shared per-key ordered queues, `client.subscribe(event, { includeContext: true })` for `{ payload, context }` streams and `HandlerOptions.hungHandlerMs` for `events.handlerHung` warnings
 - **Command routers and parsing:** Standalone routers support `router.dispatch(client, message)`, `router.entries()`, `router.filterHelp(...)`, `router.registerGroup` (inline `guard` and `cooldown`), `cooldownStore`, `guardFeedbackWindowMs`, boolean `aliases: "toggle"`, `commands.parseQuoted(input, { allowUnmatchedQuotes: true })`, rest-argument `{ type: "text", rest: true, allowUnmatchedQuotes: true }`, `default` values, `minLength`/`maxLength`, `caseInsensitive` choices and duration units (`10M`, `1H30M`, `7D`). Context provides `help()`, `sendHelp()`, `confirm()`, `paginate()`, `client` and `signal`
@@ -125,8 +129,8 @@ if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot
 - **Universal core (`/core`):** Zero-dependency constants, `calculatePermissions`, `calculatePermissionsForRoles`, `parseFluxerMarkdown`, `resolveMentions`, `renderCard`, `validateMessageInput`, `createPkcePair`, `createOAuthState`, builders and pure helpers for Node.js, Workers, Convex, Deno, Bun and browsers
 - **Edge Fetch clients (`/edge`):** Re-exports `/core` plus Web-standard Fetch-only `discoverEdgeInstance`, `createEdgeRestClient`, `createEdgeOAuthClient` and `createEdgeWebhookClient` with zero Node built-ins or shared cross-request I/O state
 - **Capability preflight (`/preflight`):** Declarative manifests and auditing with `defineCapabilities`, `capabilitiesPermissions`, `capabilitiesInviteUrl`, `evaluatePreflight`, `preflightGuild`, `preflightGuildEffect` and `formatPreflightFix`
-- **Panels and reaction UI (`/panels`):** Idempotent panels and reaction controls with `syncPanel`, `syncPanelEffect`, `syncReactions`, `syncReactionsEffect`, `createReactionActionBar`, `createReactionRadio`, `createEchoSuppressor` and `reactionEchoKey`
-- **Bulk reads and safe overwrites (`/bulk`):** Budget-bounded `fetchMembersBatch`, `fetchChannelsBatch`, `fetchChannelsBatchEffect` and self-lockout-safe `safeDenyChannelPermissions` / `restoreChannelPermissions`
+- **Panels and reaction UI (`/panels`):** Idempotent panels and reaction controls with `createPanelIndex`, `syncPanel`, `syncPanelEffect`, `syncReactions`, `syncReactionsEffect`, `createReactionActionBar`, `createReactionRadio`, `createEchoSuppressor` and `reactionEchoKey`
+- **Bulk reads and safe overwrites (`/bulk`):** Budget-bounded `fetchMembersBatch`, `fetchMembersBatchEffect`, `fetchChannelsBatch`, `fetchChannelsBatchEffect` and self-lockout-safe `safeDenyChannelPermissions` / `restoreChannelPermissions`
 - **Health probes (`/health`):** PII-free liveness and readiness evaluation via `evaluateHealth` and a local HTTP probe server via `createHealthProbe` (bound to `127.0.0.1` by default)
 - **Metrics and OpenTelemetry (`/otel`):** Zero-dependency `createMetricsObserver` with `snapshot()`, `toPrometheus()`, `bindMeter(meter)` and `attachDiagnostics(client)`
 
@@ -153,6 +157,8 @@ test("commands answer as expected", async () => {
 
 - Stateful `TestWorld`: Supports role/channel/member/overwrite/pin/ban/thread CRUD routes, synthetic `auditLogs`, multi-guild seeding (`guilds`, `addGuild`, `getGuild`), `enforcePermissions`, `enforceCapabilities`, `syncGateway`, default opcode 8 member chunking and frozen `snapshot()` assertions
 - Controls: `createTestWorld`, `createDryRunTransport`, `runTestBot` (Effect), `ready()`, `say(content, { persona })`, `turn(content, { persona })`, `react(target, emoji, { persona })`, `emit()`, `fixtures` and `fixtures.decoded` (`createModelFixtures`), `rest.respond()`, `rest.respondOnce()`, `rest.hold()`, `gateway.onCommand()`, `waitForHandled()`, `replay()`, `requests()` (`file.bytes()` / `file.text()`), `commands()`, `logs()`, `counters()`, `failures()`, `idle()`, `disconnect()` and `clock: "manual"` with `advance(ms)`
+- Run `fluxerly simulate bot.ts --script session.sim --strict --json` to distinguish delivered replies, rejected attempts and invalid steps. Keep the report private. A low-level `say()` result alone can include a rejected send
+- Test polls with `world.vote(message.id, [1], { persona: "member" })`. Bots cannot vote. Hidden results can omit both answer and voter IDs
 - Interactive local testing: Run `fluxerly dev bot.ts` for a local hot-reload visual playground and REST cost profiler, or `fluxerly simulate bot.ts` for an offline REPL with `:clock`, `:reload` and `:export`
 - Run tests with a timeout and forced exit: `node --test --test-timeout=30000 --test-force-exit`
 
