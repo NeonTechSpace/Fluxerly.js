@@ -1163,7 +1163,8 @@ export function runBot<
     ConnectError | CancelledError | CriticalWorkerStoppedError | ApplicationError | ConfigurationError
 > {
     try {
-        return startBot(options as unknown as BotOptions<F, S, G>)
+        // Reuse the caller's type arguments to avoid inferring them again across every bot event handler
+        return startBot<F, S, G>(options as unknown as BotOptions<F, S, G>)
     } catch (error) {
         // Misuse is found inside validation, so the stack starts at the caller's line instead, as in createClient
         if (error instanceof ConfigurationError) Error.captureStackTrace(error, runBot)

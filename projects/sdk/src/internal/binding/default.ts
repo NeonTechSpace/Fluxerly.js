@@ -28,35 +28,36 @@ import {
 import { localValue } from "./shared.js"
 import type { RequestOptions } from "#sdk/api/default/options"
 
-type Run<E> = E extends { readonly run: (owner: never, ...args: infer P) => infer R } ? [P, R] : never
 type DefaultCustomMember<M extends MessageCore, K extends CustomAdapterKey> = ReturnType<
     ReturnType<typeof defaultCustomAdapterMap<M>>[K]
 >
 
 /** The default API member built from one table entry */
-export type DefaultMember<E> = E extends { readonly kind: "op" }
-    ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, infer F extends OperationFailure>]
-        ? (...args: P) => ResultAsync<A, F | CancelledError | ConfigurationError>
-        : never
-    : E extends { readonly kind: "lookup" }
-      ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, infer F>]
-          ? (...args: P) => Result<A, F>
-          : never
-      : E extends { readonly kind: "get" | "pure" }
-        ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, unknown>]
-            ? (...args: P) => A
-            : never
-        : E extends { readonly kind: "page" }
-          ? Run<E> extends [
-                infer P extends readonly unknown[],
-                Effect.Effect<Pagination<infer A, infer F extends OperationFailure>, PaginationError>,
-            ]
-              ? (
-                    ...args: P
-                ) => AsyncIterable<
-                    Result<A, F | PaginationError | CancelledError | ConfigurationError | ClientClosedError>
-                >
-              : never
+export type DefaultMember<E> = E extends {
+    readonly kind: "op"
+    readonly run: (owner: never, ...args: infer P) => Effect.Effect<infer A, infer F extends OperationFailure>
+}
+    ? (...args: P) => ResultAsync<A, F | CancelledError | ConfigurationError>
+    : E extends {
+            readonly kind: "lookup"
+            readonly run: (owner: never, ...args: infer P) => Effect.Effect<infer A, infer F>
+        }
+      ? (...args: P) => Result<A, F>
+      : E extends {
+              readonly kind: "get" | "pure"
+              readonly run: (owner: never, ...args: infer P) => Effect.Effect<infer A, unknown>
+          }
+        ? (...args: P) => A
+        : E extends {
+                readonly kind: "page"
+                readonly run: (
+                    owner: never,
+                    ...args: infer P
+                ) => Effect.Effect<Pagination<infer A, infer F extends OperationFailure>, PaginationError>
+            }
+          ? (
+                ...args: P
+            ) => AsyncIterable<Result<A, F | PaginationError | CancelledError | ConfigurationError | ClientClosedError>>
           : E extends CustomEntry<infer M, infer K>
             ? DefaultCustomMember<M, K>
             : never
@@ -130,7 +131,7 @@ export function defaultContext<M extends MessageCore>(owner: ClientOwner<M>): De
 export function bindDefault<M extends MessageCore>(context: DefaultContext<M>): DefaultNamespaces<OperationTable<M>> {
     const { owner } = context
     const customAdapters = defaultCustomAdapterMap<M>()
-    const namespaces = eachEntry(operationTable<M>(), (entry, id) => {
+    const namespaces = eachEntry<M>(operationTable<M>(), (entry, id) => {
         switch (entry.kind) {
             case "op":
                 return (...args: readonly unknown[]) =>

@@ -21,7 +21,6 @@ import {
 } from "./operations.js"
 import { isClientClosed, localValue } from "./shared.js"
 
-type Run<E> = E extends { readonly run: (owner: never, ...args: infer P) => infer R } ? [P, R] : never
 type NativeCustomMember<M extends MessageCore, K extends CustomAdapterKey> = ReturnType<
     ReturnType<typeof nativeCustomAdapterMap<M>>[K]
 >
@@ -32,21 +31,24 @@ export type NativeMember<E> = E extends {
     readonly run: (owner: never, ...args: infer P) => infer R
 }
     ? (...args: P) => R
-    : E extends { readonly kind: "get" }
-      ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, unknown>]
-          ? (...args: P) => Effect.Effect<A>
-          : never
-      : E extends { readonly kind: "pure" }
-        ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, unknown>]
-            ? (...args: P) => A
-            : never
-        : E extends { readonly kind: "page" }
-          ? Run<E> extends [
-                infer P extends readonly unknown[],
-                Effect.Effect<Pagination<infer A, infer F>, PaginationError>,
-            ]
-              ? (...args: P) => ReturnType<typeof paginationStream<A, F>>
-              : never
+    : E extends {
+            readonly kind: "get"
+            readonly run: (owner: never, ...args: infer P) => Effect.Effect<infer A, unknown>
+        }
+      ? (...args: P) => Effect.Effect<A>
+      : E extends {
+              readonly kind: "pure"
+              readonly run: (owner: never, ...args: infer P) => Effect.Effect<infer A, unknown>
+          }
+        ? (...args: P) => A
+        : E extends {
+                readonly kind: "page"
+                readonly run: (
+                    owner: never,
+                    ...args: infer P
+                ) => Effect.Effect<Pagination<infer A, infer F>, PaginationError>
+            }
+          ? (...args: P) => ReturnType<typeof paginationStream<A, F>>
           : E extends CustomEntry<infer M, infer K>
             ? NativeCustomMember<M, K>
             : never
@@ -59,7 +61,7 @@ export type NativeNamespaces<T> = {
 /** Build every native namespace object for one client from the operation table */
 export function bindNative<M extends MessageCore>(owner: ClientOwner<M>): NativeNamespaces<OperationTable<M>> {
     const customAdapters = nativeCustomAdapterMap<M>()
-    const namespaces = eachEntry(operationTable<M>(), (entry, id) => {
+    const namespaces = eachEntry<M>(operationTable<M>(), (entry, id) => {
         switch (entry.kind) {
             case "op":
                 return (...args: readonly unknown[]) =>
