@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
 import {
     concurrencyOverride,
     cpuBudget,
@@ -117,14 +118,35 @@ test("vitestWorkerCounts scales smoothly from low-core to high-core hosts and ho
 test("runBounded enforces the concurrency ceiling and preserves result order", async () => {
     let active = 0
     let peak = 0
+    const first = Promise.withResolvers()
+    const completed = []
     const results = await runBounded([10, 20, 30, 40, 50, 60], 2, async (value, index) => {
         active += 1
         peak = Math.max(peak, active)
-        await new Promise((resolve) => setTimeout(resolve, (6 - index) * 5))
+        // Force a later item to finish first, with all started workers counted before any finish
+        if (index === 0) await first.promise
+        else await Promise.resolve()
+        completed.push(value)
+        first.resolve()
         active -= 1
         return value * 2
     })
     assert.equal(peak, 2)
+    assert.notEqual(completed[0], 10)
     assert.deepEqual(results, [20, 40, 60, 80, 100, 120])
     assert.deepEqual(await runBounded([], 4, async () => 1), [])
+})
+
+test("runBounded stops assigning queued work after a worker fails", async () => {
+    const failure = new Error("worker failed")
+    const started = []
+    const running = runBounded([10, 20, 30, 40], 2, async (value) => {
+        started.push(value)
+        if (value === 10) throw failure
+        await turn()
+    })
+    await assert.rejects(running, (error) => error === failure)
+    // Let the already active worker finish so a stray third start would be visible
+    await turn()
+    assert.deepEqual(started, [10, 20])
 })

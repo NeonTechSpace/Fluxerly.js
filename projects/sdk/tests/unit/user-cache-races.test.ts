@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Fiber } from "effect"
+import { Effect, Exit, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import { afterEach, expect, test, vi } from "vitest"
 import type { ResourceCacheSettings } from "../../src/cache.js"
@@ -6,9 +6,10 @@ import { createClient as createNativeClient } from "../../src/effect.js"
 import { createClient } from "../../src/index.js"
 import { UserCache } from "../../src/internal/user-cache.js"
 import type { DirectMessageChannel, User } from "../../src/users.js"
+import { driveSdkTime, fakeHostTime, hostTurnsUntil, sdkClock } from "../support/client-clock.js"
 import { runWithTestClock } from "../support/clock.js"
 import { hostedDiscoveryDocument } from "../support/hosted-discovery.js"
-import { expectErr, settle } from "../support/settle.js"
+import { expectErr, settle, typedFailure } from "../support/settle.js"
 
 const discoveryUrl = "https://fluxer.com/.well-known/fluxer"
 
@@ -69,6 +70,7 @@ function makeWireDm(id: string) {
 }
 
 afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })
@@ -188,6 +190,7 @@ test("UserCache.peek does not promote LRU recency or increment hits/misses", () 
 })
 
 test("client REST keeps cached users and DMs across 500/429 failures and evicts only on HTTP 404", async () => {
+    const clock = sdkClock()
     let userMode: "ok" | "500" | "429" | "404" = "ok"
     let dmMode: "ok" | "500" = "ok"
     vi.stubGlobal("fetch", () => Promise.reject(new Error("Platform fetch must not be used")))
@@ -230,7 +233,7 @@ test("client REST keeps cached users and DMs across 500/429 failures and evicts 
 
     // HTTP 500 on user read does NOT wipe valid cached user
     userMode = "500"
-    const serverFail = await expectErr(client.users.fetch("30", { timeoutMs: 2_000 }))
+    const serverFail = await driveSdkTime(clock, expectErr(client.users.fetch("30", { timeoutMs: 2_000 })))
     expect(serverFail).toMatchObject({ status: 500 })
     expect(client.users.get("30")?.username).toBe("alice")
 
@@ -242,7 +245,7 @@ test("client REST keeps cached users and DMs across 500/429 failures and evicts 
 
     // HTTP 500 on directMessages.fetchAll() does NOT wipe cached DMs
     dmMode = "500"
-    const dmFail = await expectErr(client.directMessages.fetchAll({ timeoutMs: 2_000 }))
+    const dmFail = await driveSdkTime(clock, expectErr(client.directMessages.fetchAll({ timeoutMs: 2_000 })))
     expect(dmFail).toMatchObject({ status: 500 })
     expect(client.directMessages.get("20")?.id).toBe("20")
     expect(client.directMessages.get("21")?.id).toBe("21")
@@ -283,6 +286,9 @@ test("UserCache.missing ignores invalidated 404 guards and importEntries rejects
 })
 
 test("users.getOrFetch(@me), messages.getOrFetch error operation, directMessages.open failure and long timeoutMs work cleanly", async () => {
+    fakeHostTime()
+    const selfResponse = Promise.withResolvers<void>()
+    const slowResponse = Promise.withResolvers<void>()
     let meCalls = 0
     let slowUserCalls = 0
     vi.stubGlobal("fetch", () => Promise.reject(new Error("Platform fetch must not be used")))
@@ -295,7 +301,7 @@ test("users.getOrFetch(@me), messages.getOrFetch error operation, directMessages
                 if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
                 if (url.endsWith("/users/@me")) {
                     meCalls += 1
-                    await new Promise((resolve) => setTimeout(resolve, 15))
+                    await selfResponse.promise
                     return Response.json(makeWireUser("500", "self-bot"))
                 }
                 if (url.endsWith("/channels/20/messages/999")) {
@@ -311,7 +317,7 @@ test("users.getOrFetch(@me), messages.getOrFetch error operation, directMessages
                 }
                 if (url.endsWith("/users/777")) {
                     slowUserCalls += 1
-                    await new Promise((resolve) => setTimeout(resolve, 110))
+                    await slowResponse.promise
                     return Response.json(makeWireUser("777", "slow-user"))
                 }
                 return new Response(null, { status: 404 })
@@ -320,12 +326,14 @@ test("users.getOrFetch(@me), messages.getOrFetch error operation, directMessages
     })
 
     // 1. Concurrent users.getOrFetch("@me") coalesces onto one REST request, caches under "500" and reuses cache next time
-    const [meA, meB] = await Promise.all([
-        settle(client.users.getOrFetch("@me")),
-        settle(client.users.getOrFetch("@me")),
-    ])
+    const pending = Promise.all([settle(client.users.getOrFetch("@me")), settle(client.users.getOrFetch("@me"))])
+    await hostTurnsUntil(() => meCalls > 0)
+    expect(client.users.get("500")).toBeUndefined()
+    selfResponse.resolve()
+    const [meA, meB] = await pending
     expect(meA.id).toBe("500")
     expect(meB.id).toBe("500")
+    expect(client.users.get("500")).toEqual(meA)
     expect(meCalls).toBe(1)
     const meCached = await settle(client.users.getOrFetch("@me"))
     expect(meCached.id).toBe("500")
@@ -347,12 +355,17 @@ test("users.getOrFetch(@me), messages.getOrFetch error operation, directMessages
     expect(client.directMessages.get("20")?.id).toBe("20")
 
     // 4. Caller timeoutMs longer than rest.defaultTimeoutMs is not prematurely capped in getOrFetch
-    const slow = await settle(client.users.getOrFetch("777", { timeoutMs: 500 }))
+    const slowRead = client.users.getOrFetch("777", { timeoutMs: 500 })
+    await hostTurnsUntil(() => slowUserCalls > 0)
+    await vi.advanceTimersByTimeAsync(110)
+    slowResponse.resolve()
+    const slow = await settle(slowRead)
     expect(slow.username).toBe("slow-user")
     expect(slowUserCalls).toBe(1)
 })
 
 test("pre-dispatch notDispatched directMessages.open failures preserve cached directMessages while network failures still clear", async () => {
+    fakeHostTime()
     let openBehavior: "rateLimit" | "network" = "rateLimit"
     let hangGate = Promise.withResolvers<void>()
     vi.stubGlobal("fetch", () => Promise.reject(new Error("Platform fetch must not be used")))
@@ -393,16 +406,18 @@ test("pre-dispatch notDispatched directMessages.open failures preserve cached di
     expect(busy).toMatchObject({ reason: "busy", outcome: "notDispatched" })
     expect(client.directMessages.get("20")?.id).toBe("20")
     hangGate.resolve()
-    await Promise.allSettled([blocker1, blocker2])
+    await Promise.all([settle(blocker1), settle(blocker2)])
 
     // 2. Pre-dispatch timeout while waiting in queue (notDispatched) leaves cached DMs intact
     hangGate = Promise.withResolvers<void>()
     const queueBlocker = client.users.fetch("90", { timeoutMs: 2_000 })
-    const queuedTimeout = await expectErr(client.directMessages.open("805", { timeoutMs: 40 }))
+    const queued = client.directMessages.open("805", { timeoutMs: 40 })
+    await vi.advanceTimersByTimeAsync(40)
+    const queuedTimeout = await expectErr(queued)
     expect(queuedTimeout).toMatchObject({ reason: "timeout", outcome: "notDispatched" })
     expect(client.directMessages.get("20")?.id).toBe("20")
     hangGate.resolve()
-    await Promise.allSettled([queueBlocker])
+    await settle(queueBlocker)
 
     // 3. 429 rateLimit exceeding deadline leaves cached DMs intact
     openBehavior = "rateLimit"
@@ -416,334 +431,195 @@ test("pre-dispatch notDispatched directMessages.open failures preserve cached di
     expect(client.directMessages.get("20")?.id).toBe("20")
 
     // 5. Once the short 150 ms rate-limit expires, an ambiguous network error during open still clears the DM cache
-    await new Promise((resolve) => setTimeout(resolve, 180))
+    await vi.advanceTimersByTimeAsync(150)
     openBehavior = "network"
     const netFail = await expectErr(client.directMessages.open("804", { timeoutMs: 500 }))
     expect(netFail).toMatchObject({ reason: "network" })
     expect(client.directMessages.get("20")).toBeUndefined()
 })
 
-test("#coalesceRead retries once with remaining budget on same-turn lazy-fiber timeout and older in-flight timeout", async () => {
-    let sameTurnAttempts = 0
-    let olderAttempts = 0
+// Each read stays in flight until the test responds or the SDK aborts it at its deadline
+function heldUserReads(id: string, defaultTimeoutMs = 100) {
     vi.stubGlobal("fetch", () => Promise.reject(new Error("Platform fetch must not be used")))
-    await using client = createClient({
-        token: "fixture-only-not-a-credential",
-        cache: { users: true },
-        rest: { defaultTimeoutMs: 80 },
-        transport: {
-            fetch: async (url, init) => {
-                if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                if (url.endsWith("/users/800")) {
-                    sameTurnAttempts += 1
-                    const delay = sameTurnAttempts === 1 ? 500 : 20
-                    await new Promise<void>((resolve, reject) => {
-                        const timer = setTimeout(resolve, delay)
-                        init?.signal?.addEventListener(
-                            "abort",
-                            () => {
-                                clearTimeout(timer)
-                                reject(new DOMException("aborted", "AbortError"))
-                            },
-                            { once: true },
-                        )
-                    })
-                    return Response.json(makeWireUser("800", `attempt-${sameTurnAttempts}`))
-                }
-                if (url.endsWith("/users/801")) {
-                    olderAttempts += 1
-                    const delay = olderAttempts === 1 ? 500 : 15
-                    await new Promise<void>((resolve, reject) => {
-                        const timer = setTimeout(resolve, delay)
-                        init?.signal?.addEventListener(
-                            "abort",
-                            () => {
-                                clearTimeout(timer)
-                                reject(new DOMException("aborted", "AbortError"))
-                            },
-                            { once: true },
-                        )
-                    })
-                    return Response.json(makeWireUser("801", `older-${olderAttempts}`))
-                }
-                return new Response(null, { status: 404 })
-            },
+    const started = Promise.withResolvers<AbortSignal>()
+    const retried = Promise.withResolvers<AbortSignal>()
+    const response = Promise.withResolvers<void>()
+    let attempts = 0
+    const fetch = async (url: string, init: RequestInit) => {
+        if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
+        if (!url.endsWith(`/users/${id}`)) return new Response(null, { status: 404 })
+        const attempt = ++attempts
+        const signal = init.signal!
+        const request = attempt === 1 ? started : retried
+        request.resolve(signal)
+        await new Promise<void>((resolve, reject) => {
+            response.promise.then(resolve, reject)
+            signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true })
+        })
+        return Response.json(makeWireUser(id, `attempt-${attempt}`))
+    }
+
+    return {
+        options: {
+            token: "fixture-only-not-a-credential",
+            cache: { users: true },
+            rest: { defaultTimeoutMs },
+            transport: { fetch },
         },
+        started: started.promise,
+        retried: retried.promise,
+        respond: response.resolve,
+        attempts: () => attempts,
+    }
+}
+
+test.each([
+    { joinMs: 0, timeoutMs: 400, retryMs: 20 },
+    { joinMs: 45, timeoutMs: undefined, retryMs: 15 },
+])(
+    "users.getOrFetch retries once for a caller joining at $joinMs ms with time left",
+    async ({ joinMs, timeoutMs, retryMs }) => {
+        fakeHostTime()
+        const read = heldUserReads("800", 80)
+        await using client = createClient(read.options)
+
+        // A longer caller joins in the same turn, or another default caller joins partway through the read
+        const first = client.users.getOrFetch("800")
+        if (joinMs > 0) {
+            await read.started
+            await vi.advanceTimersByTimeAsync(joinMs)
+        }
+        const joined = client.users.getOrFetch("800", timeoutMs === undefined ? undefined : { timeoutMs })
+        const signal = await read.started
+        await vi.advanceTimersByTimeAsync(79 - joinMs)
+        expect(read.attempts()).toBe(1)
+        expect(signal.aborted).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await expectErr(first)).toMatchObject({ reason: "timeout", outcome: "unknown" })
+        expect(signal.aborted).toBe(true)
+        await read.retried
+        await vi.advanceTimersByTimeAsync(retryMs)
+        read.respond()
+        expect((await settle(joined)).username).toBe("attempt-2")
+        expect(read.attempts()).toBe(2)
+    },
+)
+
+function expectUserTimeout(exit: Exit.Exit<unknown, unknown>, outcome?: "unknown" | "notDispatched") {
+    if (Exit.isSuccess(exit)) expect.fail("Expected users.getOrFetch to time out")
+    expect(typedFailure(exit.cause)).toMatchObject({
+        _tag: "UserOperationError",
+        operation: "users.getOrFetch",
+        reason: "timeout",
+        ...(outcome && { outcome }),
     })
+}
 
-    // Case 1: Same-turn Promise.all where short defaultTimeoutMs starts first and longer caller joins before fiber runs
-    const [shortResult, longResult] = await Promise.all([
-        client.users.getOrFetch("800"),
-        client.users.getOrFetch("800", { timeoutMs: 400 }),
-    ])
-    expect(shortResult.isErr()).toBe(true)
-    if (shortResult.isErr()) expect(shortResult.error).toMatchObject({ reason: "timeout" })
-    expect(longResult.isOk()).toBe(true)
-    if (longResult.isOk()) expect(longResult.value.username).toBe("attempt-2")
-    expect(sameTurnAttempts).toBe(2)
-
-    // Case 2: Second caller with default timeout joins an older in-flight read halfway through and retries with remaining budget
-    const first = client.users.getOrFetch("801")
-    await new Promise((resolve) => setTimeout(resolve, 45))
-    const lateJoiner = client.users.getOrFetch("801")
-    const [firstResult, lateResult] = await Promise.all([first, lateJoiner])
-    expect(firstResult.isErr()).toBe(true)
-    if (firstResult.isErr()) expect(firstResult.error).toMatchObject({ reason: "timeout" })
-    expect(lateResult.isOk()).toBe(true)
-    if (lateResult.isOk()) expect(lateResult.value.username).toBe("older-2")
-    expect(olderAttempts).toBe(2)
-})
-
-test("#coalesceRead bounds joined and retried default-timeout callers while preserving standalone REST unknown timeout", async () => {
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("Platform fetch must not be used")))
-
-    // 1. Default-timeout Caller 2 joining Caller 1's longer timeoutMs flight times out at defaultTimeoutMs while Caller 1 succeeds
+test("a default caller timing out leaves the longer shared user read running", async () => {
+    const read = heldUserReads("901")
     await runWithTestClock(
         Effect.scoped(
             Effect.gen(function* () {
-                let calls = 0
-                const started = Promise.withResolvers<void>()
-                const release = Promise.withResolvers<void>()
-                const client = yield* createNativeClient({
-                    token: "fixture-only-not-a-credential",
-                    cache: { users: true },
-                    rest: { defaultTimeoutMs: 100 },
-                    transport: {
-                        fetch: async (url, init) => {
-                            if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                            if (url.endsWith("/users/901")) {
-                                calls += 1
-                                started.resolve()
-                                await new Promise<void>((resolve, reject) => {
-                                    release.promise.then(resolve, reject)
-                                    init?.signal?.addEventListener(
-                                        "abort",
-                                        () => reject(new DOMException("aborted", "AbortError")),
-                                        { once: true },
-                                    )
-                                })
-                                return Response.json(makeWireUser("901", "long-flight-user"))
-                            }
-                            return new Response(null, { status: 404 })
-                        },
-                    },
-                })
-
+                const client = yield* createNativeClient(read.options)
                 const longCaller = yield* Effect.forkChild(client.users.getOrFetch("901", { timeoutMs: 500 }))
-                yield* Effect.promise(() => started.promise)
+                const signal = yield* Effect.promise(() => read.started)
                 const defaultCaller = yield* Effect.forkChild(client.users.getOrFetch("901"))
                 yield* Effect.yieldNow
 
-                // Advance to defaultTimeoutMs (100 ms): Joined default caller times out while long caller stays in flight
                 yield* TestClock.adjust("100 millis")
-                const defaultExit = yield* Fiber.await(defaultCaller)
-                expect(Exit.isFailure(defaultExit)).toBe(true)
-                if (Exit.isFailure(defaultExit)) {
-                    expect(Cause.squash(defaultExit.cause)).toMatchObject({
-                        _tag: "UserOperationError",
-                        operation: "users.getOrFetch",
-                        reason: "timeout",
-                        outcome: "notDispatched",
-                    })
-                }
+                expectUserTimeout(yield* Fiber.await(defaultCaller), "notDispatched")
                 expect(longCaller.pollUnsafe()).toBeUndefined()
+                expect(signal.aborted).toBe(false)
 
-                // Release the shared request at t = 250 ms: Long caller succeeds on the same single flight
                 yield* TestClock.adjust("150 millis")
-                release.resolve()
-                const longUser = yield* Fiber.join(longCaller)
-                expect(longUser.username).toBe("long-flight-user")
-                expect(calls).toBe(1)
+                read.respond()
+                expect((yield* Fiber.join(longCaller)).username).toBe("attempt-1")
+                expect(read.attempts()).toBe(1)
             }),
         ),
     )
+})
 
-    // 2. Joined default-timeout caller never overruns defaultTimeoutMs on a retry flight (3 callers at t=0, t=20, t=80)
+test("the middle caller in a three-way user read times out at its own deadline on retry", async () => {
+    const read = heldUserReads("902")
     await runWithTestClock(
         Effect.scoped(
             Effect.gen(function* () {
-                let attempts = 0
-                const attempt1Started = Promise.withResolvers<void>()
-                const attempt2Started = Promise.withResolvers<void>()
-                const attempt2Release = Promise.withResolvers<void>()
-                const client = yield* createNativeClient({
-                    token: "fixture-only-not-a-credential",
-                    cache: { users: true },
-                    rest: { defaultTimeoutMs: 100 },
-                    transport: {
-                        fetch: async (url, init) => {
-                            if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                            if (url.endsWith("/users/902")) {
-                                attempts += 1
-                                const current = attempts
-                                if (current === 1) attempt1Started.resolve()
-                                if (current === 2) attempt2Started.resolve()
-                                await new Promise<void>((resolve, reject) => {
-                                    if (current === 2) attempt2Release.promise.then(resolve, reject)
-                                    init?.signal?.addEventListener(
-                                        "abort",
-                                        () => reject(new DOMException("aborted", "AbortError")),
-                                        { once: true },
-                                    )
-                                })
-                                return Response.json(makeWireUser("902", `retry-${current}`))
-                            }
-                            return new Response(null, { status: 404 })
-                        },
-                    },
-                })
-
-                // C1 starts at t=0 (deadline 100), C2 joins at t=20 (deadline 120), C3 joins at t=80 (deadline 180)
-                const c1 = yield* Effect.forkChild(client.users.getOrFetch("902"))
-                yield* Effect.promise(() => attempt1Started.promise)
-
+                const client = yield* createNativeClient(read.options)
+                // Callers start at 0, 20 and 80 ms, so their deadlines are 100, 120 and 180 ms
+                const first = yield* Effect.forkChild(client.users.getOrFetch("902"))
+                yield* Effect.promise(() => read.started)
                 yield* TestClock.adjust("20 millis")
-                const c2 = yield* Effect.forkChild(client.users.getOrFetch("902"))
+                const second = yield* Effect.forkChild(client.users.getOrFetch("902"))
+                yield* Effect.yieldNow
+                yield* TestClock.adjust("60 millis")
+                const third = yield* Effect.forkChild(client.users.getOrFetch("902"))
                 yield* Effect.yieldNow
 
-                yield* TestClock.adjust("60 millis")
-                const c3 = yield* Effect.forkChild(client.users.getOrFetch("902"))
-                yield* Effect.yieldNow
-
-                // At t=100, flight 1 times out -> C1 fails with REST unknown timeout, C2/C3 enter retry
                 yield* TestClock.adjust("20 millis")
-                const c1Exit = yield* Fiber.await(c1)
-                expect(Exit.isFailure(c1Exit)).toBe(true)
-                if (Exit.isFailure(c1Exit)) {
-                    expect(Cause.squash(c1Exit.cause)).toMatchObject({
-                        reason: "timeout",
-                        outcome: "unknown",
-                    })
-                }
-                yield* Effect.promise(() => attempt2Started.promise)
-
-                // At t=120 (100 ms after C2 started), C2 MUST have timed out rather than waiting until t=180
-                yield* TestClock.adjust("20 millis")
-                const c2Exit = yield* Fiber.await(c2)
-                expect(Exit.isFailure(c2Exit)).toBe(true)
-                if (Exit.isFailure(c2Exit)) {
-                    expect(Cause.squash(c2Exit.cause)).toMatchObject({
-                        reason: "timeout",
-                    })
-                }
-                attempt2Release.resolve()
+                expectUserTimeout(yield* Fiber.await(first), "unknown")
+                yield* Effect.promise(() => read.retried)
+                yield* TestClock.adjust("19 millis")
+                expect(second.pollUnsafe()).toBeUndefined()
+                expect(third.pollUnsafe()).toBeUndefined()
+                yield* TestClock.adjust("1 millis")
+                expectUserTimeout(yield* Fiber.await(second))
+                // Leave the retry unanswered through the last caller's deadline
                 yield* TestClock.adjust("60 millis")
-                yield* Fiber.await(c3)
-                expect(attempts).toBe(2)
+                expectUserTimeout(yield* Fiber.await(third))
+                expect(read.attempts()).toBe(2)
             }),
         ),
     )
+})
 
-    // 2b. Default-timeout C2 joining a retry flight started by an earlier longer caller still times out at C2's deadline
+test("a caller joining a longer user retry still times out at its own deadline", async () => {
+    const read = heldUserReads("903")
     await runWithTestClock(
         Effect.scoped(
             Effect.gen(function* () {
-                let attempts = 0
-                const attempt1Started = Promise.withResolvers<void>()
-                const attempt2Started = Promise.withResolvers<void>()
-                const attempt2Release = Promise.withResolvers<void>()
-                const client = yield* createNativeClient({
-                    token: "fixture-only-not-a-credential",
-                    cache: { users: true },
-                    rest: { defaultTimeoutMs: 100 },
-                    transport: {
-                        fetch: async (url, init) => {
-                            if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                            if (url.endsWith("/users/903")) {
-                                attempts += 1
-                                const current = attempts
-                                if (current === 1) attempt1Started.resolve()
-                                if (current === 2) attempt2Started.resolve()
-                                await new Promise<void>((resolve, reject) => {
-                                    if (current === 2) attempt2Release.promise.then(resolve, reject)
-                                    init?.signal?.addEventListener(
-                                        "abort",
-                                        () => reject(new DOMException("aborted", "AbortError")),
-                                        { once: true },
-                                    )
-                                })
-                                return Response.json(makeWireUser("903", `retry-long-${current}`))
-                            }
-                            return new Response(null, { status: 404 })
-                        },
-                    },
-                })
-
-                const c1 = yield* Effect.forkChild(client.users.getOrFetch("903"))
-                yield* Effect.promise(() => attempt1Started.promise)
-
-                // Long caller joins at t=10 (before default C2 at t=20) so it starts the retry flight first at t=100
+                const client = yield* createNativeClient(read.options)
+                const first = yield* Effect.forkChild(client.users.getOrFetch("903"))
+                yield* Effect.promise(() => read.started)
+                // The longer caller joins first, so it starts the retry at 100 ms
                 yield* TestClock.adjust("10 millis")
                 const longCaller = yield* Effect.forkChild(client.users.getOrFetch("903", { timeoutMs: 250 }))
                 yield* Effect.yieldNow
-
                 yield* TestClock.adjust("10 millis")
-                const c2 = yield* Effect.forkChild(client.users.getOrFetch("903"))
+                const joined = yield* Effect.forkChild(client.users.getOrFetch("903"))
                 yield* Effect.yieldNow
 
-                // At t=100, flight 1 times out; longCaller starts flight 2 (remaining 160 ms) and C2 joins flight 2
                 yield* TestClock.adjust("80 millis")
-                yield* Fiber.await(c1)
-                yield* Effect.promise(() => attempt2Started.promise)
-
-                // At t=120 (100 ms after C2 started), C2 times out while longCaller's retry flight continues and succeeds
-                yield* TestClock.adjust("20 millis")
-                const c2Exit = yield* Fiber.await(c2)
-                expect(Exit.isFailure(c2Exit)).toBe(true)
-                if (Exit.isFailure(c2Exit)) {
-                    expect(Cause.squash(c2Exit.cause)).toMatchObject({ reason: "timeout" })
-                }
+                expectUserTimeout(yield* Fiber.await(first), "unknown")
+                const retry = yield* Effect.promise(() => read.retried)
+                yield* TestClock.adjust("19 millis")
+                expect(joined.pollUnsafe()).toBeUndefined()
+                yield* TestClock.adjust("1 millis")
+                expectUserTimeout(yield* Fiber.await(joined), "notDispatched")
                 expect(longCaller.pollUnsafe()).toBeUndefined()
+                expect(retry.aborted).toBe(false)
 
                 yield* TestClock.adjust("30 millis")
-                attempt2Release.resolve()
-                const longUser = yield* Fiber.join(longCaller)
-                expect(longUser.username).toBe("retry-long-2")
-                expect(attempts).toBe(2)
+                read.respond()
+                expect((yield* Fiber.join(longCaller)).username).toBe("attempt-2")
+                expect(read.attempts()).toBe(2)
             }),
         ),
     )
+})
 
-    // 3. Standalone default-timeout read still lets REST enforce defaultTimeoutMs and reports outcome "unknown" when dispatched
+test("a dispatched standalone user read reports an unknown outcome at its default deadline", async () => {
+    const read = heldUserReads("904")
     await runWithTestClock(
         Effect.scoped(
             Effect.gen(function* () {
-                const started = Promise.withResolvers<void>()
-                const client = yield* createNativeClient({
-                    token: "fixture-only-not-a-credential",
-                    cache: { users: true },
-                    rest: { defaultTimeoutMs: 100 },
-                    transport: {
-                        fetch: async (url, init) => {
-                            if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                            if (url.endsWith("/users/904")) {
-                                started.resolve()
-                                await new Promise<void>((_resolve, reject) => {
-                                    init?.signal?.addEventListener(
-                                        "abort",
-                                        () => reject(new DOMException("aborted", "AbortError")),
-                                        { once: true },
-                                    )
-                                })
-                            }
-                            return new Response(null, { status: 404 })
-                        },
-                    },
-                })
-
+                const client = yield* createNativeClient(read.options)
                 const standalone = yield* Effect.forkChild(client.users.getOrFetch("904"))
-                yield* Effect.promise(() => started.promise)
+                const signal = yield* Effect.promise(() => read.started)
                 yield* TestClock.adjust("100 millis")
-                const exit = yield* Fiber.await(standalone)
-                expect(Exit.isFailure(exit)).toBe(true)
-                if (Exit.isFailure(exit)) {
-                    expect(Cause.squash(exit.cause)).toMatchObject({
-                        _tag: "UserOperationError",
-                        operation: "users.getOrFetch",
-                        reason: "timeout",
-                        outcome: "unknown",
-                    })
-                }
+                expectUserTimeout(yield* Fiber.await(standalone), "unknown")
+                expect(signal.aborted).toBe(true)
+                expect(read.attempts()).toBe(1)
             }),
         ),
     )

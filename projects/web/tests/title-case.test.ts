@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import type { Entry } from "../src/lib/reference.ts"
 import { titleCase } from "../src/lib/title-case.ts"
 
 test("capitalizes a title and keeps its joining words lower", () => {
@@ -32,19 +33,18 @@ test("a split heading lowers its joining words where inline code touches them", 
     assert.equal(titleCase(" of ", { first: false, last: false }), " of ")
 })
 
-test("is stable when applied twice", () => {
+test("is stable when applied again to a title or a UI control label", () => {
     const once = titleCase("read every failure in the log")
-    assert.equal(titleCase(once), once)
-})
-
-test("UI control labels and reference entry-point titles stay in Title Case", () => {
-    for (const label of ["Search the Docs", "Effect Testing", "Link Updated", "Too Large", "Typed Call"]) {
+    for (const label of [once, "Search the Docs", "Effect Testing", "Link Updated", "Too Large", "Typed Call"]) {
         assert.equal(titleCase(label), label)
     }
-    const extract = readFileSync("scripts/docs/extract.mjs", "utf8")
-    const block = /const entryPoints = \[([\s\S]*?)\]/.exec(extract)
-    assert.ok(block, "Could not find entryPoints in scripts/docs/extract.mjs")
-    const titles = [...block[1]!.matchAll(/title:\s*"([^"]+)"/g)].map((match) => match[1]!)
-    assert.ok(titles.length > 0)
-    for (const title of titles) assert.equal(titleCase(title), title)
+})
+
+test("generated reference entry points have nonempty titles in Title Case", () => {
+    const model = JSON.parse(readFileSync(new URL("../content/reference/model.json", import.meta.url), "utf8")) as { entries: Entry[] }
+    assert.ok(model.entries.length > 0)
+    for (const { key, title } of model.entries) {
+        assert.ok(title.trim(), key)
+        assert.equal(titleCase(title), title, key)
+    }
 })

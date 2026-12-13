@@ -94,7 +94,7 @@ test("Corrupted cached bytes trigger a re-download and atomic repair", async (t)
     assert.deepEqual(downloads, ["fluxer_docs/astro.config.ts"])
     assert.equal(repaired.config, baseFiles["fluxer_docs/astro.config.ts"])
     assert.equal(readFileSync(join(cacheDir, "sha256", targetHash), "utf8"), baseFiles["fluxer_docs/astro.config.ts"])
-    assert.ok(logs.some((line) => line.includes("does not match its pinned hash")))
+    assert.ok(logs.some((line) => line.includes("fluxer_docs/astro.config.ts") && /hash/i.test(line)))
 })
 
 test("Download enforces redirect error mode and streaming byte limits without retrying terminal failures", async (t) => {
@@ -171,13 +171,18 @@ test("Download enforces redirect error mode and streaming byte limits without re
 test("Concurrent fluxerSource writes to the same SHA-256 never collide or leave partial files", async (t) => {
     const cacheDir = mkdtempSync(join(tmpdir(), "fluxer-source-concurrent-"))
     t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+    const writers = 8
+    const allMissed = Promise.withResolvers<void>()
+    let waiting = 0
     const fetchFile = async (_repository: string, _commit: string, path: string) => {
-        await new Promise((done) => setTimeout(done, 10))
+        // No writer can populate the cache before every reader has missed it
+        if (++waiting === writers) allMissed.resolve()
+        await allMissed.promise
         return Buffer.from(baseFiles[path]!)
     }
 
     const results = await Promise.all(
-        Array.from({ length: 8 }, () => fluxerSource(manifestFor(commitA, baseFiles), { cacheDir, fetchFile, log: () => {} })),
+        Array.from({ length: writers }, () => fluxerSource(manifestFor(commitA, baseFiles), { cacheDir, fetchFile, log: () => {} })),
     )
     for (const result of results) {
         assert.equal(result.openapi.toString(), baseFiles["fluxer_api/src/api/openapi/openapi.json"])
@@ -185,6 +190,7 @@ test("Concurrent fluxerSource writes to the same SHA-256 never collide or leave 
     }
     const entries = readdirSync(join(cacheDir, "sha256")).sort()
     assert.deepEqual(entries, Object.values(baseFiles).map(sha).sort(), "Only finalized SHA-256 files remain with zero partial leftovers")
+    for (const hash of entries) assert.equal(sha(readFileSync(join(cacheDir, "sha256", hash), "utf8")), hash)
 })
 
 test("Legacy commit-keyed cache seeds the SHA-256 store read-only with zero downloads and ignores tampered legacy copies", async (t) => {

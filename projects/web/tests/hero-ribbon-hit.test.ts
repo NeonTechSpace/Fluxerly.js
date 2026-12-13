@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
 import sharp from "sharp"
 import { PlaneGeometry, Texture, type TextureLoader } from "three"
 import { mascotArt } from "../src/lib/art.ts"
@@ -247,7 +248,8 @@ test("companions defer late unstacked texture loading while hero is off screen a
 
     try {
         const loadedUrls: string[] = []
-        const initedTextures: Texture[] = []
+        const initedTextures = new Set<Texture>()
+        const uploaded = Promise.withResolvers<void>()
         const loader = {
             loadAsync: async (url: string) => {
                 loadedUrls.push(url)
@@ -260,21 +262,25 @@ test("companions defer late unstacked texture loading while hero is off screen a
         const companions = createCompanions(new PlaneGeometry(), { far: 1, mid: 1, near: 1 }, { far: 1, mid: 2, near: 3 })
         await companions.load(loader, 600, 1)
         companions.setInView(false)
-        await companions.loadParts(loader, undefined, (tex) => initedTextures.push(tex))
+        await companions.loadParts(loader, undefined, (tex) => {
+            initedTextures.add(tex)
+            if (initedTextures.size === companions.meshes.length) uploaded.resolve()
+        })
 
         // Unfold while scrolled to footer: must defer all texture downloads and GPU uploads
         query.matches = false
         for (const listener of listeners) listener()
-        await new Promise((resolve) => setTimeout(resolve, 15))
+        await turn()
         assert.equal(loadedUrls.length, 0, "unfolding while off screen should not download companion textures")
-        assert.equal(initedTextures.length, 0, "unfolding while off screen should not upload companion textures")
+        assert.equal(initedTextures.size, 0, "unfolding while off screen should not upload companion textures")
 
         // Refold while still off screen and scroll back: still loads nothing
         query.matches = true
         for (const listener of listeners) listener()
         companions.setInView(true)
-        await new Promise((resolve) => setTimeout(resolve, 15))
+        await turn()
         assert.equal(loadedUrls.length, 0, "returning while still stacked should not download companion textures")
+        assert.equal(initedTextures.size, 0)
 
         // Scroll off screen again, unfold, update layout metrics to tall HiDPI screen, then return to view
         companions.setInView(false)
@@ -293,11 +299,11 @@ test("companions defer late unstacked texture loading while hero is off screen a
         }
         companions.place(freshLayout, 2000, 32, 1.5)
         companions.setInView(true)
-        await new Promise((resolve) => setTimeout(resolve, 30))
+        await uploaded.promise
 
         // Fresh 1600px @ 1.5x layout requests 640px art for large icons (0.15 * 1600 * 1.5 * 1.15 = 414 > 320)
         assert.ok(loadedUrls.some((url) => url.endsWith("-640.webp")), "late unstacked load should use fresh tall layout metrics")
-        assert.ok(initedTextures.length >= 7, "late unstacked load should call onInitTexture for loaded companion textures")
+        assert.ok(initedTextures.size >= 7, "late unstacked load should initialize each companion texture")
         companions.dispose()
     } finally {
         globals.window = prevWindow

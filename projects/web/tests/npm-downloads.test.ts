@@ -3,6 +3,7 @@
 // reaches the network
 import assert from "node:assert/strict"
 import { afterEach, beforeEach, describe, mock, test } from "node:test"
+import { setImmediate as turn } from "node:timers/promises"
 import { answerDownloads } from "../functions/api/npm-downloads.ts"
 import { handleWorkerRequest } from "../functions/worker.ts"
 import { packageName, type NpmHistory } from "../src/lib/npm-history.ts"
@@ -231,7 +232,7 @@ describe("a stale copy in KV", () => {
         kv.seed(older, staleAt)
         npm.hold()
         await ask()
-        await new Promise((resolve) => setImmediate(resolve))
+        await turn()
 
         assert.equal(cache.lifetime(), 60)
         const again = await ask()
@@ -579,8 +580,15 @@ describe("the daily refresh at 02:00 Europe/Berlin", () => {
         npm.hold()
         const first = ask()
         const second = ask()
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        npm.release()
+        try {
+            // Both misses reach the registry before it can return any metadata
+            await turn()
+            assert.equal(kv.reads, 2)
+            assert.equal(npm.calls.length, 1)
+            assert.equal(kv.writes.length, 0)
+        } finally {
+            npm.release()
+        }
         const [res1, res2] = await Promise.all([first, second])
         await settle()
         assert.equal(res1.status, 200)
@@ -594,29 +602,29 @@ describe("the daily refresh at 02:00 Europe/Berlin", () => {
 
     test("concurrent stale requests with delayed edge write share one npm fetch and one KV write", async () => {
         kv.seed(older, staleAt)
-        let releasePut!: () => void
-        const putGate = new Promise<void>((resolve) => {
-            releasePut = resolve
-        })
+        const putGate = Promise.withResolvers<void>()
         const originalPut = cache.put.bind(cache)
-        let firstPut = true
+        let writesStarted = 0
         cache.put = async (request: Request, response: Response) => {
-            if (firstPut) {
-                firstPut = false
-                await putGate
-            }
+            writesStarted++
+            await putGate.promise
             return originalPut(request, response)
         }
-        const first = ask()
-        const second = ask()
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        releasePut()
-        const [res1, res2] = await Promise.all([first, second])
-        await settle()
-        assert.equal(res1.status, 200)
-        assert.equal(res2.status, 200)
+        try {
+            const responses = await Promise.all([ask(), ask()])
+            for (const response of responses) {
+                assert.equal(response.status, 200)
+                assert.deepEqual(await bodyOf(response), older)
+            }
+            assert.equal(writesStarted, 1)
+            assert.equal(npm.calls.length, 0)
+        } finally {
+            putGate.resolve()
+            await settle()
+        }
         assert.equal(npm.calls.length, 2)
         assert.equal(kv.writes.length, 1)
+        assert.deepEqual(JSON.parse(cache.entry()!.body), current)
     })
 
     test("falls through to KV when edge cache match throws", async () => {

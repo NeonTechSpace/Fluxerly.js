@@ -1828,30 +1828,26 @@ test("Watched sourceTrees catch newly added, removed and changed files via listT
     ])
 })
 
-test("limitComment truncates cleanly even when no newline appears within the 60 KB window", () => {
-    const short = "a".repeat(60_000)
-    assert.equal(limitComment(short), short)
+test("limitComment keeps complete lines and Unicode characters and directs readers to the summary", () => {
+    const full = "a".repeat(60_000)
+    assert.equal(limitComment(full), full)
 
-    const noNewlines = "x".repeat(70_000)
-    const cut = limitComment(noNewlines)
-    assert.ok(cut.length < 65_536, `Expected truncated comment under GitHub's 65,536-char cap, got ${cut.length}`)
-    assert.ok(cut.startsWith("x".repeat(60_000) + "\n\nThis report is too long"))
-
-    // A lone leading newline does not collapse the comment to an empty prefix
-    const leadingNewline = "\n" + "y".repeat(70_000)
-    const leadingCut = limitComment(leadingNewline)
-    assert.ok(leadingCut.length < 65_536)
-    assert.ok(leadingCut.startsWith("\n" + "y".repeat(59_999) + "\n\nThis report is too long"))
-
-    // Multi-line text still cuts cleanly at the last newline at or before the limit
-    const multiline = "a".repeat(30_000) + "\n" + "b".repeat(40_000)
-    const multilineCut = limitComment(multiline)
-    assert.ok(multilineCut.startsWith("a".repeat(30_000) + "\n\nThis report is too long"))
-
-    // Never splits a UTF-16 surrogate pair at the exact cut boundary
-    const withSurrogate = "a".repeat(59_999) + "😀" + "b".repeat(10_000)
-    const surrogateCut = limitComment(withSurrogate)
-    assert.ok(surrogateCut.startsWith("a".repeat(59_999) + "\n\nThis report is too long"))
+    // The same notice should follow the retained text, whatever the reason for the cut
+    const notice = limitComment(full + "b").slice(full.length)
+    assert.match(notice, /\bsummary\b/i)
+    const lines = "first\n" + "a".repeat(29_994)
+    for (const [prefix, omitted] of [
+        ["x".repeat(60_000), "x".repeat(10_000)],
+        ["\n" + "y".repeat(59_999), "y".repeat(10_001)],
+        [lines, "\n" + "b".repeat(40_000)],
+        ["a".repeat(59_999), "😀" + "b".repeat(10_000)],
+    ]) {
+        const cut = limitComment(prefix + omitted)
+        assert.ok(cut.length < 65_536, `Expected truncated comment under GitHub's 65,536-char cap, got ${cut.length}`)
+        assert.ok(cut.isWellFormed())
+        assert.ok(cut.startsWith(prefix))
+        assert.equal(cut.slice(prefix.length), notice)
+    }
 })
 
 test("download enforces the byte limit upfront via Content-Length and while streaming chunks", async (t) => {
@@ -1932,20 +1928,25 @@ test("keepingCopies handles concurrent downloads of the same Git object ID witho
     t.after(() => rmSync(folder, { recursive: true, force: true }))
     const payload = Buffer.from("concurrent upstream payload\n")
     const sha = createHash("sha1").update(`blob ${payload.length}\0`).update(payload).digest("hex")
+    const writers = 8
+    let waiting = 0
+    const allMissed = Promise.withResolvers()
     const concurrentSource = {
         resolveCommit: async () => current,
         listDirectory: async () => [{ path: `${gateway}/events.md`, type: "file", sha }],
         fetchFile: async () => {
-            await new Promise((resolve) => setTimeout(resolve, 10))
+            if (++waiting === writers) allMissed.resolve()
+            await allMissed.promise
             return payload
         },
     }
     const copies = keepingCopies(concurrentSource, folder)
     const results = await Promise.all(
-        Array.from({ length: 8 }, () => copies.fetchFile("fluxerapp/fluxer", current, `${gateway}/events.md`)),
+        Array.from({ length: writers }, () => copies.fetchFile("fluxerapp/fluxer", current, `${gateway}/events.md`)),
     )
     for (const bytes of results) assert.deepEqual(bytes, payload)
     assert.deepEqual(readdirSync(folder), [sha], "Only the finalized object copy remains with no stray partial files")
+    assert.deepEqual(readFileSync(join(folder, sha)), payload)
 })
 
 test("runUpstream --update syncs fluxer-pin.ts in lockstep, prints the diff summary and supports --json and --manifest-only", async (t) => {
