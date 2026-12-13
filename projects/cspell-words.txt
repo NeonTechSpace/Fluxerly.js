@@ -113,3 +113,5 @@ threadpool
 unbans
 upserts
 yieldable
+livez
+readyz

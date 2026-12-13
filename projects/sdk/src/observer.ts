@@ -193,7 +193,7 @@ export type Observation =
     | HandlerObservation
 
 /**
- * Receive measurements of REST attempts and final outcomes, rate-limit waits, reconnections, session recovery and
+ * Receive measurements of REST attempts and final outcomes, rate-limit waits, reconnect attempts, session recovery and
  * handler durations to export as metrics or traces to any monitoring system.
  * Each observation is a frozen object with plain values. Route templates replace IDs with placeholders, and observations
  * never contain tokens, payloads or message content.
