@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
+import { shareRuntimeStrings } from "./playground-runtime-strings.mjs"
 import {
     buildPlaygroundTsAssets,
     hashFilesUnder,
@@ -101,27 +102,22 @@ function compactCompiler() {
 }
 
 async function runtimeCacheKey(minify, targetSdkRoot, manifestRaw) {
-    const [scriptBytes, tsconfigBytes, runtimeDirHash, sdkJsHash, esbuildVer, sucraseVer, effectVer, neverthrowVer] =
-        await Promise.all([
-            readFile(runtimeScriptPath),
-            readFile(webTsconfigPath),
-            hashFilesUnder(runtimeSrcDir),
-            hashFilesUnder(join(targetSdkRoot, "dist"), (relPath) => relPath.endsWith(".js")),
-            readInstalledPackageVersion("esbuild/package.json"),
-            readInstalledPackageVersion("sucrase/package.json"),
-            readInstalledPackageVersion("effect/package.json", [targetSdkRoot, sdkRoot, webRoot]),
-            readInstalledPackageVersion("neverthrow/package.json", [targetSdkRoot, sdkRoot, webRoot]),
-        ])
-    return createHash("sha256")
-        .update(`playground-runtime-v1\0minify=${Boolean(minify)}\0`)
-        .update(scriptBytes)
-        .update("\0")
-        .update(tsconfigBytes)
-        .update("\0")
-        .update(manifestRaw)
-        .update("\0")
-        .update(`${runtimeDirHash}\0${sdkJsHash}\0${esbuildVer}\0${sucraseVer}\0${effectVer}\0${neverthrowVer}`)
-        .digest("hex")
+    const inputs = await Promise.all([
+        readFile(runtimeScriptPath),
+        readFile(new URL("./playground-runtime-strings.mjs", import.meta.url)),
+        readFile(webTsconfigPath),
+        manifestRaw,
+        hashFilesUnder(runtimeSrcDir),
+        hashFilesUnder(join(targetSdkRoot, "dist"), (relPath) => relPath.endsWith(".js")),
+        readInstalledPackageVersion("esbuild/package.json"),
+        readInstalledPackageVersion("typescript/package.json"),
+        readInstalledPackageVersion("sucrase/package.json"),
+        readInstalledPackageVersion("effect/package.json", [targetSdkRoot, sdkRoot, webRoot]),
+        readInstalledPackageVersion("neverthrow/package.json", [targetSdkRoot, sdkRoot, webRoot]),
+    ])
+    const hash = createHash("sha256").update(`playground-runtime-v1\0minify=${Boolean(minify)}\0`)
+    for (const input of inputs) hash.update(input).update("\0")
+    return hash.digest("hex")
 }
 
 export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSdkRoot = sdkRoot } = {}) {
@@ -151,8 +147,9 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
     })
     const output = result.outputFiles?.[0]
     if (!output) throw new Error("Playground runtime build produced no JavaScript output")
-    await writePlaygroundDiskCache("runtime", cacheKey, output.text)
-    return output.text
+    const code = minify ? shareRuntimeStrings(output.text) : output.text
+    await writePlaygroundDiskCache("runtime", cacheKey, code)
+    return code
 }
 
 /**
