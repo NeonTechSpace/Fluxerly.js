@@ -2,6 +2,7 @@
  * Single REST operation execution lifecycle: Surrogate and option validation, upload byte reservation, cache guard
  * registration, instance discovery, direct-message and upload preparation, attempt exchange, deadline and cleanup
  */
+import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
@@ -11,11 +12,14 @@ import type { RequestOptions } from "#sdk/client"
 import { ClientClosedError } from "#sdk/errors"
 import { InputValidationFailure } from "#sdk/input-validation"
 import type { MessageCore } from "#sdk/messages"
+import type { RestOperationObservation } from "#sdk/observer"
 import type { CacheRequest } from "#sdk/internal/cache"
 import type { ChannelCacheGuard } from "#sdk/internal/channel-cache"
 import { inputDefect } from "#sdk/internal/defects"
 import { mapFailureCause, withDeadline } from "#sdk/internal/effect-failures"
 import type { ResourceGuard } from "#sdk/internal/guild-cache"
+import { emitObservation, observing } from "#sdk/internal/observer"
+import { routeTemplate } from "#sdk/internal/rate-limits"
 import { validateRequestOptions, type ValidatedRequestOptions } from "#sdk/internal/request-options"
 import { AttachmentTransferSource, completeCleanup } from "#sdk/internal/transfer-source"
 import { isReadRequest, type Request } from "./attempt.js"
@@ -164,6 +168,18 @@ export interface ExecuteRestRequestOptions<M extends MessageCore, A> {
     readonly stringifyPayload: (payload: { attachments: Record<string, unknown>[] }) => string
 }
 
+/** Only the outer exit sees the deadline failure instead of the interruption it sent to the active attempt */
+function operationOutcome(
+    exit: Exit.Exit<unknown, RestFailure | ClientClosedError>,
+): RestOperationObservation["outcome"] {
+    if (Exit.isSuccess(exit)) return "success"
+    if (Cause.hasInterrupts(exit.cause)) return "cancelled"
+    const failure = exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+    if (failure instanceof ClientClosedError) return "cancelled"
+    if (failure === undefined) return "unknown"
+    return failure.reason === "timeout" ? "timeout" : failure.outcome
+}
+
 /**
  * Validate the options and deadline, reserve upload bytes, register cache guards and run one REST request through
  * discovery, preparation, exchange and guaranteed cleanup
@@ -281,6 +297,14 @@ export function executeRestRequest<M extends MessageCore, A>(
         // it, stays unchanged
         Effect.onExit((exit) =>
             Effect.sync(() => {
+                if (observing(runtime.logging))
+                    emitObservation(runtime.logging, {
+                        type: "restOperation",
+                        method: request.method,
+                        // Arbitrary caller paths can carry names that look like static route segments
+                        route: request.callerDescribed ? "/:custom" : routeTemplate(request.path, request.webhookId),
+                        outcome: operationOutcome(exit),
+                    })
                 if (Exit.isSuccess(exit)) return
                 const read = isReadRequest(request)
                 const streamRead = request.sources?.some((source) => source.streamRead) === true

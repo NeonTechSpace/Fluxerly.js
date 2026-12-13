@@ -291,13 +291,19 @@ Debug and Trace records chosen by the SDK settings bypass the Effect minimum log
 
 ## Export metrics and traces with OpenTelemetry
 
-Pass an `observe` function to the client to receive a measurement each time the SDK finishes a piece of work: A REST request attempt with its method, route template, status and duration, a rate-limit wait, a reconnection attempt, a resumed session, and a handler or command run with its duration and outcome
+Both client APIs accept an `observe` function. Each `Observation` has a `type` that identifies the work it measures. Observations exclude tokens, payloads and message content
 
-Each measurement is an `Observation` whose `type` field says which kind it is. Observations never contain tokens, payloads or message content, so they can go to any monitoring system. Both entry points accept the same option
+A message send can receive HTTP 200 with a body the SDK cannot decode. The `rest` observation records the HTTP attempt as 200, while `restOperation` reports `unknown` because the message may have been posted. Check the channel before sending again
+
+Each automatic retry adds another `rest` observation. The SDK reports one `restOperation` after all attempts, with outcome `success`, `rejected`, `unknown`, `notDispatched`, `cancelled` or `timeout`. Cancellation and timeout can also leave a write applied
+
+The `createMetricsObserver` helper from `@neontechspace/fluxerly/otel` counts HTTP attempts in `fluxerly_rest_requests_total` and final results in `fluxerly_rest_operations_total`. Final results use only the method, route template and outcome as labels. Caller-defined paths share the label `/:custom`
+
+The `fluxerly_gateway_outage_ms` histogram measures time offline across all reconnection attempts until a shard resumes its session (`resume`) or starts a replacement (`newSession`). The first connection adds no outage. Only a successful resume increments `fluxerly_gateway_resumes_total`
 
 A command router emits one handler observation per message, including event and command middleware in its duration. A matched command supplies its canonical name in `command`, even when a guard denies it or middleware stops it. A reported failure gives `outcome: "failure"` even if middleware recovers, interruption gives `"cancelled"`, and other completions give `"success"`. Messages with no command match still produce an observation without `command`
 
-This example records durations and reconnection attempts with an OpenTelemetry meter. The `Meter` interface lists only the methods the example calls, so the code needs no extra package, and the meter from `metrics.getMeter("bot")` in `@opentelemetry/api` fits it
+This example records durations, final outcomes and reconnection attempts with a custom observer. The `Meter` interface lists only the methods the example calls, so the code needs no extra package, and the meter from `metrics.getMeter("bot")` in `@opentelemetry/api` fits it
 
 ```ts
 import { runBot, type Observation } from "@neontechspace/fluxerly"
@@ -314,6 +320,7 @@ interface Meter {
 
 export function meterObserver(meter: Meter) {
     const requests = meter.createHistogram("bot.rest.duration", { unit: "ms" })
+    const operations = meter.createCounter("bot.rest.operations")
     const handlers = meter.createHistogram("bot.handler.duration", { unit: "ms" })
     const reconnects = meter.createCounter("bot.gateway.reconnects")
     return (observation: Observation) => {
@@ -322,6 +329,12 @@ export function meterObserver(meter: Meter) {
                 method: observation.method,
                 route: observation.route,
                 status: observation.status ?? "none",
+            })
+        else if (observation.type === "restOperation")
+            operations.add(1, {
+                method: observation.method,
+                route: observation.route,
+                outcome: observation.outcome,
             })
         else if (observation.type === "handler")
             handlers.record(observation.durationMs, {

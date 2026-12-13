@@ -1,7 +1,9 @@
+import type { OperationOutcome } from "./errors.js"
 import type { EventName } from "./events.js"
 
 /**
- * One finished REST request attempt. A retried request reports each attempt separately
+ * One finished REST request attempt. A retried request reports each attempt separately.
+ * The status precedes body decoding. Use {@link RestOperationObservation} for the final result
  *
  * @category Logging and diagnostics
  */
@@ -26,6 +28,27 @@ export interface RestObservation {
     readonly limit?: number
     /** The X-RateLimit-Reset-After header from the response in milliseconds, when present and valid */
     readonly resetAfterMs?: number
+}
+
+/**
+ * One REST operation after preparation, automatic retries, response decoding and cleanup. Shared reads count once.
+ * Calls that fail before the SDK builds a request and cache hits produce no operation observation
+ *
+ * @category Logging and diagnostics
+ */
+export interface RestOperationObservation {
+    /** Discriminator for the final result of a REST operation */
+    readonly type: "restOperation"
+    /** HTTP method of the main request, excluding preparation such as an attachment upload */
+    readonly method: string
+    /** Route template with IDs replaced by placeholders. Caller-described REST paths share /:custom */
+    readonly route: string
+    /**
+     * Success means the SDK accepted and decoded the result. A failure reports the request's {@link OperationOutcome},
+     * except that interruption or client shutdown reports cancelled and an expired deadline reports timeout.
+     * An unexpected defect reports unknown. A write that ended as unknown, cancelled or timeout may have taken effect
+     */
+    readonly outcome: "success" | OperationOutcome | "cancelled" | "timeout"
 }
 
 /**
@@ -110,6 +133,20 @@ export interface ResumeObservation {
 }
 
 /**
+ * A previously connected shard recovered by starting a new session. Initial connections and resumes are excluded
+ *
+ * @category Logging and diagnostics
+ */
+export interface NewSessionObservation {
+    /** Discriminator for recovery with a new session */
+    readonly type: "newSession"
+    /** Local shard that established the new session */
+    readonly shardId: number
+    /** Milliseconds from the lost connection through all recovery attempts until the new session became ready */
+    readonly outageMs: number
+}
+
+/**
  * One finished event handler or prefix command router invocation, including event and command middleware.
  * A router emits one observation for every handled message, even when it matches no command
  *
@@ -147,11 +184,17 @@ export interface HandlerObservation {
  * @category Logging and diagnostics
  */
 export type Observation =
-    RestObservation | RateLimitObservation | ReconnectObservation | ResumeObservation | HandlerObservation
+    | RestObservation
+    | RestOperationObservation
+    | RateLimitObservation
+    | ReconnectObservation
+    | ResumeObservation
+    | NewSessionObservation
+    | HandlerObservation
 
 /**
- * Receive structured measurements of this client's work, such as REST request durations, rate-limit waits,
- * reconnection attempts, resumed sessions and handler durations, to export as metrics or traces to any monitoring system.
+ * Receive measurements of REST attempts and final outcomes, rate-limit waits, reconnections, session recovery and
+ * handler durations to export as metrics or traces to any monitoring system.
  * Each observation is a frozen object with plain values. Route templates replace IDs with placeholders, and observations
  * never contain tokens, payloads or message content.
  * The SDK calls the observer synchronously when the measured work finishes, so keep it short and move slow work, such as

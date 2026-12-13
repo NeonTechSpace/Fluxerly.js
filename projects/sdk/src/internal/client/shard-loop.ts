@@ -592,6 +592,12 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                                 shardId: shard.shardId,
                                 ...(outage === undefined ? {} : { outageMs: Math.round(outage) }),
                             })
+                        } else if (outage !== undefined) {
+                            emitObservation(logger, {
+                                type: "newSession",
+                                shardId: shard.shardId,
+                                outageMs: Math.round(outage),
+                            })
                         }
                         log({
                             level: "info",

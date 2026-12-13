@@ -257,8 +257,9 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
     readonly onError?: (report: FailureReport) => unknown
     /**
      * Receive structured measurements of this client's work to export as metrics or traces to any monitoring system:
-     * Each REST request attempt with its route template, status and duration, rate-limit waits, reconnection attempts,
-     * resumed sessions, and each handler and command invocation with its duration and outcome.
+     * Each REST attempt with its route template, status and duration, the final operation outcome after retries
+     * and decoding, rate-limit waits, reconnect attempts, resumed and replacement sessions after outages,
+     * and each handler and command invocation with its duration and outcome.
      * The observer runs synchronously when the measured work finishes and is independent of the logging settings.
      * Observations never contain tokens, payloads or message content.
      * An observer that throws is counted in diagnostics().counters.sinkFailures without changing SDK work.

@@ -299,6 +299,8 @@ export type {
     RateLimitObservation,
     ReconnectObservation,
     RestObservation,
+    RestOperationObservation,
+    NewSessionObservation,
     ResumeObservation,
 } from "./observer.js"
 

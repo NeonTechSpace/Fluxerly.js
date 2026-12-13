@@ -113,6 +113,7 @@ describe("otel subpath", () => {
             durationMs: 180,
             attempt: 2,
         })
+        metrics.observe({ type: "restOperation", method: "POST", route: "/channels/:id/messages", outcome: "unknown" })
         metrics.observe({
             type: "rest",
             method: "GET",
@@ -141,6 +142,7 @@ describe("otel subpath", () => {
         })
         metrics.observe({ type: "reconnect", shardId: 0 })
         metrics.observe({ type: "resume", shardId: 0, outageMs: 150 })
+        metrics.observe({ type: "newSession", shardId: 1, outageMs: 700 })
         metrics.observe({
             type: "handler",
             event: "messageCreate",
@@ -171,6 +173,9 @@ describe("otel subpath", () => {
             { labels: { method: "POST", route: "/channels/:id/messages", status: "503" }, value: 1 },
         ])
         expect(snap.rest.retries).toEqual([{ labels: { method: "POST", route: "/channels/:id/messages" }, value: 1 }])
+        expect(snap.rest.operations).toEqual([
+            { labels: { method: "POST", route: "/channels/:id/messages", outcome: "unknown" }, value: 1 },
+        ])
 
         const postDuration = snap.rest.durationMs.find((series) => series.labels.method === "POST")
         expect(postDuration).toEqual({
@@ -191,8 +196,9 @@ describe("otel subpath", () => {
         expect(snap.gateway.reconnects).toBe(1)
         expect(snap.gateway.resumes).toBe(1)
         expect(snap.gateway.reconnectsByShard).toEqual({ "0": 1 })
-        expect(snap.gateway.outageMs.count).toBe(1)
-        expect(snap.gateway.outageMs.sum).toBe(150)
+        expect(snap.gateway.resumesByShard).toEqual({ "0": 1 })
+        expect(snap.gateway.outageMs.count).toBe(2)
+        expect(snap.gateway.outageMs.sum).toBe(850)
 
         expect(snap.diagnostics).toEqual({
             connectedShards: 2,
@@ -212,6 +218,10 @@ describe("otel subpath", () => {
         expect(prometheus).toContain(
             'bot_sdk_rest_requests_total{method="POST",route="/channels/:id/messages",status="200"} 1',
         )
+        expect(prometheus).toContain(
+            'bot_sdk_rest_operations_total{method="POST",outcome="unknown",route="/channels/:id/messages"} 1',
+        )
+        expect(prometheus).toContain("bot_sdk_gateway_outage_ms_sum 850")
         expect(prometheus).toContain(
             'bot_sdk_rest_duration_ms_bucket{le="50",method="POST",route="/channels/:id/messages"} 1',
         )
@@ -260,7 +270,7 @@ describe("otel subpath", () => {
             },
         }
 
-        const metrics = createMetricsObserver({ diagnostics: () => makeDiagnostics() })
+        const metrics = createMetricsObserver({ diagnostics: () => makeDiagnostics(), maxSeries: 1 })
         const binding = metrics.bindMeter(meter)
 
         metrics.observe({
@@ -271,6 +281,10 @@ describe("otel subpath", () => {
             durationMs: 15,
             attempt: 1,
         })
+        metrics.observe({ type: "restOperation", method: "GET", route: "/users/@me", outcome: "success" })
+        metrics.observe({ type: "resume", shardId: 0 })
+        metrics.observe({ type: "newSession", shardId: 1, outageMs: 800 })
+        metrics.observe({ type: "resume", shardId: 2, outageMs: 120 })
         metrics.observe({
             type: "rateLimit",
             method: "GET",
@@ -286,6 +300,15 @@ describe("otel subpath", () => {
             value: 1,
             attrs: { method: "GET", route: "/users/@me", status: "200" },
         })
+        expect(counterEvents).toContainEqual({
+            name: "fluxerly_rest_operations_total",
+            value: 1,
+            attrs: { method: "GET", route: "/users/@me", outcome: "success" },
+        })
+        expect(histogramEvents.filter((item) => item.name === "fluxerly_gateway_outage_ms")).toEqual([
+            { name: "fluxerly_gateway_outage_ms", value: 800, attrs: { shard_id: 1 } },
+            { name: "fluxerly_gateway_outage_ms", value: 120, attrs: { shard_id: "__other__" } },
+        ])
         expect(counterEvents).toContainEqual({
             name: "fluxerly_rate_limit_waits_total",
             value: 1,
@@ -334,15 +357,19 @@ describe("otel subpath", () => {
         metrics.observe({ type: "rest", method: "GET", route: "/r2", status: 200, durationMs: 5, attempt: 1 })
         metrics.observe({ type: "rest", method: "GET", route: "/r3", status: 200, durationMs: 5, attempt: 1 })
         metrics.observe({ type: "rest", method: "GET", route: "/r4", status: 200, durationMs: 5, attempt: 1 })
+        for (const route of ["/r1", "/r2", "/r3", "/r4"])
+            metrics.observe({ type: "restOperation", method: "GET", route, outcome: "success" })
 
         const snap = metrics.snapshot()
         expect(snap.rest.requests).toHaveLength(3)
         expect(snap.rest.requests.find((s) => s.labels.route === "__other__")?.value).toBe(2)
+        expect(snap.rest.operations.find((s) => s.labels.route === "__other__")?.value).toBe(2)
         expect(snap.diagnostics?.totalShards).toBe(2)
         expect(snap.diagnostics?.connectedShards).toBe(2)
 
         metrics.reset()
         expect(metrics.snapshot().rest.requests).toEqual([])
+        expect(metrics.snapshot().rest.operations).toEqual([])
 
         expect(() => createMetricsObserver({ prefix: "123-bad" })).toThrow(ConfigurationError)
         expect(() => createMetricsObserver({ latencyBucketsMs: [100, 50] })).toThrow(ConfigurationError)

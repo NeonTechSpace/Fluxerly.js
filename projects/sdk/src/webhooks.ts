@@ -451,7 +451,7 @@ export interface WebhookClientUrlOptions {
      */
     readonly transport?: Pick<TransportOptions, "fetch" | "userAgent">
     /**
-     * Receive structured REST and rate-limit observations for this webhook client, as on ClientOptions.observe.
+     * Receive REST attempts, final operation outcomes and rate-limit observations as on ClientOptions.observe.
      * Observations carry only route templates, codes, counts and durations, never tokens or payloads
      */
     readonly observe?: Observer

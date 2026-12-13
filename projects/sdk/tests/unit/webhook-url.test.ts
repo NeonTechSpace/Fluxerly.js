@@ -135,6 +135,10 @@ describe.each(modes)("%s WebhookClient transport, observe and fromUrl", (mode) =
         expect(seenRequests.some((req) => req.url.includes("/webhooks/100/"))).toBe(true)
         expect(seenRequests.every((req) => req.userAgent === "CustomHook/1.0")).toBe(true)
         expect(observations.some((obs) => obs.type === "rest")).toBe(true)
+        expect(observations.filter((obs) => obs.type === "restOperation")).toEqual([
+            { type: "restOperation", method: "POST", route: "/webhooks/:id/:token", outcome: "success" },
+        ])
+        expect(JSON.stringify(observations)).not.toContain(secretToken)
 
         // Rejects transport.webSocket with ConfigurationError and actionable hint
         const badOptions = {

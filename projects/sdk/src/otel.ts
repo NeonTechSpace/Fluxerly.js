@@ -224,10 +224,12 @@ export interface DiagnosticsMetricsSnapshot {
  * @category Logging and diagnostics
  */
 export interface MetricsSnapshot {
-    /** REST request counters, retry counters, response duration histograms and queue wait histograms */
+    /** REST attempts, final operation outcomes, retries and timing histograms */
     readonly rest: {
         /** Total REST request attempts by method, route template and status */
         readonly requests: readonly LabeledCounterSnapshot[]
+        /** Completed REST operations by method, route template and final outcome, counted once across automatic retries */
+        readonly operations: readonly LabeledCounterSnapshot[]
         /** Total automatic REST retries (`attempt > 1`) by method and route template */
         readonly retries: readonly LabeledCounterSnapshot[]
         /** REST response duration histograms in milliseconds by method and route template */
@@ -256,7 +258,7 @@ export interface MetricsSnapshot {
         readonly reconnectsByShard: Readonly<Record<string, number>>
         /** Resume counts keyed by decimal shard ID */
         readonly resumesByShard: Readonly<Record<string, number>>
-        /** Resume outage duration histogram in milliseconds */
+        /** Milliseconds offline before a resume or a new session, excluding initial connections */
         readonly outageMs: HistogramSnapshot
     }
     /** Event and command handler invocation counters and duration histograms */
@@ -322,6 +324,7 @@ interface HistogramEntry {
 
 interface BoundMeterState {
     readonly restRequests: MetricCounter
+    readonly restOperations: MetricCounter
     readonly restRetries: MetricCounter
     readonly restDurationMs: MetricHistogram
     readonly restQueuedMs: MetricHistogram
@@ -540,6 +543,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
     let readDiagnostics = resolveDiagnosticsReader(options.diagnostics ?? options.client)
 
     const restRequests = new Map<string, CounterEntry>()
+    const restOperations = new Map<string, CounterEntry>()
     const restRetries = new Map<string, CounterEntry>()
     const restDurationMs = new Map<string, HistogramEntry>()
     const restQueuedMs = new Map<string, HistogramEntry>()
@@ -549,6 +553,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
     const handlerDurationMs = new Map<string, HistogramEntry>()
     const reconnectsByShard = new Map<string, number>()
     const resumesByShard = new Map<string, number>()
+    const outagesByShard = new Map<string, number>()
     let proactiveRateLimits = 0
     let reactiveRateLimits = 0
     let totalReconnects = 0
@@ -611,19 +616,11 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
         return { labels: frozen, overflowed: false }
     }
 
-    const recordShardCount = (table: Map<string, number>, shardId: number): string => {
+    const recordShardCount = (table: Map<string, number>, shardId: number): MetricAttributes => {
         const shardKey = String(shardId)
-        const existing = table.get(shardKey)
-        if (existing !== undefined) {
-            table.set(shardKey, existing + 1)
-            return shardKey
-        }
-        if (table.size >= maxSeries) {
-            table.set(overflowSeriesKey, (table.get(overflowSeriesKey) ?? 0) + 1)
-            return overflowSeriesKey
-        }
-        table.set(shardKey, 1)
-        return shardKey
+        const key = table.size >= maxSeries && !table.has(shardKey) ? overflowSeriesKey : shardKey
+        table.set(key, (table.get(key) ?? 0) + 1)
+        return { shard_id: key === overflowSeriesKey ? overflowSeriesKey : shardId }
     }
 
     const observe: Observer = (observation: Observation): void => {
@@ -646,6 +643,15 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
                     if (recordedQueued !== undefined)
                         safeHistogramRecord(meter.restQueuedMs, observation.queuedMs!, recordedQueued.labels)
                 }
+                break
+            }
+            case "restOperation": {
+                const recorded = incrementCounter(restOperations, {
+                    method: observation.method,
+                    route: observation.route,
+                    outcome: observation.outcome,
+                })
+                for (const meter of boundMeters) safeCounterAdd(meter.restOperations, 1, recorded.labels)
                 break
             }
             case "rateLimit": {
@@ -682,27 +688,24 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
             }
             case "reconnect": {
                 totalReconnects++
-                const shardKey = recordShardCount(reconnectsByShard, observation.shardId)
-                const shardAttr: MetricAttributes = {
-                    shard_id: shardKey === overflowSeriesKey ? overflowSeriesKey : observation.shardId,
-                }
+                const shardAttr = recordShardCount(reconnectsByShard, observation.shardId)
                 for (const meter of boundMeters) {
                     safeCounterAdd(meter.gatewayReconnects, 1, shardAttr)
                 }
                 break
             }
-            case "resume": {
-                totalResumes++
-                const shardKey = recordShardCount(resumesByShard, observation.shardId)
-                const shardAttr: MetricAttributes = {
-                    shard_id: shardKey === overflowSeriesKey ? overflowSeriesKey : observation.shardId,
+            case "resume":
+            case "newSession": {
+                if (observation.type === "resume") {
+                    totalResumes++
+                    const shardAttr = recordShardCount(resumesByShard, observation.shardId)
+                    for (const meter of boundMeters) safeCounterAdd(meter.gatewayResumes, 1, shardAttr)
                 }
-                if (observation.outageMs !== undefined) recordHistogram(gatewayOutageMs, buckets, observation.outageMs)
-                for (const meter of boundMeters) {
-                    safeCounterAdd(meter.gatewayResumes, 1, shardAttr)
-                    if (observation.outageMs !== undefined)
-                        safeHistogramRecord(meter.gatewayOutageMs, observation.outageMs, shardAttr)
-                }
+                if (observation.outageMs === undefined) break
+                recordHistogram(gatewayOutageMs, buckets, observation.outageMs)
+                const shardAttr = recordShardCount(outagesByShard, observation.shardId)
+                for (const meter of boundMeters)
+                    safeHistogramRecord(meter.gatewayOutageMs, observation.outageMs, shardAttr)
                 break
             }
             case "handler": {
@@ -761,6 +764,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
         return Object.freeze({
             rest: Object.freeze({
                 requests: sortedCounters(restRequests),
+                operations: sortedCounters(restOperations),
                 retries: sortedCounters(restRetries),
                 durationMs: sortedHistograms(restDurationMs),
                 queuedMs: sortedHistograms(restQueuedMs),
@@ -794,6 +798,12 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
             `${prefix}_rest_requests_total`,
             "Total Fluxer REST request attempts",
             snap.rest.requests,
+        )
+        pushPrometheusCounter(
+            lines,
+            `${prefix}_rest_operations_total`,
+            "Total Fluxer REST operations by final outcome",
+            snap.rest.operations,
         )
         pushPrometheusCounter(
             lines,
@@ -847,7 +857,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
             pushPrometheusHistogram(
                 lines,
                 `${prefix}_gateway_outage_ms`,
-                "Fluxer gateway shard outage duration before resume in milliseconds",
+                "Fluxer gateway shard outage duration before resume or a new session in milliseconds",
                 [{ labels: {}, ...snap.gateway.outageMs }],
             )
         }
@@ -1076,6 +1086,10 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
                     description: "Total Fluxer REST request attempts",
                     unit: "1",
                 }),
+                restOperations: meter.createCounter(`${prefix}_rest_operations_total`, {
+                    description: "Total Fluxer REST operations by final outcome",
+                    unit: "1",
+                }),
                 restRetries: meter.createCounter(`${prefix}_rest_retries_total`, {
                     description: "Total automatic Fluxer REST retries",
                     unit: "1",
@@ -1105,7 +1119,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
                     unit: "1",
                 }),
                 gatewayOutageMs: meter.createHistogram(`${prefix}_gateway_outage_ms`, {
-                    description: "Fluxer gateway shard outage duration before resume in milliseconds",
+                    description: "Fluxer gateway shard outage duration before resume or a new session in milliseconds",
                     unit: "ms",
                 }),
                 handlerInvocations: meter.createCounter(`${prefix}_handler_invocations_total`, {
@@ -1147,6 +1161,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
 
     const reset = (): void => {
         restRequests.clear()
+        restOperations.clear()
         restRetries.clear()
         restDurationMs.clear()
         restQueuedMs.clear()
@@ -1156,6 +1171,7 @@ export function createMetricsObserver(options: MetricsObserverOptions = {}): Met
         handlerDurationMs.clear()
         reconnectsByShard.clear()
         resumesByShard.clear()
+        outagesByShard.clear()
         proactiveRateLimits = 0
         reactiveRateLimits = 0
         totalReconnects = 0
