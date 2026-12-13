@@ -2,11 +2,13 @@
  * Register before sending so a gateway reply can beat the HTTP response. Pending replies are bounded and
  * never reach application code until the prompt ID, channel and author have all matched
  */
+import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import type { MessageBuilder } from "#sdk/builders"
 import { CollectorError } from "#sdk/collectors"
-import { ConfigurationError } from "#sdk/errors"
+import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { AskFailure, AskResult, ChannelAskOptions } from "#sdk/message-prompt"
 import type { MessageCore, MessageInput } from "#sdk/messages"
 import type { ClientOwner } from "./client.js"
@@ -14,8 +16,9 @@ import { collect, type MessageCollector } from "./collector.js"
 import { collectorBudgetMessage } from "./collector-engine.js"
 import { inputGatewayId, record } from "./decode/primitives.js"
 import { readInput } from "./defects.js"
-import { discardInvalidCallbackReturn } from "./invalid-callback-return.js"
+import { holdsReason } from "./effect-failures.js"
 import { withInstanceUrlRule } from "./field-text.js"
+import { discardInvalidCallbackReturn } from "./invalid-callback-return.js"
 import { isThenable } from "./logging.js"
 import { replyTarget } from "./message-fields.js"
 import { milliseconds } from "./reaction-pages.js"
@@ -62,7 +65,7 @@ export function ask<M extends MessageCore, A>(
         const { userId, timeoutMs, parse } = config
         let prompt: M | undefined
         let earlyReply: M | undefined
-        const early = new Map<string, M>()
+        const early: { target: string; message: M }[] = []
         let bytes = 0
         let collector: MessageCollector<M>
         const filter = (message: M) => {
@@ -70,14 +73,13 @@ export function ask<M extends MessageCore, A>(
             const target = replyTarget(message)
             if (target === undefined) return false
             if (prompt) return target === prompt.id && claim(message)
-            // Only the first reply to each possible target matters. Don't let an unrelated reply take the only slot
-            if (early.has(target)) return false
+            // A concurrent question with the same nonce may claim an earlier reply to this target
             bytes += Buffer.byteLength(JSON.stringify(message))
-            if (early.size >= maxEarlyReplies)
+            if (early.length >= maxEarlyReplies)
                 collector.fail(new CollectorError("overflow", "maxPendingMessages", maxEarlyReplies))
             else if (bytes > maxEarlyBytes)
                 collector.fail(new CollectorError("overflow", "maxPendingBytes", maxEarlyBytes))
-            else early.set(target, message)
+            else early.push({ target, message })
             return false
         }
 
@@ -85,20 +87,38 @@ export function ask<M extends MessageCore, A>(
             collect(owner, channelId, { filter, timeoutMs }),
             (registered) => {
                 collector = registered
+                let sendCause: Cause.Cause<AskFailure> | undefined
                 const send = Effect.gen(function* () {
-                    prompt = yield* withInstanceUrlRule(owner.send(channelId, input), owner.instance.hosted)
-                    earlyReply = early.get(prompt.id)
-                    early.clear()
-                    if (earlyReply && claim(earlyReply)) registered.stop()
+                    // A draining client can still send, but no new reply can reach its collector
+                    if (!owner.events.accepting) return yield* Effect.fail(new ClientClosedError())
+                    const sent = yield* withInstanceUrlRule(owner.send(channelId, input), owner.instance.hosted)
+                    prompt = sent
+                    earlyReply = early.find(({ target, message }) => target === sent.id && claim(message))?.message
+                    early.length = 0
+                    if (earlyReply) registered.stop()
                     return yield* Effect.never
                 })
-                // A failed send stops the collector. Closing or timing out the collector interrupts a stalled write
-                return Effect.raceFirst(Deferred.await(registered.closed), send)
+                // The race waits for an interrupted send but discards its cleanup cause. Keep any missing reasons
+                return Effect.raceFirst(
+                    Deferred.await(registered.closed),
+                    Effect.onErrorIf(send, Cause.hasDies, (cause) => {
+                        sendCause = cause
+                        return Effect.void
+                    }),
+                ).pipe(
+                    Effect.onExit((exit) => {
+                        if (!sendCause) return Effect.void
+                        const missing = sendCause.reasons.filter(
+                            (reason) => !Exit.isFailure(exit) || !holdsReason(exit.cause, reason),
+                        )
+                        return missing.length ? Effect.failCause(Cause.fromReasons(missing)) : Effect.void
+                    }),
+                )
             },
             (registered) =>
                 Effect.sync(() => {
                     registered.stop()
-                    early.clear()
+                    early.length = 0
                 }),
         )
         const reply = end.reason === "stopped" ? earlyReply : end.messages[0]

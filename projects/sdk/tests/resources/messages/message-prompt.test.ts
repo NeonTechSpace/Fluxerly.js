@@ -5,6 +5,7 @@ import {
     commands,
     MessageBuilder,
     MessageType,
+    SdkDefect,
     type AskResult,
     type Message,
     type MessageFields,
@@ -165,6 +166,28 @@ test.each(modes)(
     },
 )
 
+test.each(modes)("%s ask refuses to send once a draining client stops accepting events", async (mode) => {
+    const { api, listening } = await setup(mode)
+    await settle(api.ready())
+    const held = api.rest.hold("POST /channels/21/messages")
+    const active = settle(api.client.messages.send("21", "Still running"))
+    await settle(held.request)
+    const stopping = settle(api.client.shutdown({ drainMs: 10_000 }))
+    try {
+        await vi.waitFor(() => expect(api.client.diagnostics().events.accepting).toBe(false))
+        expect(api.client.state).toBe("Connected")
+        api.rest.respond(route, { status: 403, body: { code: "MISSING_PERMISSIONS", message: "Forbidden" } })
+        expect(await expectErr(api.client.messages.ask(channelId, "Question?", { userId }))).toMatchObject({
+            _tag: "ClientClosedError",
+        })
+        expect(api.requests()).toHaveLength(1)
+        expect(listening()).toBe(false)
+    } finally {
+        held.release({ body: api.fixtures.message({ channel_id: "21" }) })
+        await Promise.all([active, stopping])
+    }
+})
+
 test.each(modes)("%s ask times out during and after a send and releases its listener", async (mode) => {
     const clock = sdkClock()
     const { api, listening } = await setup(mode)
@@ -182,6 +205,65 @@ test.each(modes)("%s ask times out during and after a send and releases its list
         expect(await answer).toMatchObject({ reason: "timeout", message: pending ? null : { id: "90" } })
         expect(listening()).toBe(false)
     }
+})
+
+const cleanupCases = modes.flatMap((mode) =>
+    (["timeout", "abort", "disconnect", "short stream"] as const).map((finish) => ({ mode, finish })),
+)
+
+test.each(cleanupCases)("$mode ask retains reader cleanup failure on $finish", async ({ mode, finish }) => {
+    const clock = sdkClock()
+    const { api, listening } = await setup(mode)
+    await settle(api.ready())
+    const reading = Promise.withResolvers<void>()
+    const end = Promise.withResolvers<{ done: true }>()
+    const fault = new Error("reader release failed")
+    const releaseLock = vi.fn(() => {
+        throw fault
+    })
+    const stream = {
+        getReader: () => ({
+            read: () => {
+                reading.resolve()
+                return end.promise
+            },
+            cancel: async () => end.resolve({ done: true }),
+            releaseLock,
+        }),
+    }
+    const controller = new AbortController()
+    const options = { userId, timeoutMs: 100, ...(mode === "default" ? { signal: controller.signal } : {}) }
+    const input = { attachments: [{ stream, size: 1, filename: "question.txt" }] }
+    const question = api.client.messages.ask(channelId, input, options)
+    const outcome = Effect.isEffect(question)
+        ? Effect.runPromiseExit(question, { signal: controller.signal })
+        : Promise.resolve(question).catch((error: unknown) => error)
+    await reading.promise
+    if (finish === "timeout") await clock.advance(100)
+    else if (finish === "abort") controller.abort()
+    else if (finish === "disconnect") await settle(api.disconnect())
+    else end.resolve({ done: true })
+
+    const result = await outcome
+    const defects: unknown[] = []
+    if (Exit.isExit(result)) {
+        if (Exit.isSuccess(result)) expect.fail("Expected the reader cleanup defect")
+        if (finish === "abort") expect(Cause.hasInterrupts(result.cause)).toBe(true)
+        for (const reason of result.cause.reasons) if (reason._tag === "Die") defects.push(reason.defect)
+    } else {
+        if (!(result instanceof SdkDefect)) expect.fail("Expected the reader cleanup defect")
+        expect(result.operation).toBe("ask")
+        if (finish === "abort") expect(result.reasons).toContainEqual({ kind: "Interruption" })
+        for (const reason of result.reasons) if (reason.kind === "Defect") defects.push(reason.defect)
+    }
+    expect(defects.at(-1)).toBe(fault)
+    if (finish === "disconnect")
+        expect(defects).toMatchObject([{ _tag: "CollectorError", reason: "connectionLost" }, fault])
+    else if (finish === "short stream")
+        expect(defects).toMatchObject([{ _tag: "MessageError", reason: "network" }, fault])
+    else expect(defects).toHaveLength(1)
+    expect(releaseLock).toHaveBeenCalledTimes(1)
+    expect(listening()).toBe(false)
 })
 
 test.each(modes)("%s ask stops waiting when cancelled and a late reply cannot run the parser", async (mode) => {
@@ -296,6 +378,34 @@ test.each(modes)("%s a repeated send nonce cannot let two questions take the sam
 })
 
 test.each(modes)(
+    "%s questions sharing a nonce claim distinct replies that arrive before both send responses",
+    async (mode) => {
+        const clock = sdkClock()
+        const { api, listening } = await setup(mode, [])
+        await settle(api.ready())
+        const input = { content: "Which?", nonce: "same" }
+        const ask = () => settle(api.client.messages.ask(channelId, input, { userId, timeoutMs: 100 }))
+        const firstSend = api.rest.hold(route)
+        const first = ask()
+        await settle(firstSend.request)
+        const secondSend = api.rest.hold(route)
+        const second = ask()
+        await settle(secondSend.request)
+        await settle(api.emit("MESSAGE_CREATE", reply(api.fixtures, "90", "red")))
+        await settle(api.emit("MESSAGE_CREATE", reply(api.fixtures, "90", "blue")))
+        await turn()
+        secondSend.release(prompt(api.fixtures))
+        expect(await second).toMatchObject({ reason: "answered", value: "red" })
+        expect(listening()).toBe(true)
+        firstSend.release(prompt(api.fixtures))
+        await clock.advance(0)
+        await clock.advance(100)
+        expect(await first).toMatchObject({ reason: "answered", value: "blue" })
+        expect(listening()).toBe(false)
+    },
+)
+
+test.each(modes)(
     "%s rejects asynchronous parsing and preserves defects raised by a synchronous parser",
     async (mode) => {
         const { api, listening } = await setup(mode)
@@ -337,11 +447,15 @@ test.each(modes)("%s an overflowing early reply buffer cancels the stalled send"
     const sends = api.rest.respond(route, () => new Promise<TestResponse>(() => undefined))
     const failure = expectErr(api.client.messages.ask(channelId, "Wait?", { userId }))
     await settle(sends.next())
-    for (let index = 0; index <= 256; index++) {
+    for (let index = 0; index < 256; index++) {
         await settle(api.emit("MESSAGE_CREATE", reply(api.fixtures, String(index + 1))))
         // Drain the ordinary collector queue separately to exercise the pre-response limit
         if (index % 32 === 0) await turn()
     }
+    await turn()
+    expect(listening()).toBe(true)
+    // A second reply to an existing target also counts against the shared limit
+    await settle(api.emit("MESSAGE_CREATE", reply(api.fixtures, "1")))
     expect(await failure).toMatchObject({
         _tag: "CollectorError",
         reason: "overflow",
