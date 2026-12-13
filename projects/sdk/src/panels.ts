@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /**
- * Idempotent reaction synchronization, edit-or-replace panel management, reaction action bars, exclusive reaction
+ * Idempotent reaction synchronization, panel lookup and management, reaction action bars, exclusive reaction
  * radios and TTL or reference-counted self-echo suppression.
  * Import from `@neontechspace/fluxerly/panels` to keep persistent control messages and reaction controls in sync
  *
@@ -23,7 +23,10 @@ import {
     FluxerlyError,
     SdkDefect,
 } from "#sdk/errors"
+import { fromExit } from "#sdk/internal/binding/execute"
 import { inputId, integerInRange, record } from "#sdk/internal/decode/primitives"
+import { keepConvertedFailures, mapFailureCause } from "#sdk/internal/effect-failures"
+import { Singleflight } from "#sdk/internal/singleflight"
 import type {
     AllowedMentions,
     EditMessageInput,
@@ -42,6 +45,7 @@ import {
     type ReactionEmoji,
     type ReactionEmojiInput,
     type ReactionRequestOptions,
+    type ReactionTarget,
 } from "#sdk/reactions"
 import type { SelfUser } from "#sdk/users"
 
@@ -60,6 +64,75 @@ const defaultHistoryLimit = 25
  */
 export type PanelAsyncOutcome<T, E = unknown> =
     ResultAsync<T, E> | PromiseLike<Result<T, E>> | Result<T, E> | PromiseLike<T> | T
+
+/**
+ * One panel in a community's list. The message ID is `id`, as on a reaction event
+ *
+ * @category Messages
+ */
+export interface PanelIndexEntry<T> extends MessageReference {
+    /** Optional community ID, which must match the index when supplied */
+    readonly guildId?: string
+    /** Application value retained by reference and returned on a match */
+    readonly value: T
+}
+
+/**
+ * Options for {@link createPanelIndex}
+ *
+ * @category Options
+ */
+export interface PanelIndexOptions<T> {
+    /** Decimal ID of the community whose panel messages this index tracks */
+    readonly guildId: string
+    /**
+     * Read the complete list for the supplied community, including all pages. An empty list confirms no panels.
+     * The last entry for a repeated address wins. Throw, reject or return a failure if any page fails
+     */
+    readonly load: (
+        guildId: string,
+    ) => PanelAsyncOutcome<readonly PanelIndexEntry<T>[]> | Effect.Effect<readonly PanelIndexEntry<T>[], unknown>
+    /** Lifetime of a loaded list or remembered panel in milliseconds, integer from 1 through 2,147,483,647, default 600,000 */
+    readonly ttlMs?: number
+    /** Maximum panels per list and in memory, positive safe integer, default 4,096. Larger lists fail as a whole */
+    readonly maxEntries?: number
+    /** Clock returning milliseconds, defaulting to performance.now */
+    readonly now?: () => number
+}
+
+/**
+ * A bounded, in-memory index for one community. Storage and updates to it belong to the application
+ *
+ * @category Messages
+ */
+export interface PanelIndex<T> {
+    /**
+     * Return the value for a matching community, channel and message ID, or undefined on a miss.
+     * Missing or foreign community IDs never trigger a read. Invalid channel or message IDs fail with ConfigurationError.
+     * A remembered match needs no read. Otherwise the first lookup loads the entire list, then even misses stay
+     * local until expiry or a full reset. A lookup waiting on a superseded read checks only the current entries
+     */
+    lookup(reaction: ReactionTarget): ResultAsync<T | undefined, ApplicationError | ConfigurationError | CancelledError>
+    /** Lazy Effect counterpart of lookup, sharing the same list and in-progress read */
+    lookupEffect(reaction: ReactionTarget): Effect.Effect<T | undefined, ApplicationError | ConfigurationError>
+    /**
+     * Insert or replace one panel after saving it, without extending the lifetime of other entries or misses.
+     * Invalid addresses and additions beyond capacity throw ConfigurationError without evicting a live panel
+     */
+    remember(entry: PanelIndexEntry<T>): void
+    /**
+     * Remove one address after deletion, keeping a current list complete. Omit the address to discard the entire
+     * list and load again on the next lookup. Invalid or foreign addresses throw ConfigurationError
+     */
+    forget(message?: ReactionTarget): void
+    /**
+     * Load a fresh list even before expiry. Concurrent reads share one load. Returns true when installed or false
+     * when a concurrent remember or forget superseded the read. A failed read leaves the previous expiry intact
+     */
+    refresh(): ResultAsync<boolean, ApplicationError | ConfigurationError | CancelledError>
+    /** Lazy Effect counterpart of refresh. Interrupting one waiter leaves the read running for other waiters */
+    refreshEffect(): Effect.Effect<boolean, ApplicationError | ConfigurationError>
+}
 
 /**
  * Options for {@link createEchoSuppressor}
@@ -634,17 +707,6 @@ export function reactionEchoKey(
     return `${cleanChannelId}:${cleanMessageId}:${cleanUserId}:${emojiKey}`
 }
 
-interface EchoBucket {
-    readonly expiresAt: number
-    count: number
-}
-
-interface EchoEntry {
-    buckets: EchoBucket[]
-    head: number
-    total: number
-}
-
 function createMonotonicClock(readRaw: () => number): () => number {
     let initialized = false
     let lastRaw = 0
@@ -662,6 +724,179 @@ function createMonotonicClock(readRaw: () => number): () => number {
         lastRaw = raw
         return current
     }
+}
+
+function panelIndexResult<A>(
+    work: Effect.Effect<A, ApplicationError | ConfigurationError>,
+): ResultAsync<A, ApplicationError | ConfigurationError | CancelledError> {
+    return new ResultAsync(
+        Effect.runPromiseExit(Effect.result(work)).then((exit) => {
+            const result = fromExit(exit, "fetch")
+            if (result.isErr()) return err(result.error)
+            return result.value._tag === "Failure" ? err(result.value.failure) : ok(result.value.success)
+        }),
+    )
+}
+
+/**
+ * Create one reaction index per community and panel list. No timers, subscriptions or reads start on creation.
+ * Invalid options throw ConfigurationError. Loader throws, rejections and returned failures become ApplicationError.
+ * Invalid or oversized lists fail with ConfigurationError. A later lookup retries when no current list covers it.
+ * The default methods start immediately, report interruption as CancelledError and reject with SdkDefect on defects.
+ * Effect methods start when run and preserve interruption and defects. A superseded load can finish but cannot
+ * restore a forgotten panel or replace a new one
+ *
+ * @example
+ * ```ts
+ * import { createPanelIndex } from "@neontechspace/fluxerly/panels"
+ *
+ * const panels = createPanelIndex<number>({
+ *     guildId: "100",
+ *     load: async () => [{ channelId: "200", id: "300", value: 42 }],
+ * })
+ * const reaction = { guildId: "100", channelId: "200", id: "300" }
+ * const panel = await panels.lookup(reaction)
+ * if (panel.isOk()) console.log(panel.value) // 42
+ * ```
+ *
+ * @category Messages
+ */
+export function createPanelIndex<T>(options: PanelIndexOptions<T>): PanelIndex<T> {
+    if (!record(options)) throw new ConfigurationError("configuration", "Panel index options must be an object")
+    const guildId = inputId(options.guildId)
+    if (guildId === undefined)
+        throw new ConfigurationError("guildId", "Panel index guildId must be a valid decimal string")
+    const { load, ttlMs = 600_000, maxEntries = 4_096, now = () => performance.now() } = options
+    if (typeof load !== "function") throw new ConfigurationError("configuration", "Panel index load must be a function")
+    if (!integerInRange(ttlMs, 1, 2_147_483_647))
+        throw new ConfigurationError("timeoutMs", "Panel index ttlMs must be an integer from 1 through 2,147,483,647")
+    if (!integerInRange(maxEntries, 1, Number.MAX_SAFE_INTEGER))
+        throw new ConfigurationError("maxEntries", "Panel index maxEntries must be a positive safe integer")
+    if (typeof now !== "function") throw new ConfigurationError("configuration", "Panel index now must be a function")
+
+    const readNow = createMonotonicClock(now)
+    type Entry = { readonly value: T; readonly expiresAt: number }
+    let entries = new Map<string, Entry>()
+    let completeUntil = -Infinity
+    let reads = new Singleflight()
+    // Let new callers start a read immediately while earlier waiters finish with the superseded read
+    const invalidate = () => {
+        if (reads.size > 0) reads = new Singleflight()
+    }
+    const messageKey = (message: MessageReference) => {
+        const channel = inputId(message.channelId)
+        const messageId = inputId(message.id)
+        if (channel === undefined || messageId === undefined)
+            throw new ConfigurationError("message", "Panel channel and message IDs must be valid decimal strings")
+        return `${channel}:${messageId}`
+    }
+    const keyOf = (message: ReactionTarget) => {
+        if (!record(message)) throw new ConfigurationError("message", "A panel address must be an object")
+        const owner = message.guildId
+        if (owner !== undefined && inputId(owner) !== guildId)
+            throw new ConfigurationError("guildId", "The panel must belong to the indexed community")
+        return messageKey(message)
+    }
+    const panelValue = (entry: PanelIndexEntry<T>) => {
+        if (!("value" in entry)) throw new ConfigurationError("entry", "Each panel must have a value")
+        return entry.value
+    }
+    const capacityError = () => new ConfigurationError("maxEntries", "The panel list exceeds maxEntries")
+    const loadError = (error: unknown) => new ApplicationError("createPanelIndex load", error)
+    const readList = Effect.gen(function* () {
+        const source = yield* Effect.try({ try: () => load(guildId), catch: loadError })
+        if (Effect.isEffect(source)) return yield* source.pipe(mapFailureCause(keepConvertedFailures, loadError))
+        const result = yield* Effect.tryPromise({ try: () => resolveOutcome(source), catch: loadError })
+        if (result.isErr()) return yield* Effect.fail(loadError(result.error))
+        return result.value
+    })
+    const install = (list: readonly PanelIndexEntry<T>[], started: Singleflight) => {
+        if (started !== reads) return false
+        if (!Array.isArray(list)) throw new ConfigurationError("messages", "The panel loader must return a list")
+        const length = list.length
+        if (length > maxEntries) throw capacityError()
+        const next = new Map<string, Entry>()
+        const expiresAt = readNow() + ttlMs
+        for (let index = 0; index < length; index++) {
+            const entry = list[index]!
+            next.set(keyOf(entry), { value: panelValue(entry), expiresAt })
+        }
+        // Getters on the caller's entries can also publish or forget a panel
+        if (started !== reads) return false
+        entries = next
+        completeUntil = expiresAt
+        return true
+    }
+    const refreshEffect = () =>
+        Effect.suspend(() => {
+            const started = reads
+            return started.run(guildId, () =>
+                readList.pipe(
+                    Effect.flatMap((list) =>
+                        Effect.try({
+                            try: () => install(list, started),
+                            catch: (error) => (error instanceof ConfigurationError ? error : loadError(error)),
+                        }),
+                    ),
+                ),
+            )
+        })
+    const current = (key: string, time: number) => {
+        const entry = entries.get(key)
+        return entry && entry.expiresAt > time ? entry : undefined
+    }
+    const lookupEffect = (reaction: ReactionTarget) =>
+        Effect.gen(function* () {
+            const key = yield* Effect.try({
+                try: () =>
+                    record(reaction) && inputId(reaction.guildId) === guildId ? messageKey(reaction) : undefined,
+                catch: (error) =>
+                    error instanceof ConfigurationError
+                        ? error
+                        : new ApplicationError("createPanelIndex lookup", error),
+            })
+            if (key === undefined) return undefined
+            const time = readNow()
+            const entry = current(key, time)
+            if (entry || time < completeUntil) return entry?.value
+            yield* refreshEffect()
+            return current(key, readNow())?.value
+        })
+    return Object.freeze({
+        lookup: (reaction: ReactionTarget) => panelIndexResult(lookupEffect(reaction)),
+        lookupEffect,
+        remember(entry: PanelIndexEntry<T>): void {
+            const key = keyOf(entry)
+            const value = panelValue(entry)
+            const time = readNow()
+            if (entries.size >= maxEntries && !entries.has(key)) {
+                for (const [id, stored] of entries) if (stored.expiresAt <= time) entries.delete(id)
+                if (entries.size >= maxEntries) throw capacityError()
+            }
+            invalidate()
+            entries.set(key, { value, expiresAt: time + ttlMs })
+        },
+        forget(message?: ReactionTarget): void {
+            if (message === undefined) {
+                entries.clear()
+                completeUntil = -Infinity
+            } else entries.delete(keyOf(message))
+            invalidate()
+        },
+        refresh: () => panelIndexResult(refreshEffect()),
+        refreshEffect,
+    })
+}
+
+interface EchoBucket {
+    readonly expiresAt: number
+    count: number
+}
+
+interface EchoEntry {
+    buckets: EchoBucket[]
+    head: number
+    total: number
 }
 
 function compactEchoEntry(entry: EchoEntry): void {
