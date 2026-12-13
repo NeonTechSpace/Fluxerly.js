@@ -302,6 +302,7 @@ export type CustomAdapterKey =
     | "rest.call"
     | "members.iterateChunks"
     | "attachments.stream"
+    | "messages.ask"
     | "messages.collect"
     | "messages.collectReactions"
     | "messages.keepTyping"
@@ -1294,6 +1295,7 @@ function defineOperations<M extends MessageCore>() {
                     paginate(owner, channelId, pages, options),
                 ),
             ),
+            ask: custom("messages.ask"),
             confirm: named(
                 "confirm",
                 op(

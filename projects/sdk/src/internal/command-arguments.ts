@@ -6,6 +6,8 @@
 import type {
     CommandArgumentChannel,
     CommandArgumentDescriptor,
+    CommandArgumentListOptions,
+    CommandArgumentListResult,
     CommandArgumentMetadata,
     CommandArgumentMention,
     CommandArgumentRejectionReason,
@@ -162,7 +164,63 @@ export function parseCommandArgument(descriptor: unknown, token: unknown, option
     if (token !== undefined && typeof token !== "string")
         throw new ConfigurationError("commands", "The token must be a string or undefined")
     const context = parseOptions(options)
-    const snapshot = readCaller(() => {
+    const snapshot = builtInDescriptor(descriptor)
+    if (token === undefined) return hasDefault(snapshot) ? snapshot.default : undefined
+    const result = convertDescriptor(snapshot, token, context)
+    return result._tag === "Converted" ? result.value : undefined
+}
+
+/** Snapshot once per list, then use the same conversion as parseCommandArgument for every supplied token */
+export function parseCommandArgumentList(
+    tokens: readonly string[],
+    descriptor: unknown,
+    options: CommandArgumentListOptions = {},
+): CommandArgumentListResult<unknown> {
+    const length = readCaller(() => (Array.isArray(tokens) ? tokens.length : undefined))
+    if (length === undefined || !Number.isSafeInteger(length) || length < 0)
+        throw new ConfigurationError("commands", "The tokens must be an array of strings")
+    const context = parseOptions(options, ["guildId", "min", "max", "duplicates"])
+    const [min = 0, max = Number.MAX_SAFE_INTEGER, duplicates = "allow"] = readCaller(
+        () => [options.min, options.max, options.duplicates] as const,
+    )
+    if (!Number.isSafeInteger(min) || min < 0 || !Number.isSafeInteger(max) || max < min)
+        throw new ConfigurationError(
+            "commands",
+            'List bounds must be nonnegative safe integers with "min" at most "max"',
+        )
+    if (duplicates !== "allow" && duplicates !== "reject")
+        throw new ConfigurationError("commands", 'The option "duplicates" must be "allow" or "reject"')
+    const snapshot = builtInDescriptor(descriptor)
+    if (length < min) return listRejection(length, "Missing")
+    if (length > max) return listRejection(max, "Unexpected")
+    const seen = duplicates === "reject" ? new Set<unknown>() : undefined
+    const values: unknown[] = []
+    for (let index = 0; index < length; index += 1) {
+        const token = readCaller(() => (Object.hasOwn(tokens, index) ? tokens[index] : undefined))
+        if (typeof token !== "string")
+            throw new ConfigurationError("commands", `The token at index ${index} must be a string`)
+        const result = convertDescriptor(snapshot, token, context)
+        if (result._tag === "Rejected") return listRejection(index, result.reason)
+        const value = result.value
+        if (seen) {
+            const key = isObject(value) ? (snapshot.type === "member" ? value.userId : value.id) : value
+            if (seen.has(key)) return listRejection(index, "Duplicate")
+            seen.add(key)
+        }
+        values.push(value)
+    }
+    return Object.freeze({ _tag: "Converted", values: Object.freeze(values) })
+}
+
+function listRejection(
+    index: number,
+    reason: CommandArgumentRejectionReason | "Duplicate",
+): CommandArgumentListResult<never> {
+    return Object.freeze({ _tag: "Rejected", index, reason })
+}
+
+function builtInDescriptor(descriptor: unknown): CommandArgumentDescriptor {
+    return readCaller(() => {
         // Check the snapshot, not the caller's descriptor, because a getter can answer differently on each read
         const copy = snapshotDescriptor(descriptor)
         if (copy.type === "custom")
@@ -171,25 +229,23 @@ export function parseCommandArgument(descriptor: unknown, token: unknown, option
             })
         return copy
     })
-    if (token === undefined) return hasDefault(snapshot) ? snapshot.default : undefined
-    const result = convertDescriptor(snapshot, token, context)
-    return result._tag === "Converted" ? result.value : undefined
 }
 
-function parseOptions(options: unknown): CommandArgumentContext {
+function parseOptions(options: unknown, keys: readonly string[] = ["guildId"]): CommandArgumentContext {
     if (options === undefined) return {}
-    if (!isObject(options)) throw new ConfigurationError("commands", "The parse options must be an object")
+    const input = readCaller(() => (isObject(options) ? options : undefined))
+    if (!input) throw new ConfigurationError("commands", "The parse options must be an object")
     // Listing the keys can run an application proxy trap
-    for (const key of readCaller(() => Reflect.ownKeys(options)))
-        if (key !== "guildId")
+    for (const key of readCaller(() => Reflect.ownKeys(input)))
+        if (typeof key !== "string" || !keys.includes(key))
             throw new ConfigurationError(
                 "commands",
                 typeof key === "string"
                     ? `Unsupported key ${JSON.stringify(key)} in the parse options`
                     : "The parse options must not have symbol keys",
-                { hint: "The only supported key is guildId" },
+                { hint: `Use only ${keys.join(", ")}` },
             )
-    const rawGuildId = readCaller(() => options.guildId)
+    const rawGuildId = readCaller(() => input.guildId)
     const guildId = rawGuildId === undefined ? undefined : argumentId(rawGuildId)
     if (rawGuildId !== undefined && guildId === undefined)
         throw new ConfigurationError("guildId", 'The option "guildId" must be a community ID string')

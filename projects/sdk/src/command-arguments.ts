@@ -418,7 +418,7 @@ export type CommandArgumentOptionalValue<D extends CommandArgumentDescriptor, V>
       : V
 
 /**
- * Settings for `commands.parseArgument` that a message would otherwise supply
+ * Settings for `commands.parseArgument` and `commands.parseList` that a message would otherwise supply
  *
  * @category Commands
  */
@@ -426,6 +426,41 @@ export interface CommandArgumentParseOptions {
     /** Community ID that a `member` descriptor puts in its reference, normally the message's `guildId`. Without it a `member` token is rejected, as in a direct message */
     readonly guildId?: string
 }
+
+/**
+ * Limits on the list passed to `commands.parseList`. Bounds on the descriptor still apply to each token separately
+ *
+ * @category Commands
+ */
+export interface CommandArgumentListOptions extends CommandArgumentParseOptions {
+    /** Fewest tokens accepted, a nonnegative safe integer. Defaults to zero */
+    readonly min?: number
+    /** Most tokens accepted, a safe integer at least as large as `min`. Omit for no upper limit */
+    readonly max?: number
+    /** Keep repeated values by default. Set to `"reject"` to reject the second occurrence after conversion, comparing members and resource choices by ID */
+    readonly duplicates?: "allow" | "reject"
+}
+
+/**
+ * Frozen outcome of `commands.parseList`. A rejection contains neither the input tokens nor a partial list
+ *
+ * @category Commands
+ */
+export type CommandArgumentListResult<T> =
+    | {
+          /** Every token converted successfully */
+          readonly _tag: "Converted"
+          /** Frozen converted values in input order */
+          readonly values: readonly T[]
+      }
+    | {
+          /** The list failed a count check or a token was rejected */
+          readonly _tag: "Rejected"
+          /** Zero-based position of the rejected token, the first missing token or the first token beyond the maximum */
+          readonly index: number
+          /** A count outside the bounds gives `Missing` or `Unexpected`. A token can be `Invalid`, `Ambiguous` or a `Duplicate` */
+          readonly reason: CommandArgumentRejectionReason | "Duplicate"
+      }
 
 /**
  * Frozen converted values keyed by the command's argument names, such as `values.count`.

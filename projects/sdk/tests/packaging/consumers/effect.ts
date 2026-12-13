@@ -522,7 +522,12 @@ export function optionalCommandTypes(client: Client) {
         const parsed = commands.parseQuoted({ message: null as never, prefix: "!", source: 'service "two words"' })
         const closest: string | undefined = commands.suggest("pnig", ["ping", "help"])
         const minutes: number | undefined = commands.parseArgument("5m", { type: "duration" })
-        void [closest, minutes]
+        const delays: import("@neontechspace/fluxerly/effect").CommandArgumentListResult<number> = commands.parseList(
+            ["1m", "2h"],
+            { type: "duration" },
+            { max: 2 } satisfies import("@neontechspace/fluxerly/effect").CommandArgumentListOptions,
+        )
+        void [closest, minutes, delays]
         const originalAttachment: Effect.Effect<unknown, unknown> = Effect.scoped(original.attach(client))
         void originalAttachment
         const needsService = Effect.scoped(extended.attach(client))

@@ -468,13 +468,18 @@ export function optionalCommandTypes(client: Client) {
     const parsed = commands.parseQuoted({ message: null as never, prefix: "!", source: 'ping "two words"' })
     const closest: string | undefined = commands.suggest("pnig", ["ping", "help"])
     const minutes: number | undefined = commands.parseArgument("5m", { type: "duration" })
+    const users: import("@neontechspace/fluxerly").CommandArgumentListResult<string> = commands.parseList(
+        ["<@30>", "31"],
+        { type: "id", mention: "user" },
+        { min: 1, duplicates: "reject" } satisfies import("@neontechspace/fluxerly").CommandArgumentListOptions,
+    )
     const target: import("@neontechspace/fluxerly").MemberReference | undefined = commands.parseArgument(
         "<@30>",
         { type: "member" },
         { guildId: "40" } satisfies import("@neontechspace/fluxerly").CommandArgumentParseOptions,
     )
     const attachment: import("@neontechspace/fluxerly").Subscription = extended.attach(client)
-    return { listing, parsed, closest, minutes, target, attachment }
+    return { listing, parsed, closest, minutes, users, target, attachment }
 }
 
 /** Packed event waits infer their payload and keep cancellation in the default error union */

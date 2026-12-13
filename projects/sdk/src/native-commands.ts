@@ -22,6 +22,8 @@ import type {
 import type {
     CommandArgumentCustom,
     CommandArgumentDescriptor,
+    CommandArgumentListOptions,
+    CommandArgumentListResult,
     CommandArgumentParseOptions,
     CommandArgumentSchema,
     CommandArgumentValue,
@@ -59,12 +61,17 @@ import {
     markQuotedParser,
     registerCallback,
 } from "#sdk/internal/commands"
-import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
+import {
+    convertCommandArguments,
+    parseCommandArgument,
+    parseCommandArgumentList,
+} from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
 import type { MessageBuilder } from "#sdk/builders"
 import type { Message, MessageCore, MessageInput, ReplyInput } from "#sdk/messages"
-import { askerPageOptions } from "#sdk/internal/reaction-pages"
+import type { AskFailure, AskOptions, AskResult } from "#sdk/message-prompt"
+import { askerPageOptions, askerTextOptions } from "#sdk/internal/reaction-pages"
 import type { ConfirmFailure, ConfirmOptions, ConfirmResult } from "#sdk/reaction-confirm"
 import type { PageInput, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
 import * as Cause from "effect/Cause"
@@ -160,6 +167,17 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options?: PaginateOptions,
     ) => Effect.Effect<PaginateResult<M>, PaginateFailure>
+    /**
+     * Ask the command's author a question in this channel, for example `ask("Reply with a name")`.
+     * Only a direct reply to this prompt counts. The handler stays active until the first answer or timeout
+     * (60,000 ms by default). A parser returning undefined ends with reason invalid.
+     * Delegates to `client.messages.ask` for sending, matching, cleanup and failures.
+     * Interrupting the Effect stops listening and interrupts any pending send
+     */
+    readonly ask: <A = string>(
+        input: MessageInput | MessageBuilder<true> | string,
+        ...args: string extends A ? [options?: AskOptions<A>] : [options: AskOptions<A>]
+    ) => Effect.Effect<AskResult<M, A>, AskFailure>
     /**
      * Send a confirmation prompt in this message's channel and wait for the command's author to confirm or cancel with
      * reactions, such as `({ confirm }) => confirm("Reset settings?")`.
@@ -1015,6 +1033,19 @@ export interface Commands {
         options?: CommandArgumentParseOptions,
     ): CommandArgumentValue<D> | undefined
     /**
+     * Convert an array such as a command's `args` with one built-in descriptor, synchronously and without a client or network access.
+     * Checks the token count first, then applies the rules of `parseArgument` to each token in order. A `member` needs `options.guildId`.
+     * Each token gives one value. A `rest` flag never joins tokens and an omitted token never inserts a default or undefined.
+     * Returns frozen values or the first rejection's zero-based index and reason, without echoing the input.
+     * Invalid options, a malformed or custom descriptor, a non-array input or a missing or non-string entry encountered during conversion throw ConfigurationError.
+     * A throwing getter or proxy trap throws SdkDefect for `commands` with code `application.defect`. Other unexpected faults use `sdk.defect`
+     */
+    parseList<const D extends Exclude<CommandArgumentDescriptor, CommandArgumentCustom>>(
+        tokens: readonly string[],
+        descriptor: D,
+        options?: CommandArgumentListOptions,
+    ): CommandArgumentListResult<NonNullable<CommandArgumentValue<D>>>
+    /**
      * Create a fresh in-memory cooldown store.
      * Defaults to 10,000 retained keys, or the supplied positive safe integer `maxEntries`. A full store makes room rather
      * than refusing a new key, removing expired keys first and then the reservation that expires soonest.
@@ -1049,6 +1080,8 @@ export const nativeCommands: Commands = Object.freeze({
         descriptor: D,
         options?: CommandArgumentParseOptions,
     ) => localSetup(() => parseCommandArgument(descriptor, token, options) as CommandArgumentValue<D> | undefined),
+    parseList: ((tokens: readonly string[], descriptor: unknown, options?: CommandArgumentListOptions) =>
+        localSetup(() => parseCommandArgumentList(tokens, descriptor, options))) as Commands["parseList"],
     memoryCooldowns: (options: MemoryCooldownOptions | undefined) =>
         localSetup(() => nativeMemoryCooldownStore(createMemoryCooldownStore(options))),
 })
@@ -1329,6 +1362,7 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                     reply: boundNativeReply(client, message),
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundNativePaginate(client, message),
+                    ask: boundNativeAsk(client, message),
                     confirm: boundNativeConfirm(client, message),
                     sendHelp: <E = never, R2 = never>(options?: EffectCommandContextHelpOptions<E, R2>) =>
                         Effect.suspend(() => {
@@ -1568,6 +1602,11 @@ function boundNativePaginate<M extends MessageCore>(
 ): PrefixCommandContext<M>["paginate"] {
     return (pages, options) =>
         client.messages.paginate(message.channelId, pages, askerPageOptions(options, message.author.id))
+}
+
+function boundNativeAsk<M extends MessageCore>(client: Client<M>, message: M): PrefixCommandContext<M>["ask"] {
+    return <A>(input: MessageInput | MessageBuilder<true> | string, options?: AskOptions<A>) =>
+        client.messages.ask<A>(message.channelId, input, askerTextOptions<AskOptions<A>>(options, message.author.id))
 }
 
 function boundNativeConfirm<M extends MessageCore>(client: Client<M>, message: M): PrefixCommandContext<M>["confirm"] {

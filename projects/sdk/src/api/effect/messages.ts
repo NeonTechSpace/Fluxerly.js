@@ -1,3 +1,4 @@
+import type { AskFailure, AskResult, ChannelAskOptions } from "#sdk/message-prompt"
 import type { PollVotersQuery, MessageUser } from "#sdk/messages"
 import type {
     MessageSearchContext,
@@ -696,6 +697,38 @@ export interface Messages<M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options: ChannelPaginateOptions,
     ): Effect.Effect<PaginateResult<M>, PaginateFailure>
+    /**
+     * Send text, a ready MessageBuilder or a MessageInput and wait for the first direct reply from userId in this channel.
+     * Listening starts before the send, so a reply can arrive before the send response. Ordinary messages, forwards,
+     * bots and replies to other prompts do not count. Matching works even when messageFields omits messageReference.
+     * A command's ask supplies the command author's ID. Keep MESSAGE_CREATE enabled, registering commands or a
+     * messageCreate handler before connecting when gateway.ignoredEvents is "auto"
+     *
+     * The client must be connected and able to send and receive messages in the channel. The usual send deadline
+     * and failures apply. The question's own timeoutMs (default 60,000) includes sending and ends with reason timeout.
+     * A gateway gap, shutdown or overflow fails as for messages.collect. While sending, up to 256 possible replies
+     * totaling at most 4 MiB of UTF-8 snapshot JSON can wait for the prompt ID, separate from the collector's queue
+     *
+     * The optional synchronous parse callback receives the original reply text. Returning undefined ends with
+     * reason invalid. Without parse the answer is the original text. A Promise or Effect return fails with ConfigurationError.
+     * Every exit stops listening and cancels any pending send without deleting or rolling back a posted prompt
+     *
+     * @remarks
+     * A throw is a defect. The Effect starts when run and supports interruption
+     *
+     * @example
+     * ```ts
+     * import type { Client } from "@neontechspace/fluxerly/effect"
+     * export function askExample(client: Client, channelId: string, userId: string) {
+     *     return client.messages.ask(channelId, "Reply with a preferred name", { userId })
+     * }
+     * ```
+     */
+    ask<A = string>(
+        channelId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options: ChannelAskOptions<A>,
+    ): Effect.Effect<AskResult<M, A>, AskFailure>
     /**
      * Send a prompt message and wait for an allowed user to confirm or cancel it with reactions, because Fluxer has no buttons.
      * Validates options and gateway readiness before sending, posts the prompt, registers a reaction collector before adding

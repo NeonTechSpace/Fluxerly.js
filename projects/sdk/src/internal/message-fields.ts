@@ -4,9 +4,17 @@
  * Implements [SDK contracts: Public API model](/docs/SDK-CONTRACTS.md#public-api-model)
  */
 import { ConfigurationError } from "#sdk/errors"
+import { record } from "./decode/primitives.js"
 import { decodeGatewayMessage, decodeMessage } from "./message.js"
 import { unsupportedKeyHint } from "./suggest.js"
-import type { MessageCore, MessageField, MessageFields, SelectedMessage } from "#sdk/messages"
+import {
+    MessageType,
+    MessageReferenceTypes,
+    type MessageCore,
+    type MessageField,
+    type MessageFields,
+    type SelectedMessage,
+} from "#sdk/messages"
 
 /** Internal observation when the caller's runtime selection is not known statically */
 export type MessageObservation = SelectedMessage<MessageFields>
@@ -96,10 +104,38 @@ export type GatewayMessageDecoder<M extends MessageCore> = (
     type: GatewayMessageDispatch,
 ) => M | undefined
 
+// A selected message can omit messageReference. Keep only the validated direct reply target privately, without
+// widening the public snapshot or retaining the gateway payload or the message itself
+const omittedTargets = new WeakMap<MessageCore, string>()
+
+/** The target of a same-channel reply. Fluxer's message type 19 distinguishes replies from other default references */
+export function replyTarget(message: MessageObservation): string | undefined {
+    if (message.type !== MessageType.Reply) return undefined
+    const ref = message.messageReference
+    if (ref === undefined) return omittedTargets.get(message)
+    return ref?.channelId === message.channelId &&
+        (ref.type === undefined || ref.type === MessageReferenceTypes.Default)
+        ? ref.id
+        : undefined
+}
+
 /** The same selection for gateway dispatches, which alone can carry the author's member and the fields of a created message */
 export function createGatewayMessageDecoder<F extends MessageFields | undefined = undefined>(
     fields: ReadonlySet<MessageField> | undefined,
 ): GatewayMessageDecoder<SelectedMessage<F>> {
-    return ((value: unknown, type: GatewayMessageDispatch) =>
-        decodeGatewayMessage(value, fields, type)) as GatewayMessageDecoder<SelectedMessage<F>>
+    const omitted = fields !== undefined && !fields.has("messageReference")
+    return ((value: unknown, type: GatewayMessageDispatch) => {
+        const message = decodeGatewayMessage(value, fields, type)
+        if (omitted && type === "MESSAGE_CREATE" && message?.type === MessageType.Reply && record(value)) {
+            const ref = value.message_reference
+            if (
+                record(ref) &&
+                ref.channel_id === message.channelId &&
+                (ref.type === undefined || ref.type === MessageReferenceTypes.Default) &&
+                typeof ref.message_id === "string"
+            )
+                omittedTargets.set(message, ref.message_id)
+        }
+        return message
+    }) as GatewayMessageDecoder<SelectedMessage<F>>
 }

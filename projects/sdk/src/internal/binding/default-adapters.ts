@@ -22,7 +22,9 @@ import { ApplicationError, CancelledError, ConfigurationError, SdkDefect } from 
 import { InputValidationFailure, inputValidationFailure } from "#sdk/input-validation"
 import { MemberChunkError, type MemberChunk, type MemberChunkFailure, type MemberChunkQuery } from "#sdk/member-chunks"
 import { MessageOperationError } from "#sdk/message-errors"
-import type { MessageCore, MessageReference } from "#sdk/messages"
+import type { MessageBuilder } from "#sdk/builders"
+import { ask } from "#sdk/internal/message-prompt"
+import type { MessageCore, MessageInput, MessageReference } from "#sdk/messages"
 import type {
     Collector,
     ReactionCollector,
@@ -42,7 +44,12 @@ import type { RestCallArguments, RestRoute, RestRouteResponse } from "#sdk/rest"
 import { throwIfErr } from "#sdk/internal/failures"
 import { executeOperation, fromExit, type DefaultContext } from "./execute.js"
 import { localValue } from "./shared.js"
-import type { RequestOptions, AttachmentStreamOptions, MemberChunkOptions } from "#sdk/api/default/options"
+import type {
+    RequestOptions,
+    AttachmentStreamOptions,
+    MemberChunkOptions,
+    ChannelAskOptions,
+} from "#sdk/api/default/options"
 
 /**
  * Open a default collector handle. Misuse, meaning invalid options, throws, while a runtime condition such as a gateway
@@ -416,6 +423,15 @@ const defaultCacheImportSnapshot =
     (snapshot: CacheSnapshot<M>, options?: CacheSnapshotImportOptions): CacheSnapshotImportReport =>
         owner.importCacheSnapshot(snapshot, options)
 
+const defaultAsk =
+    <M extends MessageCore>({ owner, execute }: DefaultContext<M>) =>
+    <A = string>(
+        channelId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options: ChannelAskOptions<A>,
+    ) =>
+        execute(ask(owner, channelId, input, options), "ask", options)
+
 const defaultCollect =
     <M extends MessageCore>({ owner }: DefaultContext<M>) =>
     (channelId: string, options?: CollectorOptions<M>): Collector<M> =>
@@ -500,6 +516,7 @@ export function defaultCustomAdapterMap<M extends MessageCore>() {
         "rest.call": defaultRestCall<M>,
         "members.iterateChunks": defaultMemberChunks<M>,
         "attachments.stream": defaultAttachmentStream<M>,
+        "messages.ask": defaultAsk<M>,
         "messages.collect": defaultCollect<M>,
         "messages.collectReactions": defaultCollectReactions<M>,
         "messages.keepTyping": defaultKeepTyping<M>,

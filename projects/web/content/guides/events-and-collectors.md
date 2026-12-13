@@ -161,31 +161,51 @@ export async function waitForTyping(client: Client, channelId: string, userId: s
 }
 ```
 
-If no matching event arrives within 10 seconds, `waitFor` returns a failed Result. Only a future event counts, not one that already happened. To send a prompt and then wait for the answer, use a collector as shown next, because it starts listening before the prompt is sent
+If no matching event arrives within 10 seconds, `waitFor` returns a failed Result. Only a future event counts, not one that already happened. For a question with one answer, use `ask` so listening starts before the bot sends the question
 
 ## Ask a question without missing a fast reply
 
-A [collector](/docs/glossary/#collector) gathers matching messages or reactions for a limited time. Create the collector first, then send the question. This helper collects one person's next message in the channel, waiting at most 30 seconds
+Ask the person to use **Reply** on the question. The bot accepts only a direct reply from that person in the same channel, so two open questions for the same person stay separate. A fast reply still counts if it arrives before Fluxer returns the sent message
+
+```ts
+import { commands, orThrow, type Client } from "@neontechspace/fluxerly"
+
+export async function askForCount(client: Client, channelId: string, userId: string) {
+    const answer = orThrow(await client.messages.ask(channelId, "Reply with a number from 1 to 10", {
+        userId,
+        timeoutMs: 30_000,
+        parse: (text) => commands.parseArgument(text.trim(), { type: "integer", min: 1, max: 10 }),
+    }))
+
+    if (answer.reason === "timeout") return "No answer in time"
+    if (answer.reason === "invalid") return "Expected a whole number from 1 to 10"
+    return `Twice that is ${answer.value * 2}`
+}
+```
+
+Omit `parse` to get the original text. Returning `undefined` from the parser ends the question with `invalid`, so a second attempt needs a new question. A timeout includes the send and can leave the question posted. The `orThrow` helper throws failures such as a lost connection
+
+Keep `MESSAGE_CREATE` enabled. With `gateway.ignoredEvents: "auto"`, register commands or a `messageCreate` handler before connecting. The Effect client uses the same options and outcomes with `yield* client.messages.ask(...)`
+
+## Collect several messages
+
+A [collector](/docs/glossary/#collector) can gather several messages even when the person sends them as separate posts. Start collection before inviting them to answer
 
 ```ts
 import { orThrow, type Client } from "@neontechspace/fluxerly"
 
-export async function askPreferredName(client: Client, channelId: string, userId: string) {
+export async function collectIdeas(client: Client, channelId: string, userId: string) {
     await using collector = client.messages.collect(channelId, {
         filter: (message) => message.author.id === userId && !message.author.isBot,
-        maxMessages: 1,
+        maxMessages: 3,
         timeoutMs: 30_000,
     })
-    orThrow(await client.messages.send(channelId, "What name should the bot use?"))
-
-    const answer = orThrow(await collector.result())
-    return answer.messages[0]?.content
+    orThrow(await client.messages.send(channelId, "Send up to three ideas, one message each"))
+    return orThrow(await collector.result()).messages.map((message) => message.content)
 }
 ```
 
-The helper returns the reply's text, or `undefined` when no one answers in time, because a collector that times out still succeeds, possibly with no messages. The `orThrow` helper returns a successful value or throws the failure
-
-The `await using` declaration closes the collector when the helper returns or throws, including when sending fails, and waits for its cleanup
+The collector returns any messages it gathered before the timeout. The `await using` declaration closes it even when sending fails
 
 <details>
 <summary>When does a collector fail?</summary>
@@ -266,7 +286,7 @@ Every dispatch also arrives as the `raw` event, with Fluxer's field names and, o
 
 ## Wire it up
 
-In a `runBot` bot, event handlers go in `events` and receive the event and the client. A collector can run inside a command, which provides the client and the incoming message. This bot logs new community joins and answers `!ask`
+In a `runBot` bot, event handlers go in `events` and receive the event and the client. In a command, `ask` already knows the channel and the command's author. This bot logs new community joins and answers `!ask`
 
 ```ts
 import { orThrow, runBot } from "@neontechspace/fluxerly"
@@ -284,15 +304,13 @@ await runBot({
         commands: {
             ask: {
                 description: "Ask for a preferred name",
-                execute: async ({ client, message, reply }) => {
-                    await using collector = client.messages.collect(message.channelId, {
-                        filter: (answer) => answer.author.id === message.author.id,
-                        maxMessages: 1,
-                        timeoutMs: 30_000,
-                    })
-                    orThrow(await reply("What name should the bot use?"))
-                    const answer = orThrow(await collector.result()).messages[0]
-                    return reply(answer ? `Hello, ${answer.content}!` : "No answer in time")
+                execute: async ({ ask, reply }) => {
+                    const answer = orThrow(await ask("Reply with a preferred name", {
+                        parse: (text) => text.trim() || undefined,
+                    }))
+                    if (answer.reason === "timeout") return reply("No answer in time")
+                    if (answer.reason === "invalid") return reply("Please include a name")
+                    return reply(`Hello, ${answer.value}!`)
                 },
             },
         },

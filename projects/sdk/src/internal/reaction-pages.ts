@@ -253,11 +253,29 @@ export function askerPageOptions<O extends object>(
     asker: string,
     signal?: AbortSignal,
 ): O & { readonly users: PageTurners } {
-    if (options === undefined) return { users: [asker], ...(signal === undefined ? {} : { signal }) } as never
+    return promptOptions(options, "users", [asker], signal)
+}
+
+/** Bind the command author to a text prompt without evaluating caller options outside the operation */
+export function askerTextOptions<O extends object>(
+    options: O | undefined,
+    asker: string,
+    signal?: AbortSignal,
+): O & { readonly userId: string } {
+    return promptOptions(options, "userId", asker, signal)
+}
+
+function promptOptions<O extends object, K extends "users" | "userId", V>(
+    options: O | undefined,
+    key: K,
+    fallback: V,
+    signal?: AbortSignal,
+): O & Readonly<Record<K, V>> {
+    if (options === undefined) return { [key]: fallback, ...(signal === undefined ? {} : { signal }) } as never
     if (typeof options !== "object" || options === null || Array.isArray(options)) return options as never
     let combined: unknown
     const read = (property: string | symbol): unknown => {
-        if (property === "users") return Reflect.get(options, "users", options) ?? [asker]
+        if (property === key) return key === "users" ? (Reflect.get(options, key, options) ?? fallback) : fallback
         if (property !== "signal" || signal === undefined) return Reflect.get(options, property, options)
         if (combined !== undefined) return combined
         const own: unknown = Reflect.get(options, "signal", options)
@@ -265,8 +283,8 @@ export function askerPageOptions<O extends object>(
         return (combined =
             own === undefined ? signal : own instanceof AbortSignal ? AbortSignal.any([signal, own]) : own)
     }
-    const added = signal === undefined ? ["users"] : ["users", "signal"]
-    return new Proxy(Object.create(null) as O & { readonly users: PageTurners }, {
+    const added = signal === undefined ? [key] : [key, "signal"]
+    return new Proxy(Object.create(null) as O & Readonly<Record<K, V>>, {
         get: (_target, property) => read(property),
         ownKeys: () => [...new Set([...Reflect.ownKeys(options), ...added])],
         getOwnPropertyDescriptor: (_target, property) => {

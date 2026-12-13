@@ -355,3 +355,88 @@ describe.each(modes)("%s commands.parseArgument", (mode) => {
         expect(rejected).toBeTypeOf("function")
     })
 })
+
+describe.each(modes)("%s commands.parseList", (mode) => {
+    const { parseList } = helpers[mode]
+
+    test("converts IDs and mentions in order and rejects the first bad token without echoing any input", () => {
+        const descriptor = { type: "id", mention: "user" } as const
+        const result = parseList(["<@!77>", "9223372036854775807", "77"], descriptor, { min: 3, max: 3 })
+        expect(result).toEqual({ _tag: "Converted", values: ["77", "9223372036854775807", "77"] })
+        if (result._tag !== "Converted") throw new Error("Expected user IDs")
+        expectTypeOf(result.values).toEqualTypeOf<readonly string[]>()
+        expect(Object.isFrozen(result.values)).toBe(true)
+        const tokens = ["99", "<@&77>", "next"]
+        Object.defineProperty(tokens, 2, {
+            get: () => {
+                throw new Error("Read past a rejection")
+            },
+        })
+        expect(parseList(tokens, descriptor)).toStrictEqual({ _tag: "Rejected", index: 1, reason: "Invalid" })
+    })
+
+    test("checks length before conversion without filling missing entries", () => {
+        const duration = { type: "duration", default: 1_000 } as const
+        expect(parseList([], duration)).toEqual({ _tag: "Converted", values: [] })
+        expect(parseList(["1m"], duration, { min: 2 })).toEqual({ _tag: "Rejected", index: 1, reason: "Missing" })
+        expect(parseList(["bad", "3s"], duration, { max: 1 })).toEqual({
+            _tag: "Rejected",
+            index: 1,
+            reason: "Unexpected",
+        })
+        const result = parseList(["1m", "1m500ms"], { type: "duration", optional: true })
+        expect(result).toEqual({ _tag: "Converted", values: [60_000, 60_500] })
+        if (result._tag === "Converted") expectTypeOf(result.values).toEqualTypeOf<readonly number[]>()
+        expect(parseList(["1m", "60s"], duration, { duplicates: "reject" })).toEqual({
+            _tag: "Rejected",
+            index: 1,
+            reason: "Duplicate",
+        })
+    })
+
+    test("compares converted IDs for members and resource choices and preserves ambiguity", () => {
+        const unique = { duplicates: "reject" } as const
+        const members = parseList(["77", "<@88>"], { type: "member" }, { guildId: " 40 ", ...unique })
+        expect(members).toEqual({ _tag: "Converted", values: [member("77"), member("88")] })
+        if (members._tag === "Converted") expectTypeOf(members.values).toEqualTypeOf<readonly MemberReference[]>()
+        expect(parseList(["77", "<@77>"], { type: "member" }, { guildId: "40", ...unique })).toEqual({
+            _tag: "Rejected",
+            index: 1,
+            reason: "Duplicate",
+        })
+        const user = { type: "userChoice", candidates: users } as const
+        expect(parseList(["bob", "<@2>"], user, unique)).toEqual({ _tag: "Rejected", index: 1, reason: "Duplicate" })
+        expect(parseList(["bob", "ann"], user)).toEqual({ _tag: "Rejected", index: 1, reason: "Ambiguous" })
+    })
+
+    test("reads one descriptor for the whole list and preserves the literal choice type", () => {
+        let reads = 0
+        const result = parseList(["red", "GREEN"], {
+            type: "choice",
+            caseInsensitive: true,
+            get choices() {
+                reads += 1
+                return ["red", "green"] as const
+            },
+        })
+        expect(result).toEqual({ _tag: "Converted", values: ["red", "green"] })
+        expect(reads).toBe(1)
+        if (result._tag === "Converted") expectTypeOf(result.values).toEqualTypeOf<readonly ("red" | "green")[]>()
+    })
+
+    test("distinguishes bad configuration from a throwing token getter", () => {
+        const descriptor = { type: "text" } as const
+        for (const options of [{ min: -1 }, { max: 1.5 }, { min: 2, max: 1 }, { duplicates: true }, { extra: 1 }])
+            expect(() => parseList([], descriptor, options as never)).toThrow(ConfigurationError)
+        for (const tokens of ["text", [1], new Array(1)])
+            expect(() => parseList(tokens as never, descriptor)).toThrow(ConfigurationError)
+        // @ts-expect-error Standalone parsers do not run custom application code
+        expect(() => parseList([], { type: "custom", parse: String })).toThrow(ConfigurationError)
+        const tokens = Object.defineProperty([""], 0, {
+            get: () => {
+                throw new Error("Getter failed")
+            },
+        })
+        expect(() => parseList(tokens, descriptor)).toThrow(expect.objectContaining({ code: "application.defect" }))
+    })
+})

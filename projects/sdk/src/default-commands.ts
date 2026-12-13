@@ -24,6 +24,8 @@ import type {
 import type {
     CommandArgumentCustom,
     CommandArgumentDescriptor,
+    CommandArgumentListOptions,
+    CommandArgumentListResult,
     CommandArgumentParseOptions,
     CommandArgumentSchema,
     CommandArgumentValue,
@@ -66,7 +68,11 @@ import {
     registerCallback,
 } from "#sdk/internal/commands"
 import { operationSignalError } from "#sdk/internal/operation-signal"
-import { convertCommandArguments, parseCommandArgument } from "#sdk/internal/command-arguments"
+import {
+    convertCommandArguments,
+    parseCommandArgument,
+    parseCommandArgumentList,
+} from "#sdk/internal/command-arguments"
 import { suggestName } from "#sdk/internal/suggest"
 import type { SendError } from "#sdk/message-errors"
 import type { MessageBuilder } from "#sdk/builders"
@@ -86,11 +92,12 @@ import {
 import type { ClientLogger } from "#sdk/internal/logging"
 import { recordCommandFailure } from "#sdk/internal/events"
 import { err, ResultAsync } from "neverthrow"
-import { askerPageOptions } from "#sdk/internal/reaction-pages"
+import type { AskFailure, AskResult } from "#sdk/message-prompt"
+import { askerPageOptions, askerTextOptions } from "#sdk/internal/reaction-pages"
 import type { ConfirmFailure, ConfirmResult } from "#sdk/reaction-confirm"
 import type { PageInput, PaginateFailure, PaginateResult } from "#sdk/reaction-pages"
 import type { Client, EventHandlerOptions, FailureReport, Subscription } from "./index.js"
-import type { RequestOptions, ConfirmOptions, PaginateOptions } from "./api/default/options.js"
+import type { RequestOptions, AskOptions, ConfirmOptions, PaginateOptions } from "./api/default/options.js"
 
 /**
  * Frozen command information copied for a matched message and passed to its guards, middleware and rejection callback.
@@ -143,6 +150,17 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
         pages: readonly PageInput[],
         options?: PaginateOptions,
     ) => ResultAsync<PaginateResult<M>, PaginateFailure | CancelledError>
+    /**
+     * Ask the command's author a question in this channel, for example `ask("Reply with a name")`.
+     * Only a direct reply to this prompt counts. The handler stays active until the first answer or timeout
+     * (60,000 ms by default). A parser returning undefined ends with reason invalid.
+     * Delegates to `client.messages.ask` for sending, matching, cleanup and failures.
+     * The handler's cancellation signal is combined with any supplied signal
+     */
+    readonly ask: <A = string>(
+        input: MessageInput | MessageBuilder<true> | string,
+        ...args: string extends A ? [options?: AskOptions<A>] : [options: AskOptions<A>]
+    ) => ResultAsync<AskResult<M, A>, AskFailure | CancelledError>
     /**
      * Send a confirmation prompt in this message's channel and wait for the command's author to confirm or cancel with
      * reactions, such as `({ confirm }) => confirm("Reset settings?")`.
@@ -690,6 +708,19 @@ export interface Commands {
         options?: CommandArgumentParseOptions,
     ): CommandArgumentValue<D> | undefined
     /**
+     * Convert an array such as a command's `args` with one built-in descriptor, synchronously and without a client or network access.
+     * Checks the token count first, then applies the rules of `parseArgument` to each token in order. A `member` needs `options.guildId`.
+     * Each token gives one value. A `rest` flag never joins tokens and an omitted token never inserts a default or undefined.
+     * Returns frozen values or the first rejection's zero-based index and reason, without echoing the input.
+     * Invalid options, a malformed or custom descriptor, a non-array input or a missing or non-string entry encountered during conversion throw ConfigurationError.
+     * A throwing getter or proxy trap throws SdkDefect for `commands` with code `application.defect`. Other unexpected faults use `sdk.defect`
+     */
+    parseList<const D extends Exclude<CommandArgumentDescriptor, CommandArgumentCustom>>(
+        tokens: readonly string[],
+        descriptor: D,
+        options?: CommandArgumentListOptions,
+    ): CommandArgumentListResult<NonNullable<CommandArgumentValue<D>>>
+    /**
      * Create an empty in-memory cooldown store with a default limit of 10,000 keys, to share one store between routers.
      * An optional positive safe integer `maxEntries` changes that limit. A full store makes room rather than refusing a
      * new key, removing expired keys first and then the reservation that expires soonest.
@@ -730,6 +761,8 @@ export const defaultCommands: Commands = Object.freeze({
         descriptor: D,
         options?: CommandArgumentParseOptions,
     ) => localSetup(() => parseCommandArgument(descriptor, token, options) as CommandArgumentValue<D> | undefined),
+    parseList: ((tokens: readonly string[], descriptor: unknown, options?: CommandArgumentListOptions) =>
+        localSetup(() => parseCommandArgumentList(tokens, descriptor, options))) as Commands["parseList"],
     memoryCooldowns: (options: MemoryCooldownOptions | undefined) =>
         localSetup(() => defaultMemoryCooldownStore(createMemoryCooldownStore(options))),
 })
@@ -992,6 +1025,7 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                     reply: boundDefaultReply<M>(client, message, signal),
                     help: (options?: CommandContextHelpOptions) => this.help(contextHelpOptions(options, match.prefix)),
                     paginate: boundDefaultPaginate<M>(client, message, signal),
+                    ask: boundDefaultAsk<M>(client, message, signal),
                     confirm: boundDefaultConfirm<M>(client, message, signal),
                     sendHelp: (options?: AsyncCommandContextHelpOptions) =>
                         new ResultAsync(
@@ -1288,6 +1322,19 @@ function boundDefaultPaginate<M extends MessageCore>(
 ): PrefixCommandContext<M>["paginate"] {
     return (pages, options) =>
         client.messages.paginate(message.channelId, pages, askerPageOptions(options, message.author.id, signal))
+}
+
+function boundDefaultAsk<M extends MessageCore>(
+    client: Client<M>,
+    message: M,
+    signal: AbortSignal,
+): PrefixCommandContext<M>["ask"] {
+    return <A>(input: MessageInput | MessageBuilder<true> | string, options?: AskOptions<A>) =>
+        client.messages.ask<A>(
+            message.channelId,
+            input,
+            askerTextOptions<AskOptions<A>>(options, message.author.id, signal),
+        )
 }
 
 function boundDefaultConfirm<M extends MessageCore>(

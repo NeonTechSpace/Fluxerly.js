@@ -117,6 +117,24 @@ A `member` argument produces a `{ guildId, userId }` reference in the message's 
 
 </details>
 
+## Check a list of IDs or mentions
+
+For a command such as `!team <@42> 57`, omit the command's `arguments` schema and pass its `args` to `commands.parseList`. This example accepts two to five different user IDs or mentions. The reply points to a mistake without repeating anyone's mention
+
+```ts
+import { commands } from "@neontechspace/fluxerly"
+
+export function teamReply(args: readonly string[]) {
+    const team = commands.parseList(args, { type: "id", mention: "user" }, { min: 2, max: 5, duplicates: "reject" })
+    if (team._tag === "Converted") return `Team size is ${team.values.length}`
+    if (team.reason === "Missing" || team.reason === "Unexpected") return "Choose two to five people"
+    if (team.reason === "Duplicate") return `Person ${team.index + 1} is already on the team`
+    return `Check the ID or mention for person ${team.index + 1}`
+}
+```
+
+Use `execute: ({ args, reply }) => reply(teamReply(args))`. The inputs `42` and `<@42>` count as the same person because conversion happens before the duplicate check. The index starts at zero, so the reply adds one
+
 ## Reply to messages that do not run a command
 
 A message that starts with the prefix but runs no command is ignored by default. Pass `onUnmatched` to tell the sender why. Its second parameter names the cause in `_tag`:

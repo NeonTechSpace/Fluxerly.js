@@ -26,7 +26,10 @@ import {
     type CollectorResult,
     type ReactionCollectorResult,
 } from "#sdk/collectors"
-import type { MessageCore, MessageReference } from "#sdk/messages"
+import type { MessageBuilder } from "#sdk/builders"
+import type { ChannelAskOptions } from "#sdk/message-prompt"
+import { ask } from "#sdk/internal/message-prompt"
+import type { MessageCore, MessageInput, MessageReference } from "#sdk/messages"
 import type {
     Collector,
     CollectorOptions,
@@ -171,6 +174,15 @@ const failedNative = <A>(failure: CollectorFailure) =>
         result: () => Effect.fail(failure) as Effect.Effect<A, CollectorFailure>,
     })
 
+const nativeAsk =
+    <M extends MessageCore>(owner: ClientOwner<M>) =>
+    <A = string>(
+        channelId: string,
+        input: MessageInput | MessageBuilder<true> | string,
+        options: ChannelAskOptions<A>,
+    ) =>
+        ask(owner, channelId, input, options)
+
 const nativeCollect =
     <M extends MessageCore>(owner: ClientOwner<M>) =>
     <E = never, R = never>(channelId: string, options?: CollectorOptions<E, R, M>) =>
@@ -235,6 +247,7 @@ export function nativeCustomAdapterMap<M extends MessageCore>() {
         "rest.call": nativeRestCall<M>,
         "members.iterateChunks": nativeMemberChunks<M>,
         "attachments.stream": nativeAttachmentStream<M>,
+        "messages.ask": nativeAsk<M>,
         "messages.collect": nativeCollect<M>,
         "messages.collectReactions": nativeCollectReactions<M>,
         "messages.keepTyping": nativeKeepTyping<M>,

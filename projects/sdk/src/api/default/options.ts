@@ -1,3 +1,4 @@
+import type { AskOptions as TextAskOptions, ChannelAskOptions as TextChannelAskOptions } from "#sdk/message-prompt"
 import type { AssetQuality } from "#sdk/assets"
 import type { AttachmentTransformFormat } from "#sdk/attachments"
 import type { OperationOptions } from "#sdk/client"
@@ -264,6 +265,18 @@ export interface ChannelConfirmOptions extends ConfirmOptions {
     /** Who may confirm or cancel, such as `[userId]`, or `() => true` for anyone */
     readonly users: PageTurners
 }
+
+/** Settings for a command's text question. Aborting the signal stops listening and cannot undo a sent prompt
+ *
+ * @category Messages
+ */
+export type AskOptions<A = string> = TextAskOptions<A> & OperationOptions
+
+/** Settings for messages.ask, where the caller identifies the one person who may answer
+ *
+ * @category Messages
+ */
+export type ChannelAskOptions<A = string> = TextChannelAskOptions<A> & OperationOptions
 
 /** Settings for cleanup's batch submissions.
  * One timeoutMs deadline covers the entire cleanup execution, including rate-limit waits between batches.

@@ -175,6 +175,8 @@ export type {
     CommandArgumentValue,
     CommandArgumentOptionalValue,
     CommandArgumentParseOptions,
+    CommandArgumentListOptions,
+    CommandArgumentListResult,
     CommandArgumentRejectionReason,
 } from "./command-arguments.js"
 export type {
@@ -1133,3 +1135,5 @@ export type {
     PinIterationQuery,
     UserIterationQuery,
 } from "./pagination.js"
+export type { AskFailure, AskResult } from "./message-prompt.js"
+export type { AskOptions, ChannelAskOptions } from "./api/default/options.js"
