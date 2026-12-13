@@ -138,7 +138,9 @@ export function resolveApi(terms: PeekTerms, path: string, context: ApiContext):
         // handler's own signal or another options object. It names a namespace or an option only when the code
         // goes on to a member or a value, the sentence calls it an option, or the name is distinctive like onError
         const lone = !rest.length && /^[a-z]/.test(root)
-        const optionLike = !lone || context.valued || context.calledOption || humped(root)
+        // A bare resource ID often names a positional argument. Require an option cue to associate it
+        // with a particular options interface just because that interface also has a guildId or userId
+        const optionLike = !lone || context.valued || context.calledOption || (humped(root) && !root.endsWith("Id"))
         const declared = declaration && (!lone || declaration.kind === "function" || declaration.kind === "class") ? declaration : undefined
         const option = optionLike ? lookup(terms.options.get(root), context.entries) : undefined
         starts.push(...(context.calledOption ? [option, declared] : [declared, option]))
