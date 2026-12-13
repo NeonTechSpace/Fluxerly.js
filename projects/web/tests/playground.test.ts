@@ -7,7 +7,9 @@ import vm from "node:vm"
 import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
 import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
+import type { SandboxToParentMessage } from "../src/playground-runtime/protocol.ts"
 import { buildZipBytes, createStarterProjectFiles, toRunnableBot } from "../src/lib/playground-export.ts"
+import { decodeShareState } from "../src/lib/playground-share.ts"
 import {
     clampSplit,
     defaultWideMidPct,
@@ -122,8 +124,97 @@ async function startSandboxVm(minify = false) {
             ch.port2.close()
         }
     }
-    return { booted, send, nextMessage, messages, close }
+    return { booted, send, nextMessage, messages, close, context }
 }
+
+test("public polls in the sandbox deliver persona vote changes to both bot APIs", async () => {
+    const sandbox = await startSandboxVm(true)
+    let requestId = 0
+    try {
+        for (const mode of ["default", "effect"]) {
+            sandbox.send({
+                type: "run", runId: ++requestId, mode,
+                code: `import { defineBot } from "@neontechspace/fluxerly${mode === "effect" ? "/effect" : ""}"
+const poll = { question: "Day?", answers: [{ text: "Friday" }, { text: "Saturday" }, { text: "Neither" }] }
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            poll: { execute: ({ reply }) => reply({ poll }) },
+            private: { execute: ({ reply }) => reply({ poll: { ...poll, anonymousVoting: true } }) },
+        },
+    },
+    events: {
+        messagePollVoteAdd: ({ client, event }) => event.answerId === 3
+            ? client.messages.endPoll(event)
+            : client.messages.send(event.channelId, "Added " + event.answerId),
+        messagePollVoteRemove: ({ client, event }) => client.messages.send(event.channelId, "Removed " + event.answerId),
+    },
+})`,
+            })
+            assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+            const send = async (content: string) => {
+                sandbox.send({ type: "say", content, requestId: ++requestId })
+                const result = await sandbox.nextMessage("sayResult")
+                assert.equal(result.ok, true, JSON.stringify(result.error))
+                return (result.replies as { id: string; poll: { question: { text: string }; results: object } }[])[0]!
+            }
+            const vote = async (messageId: string, answerIds: number[], persona = "member") => {
+                sandbox.send({ type: "vote", requestId: ++requestId, messageId, answerIds, persona })
+                const result = await sandbox.nextMessage("voteResult")
+                return structuredClone(result) as Extract<SandboxToParentMessage, { type: "reactResult" | "voteResult" }>
+            }
+            const message = await send("!poll")
+            assert.equal(message.poll.question.text, "Day?")
+            const first = await vote(message.id, [1])
+            assert.equal(first.ok, true, JSON.stringify(first.error))
+            assert.equal(first.replies[0]?.content, "Added 1")
+            assert.deepEqual(first.edits[0]?.poll?.votes, { member: [1] })
+            await vote(message.id, [2], "moderator")
+            const changed = await vote(message.id, [2])
+            assert.deepEqual(changed.edits[0]?.poll?.votes, { moderator: [2], member: [2] })
+            assert.deepEqual(changed.edits[0]?.poll?.results?.answer_counts, [{ id: 2, count: 2 }])
+            assert.deepEqual(changed.replies.map((reply) => reply.content).sort(), ["Added 2", "Removed 1"])
+            assert.equal((await vote(message.id, [])).edits[0]?.poll?.results?.total_votes, 1)
+            const closed = await vote(message.id, [3])
+            assert.equal(closed.edits[0]?.poll?.results?.is_finalized, true)
+            assert.equal((await vote(message.id, [])).ok, false)
+            const hidden = await send("!private")
+            assert.equal("answer_counts" in hidden.poll.results, false)
+            assert.equal((await vote(hidden.id, [1])).ok, false)
+        }
+    } finally {
+        await sandbox.close()
+    }
+})
+
+test("public poll controls replace, add or withdraw answers and lock after close", async () => {
+    const source = await bundleIslandCjs(join(webRoot, "src/islands/PlaygroundPoll.tsx"))
+    const { PlaygroundPoll } = loadIslandModule<typeof import("../src/islands/PlaygroundPoll")>(source)
+    const actions: number[][] = []
+    const render = (multiple: boolean, closed = false) => {
+        const tree = PlaygroundPoll({
+            poll: {
+                question: { text: "Day?" },
+                answers: ["Friday", "Saturday"].map((text, i) => ({ answer_id: i + 1, poll_media: { text } })),
+                results: { total_votes: 1, is_finalized: closed, answer_counts: [{ id: 1, count: 1 }] },
+                expiry: "2030-01-01T00:00:00Z", allow_multiselect: multiple, dm: false,
+                layout_type: 1, anonymous_voting: false, moderators_see_votes: false, results_visibility: 0, votes: { member: [1] },
+            },
+            persona: "member", disabled: false,
+            onVote: (ids) => actions.push([...ids]),
+        })
+        return findElements(tree, (element) => element.type === "button").map((button) => button.props!)
+    }
+    const [first, second] = render(false)
+    assert.equal(first!["aria-pressed"], true)
+    assert.equal(second!["aria-pressed"], false)
+    ;(second!.onClick as () => void)()
+    ;(render(true)[1]!.onClick as () => void)()
+    ;(first!.onClick as () => void)()
+    assert.deepEqual(actions, [[2], [1, 2], []])
+    assert.ok(render(true, true).every((answer) => answer.disabled))
+})
 
 test("real browser Fluxerly SDK runtime boots and executes every playground preset", async () => {
     // Exercise the production compiler and its private property renaming on every preset
@@ -298,6 +389,20 @@ export default defineBot({
         assert.equal(worldReplies[0]?.content, "ok:3:10:2:1:4")
         assert.equal(worldReplies[1]?.content, "fetched:true")
 
+        // A matching reply is still a failed turn if its command throws after sending
+        sandbox.send({
+            type: "run", runId: runSeq++, mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({ onError: () => {}, commands: { prefix: "!", commands: {
+    ping: { execute: async ({reply}) => { await reply("Pong!"); throw new Error("after send") } }
+} } })`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+        sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
+        const partial = await sandbox.nextMessage("sayResult")
+        assert.equal((partial.replies as {content:string}[])[0]?.content, "Pong!")
+        assert.equal(partial.handlerFailed, true)
+
         // Verify real fault injection (429 automatic retry, 403 Result error and gateway disconnect resume)
         const resilience = playgroundPresets.find((preset) => preset.id === "resilience")!
         sandbox.send({ type: "run", runId: runSeq++, mode: resilience.mode, code: resilience.code })
@@ -376,14 +481,21 @@ export default defineBot({
         // Overlapping runs: slower Run 1 cannot overwrite faster Run 2 after Run 2 succeeds
         const slowRunId = runSeq++
         const fastRunId = runSeq++
+        const started = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const finished = Promise.withResolvers<void>()
+        sandbox.context.slowRun = { started: started.resolve, release: release.promise, finished: finished.resolve }
         sandbox.send({
             type: "run",
             runId: slowRunId,
             mode: "default",
             code: `import { defineBot } from "@neontechspace/fluxerly"
-await new Promise((resolve) => setTimeout(resolve, 90))
+globalThis.slowRun.started()
+await globalThis.slowRun.release
+globalThis.slowRun.finished()
 export default defineBot({ commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Older reply") } } } })`,
         })
+        await started.promise
         sandbox.send({
             type: "run",
             runId: fastRunId,
@@ -394,7 +506,10 @@ export default defineBot({ commands: { prefix: "!", commands: { ping: { execute:
         const fastResult = await sandbox.nextMessage("runResult")
         assert.equal(fastResult.runId, fastRunId)
         assert.equal(fastResult.ok, true)
-        await new Promise((resolve) => setTimeout(resolve, 160))
+        release.resolve()
+        await finished.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        delete sandbox.context.slowRun
         sandbox.send({ type: "say", requestId: reqSeq++, content: "!ping" })
         const raceReply = await sandbox.nextMessage("sayResult")
         assert.equal(raceReply.ok, true)
@@ -2039,6 +2154,51 @@ test("playground node-misc path shim normalizes dot segments and later absolute 
     assert.equal(shimRelative("/a/b", "/a/b"), "")
 })
 
+test("a standalone script with no importable bot never ships a substitute test", () => {
+    const code =
+        'import { createTestClient } from "@neontechspace/fluxerly/testing"\nawait using client = createTestClient()\n'
+    const files = createStarterProjectFiles({ code, mode: "default" })
+    assert.equal(files["bot.ts"], code)
+    assert.equal(files["bot.test.ts"], undefined)
+    assert.equal(JSON.parse(files["package.json"]!).scripts.test, undefined)
+})
+
+test("Quick Test Messages follow the edited bot and ignore comments, strings and hidden commands", async () => {
+    const harness = mountPlaygroundHarness(await bundlePlaygroundCjs())
+    try {
+        await harness.settle()
+        const editor = findElement(harness.getTree(), (el) => typeof el.props?.onRunShortcut === "function")
+        const change = editor?.props?.onChange as (code: string) => void
+        const messages = () =>
+            findElements(harness.getTree(), (el) => el.props?.className === "pg-quick-chip").map(
+                (el) => el.props?.children,
+            )
+        assert.deepEqual(messages(), playgroundPresets[0]!.quickMessages)
+        change(`import { runBot } from "@neontechspace/fluxerly"
+// await runBot({ commands: { prefix: "!", commands: { ping: {} } } })
+await runBot({
+    token: process.env.FLUXER_BOT_TOKEN,
+    commands: { prefix: "?", commands: {
+        schedule: { execute: ({ reply }) => reply("ping: {}") },
+        admin: { hidden: true, execute: ({ reply }) => reply("hidden") },
+    } },
+})`)
+        await harness.settle()
+        assert.deepEqual(messages(), ["?schedule"])
+        const chat = findElement(harness.getTree(), (el) => Array.isArray(el.props?.quickPrompts))
+        const prompts = chat?.props?.quickPrompts as { message: string }[]
+        assert.deepEqual(
+            Array.from(prompts, (prompt) => prompt.message),
+            messages(),
+        )
+        change(playgroundPresets[0]!.code)
+        await harness.settle()
+        assert.deepEqual(messages(), playgroundPresets[0]!.quickMessages)
+    } finally {
+        harness.unmount()
+    }
+})
+
 test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP archives and canonical starter files", () => {
     const encoder = new TextEncoder()
     const decoder = new TextDecoder()
@@ -2313,6 +2473,8 @@ function bundlePlaygroundCjs(): Promise<string> {
 }
 
 interface PlaygroundHarnessOptions {
+    readonly hash?: string
+    readonly download?: (blob: Blob) => void
     readonly timeout?: (milliseconds: number) => AbortSignal
     readonly fetch?: (
         url: string,
@@ -2365,9 +2527,10 @@ function mountPlaygroundHarness(
     }
     const timers = new Map<number, { readonly callback: () => void; readonly delay: number }>()
     let timerId = 1
+    const location = { hash: options.hash ?? "", origin: "https://fluxerly.dev", pathname: "/playground" }
     const mockWindow = {
-        location: { hash: "", origin: "https://fluxerly.dev", pathname: "/playground" },
-        history: { replaceState() {} },
+        location,
+        history: { replaceState(_state: unknown, _title: string, hash: string) { location.hash = hash } },
         localStorage: {
             getItem: (key: string) => storage.get(key) ?? null,
             setItem: (key: string, value: string) => {
@@ -2404,6 +2567,8 @@ function mountPlaygroundHarness(
         },
     }
     const mockDocument = {
+        createElement: () => ({ style: {}, click() {}, remove() {} }),
+        body: { append() {} },
         documentElement: {
             dataset: {} as Record<string, string | undefined>,
             hasAttribute: () => false,
@@ -2437,6 +2602,17 @@ function mountPlaygroundHarness(
             globals: {
                 window: mockWindow,
                 document: mockDocument,
+                URL: class extends URL {
+                    static override createObjectURL(blob: Blob) {
+                        options.download?.(blob)
+                        return "blob:test"
+                    }
+                },
+                Blob,
+                TextEncoder,
+                TextDecoder,
+                atob,
+                btoa,
                 navigator: { platform: "Linux", userAgent: "Node" },
                 CustomEvent,
                 fetch: mockFetch,
@@ -2502,6 +2678,7 @@ function mountPlaygroundHarness(
         setNarrow,
         setWide,
         fireTimers,
+        location,
         postedToSandbox,
         fetchedUrls,
         storage,
@@ -2510,6 +2687,153 @@ function mountPlaygroundHarness(
         unmount: hooks.unmount,
     }
 }
+
+test("Playground keeps links paused across SDK switches, even after enabling auto-run", async () => {
+    const source = await bundlePlaygroundCjs()
+    const step = { content: "!hello", persona: "member", replies: [] }
+    for (const scenario of [undefined, [step], [{ ...step, persona: "unsupported" }]]) {
+        const code = "export default { commands: {} }"
+        const hash = `#s=r.${Buffer.from(JSON.stringify({ code, scenario })).toString("base64url")}`
+        const harness = mountPlaygroundHarness(source, { nightlyVersion: "1.0.0-nightly.1" }, { hash })
+        try {
+            await harness.settle()
+            const boot = { type: "booted", bootMs: 1, sdkVersion: "1.0.0" }
+            await harness.emitSandboxMessage(boot)
+            const auto = findElement(harness.getTree(), (el) => el.props?.className === "pg-autorun")
+            const checkbox = findElement(auto, (el) => el.type === "input")!
+            assert.equal(checkbox.props!.checked, false)
+            ;(checkbox.props!.onChange as (event: unknown) => void)({ target: { checked: true } })
+            await harness.settle()
+            await harness.fireTimers(360)
+            const nightly = findElement(harness.getTree(), (el) =>
+                el.props?.className === "pg-channel-btn" && el.props["aria-disabled"] === false,
+            )!
+            ;(nightly.props!.onClick as () => void)()
+            await harness.settle()
+            await harness.emitSandboxMessage(boot)
+            await harness.fireTimers(360)
+            assert.deepEqual(harness.postedToSandbox, [])
+        } finally {
+            harness.unmount()
+        }
+    }
+})
+
+test("Playground shares the conversation only on request, pauses shared code, and replays one message at a time", async () => {
+    const source = await bundlePlaygroundCjs()
+    const telemetry = { logs: [], requests: [], gateway: [], counters: { rateLimitWaits: 0, resumes: 0 } }
+    const boot = { type: "booted", bootMs: 1, sdkVersion: "1.2.3" }
+    const started = { type: "runResult", ok: true, interactive: true, compileMs: 1, runMs: 1, telemetry }
+    const sent = { type: "sayResult", ok: true, durationMs: 1, armedFault: null, telemetry }
+    const reply = {
+        id: "local", channelId: "1456074443980800002", author: "bot", content: "same",
+        embeds: [{ title: "Expected", description: "One", fields: [] }],
+    }
+    const downloads: Blob[] = []
+    let harness = mountPlaygroundHarness(source)
+    const click = async (label: string) => {
+        const button = findElement(harness.getTree(), (el) => {
+            if (el.type !== "button") return false
+            const text = el.props?.children
+            return text === label || (Array.isArray(text) && text.includes(label)) || el.props?.["aria-label"] === label
+        })
+        assert.ok(button && !button.props?.disabled, label)
+        ;(button.props!.onClick as () => void)()
+        await harness.settle()
+    }
+    const last = () => harness.postedToSandbox.at(-1)!
+    const start = async () => {
+        await harness.emitSandboxMessage(boot)
+        assert.equal(last().type, "run")
+        await harness.emitSandboxMessage({ ...started, runId: last().runId })
+    }
+    const getLink = () => decodeShareState(harness.location.hash.slice(3))
+    try {
+        await harness.settle()
+        await start()
+        await harness.emitSandboxMessage({ type: "console", entry: { id: 1, level: "log", text: "private" } })
+        for (const [persona, content] of [["member", "!ping"], ["moderator", "!help"]]) {
+            const select = findElement(harness.getTree(), (el) => el.props?.className === "pg-persona-select")!
+            ;(select.props!.onChange as (event: unknown) => void)({ target: { value: persona } })
+            await harness.settle()
+            const chip = findElement(harness.getTree(), (el) =>
+                el.props?.className === "pg-quick-chip" && el.props.children === content,
+            )!
+            ;(chip.props!.onClick as (event: unknown) => void)({})
+            await harness.settle()
+            await harness.emitSandboxMessage({ ...sent, requestId: last().requestId, replies: [reply] })
+        }
+        assert.equal(harness.location.hash, "")
+        await click("Share and Replay")
+        const editor = findElement(harness.getTree(), (el) => typeof el.props?.onRunShortcut === "function")!
+        const change = editor.props!.onChange as (code: string) => void
+        const shareButton = () => findElement(harness.getTree(), (el) => el.props?.["aria-label"] === "Share Conversation")!
+        change(playgroundPresets[0]!.code + "\n// new code")
+        await harness.settle()
+        assert.equal(shareButton().props?.disabled, true)
+        change(playgroundPresets[0]!.code)
+        await harness.settle()
+        assert.equal(shareButton().props?.disabled, false)
+        await click("Copy Code Link")
+        const plain = await getLink()
+        assert.ok(plain && !plain.scenario)
+        await click("Share Conversation")
+        const shared = await getLink()
+        assert.deepEqual(shared?.scenario?.map(({ persona, content }) => [persona, content]), [
+            ["member", "!ping"], ["moderator", "!help"],
+        ])
+        assert.ok(!JSON.stringify(shared).includes("private"))
+        const hash = harness.location.hash
+        harness.unmount()
+        harness = mountPlaygroundHarness(source, {}, { hash, download: (blob) => downloads.push(blob) })
+        await harness.settle()
+        await harness.emitSandboxMessage(boot)
+        await harness.fireTimers(360)
+        await click("Download Tests")
+        assert.equal(harness.postedToSandbox.length, 0)
+        assert.equal(downloads.length, 1)
+        const expectedZip = buildZipBytes(createStarterProjectFiles({
+            code: plain.code, mode: "default", scenario: shared!.scenario, sdkVersion: boot.sdkVersion,
+        }))
+        assert.deepEqual(new Uint8Array(await downloads[0]!.arrayBuffer()), expectedZip)
+
+        await click("Replay")
+        assert.equal(last().type, "restart")
+        await start()
+        const first = last()
+        assert.equal(first.type, "say")
+        assert.equal(first.persona, "member")
+        assert.equal(first.content, "!ping")
+        await harness.emitSandboxMessage({ ...sent, requestId: 999, replies: [] })
+        assert.equal(last(), first)
+        await harness.emitSandboxMessage({ ...sent, requestId: first.requestId, replies: [reply] })
+        assert.equal(last().persona, "moderator")
+        assert.equal(last().content, "!help")
+        await harness.emitSandboxMessage({ ...sent, requestId: last().requestId, replies: [reply] })
+        const status = () => findElement(harness.getTree(), (el) => el.type === "div" && el.props?.role === "status")
+        assert.ok(status() && !status()?.props?.["data-failed"])
+        await click("Replay")
+        await start()
+        await harness.emitSandboxMessage({ ...sent, requestId: last().requestId, replies: [reply], handlerFailed: true })
+        assert.ok(status()?.props?.["data-failed"])
+        await click("Replay")
+        await start()
+        const changed = { ...reply, embeds: [{ ...reply.embeds[0], title: "Changed" }] }
+        const beforeMismatch = harness.postedToSandbox.length
+        await harness.emitSandboxMessage({ ...sent, requestId: last().requestId, replies: [changed] })
+        assert.equal(harness.postedToSandbox.length, beforeMismatch)
+        assert.ok(status()?.props?.["data-failed"])
+        const diff = findElements(status(), (el) => Array.isArray(el.props?.replies))
+        assert.deepEqual(diff.map((el) => (el.props!.replies as typeof reply[])[0]!.embeds[0]!.title), ["Expected", "Changed"])
+        await click("Replay")
+        await start()
+        await harness.fireTimers(8000)
+        assert.equal(last().type, "terminate")
+        assert.ok(status()?.props?.["data-failed"])
+    } finally {
+        harness.unmount()
+    }
+})
 
 test("Playground updates reactions on reaction-only, error and 403 turns, reconciles narrow tabs on resize, and clears armed fault on channel switch", async () => {
     const harness = mountPlaygroundHarness(await bundlePlaygroundCjs(), {

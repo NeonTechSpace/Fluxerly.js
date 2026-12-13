@@ -255,7 +255,7 @@ const capabilityCards: readonly {
                     }
                 </script>
                 <PlaygroundIsland
-                    client:idle
+                    client:idle={{ timeout: 200 }}
                     stableVersion={stableVersion}
                     nightlyVersion={nightlyVersion}
                     stableRuntimeUrl={stableRuntimeUrl}

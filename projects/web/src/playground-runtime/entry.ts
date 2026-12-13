@@ -39,6 +39,7 @@ import type {
     SandboxMessageEdit,
     SandboxMode,
     SandboxPersona,
+    SandboxPoll,
     SandboxReaction,
     SandboxRestEntry,
     SandboxTelemetry,
@@ -125,6 +126,7 @@ interface SandboxBotState {
     readonly world: fluxerlyTesting.TestWorld
     readonly requestMeta: WeakMap<object, RequestMeta>
     readonly trackedReactionMessageIds: Set<string>
+    readonly polls: Map<string, NonNullable<fluxerlyTesting.WireMessage["poll"]>>
     readonly usesEchoResponders: boolean
     readonly worldInstalledByHarness: boolean
     completedSeq: number
@@ -137,6 +139,8 @@ interface BotTurnDelta {
     readonly reactions: Readonly<Record<string, readonly SandboxReaction[]>>
 }
 
+type Interaction = Extract<ParentToSandboxMessage, { type: "react" | "vote" }>
+
 interface ActiveBotHandle {
     readonly kind: "default" | "effect"
     readonly botName: string
@@ -144,14 +148,9 @@ interface ActiveBotHandle {
     readonly rest: SandboxTestRest
     readonly state: SandboxBotState
     totalSendCount(): number
+    handlerFailures(): number
     say(content: string, persona: SandboxPersona): Promise<BotTurnDelta>
-    react(
-        messageId: string,
-        channelId: string | undefined,
-        emoji: string,
-        action: "add" | "remove",
-        persona: SandboxPersona,
-    ): Promise<BotTurnDelta>
+    interact(request: Interaction): Promise<BotTurnDelta>
     disconnect(): Promise<void>
     telemetry(): SandboxTelemetry
     dispose(): Promise<void>
@@ -317,6 +316,20 @@ function snapshotAllReactions(state: SandboxBotState): Readonly<Record<string, r
     return out
 }
 
+function messagePoll(state: SandboxBotState, id: string): SandboxPoll | undefined {
+    const message = state.world.messages.get(id)
+    if (!message?.poll) return undefined
+    state.polls.set(id, message.poll)
+    const dm = state.world.dmChannels.has(message.channel_id)
+    const votes: SandboxPoll["votes"] = {}
+    for (const persona of personaKeys) {
+        if (dm !== (persona === "dm")) continue
+        const ids = state.world.pollVotes?.(id, persona)
+        if (ids?.length) votes[persona] = ids
+    }
+    return { ...message.poll, dm, votes }
+}
+
 function serializeReply(
     message: unknown,
     fallbackAuthor: string,
@@ -332,6 +345,7 @@ function serializeReply(
     const id = typeof raw.id === "string" ? raw.id : String(Math.random())
     const channelId = typeof raw.channel_id === "string" ? raw.channel_id : undefined
     const reactions = state ? snapshotMessageReactions(state, id) : []
+    const poll = state && messagePoll(state, id)
     return {
         id,
         ...(channelId ? { channelId } : {}),
@@ -339,6 +353,7 @@ function serializeReply(
         author: typeof author?.username === "string" ? author.username : fallbackAuthor,
         content: typeof raw.content === "string" ? raw.content : "",
         embeds,
+        ...(poll ? { poll } : {}),
         ...(reactions.length > 0 ? { reactions } : {}),
     }
 }
@@ -1055,6 +1070,7 @@ function prepareHarnessWorldOptions(rawOptions: Record<string, unknown> | undefi
         world: realWorld,
         requestMeta: new WeakMap<object, RequestMeta>(),
         trackedReactionMessageIds: new Set<string>(),
+        polls: new Map(),
         usesEchoResponders: false,
         worldInstalledByHarness: true,
         completedSeq: 0,
@@ -1119,6 +1135,7 @@ function installDefaultSandboxFixtures(
         world,
         requestMeta,
         trackedReactionMessageIds,
+        polls: new Map(),
         usesEchoResponders: statefulMessages,
         worldInstalledByHarness,
         completedSeq: 0,
@@ -1256,6 +1273,16 @@ function collectTurnDelta(
         }
     }
 
+    // A close, a ban or a handler can change an earlier poll during any turn
+    for (const [id, previous] of state.polls) {
+        if (state.world.messages.get(id)?.poll === previous) continue
+        const poll = messagePoll(state, id)
+        if (poll) edits.push({ id, poll })
+        else {
+            state.polls.delete(id)
+            if (!deletedIds.includes(id)) deletedIds.push(id)
+        }
+    }
     const finalReplies = replies.length > 0 || state.usesEchoResponders ? replies : (fallbackReplies ?? [])
     return {
         replies: finalReplies,
@@ -1341,7 +1368,7 @@ interface SandboxTestBotLike {
     requests(): readonly { readonly method: string; readonly path: string }[]
     logs(): readonly unknown[]
     commands(): readonly unknown[]
-    counters(): { readonly resumes: number; readonly reconnects: number }
+    counters(): { readonly resumes: number; readonly reconnects: number; readonly handlerFailures: number }
     failures(): readonly unknown[]
 }
 
@@ -1362,6 +1389,7 @@ function createBotHandle(adapter: {
     readonly state: SandboxBotState
     readonly canSay: boolean
     emit(type: string, payload: unknown): Promise<void> | void
+    replay(events: readonly fluxerlyTesting.TestReplayEvent[]): Promise<void>
     idle(timeoutMs: number): Promise<void>
     disconnect(code: number): Promise<void> | void
     dispose(): Promise<void>
@@ -1382,6 +1410,7 @@ function createBotHandle(adapter: {
         rest: state.rest,
         state,
         totalSendCount: countSends,
+        handlerFailures: () => bot.counters().handlerFailures,
         async say(content: string, persona: SandboxPersona) {
             const beforeReqs = bot.requests().length
             const overrides = buildPersonaMessageOverrides(state, persona)
@@ -1423,14 +1452,24 @@ function createBotHandle(adapter: {
                 .map((message, idx) => serializeReply(message, botName, state, acceptedSendRequestIds[idx]))
             return collectTurnDelta(slice, botName, state, logMatches, fallbackReplies)
         },
-        async react(
-            messageId: string,
-            channelId: string | undefined,
-            emoji: string,
-            action: "add" | "remove",
-            persona: SandboxPersona,
-        ) {
+        async interact(request) {
             const beforeReqs = bot.requests().length
+            const { messageId, persona = "owner" } = request
+            if (request.type === "vote") {
+                const { answerIds } = request
+                const poll = state.polls.get(messageId)
+                if (!poll || poll.anonymous_voting || poll.results_visibility !== 0)
+                    throw new Error("Voting is available on public polls")
+                const events = state.world.vote(messageId, answerIds, { persona })
+                await waitForBotSettle(
+                    () => state.world.syncGateway ? adapter.idle(8_000) : adapter.replay(events),
+                    () => snapshotBotDiagnostics(bot),
+                )
+                const requests = bot.requests()
+                const logs = matchRestRequestLogs(bot.logs(), requests, state)
+                return collectTurnDelta(requests.slice(beforeReqs), botName, state, logs)
+            }
+            const { channelId, emoji, action } = request
             const target = state.world.personas[persona] ?? state.world.personas.owner
             const storedMessage = state.world.messages.get(messageId)
             const resolvedChannelId = channelId ?? storedMessage?.channel_id ?? target.channelId
@@ -1490,6 +1529,8 @@ function createBotHandle(adapter: {
     }
 }
 
+const replayOptions = { skipIgnored: true, settleEach: false, timeoutMs: 8_000 }
+
 function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState): ActiveBotHandle {
     const state = existingState ?? installDefaultSandboxFixtures(bot, { installEchoResponders: false })
     return createBotHandle({
@@ -1500,6 +1541,7 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
         emit: (type, payload) => {
             bot.emit(type, payload)
         },
+        replay: (events) => bot.replay(events, replayOptions),
         idle: (timeoutMs) => bot.idle({ timeoutMs }),
         disconnect: (code) => {
             bot.disconnect({ code })
@@ -1539,6 +1581,7 @@ async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBo
             state,
             canSay: true,
             emit: (type, payload) => Effect.runPromise(bot.emit(type, payload)),
+            replay: (events) => Effect.runPromise(bot.replay(events, replayOptions)),
             idle: (timeoutMs) => Effect.runPromise(bot.idle({ timeoutMs })),
             disconnect: (code) => Effect.runPromise(bot.disconnect({ code })),
             dispose: () => Effect.runPromise(Scope.close(scope, Exit.void)),
@@ -1886,6 +1929,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
     }
     const start = performance.now()
     try {
+        const failures = handle.handlerFailures()
         const delta = await handle.say(content, persona)
         if (activeHandle !== handle) return
         const durationMs = Math.round((performance.now() - start) * 10) / 10
@@ -1893,6 +1937,9 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             type: "sayResult",
             requestId,
             ok: true,
+            // A handler can send successfully and then throw. Preserve delivered messages for inspection
+            // while refusing to certify or replay that turn, even if an application error hook handled it
+            handlerFailed: handle.handlerFailures() > failures,
             durationMs,
             replies: delta.replies,
             edits: delta.edits,
@@ -1918,18 +1965,13 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
     }
 }
 
-async function handleReact(
-    requestId: number,
-    messageId: string,
-    channelId: string | undefined,
-    emoji: string,
-    action: "add" | "remove",
-    persona: SandboxPersona = "owner",
-): Promise<void> {
+async function handleInteraction(request: Interaction): Promise<void> {
+    const { requestId } = request
+    const type = request.type === "vote" ? "voteResult" : "reactResult"
     const handle = activeHandle
     if (!handle) {
         post({
-            type: "reactResult",
+            type,
             requestId,
             ok: false,
             durationMs: 0,
@@ -1945,11 +1987,11 @@ async function handleReact(
     }
     const start = performance.now()
     try {
-        const delta = await handle.react(messageId, channelId, emoji, action, persona)
+        const delta = await handle.interact(request)
         if (activeHandle !== handle) return
         const durationMs = Math.round((performance.now() - start) * 10) / 10
         post({
-            type: "reactResult",
+            type,
             requestId,
             ok: true,
             durationMs,
@@ -1964,14 +2006,11 @@ async function handleReact(
         if (activeHandle !== handle) return
         const durationMs = Math.round((performance.now() - start) * 10) / 10
         post({
-            type: "reactResult",
+            type,
             requestId,
             ok: false,
             durationMs,
-            replies: [],
-            edits: [],
-            deletedIds: [],
-            reactions: snapshotAllReactions(handle.state),
+            ...collectTurnDelta([], handle.botName, handle.state),
             armedFault: currentArmedFault(),
             telemetry: handle.telemetry(),
             error: serializeError(error),
@@ -2085,15 +2124,8 @@ globalThis.addEventListener("message", (event: MessageEvent<ParentToSandboxMessa
         void handleRun(data.runId, data.code, data.mode)
     } else if (data.type === "say") {
         void handleSay(data.requestId, data.content, data.persona ?? "owner")
-    } else if (data.type === "react") {
-        void handleReact(
-            data.requestId,
-            data.messageId,
-            data.channelId,
-            data.emoji,
-            data.action,
-            data.persona ?? "owner",
-        )
+    } else if (data.type === "react" || data.type === "vote") {
+        void handleInteraction(data)
     } else if (data.type === "fault") {
         void handleFault(data.requestId, data.fault)
     } else if (data.type === "clearFault") {

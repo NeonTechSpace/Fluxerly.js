@@ -1,0 +1,128 @@
+.pg-replay {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--color-divider);
+    color: var(--color-muted);
+    font-size: var(--type-small);
+    overflow-wrap: anywhere;
+}
+
+.pg-replay-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.pg-replay p,
+.pg-replay [role="status"] {
+    margin: 8px 0 0;
+}
+
+.pg-replay [role="alert"],
+.pg-replay [data-failed="true"] > strong {
+    color: var(--color-gold);
+}
+
+.pg-replay summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--color-cyan-light);
+    font-weight: var(--weight-semibold);
+    padding-block: 12px;
+    min-height: 44px;
+}
+
+.pg-replay-steps,
+.pg-replay-diff {
+    max-height: min(32svh, 20rem);
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--color-ink);
+}
+
+.pg-replay-input {
+    grid-column: 1 / -1;
+    color: var(--color-muted);
+}
+
+.pg-replay-steps {
+    padding-inline-start: 2em;
+    list-style: decimal;
+}
+
+.pg-replay-diff {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.pg-replay-reply {
+    padding: 6px 10px;
+    margin-block: 4px 8px;
+    background: var(--color-night-2);
+    border-inline-start: 2px solid var(--color-cyan);
+}
+
+.pg-replay-embed {
+    color: var(--color-violet-mist);
+    padding-inline-start: 8px;
+    border-inline-start: 2px solid var(--color-violet);
+}
+
+.pg-replay-secondary,
+.pg-replay-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pg-replay-secondary {
+    flex-wrap: wrap;
+}
+
+.pg-replay-actions .pg-replay-share {
+    gap: 0;
+    color: var(--color-cyan-light);
+    border-color: var(--color-cyan);
+}
+
+.pg-replay-share span {
+    white-space: pre;
+}
+
+.pg-replay-actions .pg-replay-status {
+    margin: 0 6px;
+    color: var(--color-cyan-light);
+}
+
+.pg-replay-actions .pg-replay-more {
+    display: none;
+}
+
+@media (max-width: 760px) {
+    .pg-replay-actions .pg-replay-more {
+        display: inline-flex;
+    }
+
+    .pg-replay-secondary[data-collapsed] {
+        display: none;
+    }
+
+    .pg-replay-actions .pg-replay-status {
+        order: 1;
+        flex-basis: 100%;
+        margin: 2px 0;
+    }
+}
+
+@media (max-width: 410px) {
+    .pg-replay-actions .pg-btn {
+        padding-inline: 8px;
+    }
+}
+
+@media (max-width: 370px) {
+    .pg-replay-share span {
+        display: none;
+    }
+}

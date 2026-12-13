@@ -3,11 +3,13 @@ import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode }
 import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
 import iconParts from "../lib/icon-parts.json"
 import type { PlaygroundQuickPrompt } from "./playground-presets"
+import { PlaygroundPoll } from "./PlaygroundPoll"
 import type {
     SandboxEmbed,
     SandboxErrorPayload,
     SandboxLogEntry,
     SandboxPersona,
+    SandboxPoll,
     SandboxReaction,
 } from "../playground-runtime/protocol"
 
@@ -162,6 +164,7 @@ export interface ChatItem {
     readonly requestId?: number
     readonly edited?: boolean
     readonly deleted?: boolean
+    readonly poll?: SandboxPoll
     readonly reactions?: readonly SandboxReaction[]
     readonly consoleCount?: number
 }
@@ -427,6 +430,7 @@ export interface PlaygroundChatListProps {
     readonly onOpenConsoleLogs: () => void
     readonly onJumpToRequest: (requestId: number, destination: "rest" | "logs") => void
     readonly onToggleReaction: (item: ChatItem, reaction: SandboxReaction) => void
+    readonly onVote: (item: ChatItem, answerIds: readonly number[]) => void
     readonly onTryPrompt?: (prompt: PlaygroundQuickPrompt) => void
     readonly onTryCascadeEnd?: (seq: number) => void
 }
@@ -454,6 +458,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
     onOpenConsoleLogs,
     onJumpToRequest,
     onToggleReaction,
+    onVote,
     onTryPrompt,
     onTryCascadeEnd,
 }: PlaygroundChatListProps) {
@@ -547,6 +552,14 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                     </p>
                                 )}
                                 {item.embeds?.map((embed, index) => <EmbedPreview key={index} embed={embed} />)}
+                                {item.poll && !item.deleted && (
+                                    <PlaygroundPoll
+                                        poll={item.poll}
+                                        persona={persona}
+                                        disabled={!interactive || sending || running}
+                                        onVote={(ids) => onVote(item, ids)}
+                                    />
+                                )}
                                 {item.reactions && item.reactions.length > 0 && (
                                     <div className="pg-reactions" role="group" aria-label="Message Reactions">
                                         {item.reactions.map((reaction) => (

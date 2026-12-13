@@ -1,4 +1,5 @@
 // Typed postMessage contract between the playground UI (parent) and the isolated sandbox iframe
+import type { WireMessage } from "../../../sdk/dist/testing.js"
 
 export type SandboxMode = "default" | "effect"
 
@@ -85,6 +86,11 @@ export interface SandboxReaction {
     readonly actors?: readonly SandboxPersona[]
 }
 
+export type SandboxPoll = NonNullable<WireMessage["poll"]> & {
+    readonly dm: boolean
+    readonly votes: Partial<Record<SandboxPersona, readonly number[]>>
+}
+
 export interface SandboxBotReply {
     readonly id: string
     readonly channelId?: string
@@ -92,6 +98,7 @@ export interface SandboxBotReply {
     readonly author: string
     readonly content: string
     readonly embeds: readonly SandboxEmbed[]
+    readonly poll?: SandboxPoll
     readonly reactions?: readonly SandboxReaction[]
 }
 
@@ -100,6 +107,7 @@ export interface SandboxMessageEdit {
     readonly channelId?: string
     readonly content?: string
     readonly embeds?: readonly SandboxEmbed[]
+    readonly poll?: SandboxPoll
 }
 
 export interface SandboxCounters {
@@ -133,6 +141,13 @@ export type ParentToSandboxMessage =
           readonly requestId: number
           readonly content: string
           readonly persona?: SandboxPersona
+      }
+    | {
+          readonly type: "vote"
+          readonly requestId: number
+          readonly messageId: string
+          readonly answerIds: readonly number[]
+          readonly persona: SandboxPersona
       }
     | {
           readonly type: "react"
@@ -186,6 +201,7 @@ export type SandboxToParentMessage =
       }
     | {
           readonly type: "sayResult"
+          readonly handlerFailed?: boolean
           readonly requestId: number
           readonly ok: boolean
           readonly durationMs: number
@@ -198,7 +214,7 @@ export type SandboxToParentMessage =
           readonly error?: SandboxErrorPayload
       }
     | {
-          readonly type: "reactResult"
+          readonly type: "reactResult" | "voteResult"
           readonly requestId: number
           readonly ok: boolean
           readonly durationMs: number

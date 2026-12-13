@@ -31,13 +31,20 @@ import {
     XIcon,
 } from "../lib/icons"
 import { getExperience, subscribeExperience } from "../lib/experience"
+import { playgroundPrompts } from "../lib/playground-commands"
 import {
     createStarterProjectFiles,
     downloadStarterFile,
     downloadStarterZip,
     toRunnableBot,
 } from "../lib/playground-export"
-import { decodeShareState, encodeShareState } from "../lib/playground-share"
+import {
+    containsPlaygroundSecret,
+    decodeShareState,
+    encodeShareState,
+    type PlaygroundScenarioStep,
+} from "../lib/playground-share"
+import { appendTurn, emptyRecording, recordTurn, repliesMatch } from "../lib/playground-replay"
 import {
     clampSplit,
     defaultSplitPct,
@@ -93,11 +100,34 @@ import {
     type RightTab,
 } from "./PlaygroundRenderers"
 import "./playground.css"
+import "./playground-replay.css"
 
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
 type ArmedFaultKind = Exclude<SandboxFaultKind, "disconnect">
 type SignalPulseKind = "boot" | "run" | "send" | "reply" | "retry" | "fault" | "resume" | "error"
+
+interface ReplayReport {
+    readonly message: string
+    readonly failed?: boolean
+    readonly matched?: boolean
+    readonly mismatch?: { readonly expected: PlaygroundScenarioStep; readonly actual: PlaygroundScenarioStep }
+}
+
+function ScenarioReplies({ replies }: Pick<PlaygroundScenarioStep, "replies">) {
+    if (!replies.length) return <div>No reply</div>
+    return replies.map((reply, index) => (
+        <div className="pg-replay-reply" key={index}>
+            {reply.content || (!reply.embeds?.length && "Empty reply")}
+            {reply.embeds?.map((embed, i) => (
+                <div className="pg-replay-embed" key={i}>
+                    <strong>{embed.title ?? "Embed"}</strong>
+                    {embed.description !== undefined && <div>{embed.description}</div>}
+                </div>
+            ))}
+        </div>
+    ))
+}
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
 const inspectorTabs: readonly InspectorTab[] = ["logs", "rest", "gateway"]
@@ -348,9 +378,18 @@ export default function Playground({
     const inspectorTabRef = useRef<InspectorTab>(inspectorTab)
 
     const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "ready" | "too-large">("idle")
+    const [shareOpen, setShareOpen] = useState(false)
+    const [moreShareActions, setMoreShareActions] = useState(false)
+    const [recording, setRecording] = useState(emptyRecording)
+    const [savedScenario, setSavedScenario] = useState<readonly PlaygroundScenarioStep[]>()
+    const [savedCode, setSavedCode] = useState<string>()
+    const [replayReport, setReplayReport] = useState<ReplayReport | null>(null)
+    const replayRef = useRef<{ readonly steps: readonly PlaygroundScenarioStep[]; index: number } | null>(null)
+    const scenario = savedScenario ?? recording.steps
+    const secretInCode = useMemo(() => containsPlaygroundSecret(code), [code])
     const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
     const [downloadStatus, setDownloadStatus] = useState<"idle" | "downloaded" | "failed">("idle")
-    const [zipStatus, setZipStatus] = useState<"idle" | "downloaded" | "failed">("idle")
+    const [zipStatus, setZipStatus] = useState<"idle" | "downloaded" | "failed" | "tests-downloaded" | "tests-failed">("idle")
     const [statusAnnouncement, setStatusAnnouncement] = useState("")
     const [confirmReset, setConfirmReset] = useState(false)
     const shareTimerRef = useRef<number | undefined>(undefined)
@@ -383,7 +422,11 @@ export default function Playground({
     const activeFaultIdRef = useRef(0)
     const implicitFaultIdsRef = useRef(new Set<number>())
     const runTimeoutRef = useRef<number | undefined>(undefined)
-    const pendingRestartRunRef = useRef<{ readonly code: string; readonly mode: SandboxMode } | null>(null)
+    const pendingRestartRunRef = useRef<{
+        readonly code: string
+        readonly mode: SandboxMode
+        readonly steps?: readonly PlaygroundScenarioStep[]
+    } | null>(null)
     const lastRanRef = useRef<{ readonly code: string; readonly mode: SandboxMode } | null>(null)
     const chatSeqRef = useRef(1)
     const chatLogRef = useRef<HTMLDivElement>(null)
@@ -415,10 +458,14 @@ export default function Playground({
     const lastReqIndexRef = useRef(0)
     const rateLimitWaitsRef = useRef(0)
     const pendingSayRef = useRef<{
+        readonly persona: SandboxPersona
+        readonly content: string
         readonly beforeWaits: number
         readonly beforeLastReqIndex: number
         readonly faultWas: ArmedFaultKind | null
     }>({
+        persona: "owner",
+        content: "",
         beforeWaits: 0,
         beforeLastReqIndex: 0,
         faultWas: null,
@@ -518,6 +565,12 @@ export default function Playground({
         }
     }, [])
 
+    const clearConversation = useCallback(() => {
+        replayRef.current = null
+        setReplayReport(null)
+        setRecording(emptyRecording)
+    }, [])
+
     const announceStatus = useCallback((message: string) => {
         if (announceTimerRef.current !== undefined) window.clearTimeout(announceTimerRef.current)
         setStatusAnnouncement(message)
@@ -537,8 +590,10 @@ export default function Playground({
     }, [])
 
     const activePreset: PlaygroundPreset = getPreset(presetId)
+    const { quickMessages, quickPrompts } = useMemo(() => playgroundPrompts(code, activePreset), [code, activePreset])
     const hasEditsFromPreset = code !== activePreset.code
     const isDirty = lastRan !== null && (lastRan.code !== code || lastRan.mode !== mode)
+    const staleConversation = scenario.length > 0 && (savedScenario ? savedCode !== code : isDirty)
     const activeInspectorView: RightTab = wideTriPane ? inspectorTab : rightTab
     const channelVisible = wideTriPane || (rightTab === "channel" && (!singlePane || mobilePane === "channel"))
     const logsVisible = wideTriPane
@@ -686,7 +741,7 @@ export default function Playground({
         if (!el) return
         el.scrollLeft = 0
         syncQuickOverflow()
-    }, [presetId, wideTriPane, singlePane, mobilePane, syncQuickOverflow])
+    }, [quickMessages, wideTriPane, singlePane, mobilePane, syncQuickOverflow])
 
     useEffect(() => {
         return playgroundTsClient.subscribeStatus((status) => {
@@ -783,13 +838,17 @@ export default function Playground({
     ])
 
     // Restore shared code from URL hash (#s=...) or preset hash (#results, #effect, etc.) on mount.
-    // Shared snippets (#s=...) never execute automatically on arrival; the visitor reviews and clicks Run explicitly
+    // Shared snippets stay paused until an explicit Run or Replay, even when the SDK channel changes
     useEffect(() => {
         let active = true
         const hash = window.location.hash
         if (hash.startsWith("#s=")) {
             void decodeShareState(hash.slice(3)).then((decoded) => {
                 if (!active) return
+                setAutoRun(false)
+                setSharedPendingRun(true)
+                sharedPendingRunRef.current = true
+                setInteractive(false)
                 if (decoded !== null) {
                     const matchedPreset = decoded.preset ? getPreset(decoded.preset) : undefined
                     if (matchedPreset) {
@@ -811,11 +870,10 @@ export default function Playground({
                     }
                     setCode(decoded.code)
                     latestCodeRef.current = decoded.code
+                    setSavedScenario(decoded.scenario)
+                    setSavedCode(decoded.code)
+                    setShareOpen(Boolean(decoded.scenario))
                     setDraft("")
-                    setAutoRun(false)
-                    setSharedPendingRun(true)
-                    sharedPendingRunRef.current = true
-                    setInteractive(false)
                     setChat([
                         {
                             id: chatSeqRef.current++,
@@ -823,6 +881,9 @@ export default function Playground({
                             text: "Shared snippet loaded from link. Review the code and click Run to execute it",
                         },
                     ])
+                } else {
+                    setShareOpen(true)
+                    setReplayReport({ failed: true, message: "This link is invalid, unsupported or too large" })
                 }
                 hashSettledRef.current = true
                 setHashSettled(true)
@@ -948,12 +1009,13 @@ export default function Playground({
             setNightlyInfoDismissed(false)
             if (next === sdkChannel) return
             clearRunWatchdog()
+            clearConversation()
             runSeqRef.current += 1
             pendingRestartRunRef.current = null
             setSdkChannel(next)
             void playgroundTsClient.setChannel(next, activePreset.filename, latestCodeRef.current)
         },
-        [activePreset.filename, clearRunWatchdog, nightlyVersion, sdkChannel],
+        [activePreset.filename, clearConversation, clearRunWatchdog, nightlyVersion, sdkChannel],
     )
 
     useEffect(
@@ -1079,9 +1141,10 @@ export default function Playground({
                     author: reply.author,
                     text: isDeleted ? "Message deleted" : (edit?.content ?? reply.content),
                     embeds: isDeleted ? [] : (edit?.embeds ?? reply.embeds),
+                    poll: isDeleted ? undefined : (edit?.poll ?? reply.poll),
                     badge: meta.retried ? `Retried after 429 (${meta.durationMs} ms)` : `${meta.durationMs} ms`,
                     ...(replyRequestId !== undefined ? { requestId: replyRequestId } : {}),
-                    ...(edit ? { edited: true } : {}),
+                    ...(edit && !edit.poll ? { edited: true } : {}),
                     ...(isDeleted ? { deleted: true } : {}),
                     ...(currentReactions && currentReactions.length > 0 && !isDeleted
                         ? { reactions: currentReactions }
@@ -1109,7 +1172,7 @@ export default function Playground({
                             ...nextItem,
                             ...(edit.content !== undefined ? { text: edit.content } : {}),
                             ...(edit.embeds !== undefined ? { embeds: edit.embeds } : {}),
-                            edited: true,
+                            ...(edit.poll ? { poll: edit.poll } : { edited: true }),
                         }
                     }
                     if (deletedSet.has(item.messageId)) {
@@ -1117,6 +1180,7 @@ export default function Playground({
                             ...nextItem,
                             text: "Message deleted",
                             embeds: [],
+                            poll: undefined,
                             reactions: [],
                             deleted: true,
                         }
@@ -1136,9 +1200,39 @@ export default function Playground({
         [],
     )
 
-    const startRun = useCallback(
-        (targetCode: string, targetMode: SandboxMode, silent = false) => {
+    const watchRun = useCallback(
+        (runId: number) => {
             clearRunWatchdog()
+            runTimeoutRef.current = window.setTimeout(() => {
+                if (runSeqRef.current !== runId) return
+                runSeqRef.current += 1
+                activeSayIdRef.current = 0
+                if (replayRef.current) {
+                    setReplayReport({ failed: true, message: "Replay timed out. Run the bot again to retry" })
+                    replayRef.current = null
+                }
+                postToSandbox({ type: "terminate" })
+                setRunning(false)
+                setInteractive(false)
+                setSending(false)
+                setSandboxTimedOut(true)
+                emitSignal("error")
+                setRunError({
+                    name: "TimeoutError",
+                    message: `Run timed out after ${runTimeoutMs / 1000} s. Click Reset or Run to restart the isolated sandbox`,
+                })
+            }, runTimeoutMs)
+        },
+        [clearRunWatchdog, emitSignal, postToSandbox],
+    )
+
+    const startRun = useCallback(
+        (targetCode: string, targetMode: SandboxMode, silent = false, steps?: readonly PlaygroundScenarioStep[]) => {
+            clearConversation()
+            if (steps) {
+                replayRef.current = { steps, index: -1 }
+                setReplayReport({ message: "Starting replay" })
+            }
             const runId = ++runSeqRef.current
             if (silent) silentRunIdRef.current = runId
             activeSayIdRef.current = 0
@@ -1180,33 +1274,28 @@ export default function Playground({
             inspectorScrollRef.current = { logs: 0, rest: 0, gateway: 0 }
             setUnseenLogErrors(0)
             postToSandbox({ type: "run", runId, code: targetCode, mode: targetMode })
-            runTimeoutRef.current = window.setTimeout(() => {
-                if (runSeqRef.current !== runId) return
-                runSeqRef.current += 1
-                postToSandbox({ type: "terminate" })
-                setRunning(false)
-                setInteractive(false)
-                setSending(false)
-                setSandboxTimedOut(true)
-                emitSignal("error")
-                setRunError({
-                    name: "TimeoutError",
-                    message: `Run timed out after ${runTimeoutMs / 1000} s. Click Reset or Run to restart the isolated sandbox`,
-                })
-            }, runTimeoutMs)
+            watchRun(runId)
         },
-        [clearRunWatchdog, emitSignal, postToSandbox],
+        [clearConversation, postToSandbox, watchRun],
     )
 
     const triggerRun = useCallback(
-        (nextCode?: string, nextMode?: SandboxMode, preserveTryCascade = false) => {
+        (
+            nextCode?: string,
+            nextMode?: SandboxMode,
+            preserveTryCascade = false,
+            steps?: readonly PlaygroundScenarioStep[],
+        ) => {
             if (!preserveTryCascade) setTryCascadeSeq(null)
             const targetCode = nextCode ?? latestCodeRef.current
             const targetMode = nextMode ?? latestModeRef.current
-            if (sandboxTimedOut || running) {
+            // A replay starts in a fresh worker, including when a previous run left timers or globals behind
+            if (sandboxTimedOut || running || steps) {
                 clearRunWatchdog()
+                clearConversation()
+                activeSayIdRef.current = 0
                 runSeqRef.current += 1
-                pendingRestartRunRef.current = { code: targetCode, mode: targetMode }
+                pendingRestartRunRef.current = { code: targetCode, mode: targetMode, steps }
                 setSandboxTimedOut(false)
                 setRunning(false)
                 setInteractive(false)
@@ -1224,7 +1313,48 @@ export default function Playground({
             }
             startRun(targetCode, targetMode)
         },
-        [bootState, clearRunWatchdog, postToSandbox, running, sandboxTimedOut, startRun],
+        [bootState, clearConversation, clearRunWatchdog, postToSandbox, running, sandboxTimedOut, startRun],
+    )
+
+    const postSay = useCallback(
+        (content: string, sender: SandboxPersona, faultWas: ArmedFaultKind | null) => {
+            const requestId = ++reqSeqRef.current
+            activeSayIdRef.current = requestId
+            pendingSayRef.current = {
+                content,
+                persona: sender,
+                beforeWaits: rateLimitWaitsRef.current,
+                beforeLastReqIndex: lastReqIndexRef.current,
+                faultWas,
+            }
+            const author = sender === "owner" ? "you" : `you · ${personaLabels[sender]}`
+            setSending(true)
+            emitSignal("send")
+            appendChat([{ id: chatSeqRef.current++, kind: "user", author, text: content }])
+            postToSandbox({ type: "say", requestId, content, persona: sender })
+        },
+        [appendChat, emitSignal, postToSandbox],
+    )
+
+    const advanceReplay = useCallback(
+        (failure?: ReplayReport) => {
+            const replay = replayRef.current
+            if (!replay) return
+            clearRunWatchdog()
+            const next = replay.steps[++replay.index]
+            if (failure || !next) {
+                replayRef.current = null
+                setRunning(false)
+                setInteractive(true)
+                if (!failure) setSavedCode(lastRanRef.current?.code)
+                setReplayReport(failure ?? { matched: true, message: "All replies matched" })
+                return
+            }
+            setReplayReport({ message: `Replaying message ${replay.index + 1} of ${replay.steps.length}` })
+            postSay(next.content, next.persona as SandboxPersona, null)
+            watchRun(runSeqRef.current)
+        },
+        [clearRunWatchdog, postSay, watchRun],
     )
 
     // Listen to postMessage events coming exclusively from our own sandbox iframe window
@@ -1246,7 +1376,7 @@ export default function Playground({
                 const pendingRestart = pendingRestartRunRef.current
                 pendingRestartRunRef.current = null
                 if (pendingRestart) {
-                    startRun(pendingRestart.code, pendingRestart.mode)
+                    startRun(pendingRestart.code, pendingRestart.mode, false, pendingRestart.steps)
                     return
                 }
                 if (hashSettledRef.current && !sharedPendingRunRef.current) {
@@ -1287,14 +1417,25 @@ export default function Playground({
 
             if (data.type === "runResult") {
                 if (data.runId !== runSeqRef.current) return
+                if (data.ok && replayRef.current && replayRef.current.index >= 0) return
                 clearRunWatchdog()
-                setRunning(false)
                 setSandboxTimedOut(false)
                 setCompileMs(data.compileMs)
                 setRunMs(data.runMs)
-                setInteractive(data.interactive)
                 setTelemetry(data.telemetry)
                 setRunError(data.error ?? null)
+                if (replayRef.current) {
+                    if (data.ok && data.interactive) {
+                        advanceReplay()
+                        return
+                    }
+                    replayRef.current = null
+                    activeSayIdRef.current = 0
+                    setSending(false)
+                    setReplayReport({ failed: true, message: "Replay needs a running bot that accepts messages" })
+                }
+                setRunning(false)
+                setInteractive(data.interactive)
                 const isSilentBoot = silentRunIdRef.current === data.runId
                 if (isSilentBoot) silentRunIdRef.current = 0
                 if (!data.ok) {
@@ -1306,7 +1447,8 @@ export default function Playground({
             }
 
             if (data.type === "sayResult") {
-                if (data.requestId !== activeSayIdRef.current) return
+                if (!activeSayIdRef.current || data.requestId !== activeSayIdRef.current) return
+                activeSayIdRef.current = 0
                 setSending(false)
                 setTelemetry(data.telemetry)
                 const pending = pendingSayRef.current
@@ -1315,6 +1457,8 @@ export default function Playground({
                 setArmedFault(nextArmedFault)
 
                 const newRequests = data.telemetry.requests.filter((req) => req.index > pending.beforeLastReqIndex)
+                const turn = recordTurn(pending, data, newRequests.some((request) => request.faultInjected))
+                setRecording((previous) => appendTurn(previous, turn))
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 const hasReactionMutation = newRequests.some(
                     (req) =>
@@ -1385,14 +1529,31 @@ export default function Playground({
                         },
                     ])
                 }
+                const replay = replayRef.current
+                if (replay) {
+                    const expected = replay.steps[replay.index]!
+                    const step = `Message ${replay.index + 1}`
+                    if (typeof turn === "string") {
+                        advanceReplay({ failed: true, message: `${step} failed. ${turn}` })
+                    } else if (!repliesMatch(expected.replies, turn.replies)) {
+                        advanceReplay({
+                            failed: true,
+                            message: `${step} returned different replies`,
+                            mismatch: { expected, actual: turn },
+                        })
+                    } else {
+                        advanceReplay()
+                    }
+                }
                 if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
                 return
             }
 
-            if (data.type === "reactResult") {
+            if (data.type === "reactResult" || data.type === "voteResult") {
                 if (data.requestId !== activeReactIdRef.current) return
+                activeReactIdRef.current = 0
                 setSending(false)
                 setTelemetry(data.telemetry)
                 setArmedFault(toArmedFault(data.armedFault))
@@ -1403,8 +1564,8 @@ export default function Playground({
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 if (!data.ok && data.error) {
                     emitSignal("error")
-                    if (Object.keys(data.reactions).length > 0) {
-                        applyChatTurnUpdates([], undefined, undefined, data.reactions, {
+                    if (data.edits.length || data.deletedIds.length || Object.keys(data.reactions).length > 0) {
+                        applyChatTurnUpdates([], data.edits, data.deletedIds, data.reactions, {
                             durationMs: data.durationMs,
                             requestId: latestRequestId,
                         })
@@ -1465,7 +1626,7 @@ export default function Playground({
 
         window.addEventListener("message", onMessage)
         return () => window.removeEventListener("message", onMessage)
-    }, [appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, startRun])
+    }, [advanceReplay, appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, startRun])
 
     // Run once after mount if sandbox booted before URL hash check settled (and no shared snippet awaits explicit Run)
     useEffect(() => {
@@ -1498,7 +1659,7 @@ export default function Playground({
         wasChannelVisibleRef.current = true
         const latestId = chat.at(-1)?.id ?? 0
         const log = chatLogRef.current
-        if (!sending && latestId === lastScrolledChatIdRef.current) {
+        if ((!sending || activeReactIdRef.current !== 0) && latestId === lastScrolledChatIdRef.current) {
             if (!wasVisible && log) {
                 log.scrollTop = chatScrollTopRef.current ?? log.scrollHeight
             }
@@ -1849,6 +2010,8 @@ export default function Playground({
     }
 
     const selectPreset = (preset: PlaygroundPreset) => {
+        setSavedScenario(undefined)
+        clearConversation()
         if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
         setConfirmReset(false)
         setPresetId(preset.id)
@@ -1882,6 +2045,8 @@ export default function Playground({
     }
 
     const resetSandbox = () => {
+        setSavedScenario(undefined)
+        clearConversation()
         clearRunWatchdog()
         setTryCascadeSeq(null)
         if (!stillRef.current) {
@@ -1961,18 +2126,28 @@ export default function Playground({
         downloadTimerRef.current = window.setTimeout(() => setDownloadStatus("idle"), 2000)
     }
 
-    const downloadCurrentStarterZip = () => {
+    const downloadCurrentStarterZip = (steps?: readonly PlaygroundScenarioStep[]) => {
         if (zipTimerRef.current !== undefined) window.clearTimeout(zipTimerRef.current)
         const activeSdkVersion = sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion) || undefined
-        const files = createStarterProjectFiles({
-            code,
-            mode,
-            filename: activePreset.filename,
-            sdkVersion: activeSdkVersion,
-        })
         const archiveName = `fluxerly-${activePreset.id}-starter.zip`
-        const ok = downloadStarterZip(archiveName, files)
-        setZipStatus(ok ? "downloaded" : "failed")
+        let ok = false
+        try {
+            const files = createStarterProjectFiles({
+                code,
+                mode,
+                filename: activePreset.filename,
+                sdkVersion: activeSdkVersion,
+                scenario: steps,
+            })
+            if (steps && !((files["bot.ts"] && files["bot.test.ts"]) || (files["bot.js"] && files["bot.test.js"]))) {
+                setReplayReport({ failed: true, message: "Test export needs an exported bot configuration" })
+            } else {
+                ok = downloadStarterZip(archiveName, files)
+            }
+        } catch {
+            setReplayReport({ failed: true, message: "The starter ZIP could not be created" })
+        }
+        setZipStatus(steps ? (ok ? "tests-downloaded" : "tests-failed") : ok ? "downloaded" : "failed")
         announceStatus(ok ? `Downloaded ${archiveName}` : `Could not download ${archiveName}`)
         zipTimerRef.current = window.setTimeout(() => setZipStatus("idle"), 2000)
     }
@@ -1981,7 +2156,6 @@ export default function Playground({
         (text: string, faultOverride?: "429" | "403") => {
             const trimmed = text.trim()
             if (!trimmed || !interactive || sending || running) return
-            setSending(true)
             const history = sentHistoryRef.current
             if (history.at(-1) !== trimmed) {
                 sentHistoryRef.current = [...history.slice(-(maxHistoryItems - 1)), trimmed]
@@ -1996,19 +2170,9 @@ export default function Playground({
                 postToSandbox({ type: "fault", requestId: faultRequestId, fault: faultOverride })
             }
 
-            const requestId = ++reqSeqRef.current
-            activeSayIdRef.current = requestId
-            pendingSayRef.current = {
-                beforeWaits: rateLimitWaitsRef.current,
-                beforeLastReqIndex: lastReqIndexRef.current,
-                faultWas: faultOverride ?? armedFault,
-            }
-            const authorLabel = persona === "owner" ? "you" : `you · ${personaLabels[persona]}`
-            emitSignal("send")
-            appendChat([{ id: chatSeqRef.current++, kind: "user", author: authorLabel, text: trimmed }])
-            postToSandbox({ type: "say", requestId, content: trimmed, persona })
+            postSay(trimmed, persona, faultOverride ?? armedFault)
         },
-        [appendChat, armedFault, emitSignal, interactive, persona, postToSandbox, running, sending],
+        [armedFault, interactive, persona, postSay, postToSandbox, running, sending],
     )
 
     const tryPrompt = useCallback(
@@ -2018,9 +2182,10 @@ export default function Playground({
         [sendChat],
     )
 
-    const toggleReaction = useCallback(
-        (item: ChatItem, reaction: SandboxReaction) => {
-            if (!item.messageId || !interactive || sending || running) return
+    const beginInteraction = useCallback(
+        (item: ChatItem, kind: "polls" | "reactions") => {
+            if (!item.messageId || !interactive || sending || running || item.deleted || replayRef.current) return
+            setRecording((previous) => appendTurn(previous, `Replay does not support ${kind}`))
             setSending(true)
             const requestId = ++reqSeqRef.current
             activeReactIdRef.current = requestId
@@ -2029,17 +2194,32 @@ export default function Playground({
                 beforeLastReqIndex: lastReqIndexRef.current,
             }
             emitSignal("send")
+            return { requestId, messageId: item.messageId, persona }
+        },
+        [emitSignal, interactive, persona, running, sending],
+    )
+
+    const vote = useCallback(
+        (item: ChatItem, answerIds: readonly number[]) => {
+            const target = beginInteraction(item, "polls")
+            if (target) postToSandbox({ type: "vote", ...target, answerIds })
+        },
+        [beginInteraction, postToSandbox],
+    )
+
+    const toggleReaction = useCallback(
+        (item: ChatItem, reaction: SandboxReaction) => {
+            const target = beginInteraction(item, "reactions")
+            if (!target) return
             postToSandbox({
                 type: "react",
-                requestId,
-                messageId: item.messageId,
+                ...target,
                 ...(item.channelId ? { channelId: item.channelId } : {}),
                 emoji: reaction.emoji,
-                action: hasPersonaReacted(reaction, persona) ? "remove" : "add",
-                persona,
+                action: hasPersonaReacted(reaction, target.persona) ? "remove" : "add",
             })
         },
-        [emitSignal, interactive, persona, postToSandbox, running, sending],
+        [beginInteraction, postToSandbox],
     )
 
     const onChatSubmit = (event: { preventDefault(): void }) => {
@@ -2078,6 +2258,9 @@ export default function Playground({
     const triggerFault = useCallback(
         (fault: SandboxFaultKind, fromPopover = false) => {
             if (!interactive || running) return
+            if (fault === "disconnect") {
+                setRecording((previous) => appendTurn(previous, "Replay does not support simulated disconnects"))
+            }
             if (fromPopover) {
                 setFaultMenuOpen(false)
                 faultTriggerRef.current?.focus()
@@ -2104,9 +2287,9 @@ export default function Playground({
         postToSandbox({ type: "clearFault", requestId })
     }
 
-    const shareLink = async () => {
+    const shareLink = async (steps?: readonly PlaygroundScenarioStep[]) => {
         if (shareTimerRef.current !== undefined) window.clearTimeout(shareTimerRef.current)
-        const token = await encodeShareState({ preset: presetId, mode, sdkChannel, code })
+        const token = await encodeShareState({ preset: presetId, mode, sdkChannel, code, scenario: steps })
         if (token === null) {
             setShareStatus("too-large")
             announceStatus("Snippet exceeds the 64 KiB share link limit")
@@ -2178,7 +2361,7 @@ export default function Playground({
               ? "Link Updated in address bar"
               : shareStatus === "too-large"
                 ? "Too Large to share in URL"
-                : "Share playground URL"
+                : "Share and Replay"
 
     const selectPanePref = useCallback(
         (next: PanePref) => {
@@ -2626,8 +2809,10 @@ export default function Playground({
                         <button
                             type="button"
                             className="pg-btn pg-btn-subtle pg-btn-share"
-                            onClick={() => void shareLink()}
+                            onClick={() => { setShareOpen((open) => !open); setMoreShareActions(false) }}
                             aria-label={shareButtonAriaLabel}
+                            aria-expanded={shareOpen}
+                            aria-controls={`${baseId}-share`}
                         >
                             <span className="pg-btn-slot" data-reserve="Link Updated">
                                 <span className="pg-btn-content">
@@ -2655,6 +2840,144 @@ export default function Playground({
                         />
                     )}
                 </div>
+
+                <section id={`${baseId}-share`} className="pg-replay" hidden={!shareOpen} aria-label="Share and Replay">
+                    <div className="pg-replay-actions">
+                        {scenario.length > 0 && (
+                            <>
+                                <button
+                                    type="button"
+                                    className="pg-btn pg-btn-subtle pg-replay-share"
+                                    aria-label="Share Conversation"
+                                    disabled={secretInCode || staleConversation || sending || running}
+                                    onClick={() => void shareLink(scenario)}
+                                >
+                                    Share<span> Conversation</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="pg-btn pg-btn-subtle"
+                                    disabled={bootState !== "ready" || running || sending}
+                                    onClick={() => {
+                                        if (!savedScenario) setSavedCode(lastRanRef.current?.code)
+                                        setSavedScenario(scenario)
+                                        triggerRun(code, mode, false, scenario)
+                                    }}
+                                >
+                                    <PlayIcon size={15} weight="fill" aria-hidden="true" />
+                                    Replay
+                                </button>
+                                {replayReport && !replayReport.failed && (!replayReport.matched || !staleConversation) && (
+                                    <div className="pg-replay-status" role="status">
+                                        {replayReport.matched && <CheckIcon size={16} weight="bold" aria-hidden="true" />}
+                                        <strong>{replayReport.message}</strong>
+                                    </div>
+                                )}
+                                <button
+                                    type="button"
+                                    className="pg-btn pg-btn-subtle pg-replay-more"
+                                    aria-expanded={moreShareActions}
+                                    aria-controls={baseId + "-share-options"}
+                                    onClick={() => setMoreShareActions((open) => !open)}
+                                >
+                                    {moreShareActions ? "Less" : "More"}
+                                </button>
+                            </>
+                        )}
+                        <div
+                            id={baseId + "-share-options"}
+                            className="pg-replay-secondary"
+                            data-collapsed={scenario.length > 0 && !moreShareActions || undefined}
+                        >
+                            <button
+                                type="button"
+                                className="pg-btn pg-btn-subtle"
+                                disabled={secretInCode}
+                                onClick={() => void shareLink()}
+                            >
+                                Copy Code Link
+                            </button>
+                            {scenario.length > 0 && (
+                                <button
+                                    type="button"
+                                    className="pg-btn pg-btn-subtle"
+                                    disabled={secretInCode || staleConversation || sending || running}
+                                    onClick={() => downloadCurrentStarterZip(scenario)}
+                                >
+                                    <FileZipIcon size={15} weight="bold" aria-hidden="true" />
+                                    {zipStatus === "tests-downloaded"
+                                        ? "Saved"
+                                        : zipStatus === "tests-failed"
+                                          ? "Failed"
+                                          : "Download Tests"}
+                                </button>
+                            )}
+                            {savedScenario && !sharedPendingRun && (
+                                <button
+                                    type="button"
+                                    className="pg-btn pg-btn-subtle"
+                                    disabled={sending || running || bootState !== "ready"}
+                                    onClick={() => {
+                                        setSavedScenario(undefined)
+                                        setReplayReport(null)
+                                    }}
+                                >
+                                    Use Current Chat
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                    {staleConversation && <p role="alert">Code changed. Replay to check these replies before sharing or downloading tests</p>}
+                    {secretInCode && <p role="alert">Remove possible credentials from the code before sharing</p>}
+                    {!savedScenario && recording.blocked ? (
+                        <p role="alert">{recording.blocked}. Run the bot again to start a new conversation</p>
+                    ) : scenario.length > 0 ? (
+                        <>
+                            <p>
+                                {sharedPendingRun && "Review the code before replaying or running downloaded tests. "}
+                                Links include code, senders, messages, replies and embed titles and descriptions.
+                                Check for secrets before sharing
+                            </p>
+                            <details>
+                                <summary>
+                                    {savedScenario ? "Saved Conversation" : "Current Conversation"} ({scenario.length})
+                                </summary>
+                                <ol className="pg-replay-steps">
+                                    {scenario.map((step, index) => (
+                                        <li key={index}>
+                                            <strong>{personaLabels[step.persona as SandboxPersona]}</strong>{" "}
+                                            {step.content}
+                                            <ScenarioReplies replies={step.replies} />
+                                        </li>
+                                    ))}
+                                </ol>
+                            </details>
+                        </>
+                    ) : (
+                        <p>Send a message as Owner, Moderator or Member to share a conversation or download its tests</p>
+                    )}
+                    {replayReport?.failed && (
+                        <div role="status" data-failed={replayReport.failed}>
+                            <strong>{replayReport.message}</strong>
+                            {replayReport.mismatch && (
+                                <div className="pg-replay-diff">
+                                    <div className="pg-replay-input">
+                                        {personaLabels[replayReport.mismatch.expected.persona as SandboxPersona]}{" "}
+                                        {replayReport.mismatch.expected.content}
+                                    </div>
+                                    <div>
+                                        <strong>Expected</strong>
+                                        <ScenarioReplies replies={replayReport.mismatch.expected.replies} />
+                                    </div>
+                                    <div>
+                                        <strong>Actual</strong>
+                                        <ScenarioReplies replies={replayReport.mismatch.actual.replies} />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </section>
 
                 <div className="pg-mobile-switcher" role="group" aria-label="Workspace Panes">
                     <button
@@ -2811,7 +3134,7 @@ export default function Playground({
                                 type="button"
                                 className="pg-head-btn"
                                 data-error={zipStatus === "failed" ? "true" : undefined}
-                                onClick={downloadCurrentStarterZip}
+                                onClick={() => downloadCurrentStarterZip()}
                                 aria-label={
                                     zipStatus === "downloaded"
                                         ? "Saved Starter (.zip)"
@@ -3178,7 +3501,7 @@ export default function Playground({
                                 presetGuide={activePreset.guide}
                                 presetLabel={activePreset.label}
                                 presetFilename={activePreset.filename}
-                                quickPrompts={activePreset.quickPrompts}
+                                quickPrompts={quickPrompts}
                                 tryCascadeSeq={tryCascadeSeq}
                                 persona={persona}
                                 latestBotReplyId={latestBotReplyId}
@@ -3186,6 +3509,7 @@ export default function Playground({
                                 onOpenConsoleLogs={openConsoleLogs}
                                 onJumpToRequest={jumpToRequest}
                                 onToggleReaction={toggleReaction}
+                                onVote={vote}
                                 onTryPrompt={tryPrompt}
                                 onTryCascadeEnd={handleTryCascadeEnd}
                             />
@@ -3199,7 +3523,7 @@ export default function Playground({
                                 aria-label="Quick Test Messages"
                                 onScroll={syncQuickOverflow}
                             >
-                                {activePreset.quickMessages.map((sample) => (
+                                {quickMessages.map((sample) => (
                                     <button
                                         key={sample}
                                         type="button"
@@ -3267,7 +3591,9 @@ export default function Playground({
                                 disabled={!interactive}
                                 placeholder={
                                     interactive
-                                        ? `Send a message (try ${activePreset.quickMessages[0] ?? "!ping"})`
+                                        ? quickMessages[0]
+                                            ? `Send a message (try ${quickMessages[0]})`
+                                            : "Send a message"
                                         : sharedPendingRun
                                           ? "Review the shared snippet and click Run to connect"
                                           : bootState === "loading"
