@@ -5,6 +5,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
+import { Writable } from "node:stream"
 import { createInterface } from "node:readline/promises"
 import { clearTimeout, setTimeout } from "node:timers"
 import { pathToFileURL } from "node:url"
@@ -12,6 +13,7 @@ import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import { SimulationReport } from "./simulate-report.js"
 import type { WireMessage } from "./testing/fixtures.js"
 import type {
     TestGatewayCommand,
@@ -28,6 +30,7 @@ import {
     generateSimulateTest,
     inferSimulateExportSyntax,
     relativeBotImportPath,
+    recordedRequests,
     type SimulateBotExportKind,
     type SimulateMode,
     type SimulateReactionTargetRecord,
@@ -66,6 +69,8 @@ interface ParsedSimulateArgs {
     readonly persona: TestPersonaName
     readonly script?: string
     readonly exportFile?: string
+    readonly strict: boolean
+    readonly json: boolean
     readonly debug: boolean
 }
 
@@ -110,13 +115,14 @@ export interface SimulateBotAdapter {
     readonly clockMode: "manual" | "offset"
     readonly world: TestWorld
     readonly rest: SimulateRestControls
+    readonly configuredBot: boolean
     say(content: string, persona: TestPersonaName): Promise<readonly WireMessage[]>
     react(
         target: string,
         emoji: string,
         options: { readonly action: "add" | "remove"; readonly persona: TestPersonaName },
     ): Promise<readonly WireMessage[]>
-    emit(type: string, payload: unknown): Promise<void>
+    emit(type: string, payload: unknown): Promise<readonly WireMessage[]>
     advance(ms: number): Promise<readonly WireMessage[]>
     clockOffsetMs(): number
     disconnect(): Promise<void>
@@ -170,9 +176,11 @@ interface SessionState {
     readonly replyRefs: Map<string, { readonly stepVar: string; readonly index: number }>
     readonly steps: SimulateRecordedStep[]
     readonly failureCodes: string[]
+    readonly failureStatuses: (number | null)[]
 }
 
 interface SessionContext {
+    readonly report: SimulationReport
     readonly entryPath: string
     readonly targetDir: string
     readonly requestedMode: SimulateModeOption
@@ -184,7 +192,6 @@ interface SessionContext {
     readonly testingImportSpecifier: string | undefined
     readonly disconnectRecoveryTimeoutMs: number
     readonly output: NodeJS.WritableStream & CliStreamLike
-    readonly errorOutput: NodeJS.WritableStream & CliStreamLike
     readonly theme: CliTheme
     readonly writeError: (message: string, hint?: string) => void
     readonly signal: AbortSignal
@@ -233,16 +240,16 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
     let persona: TestPersonaName | undefined
     let script: string | undefined
     let exportFile: string | undefined
-    let debug = false
+    const switches = new Set<string>()
 
     for (let index = 0; index < args.length; index++) {
         const arg = args[index] ?? ""
         if (isHelpFlag(arg)) return "help"
         const { flag, inlineValue } = splitOption(arg)
-        if (flag === "--debug") {
-            if (inlineValue !== undefined) return { error: "The --debug option does not take a value" }
-            if (debug) return { error: "The --debug option was passed more than once" }
-            debug = true
+        if (flag === "--debug" || flag === "--strict" || flag === "--json") {
+            if (inlineValue !== undefined) return { error: `The ${flag} option does not take a value` }
+            if (switches.has(flag)) return { error: `The ${flag} option was passed more than once` }
+            switches.add(flag)
         } else if (flag === "--dir") {
             const read = readPathFlag({ flag, label: "folder path", current: dir, args, index, inlineValue })
             if ("error" in read) return read
@@ -307,7 +314,9 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
         persona: persona ?? "owner",
         ...(script === undefined ? {} : { script }),
         ...(exportFile === undefined ? {} : { exportFile }),
-        debug,
+        debug: switches.has("--debug"),
+        strict: switches.has("--strict"),
+        json: switches.has("--json"),
     }
 }
 
@@ -874,7 +883,7 @@ export function parseFaultSpec(raw: string): ParsedFaultSpec | undefined {
 }
 
 /** Build a Fluxer-shaped HTTP fault response for a simulated status code */
-export function buildFaultResponse(status: number): TestResponse {
+export function buildFaultResponse(status: number) {
     if (status === 429) {
         return {
             status: 429,
@@ -933,6 +942,7 @@ export function formatLogDetails(record: LogRecord): readonly string[] {
 }
 
 interface ResolvedSimulationSetup {
+    readonly configuredBot?: Readonly<Record<string, unknown>>
     readonly world: TestWorld
     readonly afterBoot?: (context: { readonly rest: SimulateRestControls; readonly world: TestWorld }) => Promise<void>
 }
@@ -981,6 +991,7 @@ async function resolveSimulationSetup(options: {
         world = createTestWorld()
     }
 
+    let configuredBot: ResolvedSimulationSetup["configuredBot"]
     let afterBoot: ResolvedSimulationSetup["afterBoot"]
     if (typeof loadedModule?.configureSimulate === "function") {
         const configure = loadedModule.configureSimulate as (context: {
@@ -1001,6 +1012,7 @@ async function resolveSimulationSetup(options: {
                 }
             }
         }
+        if (isPlainRecord(configured) && isPlainRecord(configured.bot)) configuredBot = configured.bot
         if (isPlainRecord(configured) && typeof configured.rest === "function") {
             const installRest = configured.rest as (rest: SimulateRestControls, currentWorld: TestWorld) => unknown
             afterBoot = async ({ rest, world: activeWorld }) => {
@@ -1009,7 +1021,7 @@ async function resolveSimulationSetup(options: {
         }
     }
 
-    return afterBoot === undefined ? { world } : { world, afterBoot }
+    return { world, ...(configuredBot && { configuredBot }), ...(afterBoot && { afterBoot }) }
 }
 
 function sanitizeBotOptions(options: {
@@ -1043,34 +1055,24 @@ function sanitizeBotOptions(options: {
     return sanitized
 }
 
-function collectSentRepliesAfter(
-    world: TestWorld,
-    requests: readonly TestRequest[],
-    fromRequestIndex: number,
-    existingMessageIds: ReadonlySet<string>,
-): readonly WireMessage[] {
-    const newWorldMessages: WireMessage[] = []
-    for (const [id, message] of world.messages) {
-        if (!existingMessageIds.has(id) && message.author.id === world.botUser.id) newWorldMessages.push(message)
-    }
-    if (newWorldMessages.length > 0) return newWorldMessages
-    const sentRequests = requests
-        .slice(fromRequestIndex)
-        .filter((request) => request.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(request.path))
-    return sentRequests.map((request) => {
-        const channelId = request.path.split("/")[2] ?? world.channel.id
-        const content =
-            isPlainRecord(request.body) && typeof request.body.content === "string" ? request.body.content : ""
-        return world.fixtures.message({ channel_id: channelId, author: world.botUser, content })
-    })
+// A request only proves an attempt. For reactions, dispatches and delayed work, use the messages the world stored.
+async function collectWorldReplies(world: TestWorld, action: () => Promise<unknown>): Promise<readonly WireMessage[]> {
+    const before = new Set(world.messages.keys())
+    await action()
+    return [...world.messages.values()].filter(
+        (message) => !before.has(message.id) && message.author.id === world.botUser.id,
+    )
 }
 
-async function bootDefaultBot(options: {
+interface SessionBootOptions {
+    readonly report?: SimulationReport
     readonly botOptions: Readonly<Record<string, unknown>>
     readonly loadedModule?: Record<string, unknown>
     readonly existingWorld?: TestWorld
     readonly debug: boolean
-}): Promise<SimulateBotAdapter> {
+}
+
+async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotAdapter> {
     const { createTestBot, createTestWorld } = await import("../testing.js")
     const setup = await resolveSimulationSetup({
         loadedModule: options.loadedModule,
@@ -1080,12 +1082,13 @@ async function bootDefaultBot(options: {
     })
     const { world } = setup
     const sanitized = sanitizeBotOptions({
-        raw: options.botOptions,
+        raw: setup.configuredBot ?? options.botOptions,
         world,
         debug: options.debug,
         mode: "default",
         clock: "manual",
     })
+    options.report?.track(sanitized)
     const bot = createTestBot(sanitized as never)
     let clockOffset = 0
     try {
@@ -1098,36 +1101,20 @@ async function bootDefaultBot(options: {
         throw error
     }
 
-    const drainRestBackoffs = async (
-        beforeWaits: number,
-        beforeRetries: number,
-        afterActionReqs: number,
-        existingMessageIds: ReadonlySet<string>,
-    ): Promise<readonly WireMessage[]> => {
-        const extra: WireMessage[] = []
+    const drainRestBackoffs = async (before: ClientCounters): Promise<void> => {
         for (let step = 0; step < 12; step++) {
             const diag = bot.client.diagnostics().rest
             const counters = bot.counters()
             const pendingRest = diag.activeRequests > 0 || diag.queuedRequests > 0
             const waitingForBackoff =
                 diag.rateLimitHold !== null ||
-                ((counters.rateLimitWaits > beforeWaits || counters.restRetries > beforeRetries) && pendingRest)
+                ((counters.rateLimitWaits > before.rateLimitWaits || counters.restRetries > before.restRetries) &&
+                    pendingRest)
             if (!waitingForBackoff) break
             const stepMs = Math.max(1, (diag.rateLimitHold?.waitMs ?? 1_500) + 10)
-            const stepStartReqs = bot.requests().length
             await bot.advance(stepMs)
             clockOffset += stepMs
-            extra.push(
-                ...collectSentRepliesAfter(
-                    world,
-                    bot.requests(),
-                    Math.max(afterActionReqs, stepStartReqs),
-                    existingMessageIds,
-                ),
-            )
-            for (const msg of extra) (existingMessageIds as Set<string>).add(msg.id)
         }
-        return extra
     }
 
     return {
@@ -1135,51 +1122,31 @@ async function bootDefaultBot(options: {
         clockMode: "manual",
         world,
         rest: bot.rest,
+        configuredBot: setup.configuredBot !== undefined,
         say: async (content, persona) => {
-            const beforeCounters = bot.counters()
-            const replies = await bot.say(content, { persona })
-            const existingIds = new Set(world.messages.keys())
-            const afterSayReqs = bot.requests().length
-            const extra = await drainRestBackoffs(
-                beforeCounters.rateLimitWaits,
-                beforeCounters.restRetries,
-                afterSayReqs,
-                existingIds,
-            )
-            return extra.length === 0 ? replies : [...replies, ...extra]
+            const before = bot.counters()
+            const { replies } = await bot.turn(content, { persona })
+            const extra = await collectWorldReplies(world, () => drainRestBackoffs(before))
+            return [...replies, ...extra]
         },
-        react: async (target, emoji, reactOptions) => {
-            const beforeCounters = bot.counters()
-            const replies = await bot.react(target, emoji, reactOptions)
-            const existingIds = new Set(world.messages.keys())
-            const afterReactReqs = bot.requests().length
-            const extra = await drainRestBackoffs(
-                beforeCounters.rateLimitWaits,
-                beforeCounters.restRetries,
-                afterReactReqs,
-                existingIds,
-            )
-            return extra.length === 0 ? replies : [...replies, ...extra]
-        },
-        emit: async (type, payload) => {
-            const beforeCounters = bot.counters()
-            bot.emit(type, payload)
-            await bot.idle()
-            const existingIds = new Set(world.messages.keys())
-            await drainRestBackoffs(
-                beforeCounters.rateLimitWaits,
-                beforeCounters.restRetries,
-                bot.requests().length,
-                existingIds,
-            )
-        },
-        advance: async (ms) => {
-            const beforeReqs = bot.requests().length
-            const existingIds = new Set(world.messages.keys())
-            await bot.advance(ms)
-            clockOffset += ms
-            return collectSentRepliesAfter(world, bot.requests(), beforeReqs, existingIds)
-        },
+        react: (target, emoji, reactOptions) =>
+            collectWorldReplies(world, async () => {
+                const before = bot.counters()
+                await bot.react(target, emoji, reactOptions)
+                await drainRestBackoffs(before)
+            }),
+        emit: (type, payload) =>
+            collectWorldReplies(world, async () => {
+                const before = bot.counters()
+                bot.emit(type, payload)
+                await bot.idle()
+                await drainRestBackoffs(before)
+            }),
+        advance: (ms) =>
+            collectWorldReplies(world, async () => {
+                await bot.advance(ms)
+                clockOffset += ms
+            }),
         clockOffsetMs: () => clockOffset,
         disconnect: async () => bot.disconnect({ code: 4000 }),
         idle: () => bot.idle(),
@@ -1321,12 +1288,7 @@ function createSimulatedEffectClock(
     return { clock, advance, offsetMs: () => offset, dispose }
 }
 
-async function bootEffectBot(options: {
-    readonly botOptions: Readonly<Record<string, unknown>>
-    readonly loadedModule?: Record<string, unknown>
-    readonly existingWorld?: TestWorld
-    readonly debug: boolean
-}): Promise<SimulateBotAdapter> {
+async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAdapter> {
     let Effect: typeof import("effect/Effect")
     let Scope: typeof import("effect/Scope")
     let Exit: typeof import("effect/Exit")
@@ -1364,11 +1326,12 @@ async function bootEffectBot(options: {
     })
     const { world } = setup
     const sanitized = sanitizeBotOptions({
-        raw: options.botOptions,
+        raw: setup.configuredBot ?? options.botOptions,
         world,
         debug: options.debug,
         mode: "effect",
     })
+    options.report?.track(sanitized)
     const scope = Scope.makeUnsafe()
     try {
         const bot = await runEffect(
@@ -1384,15 +1347,16 @@ async function bootEffectBot(options: {
             clockMode: "offset",
             world,
             rest: bot.rest,
-            say: (content, persona) => runEffect(bot.say(content, { persona })),
-            react: (target, emoji, reactOptions) => runEffect(bot.react(target, emoji, reactOptions)),
-            emit: (type, payload) => runEffect(bot.emit(type, payload)),
-            advance: async (ms) => {
-                const beforeReqs = bot.requests().length
-                const existingIds = new Set(world.messages.keys())
-                await simClock.advance(ms, () => runEffect(bot.idle()))
-                return collectSentRepliesAfter(world, bot.requests(), beforeReqs, existingIds)
-            },
+            configuredBot: setup.configuredBot !== undefined,
+            say: async (content, persona) => (await runEffect(bot.turn(content, { persona }))).replies,
+            react: (target, emoji, reactOptions) =>
+                collectWorldReplies(world, () => runEffect(bot.react(target, emoji, reactOptions))),
+            emit: (type, payload) =>
+                collectWorldReplies(world, async () => {
+                    await runEffect(bot.emit(type, payload))
+                    await runEffect(bot.idle())
+                }),
+            advance: (ms) => collectWorldReplies(world, () => simClock.advance(ms, () => runEffect(bot.idle()))),
             clockOffsetMs: () => Math.round(simClock.offsetMs()),
             disconnect: () => runEffect(bot.disconnect({ code: 4000 })),
             idle: () => runEffect(bot.idle()),
@@ -1424,14 +1388,9 @@ export async function bootSessionBot(
     mode: SimulateMode,
     botOptions: Readonly<Record<string, unknown>>,
     debug: boolean,
-    extra: { readonly loadedModule?: Record<string, unknown>; readonly existingWorld?: TestWorld } = {},
+    extra: Omit<SessionBootOptions, "botOptions" | "debug"> = {},
 ): Promise<SimulateBotAdapter> {
-    const bootOptions = {
-        botOptions,
-        debug,
-        ...(extra.loadedModule === undefined ? {} : { loadedModule: extra.loadedModule }),
-        ...(extra.existingWorld === undefined ? {} : { existingWorld: extra.existingWorld }),
-    }
+    const bootOptions = { botOptions, debug, ...extra }
     return mode === "effect" ? bootEffectBot(bootOptions) : bootDefaultBot(bootOptions)
 }
 
@@ -1464,7 +1423,10 @@ function collectNewFailures(context: SessionContext, state: SessionState): void 
     const plain = context.theme.capabilities.color === "none"
     for (const record of fresh) {
         state.failureCodes.push(record.code)
-        const line = `[failure] ${record.code}: ${record.message}`
+        const status = record.error?.details?.status
+        state.failureStatuses.push(typeof status === "number" ? status : null)
+        const expected = context.report.failure(record)
+        const line = `${expected ? "[expected] " : ""}[failure] ${record.code}: ${record.message}`
         context.output.write(`${plain ? line : context.theme.error(line)}\n`)
         for (const detail of formatLogDetails(record)) {
             const indented = `  ${detail}`
@@ -1473,12 +1435,23 @@ function collectNewFailures(context: SessionContext, state: SessionState): void 
     }
 }
 
-function recordReplyRefs(state: SessionState, stepVar: string, replies: readonly WireMessage[]): void {
+function recordDelivery(
+    context: SessionContext,
+    state: SessionState,
+    delivery: { readonly stepVar: string; readonly replies: readonly WireMessage[]; readonly before: number },
+) {
+    const { stepVar, replies, before } = delivery
+    const { attempts, roleRequests } = recordedRequests(state.bot.requests().slice(before))
+    context.report.delivery(attempts, replies, roleRequests)
+    if (attempts !== replies.length)
+        context.output.write(`Message sends: ${attempts} attempted, ${replies.length} delivered\n`)
+    for (const change of roleRequests) context.output.write(`Role request: ${change}\n`)
     for (let index = 0; index < replies.length; index++) {
         const reply = replies[index]!
         state.replyRefs.set(reply.id, { stepVar, index })
         state.lastReplyId = reply.id
     }
+    return { attempts, roleRequests, replies: replies.map((reply) => reply.content) }
 }
 
 function helpLines(): readonly string[] {
@@ -1554,9 +1527,9 @@ async function handleReactCommand(context: SessionContext, state: SessionState, 
             : { kind: "literal", messageId }
     const stepVar = `step${++state.stepSeq}`
     try {
+        const before = state.bot.requests().length
         const replies = await state.bot.react(messageId, emoji, { action, persona: state.persona })
         if (context.signal.aborted) return
-        recordReplyRefs(state, stepVar, replies)
         state.steps.push({
             kind: "react",
             stepVar,
@@ -1564,11 +1537,10 @@ async function handleReactCommand(context: SessionContext, state: SessionState, 
             target: targetRecord,
             emoji,
             action,
-            replies: replies.map((reply) => reply.content),
+            ...recordDelivery(context, state, { stepVar, replies, before }),
         })
         context.output.write(`Reaction ${action} ${emoji} on ${messageId} as ${state.persona}\n`)
         printReplies(context, replies)
-        collectNewFailures(context, state)
     } catch (error) {
         state.stepSeq--
         if (context.signal.aborted) return
@@ -1585,7 +1557,13 @@ async function handleEmitCommand(context: SessionContext, state: SessionState, r
     const space = trimmed.search(/\s/)
     const type = space < 0 ? trimmed : trimmed.slice(0, space)
     const jsonText = space < 0 ? "" : trimmed.slice(space + 1).trim()
-    let payload: unknown = {}
+    let payload: unknown =
+        jsonText === "" && type === "GUILD_MEMBER_ADD"
+            ? state.bot.world.fixtures.member({
+                  guild_id: state.bot.world.guild.id,
+                  user: state.bot.world.personas.member.user,
+              })
+            : {}
     if (jsonText !== "") {
         try {
             payload = JSON.parse(jsonText) as unknown
@@ -1595,22 +1573,19 @@ async function handleEmitCommand(context: SessionContext, state: SessionState, r
         }
     }
     const stepVar = `step${++state.stepSeq}`
-    const beforeReqs = state.bot.requests().length
     try {
-        await state.bot.emit(type, payload)
-        await state.bot.idle()
+        const before = state.bot.requests().length
+        const replies = await state.bot.emit(type, payload)
         if (context.signal.aborted) return
-        const sentReqs = state.bot
-            .requests()
-            .slice(beforeReqs)
-            .filter((request) => request.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(request.path))
-        const replies = sentReqs.map((request) =>
-            isPlainRecord(request.body) && typeof request.body.content === "string" ? request.body.content : "",
-        )
-        state.steps.push({ kind: "emit", stepVar, type, payload, replies })
+        state.steps.push({
+            kind: "emit",
+            stepVar,
+            type,
+            payload,
+            ...recordDelivery(context, state, { stepVar, replies, before }),
+        })
         context.output.write(`Emitted ${type}\n`)
-        for (const content of replies) context.output.write(`bot: ${content || "(empty message)"}\n`)
-        collectNewFailures(context, state)
+        printReplies(context, replies)
     } catch (error) {
         state.stepSeq--
         if (context.signal.aborted) return
@@ -1693,6 +1668,7 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
         const before = state.bot.counters()
         try {
             await state.bot.disconnect()
+            context.report.disconnect()
             const recovered = await waitForDisconnectRecovery(
                 state.bot,
                 before,
@@ -1704,7 +1680,6 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
                 context.writeError(
                     `Timed out waiting for gateway reconnection after ${context.disconnectRecoveryTimeoutMs}ms (state: ${state.bot.state()})`,
                 )
-                collectNewFailures(context, state)
                 return
             }
             await state.bot.idle()
@@ -1714,7 +1689,6 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
             context.output.write(
                 `Simulated gateway disconnect (resumes: ${after.resumes}, reconnects: ${after.reconnects})\n`,
             )
-            collectNewFailures(context, state)
         } catch (error) {
             if (context.signal.aborted) return
             context.writeError(`Disconnect failed: ${formatErrorLine(error)}`)
@@ -1732,11 +1706,14 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
     const routeVar = `fault${++state.faultSeq}`
     const faultResponse = buildFaultResponse(spec.status)
     const label = spec.isDefaultRoute ? String(spec.status) : `${spec.status} (${spec.matcher})`
-    const route = state.bot.rest.respondOnce(spec.matcher, () => {
+    const route = state.bot.rest.respondOnce(spec.matcher, (request) => {
+        context.report.inject(spec.status, faultResponse.body.code, request)
+        context.output.write(`Injected HTTP ${spec.status} on ${request.method} ${request.path}\n`)
         if (state.activeFault?.route === route) state.activeFault = undefined
         return faultResponse
     })
     state.activeFault = { status: spec.status, matcher: spec.matcher, label, route, routeVar }
+    context.report.arm(spec.status, spec.matcher)
     if (exportableDefault) {
         state.steps.push({ kind: "fault", fault: spec.status === 429 ? "429" : "403", routeVar })
     } else {
@@ -1769,24 +1746,23 @@ async function handleClockCommand(context: SessionContext, state: SessionState, 
     }
     const stepVar = `clock${++state.stepSeq}`
     try {
+        const before = state.bot.requests().length
         const replies = await state.bot.advance(ms)
         if (context.signal.aborted) {
             state.stepSeq--
             return
         }
-        recordReplyRefs(state, stepVar, replies)
         state.steps.push({
             kind: "clock",
             stepVar,
             ms,
-            replies: replies.map((reply) => reply.content),
+            ...recordDelivery(context, state, { stepVar, replies, before }),
         })
         const totalOffset = state.bot.clockOffsetMs()
         context.output.write(
             `Advanced simulated clock by +${formatDurationMs(ms)} (total offset: +${formatDurationMs(totalOffset)})\n`,
         )
         printReplies(context, replies)
-        collectNewFailures(context, state)
     } catch (error) {
         state.stepSeq--
         if (context.signal.aborted) return
@@ -1815,6 +1791,7 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
     try {
         nextBot = await bootSessionBot(nextMode, loaded.options, context.debug, {
             loadedModule: loaded.module,
+            report: context.report,
             ...(fresh ? {} : { existingWorld: state.bot.world }),
         })
     } catch (error) {
@@ -1839,8 +1816,13 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
     context.botOptions = loaded.options
     context.botExportKind = loaded.exportKind
     context.mode = nextMode
-    await previousBot.shutdown().catch(() => {
-        // allow-silent: Previous bot shutdown errors do not block switching to the reloaded bot
+    context.report.setBot(nextMode, loaded.options)
+    if (fresh) {
+        state.replyRefs.clear()
+        state.lastReplyId = undefined
+    }
+    await previousBot.shutdown().catch((error: unknown) => {
+        context.writeError(`Failed to stop the previous bot: ${formatErrorLine(error)}`)
     })
     context.output.write(
         `Reloaded ${context.entryPath} (${nextMode} mode, ${fresh ? "fresh world" : "world preserved"})\n`,
@@ -1912,9 +1894,10 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
     const source = generateSimulateTest({
         mode: context.mode,
         botImportPath,
-        botExportKind: context.botExportKind,
+        botExportKind: state.bot.configuredBot ? "configured" : context.botExportKind,
         steps: state.steps,
         failureCodes: state.failureCodes,
+        failureStatuses: state.failureStatuses,
         testingImportSpecifier: context.testingImportSpecifier,
         syntax: inferSimulateExportSyntax(resolvedOutput ?? botImportPath),
     })
@@ -1963,6 +1946,7 @@ async function handleResetCommand(context: SessionContext, state: SessionState):
     try {
         nextBot = await bootSessionBot(context.mode, context.botOptions, context.debug, {
             loadedModule: context.loadedModule,
+            report: context.report,
         })
     } catch (error) {
         if (context.signal.aborted) return
@@ -1982,6 +1966,7 @@ async function handleResetCommand(context: SessionContext, state: SessionState):
     state.replyRefs.clear()
     state.steps.length = 0
     state.failureCodes.length = 0
+    state.failureStatuses.length = 0
     context.output.write("Reset world, bot state and recorded session steps\n")
 }
 
@@ -1989,26 +1974,34 @@ async function executeLine(
     context: SessionContext,
     state: SessionState,
     rawLine: string,
+    lineNumber?: number,
 ): Promise<"continue" | "quit"> {
     if (context.signal.aborted) return "quit"
     const line = rawLine.trim()
     if (line === "") return "continue"
+    context.report.begin(line, state.persona, lineNumber)
+    try {
+        return await runStep(context, state, line)
+    } catch (error) {
+        if (!context.signal.aborted) context.writeError(`Simulator step failed: ${formatErrorLine(error)}`)
+        return "continue"
+    } finally {
+        if (!context.signal.aborted) collectNewFailures(context, state)
+        context.report.end()
+    }
+}
+
+async function runStep(context: SessionContext, state: SessionState, line: string): Promise<"continue" | "quit"> {
     if (!line.startsWith(":")) {
         const stepVar = `step${++state.stepSeq}`
         try {
+            const before = state.bot.requests().length
             const replies = await state.bot.say(line, state.persona)
             if (context.signal.aborted) return "quit"
-            recordReplyRefs(state, stepVar, replies)
-            state.steps.push({
-                kind: "say",
-                stepVar,
-                persona: state.persona,
-                content: line,
-                replies: replies.map((reply) => reply.content),
-            })
-            if (replies.length === 0) context.output.write("(no reply)\n")
+            const delivery = recordDelivery(context, state, { stepVar, replies, before })
+            state.steps.push({ kind: "say", stepVar, persona: state.persona, content: line, ...delivery })
+            if (replies.length === 0 && delivery.attempts === 0) context.output.write("(no reply)\n")
             else printReplies(context, replies)
-            collectNewFailures(context, state)
         } catch (error) {
             state.stepSeq--
             if (context.signal.aborted) return "quit"
@@ -2021,6 +2014,10 @@ async function executeLine(
     const command = (space < 0 ? line : line.slice(0, space)).toLowerCase()
     const restText = space < 0 ? "" : line.slice(space + 1)
 
+    if (restText.trim() !== "" && [":quit", ":exit", ":help", ":world", ":reset"].includes(command)) {
+        context.writeError(`Usage: ${command}`)
+        return "continue"
+    }
     if (command === ":quit" || command === ":exit") return "quit"
     if (command === ":help") {
         context.output.write(`${helpLines().join("\n")}\n`)
@@ -2124,29 +2121,78 @@ async function runInteractiveLoop(
 
 /**
  * Run `fluxerly simulate [entry]` and return its exit code (0 or 1), "help" for help flags, or "usage" for invalid
- * CLI arguments
+ * CLI arguments. Invalid script steps fail the run. Strict mode also fails on unexpected bot failures.
+ * JSON mode writes one report and directs application output to stderr when run from the terminal
  */
 export async function runSimulateCommand(
     argv: readonly string[],
     environment: SimulateEnvironment = {},
 ): Promise<0 | 1 | "usage" | "help"> {
-    const input = environment.input ?? process.stdin
-    const output = environment.output ?? process.stdout
-    const errorOutput = environment.errorOutput ?? process.stderr
-    const project = environment.project ?? process.cwd()
-    const env = environment.env ?? process.env
-    const platform = environment.platform ?? process.platform
-
-    const theme = createCliTheme(output, { env, platform })
-    const writeError = createCliErrorWriter(errorOutput, { env, platform })
-
     const parsed = parseSimulateArguments(argv)
     if (parsed === "help") return "help"
-    if ("error" in parsed) {
-        writeError(parsed.error)
-        return "usage"
+    const json = "error" in parsed ? argv.includes("--json") : parsed.json
+    const stream = environment.output ?? process.stdout
+    const report = new SimulationReport()
+    const printError = createCliErrorWriter(environment.errorOutput ?? process.stderr, {
+        env: environment.env ?? process.env,
+        platform: environment.platform ?? process.platform,
+    })
+    const writeError = (message: string, hint?: string) => {
+        const error = report.error(message, hint)
+        if (!json) printError(error.line === null ? error.message : `Line ${error.line}: ${error.message}`, error.hint)
     }
+    // When the CLI owns stdout, keep logs from imported bots and Effect off the JSON stream.
+    const redirect = json && stream === process.stdout
+    const originalWrite = Object.getOwnPropertyDescriptor(process.stdout, "write")
+    if (redirect) process.stdout.write = process.stderr.write.bind(process.stderr)
+    let code: 0 | 1 | "usage" = 1
+    try {
+        if ("error" in parsed) {
+            writeError(parsed.error)
+            code = json ? 1 : "usage"
+        } else if (json && !parsed.script && (environment.input ?? process.stdin).isTTY) {
+            writeError("Pass --script <file> or pipe simulator commands to --json")
+        } else {
+            const output = json
+                ? new Writable({
+                      write(_chunk, _encoding, done) {
+                          done()
+                      },
+                  })
+                : stream
+            code = await runSession(parsed, environment, { output, report, writeError })
+        }
+    } catch (error) {
+        writeError(`Simulation failed: ${formatErrorLine(error)}`)
+    } finally {
+        if (redirect) {
+            if (originalWrite) Object.defineProperty(process.stdout, "write", originalWrite)
+            else Reflect.deleteProperty(process.stdout, "write")
+        }
+    }
+    const result = report.result()
+    if (!json && result.summary.unexpectedFailures > 0)
+        printError(`Unexpected bot failures: ${result.summary.unexpectedFailures}`)
+    if (json) stream.write(`${JSON.stringify(result)}\n`)
+    if (
+        !("error" in parsed) &&
+        ((parsed.strict && !result.ok) || ((parsed.json || parsed.script !== undefined) && result.errors.length > 0))
+    )
+        return 1
+    return code
+}
 
+async function runSession(
+    parsed: ParsedSimulateArgs,
+    environment: SimulateEnvironment,
+    { output, report, writeError }: Pick<SessionContext, "output" | "report" | "writeError">,
+): Promise<0 | 1> {
+    const input = environment.input ?? process.stdin
+    const project = environment.project ?? process.cwd()
+    const theme = createCliTheme(output, {
+        env: environment.env ?? process.env,
+        platform: environment.platform ?? process.platform,
+    })
     const targetDir = parsed.dir === undefined ? project : resolve(project, parsed.dir)
     const resolvedEntry = resolveEntryFile(targetDir, parsed.entry)
     if (typeof resolvedEntry !== "string") {
@@ -2162,10 +2208,7 @@ export async function runSimulateCommand(
             return 1
         }
         try {
-            scriptLines = readFileSync(scriptPath, "utf8")
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter((line) => line !== "" && !line.startsWith("#"))
+            scriptLines = readFileSync(scriptPath, "utf8").split(/\r?\n/)
         } catch (error) {
             writeError(`Failed to read script file ${scriptPath}: ${formatErrorLine(error)}`)
             return 1
@@ -2179,9 +2222,10 @@ export async function runSimulateCommand(
     }
 
     const mode = detectMode(resolvedEntry, parsed.mode, loaded.options)
+    report.setBot(mode, loaded.options)
     let bot: SimulateBotAdapter
     try {
-        bot = await bootSessionBot(mode, loaded.options, parsed.debug, { loadedModule: loaded.module })
+        bot = await bootSessionBot(mode, loaded.options, parsed.debug, { loadedModule: loaded.module, report })
     } catch (error) {
         writeError(`Failed to start simulated bot: ${formatErrorLine(error)}`)
         return 1
@@ -2208,7 +2252,7 @@ export async function runSimulateCommand(
         testingImportSpecifier: environment.testingImportSpecifier,
         disconnectRecoveryTimeoutMs: environment.disconnectRecoveryTimeoutMs ?? defaultDisconnectRecoveryTimeoutMs,
         output,
-        errorOutput,
+        report,
         theme,
         writeError,
         signal: interrupt.signal,
@@ -2225,6 +2269,7 @@ export async function runSimulateCommand(
         replyRefs: new Map(),
         steps: [],
         failureCodes: [],
+        failureStatuses: [],
     }
 
     try {
@@ -2233,9 +2278,11 @@ export async function runSimulateCommand(
         )
         output.write("Type a message to send it, or :help for simulator commands\n")
         if (scriptLines !== undefined) {
-            for (const line of scriptLines) {
+            for (const [index, rawLine] of scriptLines.entries()) {
                 if (interrupt.signal.aborted) break
-                const outcome = await raceAbort(executeLine(context, state, line), interrupt.signal)
+                const line = rawLine.trim()
+                if (line === "" || line.startsWith("#")) continue
+                const outcome = await raceAbort(executeLine(context, state, line, index + 1), interrupt.signal)
                 if (outcome === "quit" || outcome === "aborted") break
             }
         } else {
@@ -2243,6 +2290,8 @@ export async function runSimulateCommand(
                 activeReadline = rl
             })
         }
+        if (interrupt.signal.aborted && (parsed.strict || parsed.json)) writeError("Simulation interrupted")
+        if (!interrupt.signal.aborted) collectNewFailures(context, state)
         if (!interrupt.signal.aborted && parsed.exportFile !== undefined) {
             if (!writeExportOutput(context, state, parsed.exportFile)) return 1
         }
@@ -2254,8 +2303,6 @@ export async function runSimulateCommand(
             state.activeFault.route.remove()
             state.activeFault = undefined
         }
-        await state.bot.shutdown().catch(() => {
-            // allow-silent: Teardown errors do not override the completed simulation exit code
-        })
+        await state.bot.shutdown()
     }
 }

@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { createRequire } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
-import { describe, expect, test } from "vitest"
-import { runSimulateCommand } from "../../src/internal/simulate-command.js"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
+import { writeStarterProject } from "../../src/internal/starter-project.js"
+import { bootSessionBot, runSimulateCommand } from "../../src/internal/simulate-command.js"
 import { generateSimulateTest, relativeBotImportPath } from "../../src/internal/simulate-export.js"
 import { builtSdkProblem } from "../support/built-sdk.js"
 import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
@@ -228,6 +229,8 @@ describe("fluxerly simulate CLI argument parsing and entry discovery", () => {
             ["--mode", "rust"],
             ["--persona", "admin"],
             ["--debug=yes"],
+            ["--strict=yes"],
+            ["--strict", "--strict"],
             ["a.ts", "b.ts"],
         ]) {
             const streams = captureCliStreams()
@@ -398,6 +401,258 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
 
         await executeExportedTest(dir, exportedPath)
     })
+
+    test.each(["default", "effect"] as const)(
+        "separates rejected, retried and delivered replies and replays them in %s mode",
+        async (mode) => {
+            const dir = temporaryDir()
+            if (mode === "default") writeDefaultBot(dir)
+            else writeEffectBot(dir)
+            const streams = captureCliStreams()
+            writeFileSync(
+                join(dir, "check.sim"),
+                [":fault 403", "!ping", ":fault 429", "!ping", ":fault 403", ":react last ✅", ":react last ✅"].join(
+                    "\n",
+                ),
+            )
+            const code = await runSimulateCommand(
+                ["--strict", "--json", "--script", "check.sim", "--export", "session.test.ts"],
+                {
+                    ...streams,
+                    project: dir,
+                    env: {},
+                    testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+                },
+            )
+            expect(code, streams.stdout()).toBe(0)
+            expect(streams.stderr()).toBe("")
+            const report = JSON.parse(streams.stdout())
+            expect(report).toMatchObject({
+                schemaVersion: 1,
+                ok: true,
+                mode,
+                summary: { attempts: 5, delivered: 2, injectedFaults: 3, expectedFailures: 2, unexpectedFailures: 0 },
+                errors: [],
+                failures: [
+                    { line: 2, expected: true, errorCode: "message.send.rejected" },
+                    { line: 6, expected: true, errorCode: "message.send.rejected" },
+                ],
+            })
+            expect(report.steps[1]).toMatchObject({ attempts: 1, delivered: [], injected: { status: 403 } })
+            expect(report.steps[3]).toMatchObject({
+                attempts: 2,
+                delivered: [{ content: expect.stringMatching(/Pong!$/) }],
+                injected: { status: 429 },
+                requests: [
+                    { status: 429, attempt: 1 },
+                    { status: 200, attempt: 2 },
+                ],
+            })
+            expect(report.steps[5]).toMatchObject({ attempts: 1, delivered: [] })
+            expect(report.steps[6].delivered).toHaveLength(1)
+            await executeExportedTest(dir, join(dir, "session.test.ts"))
+        },
+    )
+
+    test("an invalid script reports physical line numbers and never uses a rejected attempt as :react last", async () => {
+        const dir = temporaryDir()
+        writeDefaultBot(dir)
+        writeFileSync(
+            join(dir, "bad.sim"),
+            [
+                "# replies",
+                "",
+                ":fault 403",
+                "!ping",
+                ":react last ✅",
+                ":as admin",
+                ":emit BAD {",
+                ":reset",
+                "!ping",
+            ].join("\n"),
+        )
+        const streams = captureCliStreams()
+        const code = await runSimulateCommand(["--script", "bad.sim", "--json", "--strict"], {
+            ...streams,
+            project: dir,
+            env: {},
+        })
+        expect(code).toBe(1)
+        expect(JSON.parse(streams.stdout())).toMatchObject({
+            ok: false,
+            summary: { errors: 3, delivered: 1, expectedFailures: 1 },
+            errors: [{ line: 5 }, { line: 6 }, { line: 7 }],
+        })
+        const text = captureCliStreams()
+        expect(await runSimulateCommand(["--script", "bad.sim"], { ...text, project: dir, env: {} })).toBe(1)
+        expect(text.stdout().match(/Pong!/g)).toHaveLength(1)
+    })
+
+    test("strict mode reports unrelated handler errors even in the turn that consumed a fault", async () => {
+        const dir = temporaryDir()
+        writeFileSync(
+            join(dir, "bot.ts"),
+            `export const bot = {
+            commands: {prefix: "!", commands: {ping:{ execute: async ({reply})=>{
+                await reply("blocked")
+                throw new Error("unrelated failure")
+            }}}},
+        }`,
+        )
+        for (const strict of [false, true]) {
+            const streams = captureCliStreams()
+            streams.input.end(":fault 403\n!ping\n:reset\n")
+            const code = await runSimulateCommand(strict ? ["--json", "--strict"] : ["--json"], {
+                ...streams,
+                project: dir,
+                env: {},
+            })
+            expect(code).toBe(strict ? 1 : 0)
+            expect(JSON.parse(streams.stdout())).toMatchObject({
+                ok: false,
+                summary: { attempts: 1, delivered: 0, injectedFaults: 1, unexpectedFailures: 1, expectedFailures: 0 },
+                failures: [{ line: 2, expected: false, message: expect.stringContaining("unrelated failure") }],
+            })
+        }
+    })
+
+    test("a handled failure still reaches strict mode while preserving the original observer and onError", async () => {
+        const dir = temporaryDir()
+        writeFileSync(
+            join(dir, "bot.ts"),
+            `
+            export const statuses = []
+            export const failures = []
+            export const bot = {
+                observe(event) { if (event.type === "rest") statuses.push(event.status) },
+                onError(report) { failures.push(report.kind) },
+                commands: {prefix:"!",commands:{
+                    ping: { execute: ({reply}) => reply("hello") },
+                    fail: { execute: () => { throw new Error("failed after recovery") } },
+                }},
+            }
+        `,
+        )
+        const streams = captureCliStreams()
+        streams.input.end(":fault 403\n!ping\n!ping\n!fail\n")
+        expect(await runSimulateCommand(["--strict", "--json"], { ...streams, project: dir, env: {} })).toBe(1)
+        const report = JSON.parse(streams.stdout())
+        expect(report.failures).toMatchObject([
+            { expected: true, status: 403 },
+            { expected: false, line: 4 },
+        ])
+        const loaded = await import(pathToFileURL(join(dir, "bot.ts")).href)
+        expect(loaded.statuses).toEqual([403, 200])
+        expect(loaded.failures).toEqual(["handler", "handler"])
+    })
+
+    test("rejected dispatch and scheduled sends have no reply in the transcript or its replay", async () => {
+        const dir = temporaryDir()
+        writeFileSync(
+            join(dir, "bot.ts"),
+            `export const bot = {
+            setup(client) {client.schedule(()=>client.messages.send("20", "tick"), {delayMs:1000})},
+            events: {guildMemberAdd: ({client})=>client.messages.send("20","join")},
+        }`,
+        )
+        const streams = captureCliStreams()
+        streams.input.end(
+            ":fault 403\n:emit GUILD_MEMBER_ADD\n:fault 403\n:clock +1s\n:emit GUILD_MEMBER_ADD\n:react last ✅\n",
+        )
+        const code = await runSimulateCommand(["--strict", "--json", "--export", "replay.test.ts"], {
+            ...streams,
+            project: dir,
+            env: {},
+            testingImportSpecifier: defaultTestingHref,
+        })
+        expect(code, streams.stdout()).toBe(0)
+        const report = JSON.parse(streams.stdout())
+        expect(report.summary).toMatchObject({ attempts: 3, delivered: 1, expectedFailures: 2 })
+        expect(report.steps[1].delivered).toEqual([])
+        expect(report.steps[3].delivered).toEqual([])
+        expect(report.steps[4].delivered).toMatchObject([{ content: "join" }])
+        await executeExportedTest(dir, join(dir, "replay.test.ts"))
+    })
+
+    test("JSON mode returns one report for invalid options, a missing entry or a startup failure", async () => {
+        const dir = temporaryDir()
+        for (const args of [["--persona", "unknown"], ["missing.ts"], ["bot.ts"]]) {
+            writeFileSync(join(dir, "bot.ts"), 'export const bot = { setup() { throw new Error("broken setup") } }')
+            const streams = captureCliStreams()
+            expect(await runSimulateCommand(["--json", ...args], { ...streams, project: dir, env: {} })).toBe(1)
+            expect(JSON.parse(streams.stdout())).toMatchObject({ ok: false, steps: [], errors: [{ line: null }] })
+            expect(streams.stderr()).toBe("")
+        }
+    })
+
+    test.each(["js", "ts", "effect"] as const)(
+        "generated %s starters run offline, replay and still require settings for the live bot",
+        async (template) => {
+            const mode = template === "effect" ? "effect" : "default"
+            const ext = template === "js" ? "js" : "ts"
+            const testingImportSpecifier = mode === "effect" ? effectTestingHref : defaultTestingHref
+            for (const name of [
+                "WELCOME_CHANNEL_ID",
+                "WELCOME_ROLE_ID",
+                "ROLE_CHANNEL_ID",
+                "ROLE_MESSAGE_ID",
+                "ROLE_ID",
+                "ROLE_EMOJI",
+                "TICKET_CATEGORY_ID",
+                "TICKET_STAFF_ROLE_ID",
+            ])
+                vi.stubEnv(name, undefined)
+            try {
+                for (const [example, commands] of [
+                    ["welcome", ":emit GUILD_MEMBER_ADD"],
+                    ["tickets", "!ticket\n:clock +1m\n!ticket"],
+                    ["reaction-roles", ":persona member\n:react 100 ✅\n:react 100 ✅ remove"],
+                ] as const) {
+                    const dir = temporaryDir()
+                    writeStarterProject(dir, sdkRoot, template, { example })
+                    if (mode === "effect") linkEffectNodeModules(dir)
+                    const entry = join(dir, `bot.${ext}`)
+                    // Exercise source before the package build, just like the other exported bot tests
+                    const source = readFileSync(entry, "utf8")
+                        .replaceAll('"@neontechspace/fluxerly"', JSON.stringify(defaultEntryHref))
+                        .replaceAll('"@neontechspace/fluxerly/effect"', JSON.stringify(effectEntryHref))
+                        .replaceAll('"@neontechspace/fluxerly/testing"', JSON.stringify(defaultTestingHref))
+                        .replaceAll('"@neontechspace/fluxerly/effect/testing"', JSON.stringify(effectTestingHref))
+                    writeFileSync(entry, source)
+                    writeFileSync(join(dir, "check.sim"), commands)
+                    const streams = captureCliStreams()
+                    const output = `session.test.${ext}`
+                    const code = await runSimulateCommand(
+                        ["--json", "--strict", "--script", "check.sim", "--export", output],
+                        { ...streams, project: dir, env: {}, testingImportSpecifier },
+                    )
+                    expect(code, example + streams.stdout()).toBe(0)
+                    const report = JSON.parse(streams.stdout())
+                    expect(report).toMatchObject({ ok: true, mode })
+                    if (example === "welcome")
+                        expect(report.steps[0].delivered).toMatchObject([
+                            { content: expect.stringMatching(/^Welcome, <@\d+>!$/) },
+                        ])
+                    if (example === "tickets") {
+                        expect(report.steps[0].delivered).toHaveLength(2)
+                        const id = report.steps[0].delivered[0].channelId
+                        expect(report.steps[2].delivered).toMatchObject([
+                            { content: `A ticket is already open: <#${id}>` },
+                        ])
+                    }
+                    if (example === "reaction-roles") {
+                        expect(report.steps[1].roleRequests).toEqual([expect.stringMatching(/^PUT .*\/roles\/101$/)])
+                        expect(report.steps[2].roleRequests).toEqual([expect.stringMatching(/^DELETE .*\/roles\/101$/)])
+                    }
+                    await executeExportedTest(dir, join(dir, output))
+                    const { bot } = await import(pathToFileURL(entry).href)
+                    await expect(bootSessionBot(mode, bot, false)).rejects.toThrow()
+                }
+            } finally {
+                vi.unstubAllEnvs()
+            }
+        },
+    )
 
     test("generateSimulateTest and relativeBotImportPath format default and named exports cleanly", () => {
         expect(relativeBotImportPath("/proj/src/bot.ts", "/proj/tests/bot.test.ts")).toBe("../src/bot.ts")
@@ -772,7 +1027,7 @@ export const bot = defineBot({
             disconnectRecoveryTimeoutMs: 0,
             testingImportSpecifier: defaultTestingHref,
         })
-        expect(code).toBe(0)
+        expect(code).toBe(1)
         expect(streams.stderr()).toContain("Timed out waiting for gateway reconnection")
         expect(streams.stdout()).not.toContain("Simulated gateway disconnect")
 
@@ -1044,6 +1299,13 @@ export const bot = defineBot({
 
     test("SIGINT shuts down cleanly during piped input and in-flight commands and removes its listener", async () => {
         const dir = temporaryDir()
+        const started = Promise.withResolvers<void>()
+        const marker = Symbol.for("fluxerly.fixture.simulator.hang")
+        const signals = globalThis as Record<symbol, unknown>
+        signals[marker] = started.resolve
+        onTestFinished(() => {
+            delete signals[marker]
+        })
         const teardownMarker = join(dir, "teardown-ran.txt")
         writeFileSync(
             join(dir, "bot.ts"),
@@ -1054,7 +1316,7 @@ export const bot = defineBot({
     commands: {
         prefix: "!",
         commands: {
-            hang: { execute: () => new Promise(() => {}) },
+            hang: { execute: () => new Promise(() => { globalThis[Symbol.for("fluxerly.fixture.simulator.hang")]() }) },
         },
     },
     teardown: () => {
@@ -1080,7 +1342,7 @@ export const bot = defineBot({
             check()
         })
         streams.input.write("!hang\n")
-        await new Promise((resolve) => setTimeout(resolve, 40))
+        await started.promise
         process.emit("SIGINT")
 
         expect(await running).toBe(0)

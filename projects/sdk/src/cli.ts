@@ -137,6 +137,8 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--mode auto|default|effect", description: "Selects the default or Effect runtime harness" },
             { flag: "--persona owner|moderator|member|dm", description: "Sets the initial simulated sender persona" },
             { flag: "--script <file>", description: "Replays lines and simulator commands from a script file" },
+            { flag: "--strict", description: "Exits non-zero for invalid steps and unexpected bot failures" },
+            { flag: "--json", description: "Prints a JSON report for a script or piped commands" },
             { flag: "--export <file>", description: "Writes the recorded session as a runnable node:test file" },
             {
                 flag: "--debug",

@@ -569,20 +569,27 @@ function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager
 
 function nextSteps(
     manager: PackageManager,
-    template: StarterTemplate,
+    { template, example }: { readonly template: StarterTemplate; readonly example: StarterExample },
     theme: CliTheme,
     install?: readonly (readonly string[])[],
 ) {
     const { run, check, watch, cli } = managers[manager]
     const cmd = (text: string) => (theme.capabilities.color === "none" ? text : theme.cyanLight(text))
     const guideLink = theme.capabilities.color === "none" ? createBotGuide : theme.cyan(createBotGuide)
+    const exampleInputs: Partial<Record<StarterExample, string>> = {
+        welcome: ":emit GUILD_MEMBER_ADD",
+        tickets: "!ticket",
+        "reaction-roles": ":react 100 ✅",
+        starter: "!ping",
+    }
+    const exampleInput = exampleInputs[example]
     const steps = [
         ...(install
             ? [[`Install ${installed[template]}:`, ...install.map((args) => `   ${cmd(args.join(" "))}`)].join("\n")]
             : []),
-        `Set FLUXER_BOT_TOKEN in .env, build an invite link with ${cmd(`${cli} invite <applicationId>`)}, and verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
-        `Test and explore offline without a token: ${cmd(`${run} test`)}, ${cmd(`${cli} simulate`)} or ${cmd(`${cli} dev`)}`,
+        `Test and explore offline without a token or IDs: ${cmd(`${run} test`)}, ${cmd(`${cli} simulate`)} or ${cmd(`${cli} dev`)}${exampleInput ? `\n   Try ${cmd(exampleInput)} in the simulator` : ""}`,
         ...(template === "js" ? [] : [`Check the types: ${cmd(check)}`]),
+        `For a live bot, set FLUXER_BOT_TOKEN and any required IDs in .env, build an invite link with ${cmd(`${cli} invite <applicationId>`)}, and verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
         `Start the bot: ${cmd(`${run} start`)}\n   While changing the bot, ${cmd(watch)} restarts it after each saved change`,
     ]
     const heading = theme.capabilities.color === "none" ? "Next steps:" : theme.bold(theme.violet("Next steps:"))
@@ -718,7 +725,7 @@ export async function runInit(
     const commands = installCommands(manager, template, release)
     if (!parsed.install) {
         if (nodeWarning !== undefined) printWarn(nodeWarning)
-        print(nextSteps(manager, template, theme, commands))
+        print(nextSteps(manager, { template, example }, theme, commands))
         return 0
     }
     print(
@@ -733,10 +740,10 @@ export async function runInit(
             `Installing with ${manager} failed or ${manager} could not start. The written files are kept, and the next steps include the install. Pass --pm npm|pnpm|bun to use another manager or --no-install to skip installing`,
         )
         if (nodeWarning !== undefined) printWarn(nodeWarning)
-        print(nextSteps(manager, template, theme, commands))
+        print(nextSteps(manager, { template, example }, theme, commands))
         return 1
     }
     if (nodeWarning !== undefined) printWarn(nodeWarning)
-    print(nextSteps(manager, template, theme))
+    print(nextSteps(manager, { template, example }, theme))
     return 0
 }

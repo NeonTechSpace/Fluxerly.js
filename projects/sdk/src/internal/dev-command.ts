@@ -33,6 +33,7 @@ import {
     generateSimulateTest,
     inferSimulateExportSyntax,
     relativeBotImportPath,
+    recordedRequests,
     type SimulateBotExportKind,
     type SimulateMode,
     type SimulateReactionTargetRecord,
@@ -619,15 +620,15 @@ function checkActiveFault(state: DevRuntimeState): DevActiveFault | undefined {
 
 function recordBotReplies(
     state: DevRuntimeState,
-    stepVar: string,
     replies: readonly WireMessage[],
-    profile: RestTurnProfile,
+    stepVar?: string,
+    profile?: RestTurnProfile,
 ): void {
     const timestamp = new Date().toISOString()
     const secrets = configuredSecrets(state.botOptions)
     for (let index = 0; index < replies.length; index++) {
         const reply = replies[index]!
-        setBoundedMap(state.replyRefs, reply.id, { stepVar, index }, maxReplyRefs)
+        if (stepVar) setBoundedMap(state.replyRefs, reply.id, { stepVar, index }, maxReplyRefs)
         pushBounded(
             state.timeline,
             {
@@ -639,12 +640,49 @@ function recordBotReplies(
                 content: maskText(reply.content, secrets),
                 embeds: reply.embeds.map((embed) => asEmbedView(embed, secrets)),
                 timestamp,
-                turnRestCount: index === replies.length - 1 ? profile.totalRequests : null,
-                turnWarnings: index === replies.length - 1 ? profile.warnings : [],
+                turnRestCount: profile && index === replies.length - 1 ? profile.totalRequests : null,
+                turnWarnings: profile && index === replies.length - 1 ? profile.warnings : [],
             },
             maxTimelineEntries,
         )
     }
+}
+
+function showSeededMessages(state: DevRuntimeState) {
+    const { world } = state.bot
+    const seeded = [...world.messages.values()].filter((message) => message.author.id === world.botUser.id)
+    recordBotReplies(state, seeded.slice(-maxTimelineEntries))
+}
+
+function recordDevDelivery(
+    state: DevRuntimeState,
+    stepVar: string,
+    replies: readonly WireMessage[],
+    profile: RestTurnProfile,
+) {
+    const requests = state.bot.requests()
+    const { attempts, roleRequests } = recordedRequests(requests.slice(requests.length - profile.totalRequests))
+    if (attempts !== replies.length) {
+        pushBounded(
+            state.timeline,
+            {
+                id: `attempts-${stepVar}`,
+                kind: "system",
+                author: "system",
+                persona: null,
+                channelId: null,
+                content: `Message sends: ${attempts} attempted, ${replies.length} delivered`,
+                embeds: [],
+                timestamp: new Date().toISOString(),
+                turnRestCount: null,
+                turnWarnings: [],
+            },
+            maxTimelineEntries,
+        )
+    }
+    recordBotReplies(state, replies, stepVar, profile)
+    const secrets = configuredSecrets(state.botOptions)
+    return { attempts, roleRequests, replies: replies.map((reply) => maskText(reply.content, secrets)) }
 }
 
 function recordTurnProfile(options: {
@@ -1305,6 +1343,7 @@ export async function runDevCommand(
         totalProfilerWarnings: 0,
     }
 
+    showSeededMessages(state)
     const sseClients = new Set<ServerResponse>()
     const shutdownController = new AbortController()
     let operationQueue: Promise<unknown> = Promise.resolve()
@@ -1381,6 +1420,11 @@ export async function runDevCommand(
             state.botOptions = reloaded.options
             state.botExportKind = reloaded.exportKind
             state.mode = nextMode
+            if (fresh) {
+                state.timeline.length = 0
+                state.replyRefs.clear()
+                showSeededMessages(state)
+            }
             state.seenFailures = 0
             state.reloadCount += 1
             state.lastReloadAt = new Date().toISOString()
@@ -1467,7 +1511,6 @@ export async function runDevCommand(
                     theme,
                     secrets,
                 })
-                recordBotReplies(state, stepVar, replies, profile)
                 pushBounded(
                     state.steps,
                     {
@@ -1475,7 +1518,7 @@ export async function runDevCommand(
                         stepVar,
                         persona,
                         content: maskedContent,
-                        replies: replies.map((reply) => maskText(reply.content, secrets)),
+                        ...recordDevDelivery(state, stepVar, replies, profile),
                     },
                     maxRecordedSteps,
                 )
@@ -1525,7 +1568,6 @@ export async function runDevCommand(
                     theme,
                     secrets,
                 })
-                recordBotReplies(state, stepVar, replies, profile)
                 pushBounded(
                     state.steps,
                     {
@@ -1535,7 +1577,7 @@ export async function runDevCommand(
                         target: targetRecord,
                         emoji,
                         action,
-                        replies: replies.map((reply) => maskText(reply.content, secrets)),
+                        ...recordDevDelivery(state, stepVar, replies, profile),
                     },
                     maxRecordedSteps,
                 )
@@ -1707,14 +1749,13 @@ export async function runDevCommand(
                     },
                     maxTimelineEntries,
                 )
-                if (replies.length > 0) recordBotReplies(state, stepVar, replies, profile)
                 pushBounded(
                     state.steps,
                     {
                         kind: "clock",
                         stepVar,
                         ms,
-                        replies: replies.map((reply) => maskText(reply.content, secrets)),
+                        ...recordDevDelivery(state, stepVar, replies, profile),
                     },
                     maxRecordedSteps,
                 )
@@ -1744,9 +1785,9 @@ export async function runDevCommand(
             const outcome = await serialize(async () => {
                 const beforeReqs = state.bot.requests().length
                 const stepVar = `step${++state.stepSeq}`
+                let replies: readonly WireMessage[]
                 try {
-                    await state.bot.emit(dispatchType, dispatchPayload)
-                    await state.bot.idle()
+                    replies = await state.bot.emit(dispatchType, dispatchPayload)
                 } catch (error) {
                     state.stepSeq--
                     throw error
@@ -1770,18 +1811,6 @@ export async function runDevCommand(
                     },
                     maxEmittedDispatches,
                 )
-                const sentReqs = state.bot
-                    .requests()
-                    .slice(beforeReqs)
-                    .filter((req) => req.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(req.path))
-                const replyContents = sentReqs.map((req) =>
-                    typeof req.body === "object" &&
-                    req.body !== null &&
-                    "content" in req.body &&
-                    typeof (req.body as { content?: unknown }).content === "string"
-                        ? maskText((req.body as { content: string }).content, secrets)
-                        : "",
-                )
                 pushBounded(
                     state.steps,
                     {
@@ -1789,7 +1818,7 @@ export async function runDevCommand(
                         stepVar,
                         type: dispatchType,
                         payload: maskExportValue(dispatchPayload, secrets),
-                        replies: replyContents,
+                        ...recordDevDelivery(state, stepVar, replies, profile),
                     },
                     maxRecordedSteps,
                 )
@@ -1831,6 +1860,7 @@ export async function runDevCommand(
                 state.steps.length = 0
                 state.failureCodes.length = 0
                 state.timeline.length = 0
+                showSeededMessages(state)
                 state.emittedDispatches.length = 0
                 state.profilerTurns.length = 0
                 state.routeTotals.clear()
@@ -1916,7 +1946,7 @@ export async function runDevCommand(
             const source = generateSimulateTest({
                 mode: state.mode,
                 botImportPath,
-                botExportKind: state.botExportKind,
+                botExportKind: state.bot.configuredBot ? "configured" : state.botExportKind,
                 steps: state.steps,
                 failureCodes: state.failureCodes,
                 testingImportSpecifier: environment.testingImportSpecifier,

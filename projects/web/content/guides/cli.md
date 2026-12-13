@@ -76,7 +76,27 @@ Boot a bot entry file interactively against a seeded in-memory `TestWorld` with 
 {"kind":"exec","command":"fluxerly simulate"}
 ```
 
-Type any message to send it from the active persona and print the bot's replies immediately. Built-in colon commands switch personas, trigger reactions, inject faults and export a regression test:
+Type a message to send it as the active persona. Only delivered replies get a message ID. For example, after `:fault 403`, the starter's `!ping` shows one attempt and zero deliveries. After `:fault 429`, the retry delivers one reply. The `:react last` command always targets the last delivered reply
+
+The generated examples use local fixtures in `simulate`, `dev` and exported tests. Live startup still requires the settings in `.env`
+
+- In **Welcome**, `:emit GUILD_MEMBER_ADD` sends a join event for the seeded member
+- In **Tickets**, `!ticket` opens a channel. After `:clock +1m`, another `!ticket` finds the open channel
+- In **Reaction roles**, `:react 100 ✅` requests the notification role and `:react 100 ✅ remove` removes it
+
+### Run a Script
+
+Save one message or command per line in `session.sim`. Empty lines and lines starting with `#` are ignored
+
+```command
+{"kind":"exec","command":"fluxerly simulate --script session.sim --strict --json --export session.test.ts"}
+```
+
+An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
+
+In strict mode, a one-shot HTTP fault can explain one matching failure in the step where it fired. The check still fails for a separate handler error or when multiple requests return the same failure status and the cause is ambiguous
+
+### Simulator Commands
 
 - `:persona <owner|moderator|member|dm>` (or `:as`): Switches the speaking persona
 - `:react <id|last> <emoji> [add|remove]`: Emits a reaction add or remove event on a message
@@ -86,7 +106,7 @@ Type any message to send it from the active persona and print the bot's replies 
 - `:reload [fresh]`: Reloads the bot file from disk while preserving the current `TestWorld` state, or resets the world when `fresh` is passed
 - `:rest [n]` and `:logs [n]`: Prints the most recent recorded REST requests or SDK log records
 - `:world` and `:reset`: Inspects seeded IDs or resets the simulated community
-- `:export [file]`: Writes the recorded session as a standalone `node:test` file using `createTestBot` with `world: true`
+- `:export [file]`: Prints or writes a standalone `node:test` file that checks delivered replies and replays the generated example's fixtures
 - `:help` and `:quit` (or `:exit`): Lists REPL commands or exits cleanly
 
 Available options:
@@ -96,6 +116,8 @@ Available options:
 - `--mode auto|default|effect`: Chooses default or Effect test execution mode (default `auto`)
 - `--persona owner|moderator|member|dm`: Sets the initial speaking persona
 - `--script <file>`: Replays lines from a script file non-interactively instead of opening a prompt
+- `--strict`: Exits with code 1 on invalid steps or unexpected bot failures, including failures reported to the bot's `onError` hook
+- `--json`: Prints one JSON report for a script or piped commands. It includes `schemaVersion`, `ok`, `mode`, `summary`, `steps`, `failures` and `errors`. Each step separates send `attempts` from `delivered` messages and records the HTTP requests. Each failure marks whether it was `expected`
 - `--export <file>`: Exports the session as a `node:test` file on exit
 - `--debug`: Lowers the simulated client's log level to debug so `:logs` captures Debug records as well
 

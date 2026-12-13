@@ -308,6 +308,21 @@ export const bot = defineBot({
             const clearedState = (await (await fetch(`${info.url}/api/state`)).json()) as { activeFault: string | null }
             expect(clearedState.activeFault).toBeNull()
 
+            await fetch(`${info.url}/api/fault`, {
+                method: "POST",
+                headers: postHeaders,
+                body: JSON.stringify({ action: "403" }),
+            })
+            const rejected = (await (
+                await fetch(`${info.url}/api/say`, {
+                    method: "POST",
+                    headers: postHeaders,
+                    body: JSON.stringify({ content: "!ping" }),
+                })
+            ).json()) as { replyCount: number; state: { messages: { kind: string; content: string }[] } }
+            expect(rejected.replyCount).toBe(0)
+            expect(rejected.state.messages.some((m) => m.kind === "bot" && m.content === "Dev Pong v1")).toBe(false)
+
             // 7. Hot reload preserves TestWorld message count & updates bot code
             const beforeReloadState = (await (await fetch(`${info.url}/api/state`)).json()) as {
                 world: { messageCount: number }

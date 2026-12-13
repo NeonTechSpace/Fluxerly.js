@@ -3,13 +3,13 @@
  * API style with symbolic reply references for `:react last`, exact reply assertions and unhandled-failure checks
  */
 import { basename, dirname, extname, relative } from "node:path"
-import type { TestPersonaName } from "./testing/types.js"
+import type { TestPersonaName, TestRequest } from "./testing/types.js"
 
 /** API style for a simulated bot session and its exported test */
 export type SimulateMode = "default" | "effect"
 
 /** How the simulated bot entry module exports its bot definition */
-export type SimulateBotExportKind = "named" | "default"
+export type SimulateBotExportKind = "named" | "default" | "configured"
 
 /** Target syntax for a generated `node:test` file */
 export type SimulateExportSyntax = "ts" | "js"
@@ -26,37 +26,53 @@ export type SimulateReactionTargetRecord =
     | { readonly kind: "symbolic"; readonly stepVar: string; readonly index: number }
     | { readonly kind: "literal"; readonly messageId: string }
 
+interface RecordedDelivery {
+    readonly replies: readonly string[]
+    readonly attempts?: number
+    readonly roleRequests?: readonly string[]
+}
+
+/** Keep send attempts and role mutations separate from confirmed replies, including turns with no reply */
+export function recordedRequests(requests: readonly TestRequest[]) {
+    const attempts = requests.filter(
+        (request) => request.method === "POST" && /^\/channels\/[^/]+\/messages$/.test(request.path),
+    ).length
+    const roleRequests = requests
+        .filter(
+            (request) =>
+                /^(PUT|DELETE)$/.test(request.method) && /^\/guilds\/\d+\/members\/\d+\/roles\/\d+$/.test(request.path),
+        )
+        .map((request) => `${request.method} ${request.path}`)
+    return { attempts, roleRequests }
+}
+
 /** One recorded action from a `fluxerly simulate` session */
 export type SimulateRecordedStep =
-    | {
+    | (RecordedDelivery & {
           readonly kind: "say"
           readonly stepVar: string
           readonly persona: TestPersonaName
           readonly content: string
-          readonly replies: readonly string[]
-      }
-    | {
+      })
+    | (RecordedDelivery & {
           readonly kind: "react"
           readonly stepVar: string
           readonly persona: TestPersonaName
           readonly target: SimulateReactionTargetRecord
           readonly emoji: string
           readonly action: "add" | "remove"
-          readonly replies: readonly string[]
-      }
-    | {
+      })
+    | (RecordedDelivery & {
           readonly kind: "emit"
           readonly stepVar: string
           readonly type: string
           readonly payload: unknown
-          readonly replies: readonly string[]
-      }
-    | {
+      })
+    | (RecordedDelivery & {
           readonly kind: "clock"
           readonly stepVar: string
           readonly ms: number
-          readonly replies: readonly string[]
-      }
+      })
     | {
           readonly kind: "fault"
           readonly fault: "429" | "403" | "disconnect" | "clear"
@@ -78,6 +94,7 @@ export interface SimulateExportInput {
     readonly botExportKind: SimulateBotExportKind
     readonly steps: readonly SimulateRecordedStep[]
     readonly failureCodes: readonly string[]
+    readonly failureStatuses?: readonly (number | null)[]
     readonly testName?: string | undefined
     readonly testingImportSpecifier?: string | undefined
     readonly syntax?: SimulateExportSyntax | undefined
@@ -220,93 +237,82 @@ function pushFaultLines(
 function pushStepLines(lines: string[], step: SimulateRecordedStep, context: RenderContext): void {
     const { indent, mode, hasClockSteps } = context
     const waitPrefix = mode === "effect" ? "yield* " : "await "
-    if (step.kind === "say") {
-        const callExpr =
-            hasClockSteps && mode === "default"
-                ? `await sayWithBackoffs(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} })`
-                : hasClockSteps && mode === "effect"
-                  ? `yield* runWithBackoffs(testBot.say(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} }))`
-                  : `${waitPrefix}testBot.say(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} })`
-        lines.push(`${indent}const ${step.stepVar} = ${callExpr}`)
-        pushReplyAssertion(lines, indent, step.stepVar, step.replies)
+    if (step.kind === "fault") {
+        pushFaultLines(lines, step, context)
         return
     }
-    if (step.kind === "react") {
+
+    const variable = step.stepVar
+    const manual = hasClockSteps && mode === "default"
+    const run = (action: string) =>
+        hasClockSteps && mode === "effect" ? `yield* runWithBackoffs(${action})` : `${waitPrefix}${action}`
+    const checkAttempts = step.attempts !== undefined && step.attempts !== step.replies.length
+    const checkRoles = step.roleRequests !== undefined && step.roleRequests.length > 0
+    if (checkAttempts || checkRoles) lines.push(`${indent}const ${variable}Start = testBot.requests().length`)
+    if (manual && step.kind !== "clock") lines.push(`${indent}const ${variable}Counters = testBot.counters()`)
+    if (step.kind !== "say") lines.push(`${indent}const ${variable}Before = new Set(testBot.world?.messages.keys())`)
+
+    if (step.kind === "say") {
+        const turn = run(`testBot.turn(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} })`)
+        if (manual) {
+            lines.push(
+                `${indent}const ${variable}Turn = ${turn}`,
+                `${indent}const ${variable}Before = new Set(testBot.world?.messages.keys())`,
+            )
+        } else {
+            lines.push(`${indent}const ${variable} = (${turn}).replies`)
+        }
+    } else if (step.kind === "react") {
         const optionParts = [`persona: ${JSON.stringify(step.persona)}`]
         if (step.action === "remove") optionParts.push('action: "remove"')
-        const optionsLiteral = `{ ${optionParts.join(", ")} }`
         let targetExpr: string
         if (step.target.kind === "symbolic") {
-            const targetVar = `${step.stepVar}Target`
-            lines.push(`${indent}const ${targetVar} = ${step.target.stepVar}[${step.target.index}]`)
-            lines.push(`${indent}assert.ok(${targetVar})`)
-            targetExpr = targetVar
+            targetExpr = `${variable}Target`
+            lines.push(
+                `${indent}const ${targetExpr} = ${step.target.stepVar}[${step.target.index}]`,
+                `${indent}assert.ok(${targetExpr})`,
+            )
         } else {
             targetExpr = JSON.stringify(step.target.messageId)
         }
-        const callExpr =
-            hasClockSteps && mode === "default"
-                ? `await reactWithBackoffs(${targetExpr}, ${JSON.stringify(step.emoji)}, ${optionsLiteral})`
-                : hasClockSteps && mode === "effect"
-                  ? `yield* runWithBackoffs(testBot.react(${targetExpr}, ${JSON.stringify(step.emoji)}, ${optionsLiteral}))`
-                  : `${waitPrefix}testBot.react(${targetExpr}, ${JSON.stringify(step.emoji)}, ${optionsLiteral})`
-        lines.push(`${indent}const ${step.stepVar} = ${callExpr}`)
-        pushReplyAssertion(lines, indent, step.stepVar, step.replies)
-        return
-    }
-    if (step.kind === "emit") {
-        const beforeVar = `${step.stepVar}Before`
-        const countersVar = `${step.stepVar}Counters`
-        lines.push(`${indent}const ${beforeVar} = testBot.requests().length`)
-        if (hasClockSteps && mode === "default") lines.push(`${indent}const ${countersVar} = testBot.counters()`)
+        lines.push(
+            `${indent}${run(`testBot.react(${targetExpr}, ${JSON.stringify(step.emoji)}, { ${optionParts.join(", ")} })`)}`,
+        )
+    } else if (step.kind === "emit") {
         lines.push(
             `${indent}${mode === "effect" ? "yield* " : ""}testBot.emit(${JSON.stringify(step.type)}, ${formatJson(step.payload, indent)})`,
+            `${indent}${run("testBot.idle()")}`,
         )
-        if (hasClockSteps && mode === "effect") {
-            lines.push(`${indent}yield* runWithBackoffs(testBot.idle())`)
-        } else {
-            lines.push(`${indent}${waitPrefix}testBot.idle()`)
-            if (hasClockSteps && mode === "default") {
-                lines.push(
-                    `${indent}await drainBackoffs(${countersVar}.rateLimitWaits, ${countersVar}.restRetries, testBot.requests().length, new Set(testBot.world?.messages.keys() ?? []))`,
-                )
-            }
-        }
+    } else if (mode === "effect") {
         lines.push(
-            `${indent}const ${step.stepVar} = testBot`,
-            `${indent}    .requests()`,
-            `${indent}    .slice(${beforeVar})`,
-            `${indent}    .filter((request) => request.method === "POST" && /^\\/channels\\/[^/]+\\/messages$/.test(request.path))`,
-            `${indent}    .map((request) =>`,
-            `${indent}        typeof request.body === "object" &&`,
-            `${indent}        request.body !== null &&`,
-            `${indent}        "content" in request.body &&`,
-            `${indent}        typeof request.body.content === "string"`,
-            `${indent}            ? request.body.content`,
-            `${indent}            : "",`,
-            `${indent}    )`,
-            `${indent}assert.deepEqual(${step.stepVar}, ${JSON.stringify(step.replies)})`,
+            `${indent}yield* TestClock.adjust(${JSON.stringify(`${step.ms} millis`)})`,
+            `${indent}${run("testBot.idle()")}`,
         )
-        return
+    } else {
+        lines.push(`${indent}await testBot.advance(${step.ms})`)
     }
-    if (step.kind === "clock") {
-        const beforeVar = `${step.stepVar}Before`
-        lines.push(`${indent}const ${beforeVar} = new Set(testBot.world?.messages.keys() ?? [])`)
-        if (mode === "effect") {
-            lines.push(`${indent}yield* TestClock.adjust(${JSON.stringify(`${step.ms} millis`)})`)
-            lines.push(`${indent}yield* runWithBackoffs(testBot.idle())`)
-        } else {
-            lines.push(`${indent}await testBot.advance(${step.ms})`)
-        }
+    if (manual && step.kind !== "clock") lines.push(`${indent}await drainBackoffs(${variable}Counters)`)
+    if (step.kind !== "say" || manual) {
+        const worldReplies = `[...(testBot.world?.messages.values() ?? [])].filter(`
         lines.push(
-            `${indent}const ${step.stepVar} = [...(testBot.world?.messages.values() ?? [])].filter(`,
-            `${indent}    (message) => !${beforeVar}.has(message.id) && message.author.id === testBot.world?.botUser.id,`,
-            `${indent})`,
+            `${indent}const ${variable} = ${step.kind === "say" ? `[...${variable}Turn.replies, ...` : ""}${worldReplies}`,
+            `${indent}    (message) => !${variable}Before.has(message.id) && message.author.id === testBot.world?.botUser.id,`,
+            `${indent})${step.kind === "say" ? "]" : ""}`,
         )
-        pushReplyAssertion(lines, indent, step.stepVar, step.replies)
-        return
     }
-    pushFaultLines(lines, step, context)
+    pushReplyAssertion(lines, indent, variable, step.replies)
+    if (checkAttempts)
+        lines.push(
+            `${indent}assert.equal(testBot.requests().slice(${variable}Start).filter(`,
+            `${indent}    (request) => request.method === "POST" && /^\\/channels\\/[^/]+\\/messages$/.test(request.path),`,
+            `${indent}).length, ${step.attempts})`,
+        )
+    if (checkRoles)
+        lines.push(
+            `${indent}assert.deepEqual(testBot.requests().slice(${variable}Start)`,
+            `${indent}    .filter((request) => /^(PUT|DELETE)$/.test(request.method) && /^\\/guilds\\/\\d+\\/members\\/\\d+\\/roles\\/\\d+$/.test(request.path))`,
+            `${indent}    .map((request) => request.method + " " + request.path), ${JSON.stringify(step.roleRequests)})`,
+        )
 }
 
 function pushBackoffHelperLines(options: {
@@ -355,96 +361,28 @@ function pushBackoffHelperLines(options: {
         )
         return
     }
-    const needsSayHelper = steps.some((step) => step.kind === "say")
-    const needsReactHelper = steps.some((step) => step.kind === "react")
-    const needsEmitDrain = steps.some((step) => step.kind === "emit")
-    if (!needsSayHelper && !needsReactHelper && !needsEmitDrain) return
+    if (!steps.some((step) => step.kind === "say" || step.kind === "react" || step.kind === "emit")) return
     lines.push(
         isJs
-            ? `${indent}const collectReplies = (fromReq, existingIds) => {`
-            : `${indent}const collectReplies = (fromReq: number, existingIds: Set<string>) => {`,
-        `${indent}    const added = [...(testBot.world?.messages.values() ?? [])].filter(`,
-        `${indent}        (message) => !existingIds.has(message.id) && message.author.id === testBot.world?.botUser.id,`,
-        `${indent}    )`,
-        `${indent}    if (added.length > 0) return added`,
-        `${indent}    return testBot`,
-        `${indent}        .requests()`,
-        `${indent}        .slice(fromReq)`,
-        `${indent}        .filter((request) => request.method === "POST" && /^\\/channels\\/[^/]+\\/messages$/.test(request.path))`,
-        `${indent}        .map((request) =>`,
-        `${indent}            testBot.fixtures.message({`,
-        `${indent}                channel_id: request.path.split("/")[2] ?? testBot.world?.channel.id ?? testBot.fixtures.ids.channel,`,
-        `${indent}                author: testBot.world?.botUser ?? testBot.fixtures.botUser(),`,
-        `${indent}                content:`,
-        `${indent}                    typeof request.body === "object" &&`,
-        `${indent}                    request.body !== null &&`,
-        `${indent}                    "content" in request.body &&`,
-        `${indent}                    typeof request.body.content === "string"`,
-        `${indent}                        ? request.body.content`,
-        `${indent}                        : "",`,
-        `${indent}            }),`,
-        `${indent}        )`,
-        `${indent}}`,
-        isJs
-            ? `${indent}const drainBackoffs = async (beforeWaits, beforeRetries, afterReqs, existingIds) => {`
-            : `${indent}const drainBackoffs = async (beforeWaits: number, beforeRetries: number, afterReqs: number, existingIds: Set<string>) => {`,
-        isJs
-            ? `${indent}    const extra = []`
-            : `${indent}    const extra: ReturnType<typeof testBot.fixtures.message>[] = []`,
+            ? `${indent}const drainBackoffs = async (before) => {`
+            : `${indent}const drainBackoffs = async (before: ReturnType<typeof testBot.counters>) => {`,
         `${indent}    for (let step = 0; step < 12; step++) {`,
         `${indent}        const diag = testBot.client.diagnostics().rest`,
         `${indent}        const counters = testBot.counters()`,
         `${indent}        const pendingRest = diag.activeRequests > 0 || diag.queuedRequests > 0`,
         `${indent}        const waitingForBackoff =`,
         `${indent}            diag.rateLimitHold !== null ||`,
-        `${indent}            ((counters.rateLimitWaits > beforeWaits || counters.restRetries > beforeRetries) && pendingRest)`,
+        `${indent}            ((counters.rateLimitWaits > before.rateLimitWaits || counters.restRetries > before.restRetries) && pendingRest)`,
         `${indent}        if (!waitingForBackoff) break`,
         `${indent}        const stepMs = Math.max(1, (diag.rateLimitHold?.waitMs ?? 1_500) + 10)`,
-        `${indent}        const stepStartReqs = testBot.requests().length`,
         `${indent}        await testBot.advance(stepMs)`,
-        `${indent}        for (const msg of collectReplies(Math.max(afterReqs, stepStartReqs), existingIds)) {`,
-        `${indent}            existingIds.add(msg.id)`,
-        `${indent}            extra.push(msg)`,
-        `${indent}        }`,
         `${indent}    }`,
-        `${indent}    return extra`,
         `${indent}}`,
     )
-    if (needsSayHelper) {
-        lines.push(
-            isJs
-                ? `${indent}const sayWithBackoffs = async (content, options) => {`
-                : `${indent}const sayWithBackoffs = async (content: string, options: Parameters<typeof testBot.say>[1]) => {`,
-            `${indent}    const before = testBot.counters()`,
-            `${indent}    const replies = await testBot.say(content, options)`,
-            `${indent}    const existingIds = new Set(testBot.world?.messages.keys() ?? [])`,
-            `${indent}    const extra = await drainBackoffs(before.rateLimitWaits, before.restRetries, testBot.requests().length, existingIds)`,
-            `${indent}    return extra.length === 0 ? replies : [...replies, ...extra]`,
-            `${indent}}`,
-        )
-    }
-    if (needsReactHelper) {
-        lines.push(
-            ...(isJs
-                ? [`${indent}const reactWithBackoffs = async (target, emoji, options) => {`]
-                : [
-                      `${indent}const reactWithBackoffs = async (`,
-                      `${indent}    target: Parameters<typeof testBot.react>[0],`,
-                      `${indent}    emoji: string,`,
-                      `${indent}    options: Parameters<typeof testBot.react>[2],`,
-                      `${indent}) => {`,
-                  ]),
-            `${indent}    const before = testBot.counters()`,
-            `${indent}    const replies = await testBot.react(target, emoji, options)`,
-            `${indent}    const existingIds = new Set(testBot.world?.messages.keys() ?? [])`,
-            `${indent}    const extra = await drainBackoffs(before.rateLimitWaits, before.restRetries, testBot.requests().length, existingIds)`,
-            `${indent}    return extra.length === 0 ? replies : [...replies, ...extra]`,
-            `${indent}}`,
-        )
-    }
 }
 
 function pushOfflineBotSetupLines(options: {
+    readonly configured: boolean
     readonly lines: string[]
     readonly indent: string
     readonly mode: SimulateMode
@@ -525,7 +463,7 @@ function pushOfflineBotSetupLines(options: {
         `${indent}    ...(offlineCache !== undefined ? { cache: offlineCache } : {}),`,
         ...(mode === "default" && hasClockSteps ? [`${indent}    clock: "manual",`] : []),
         ...(hasClockSteps ? [`${indent}    heartbeatIntervalMs: 86_400_000,`] : []),
-        `${indent}    world: true,`,
+        options.configured ? `${indent}    world,` : `${indent}    world: true,`,
         `${indent}})`,
         `${indent}${readyPrefix}testBot.ready()`,
     )
@@ -539,10 +477,12 @@ export function generateSimulateTest(input: SimulateExportInput): string {
     const testingImport =
         input.testingImportSpecifier ??
         (input.mode === "effect" ? "@neontechspace/fluxerly/effect/testing" : "@neontechspace/fluxerly/testing")
-    const botImport =
-        input.botExportKind === "default"
-            ? `import bot from ${JSON.stringify(input.botImportPath)}`
-            : `import { bot } from ${JSON.stringify(input.botImportPath)}`
+    const configured = input.botExportKind === "configured"
+    const botImport = configured
+        ? `import { configureSimulate } from ${JSON.stringify(input.botImportPath)}`
+        : input.botExportKind === "default"
+          ? `import bot from ${JSON.stringify(input.botImportPath)}`
+          : `import { bot } from ${JSON.stringify(input.botImportPath)}`
     const hasClockSteps = input.steps.some((step) => step.kind === "clock")
 
     const clearedVars = new Set<string>()
@@ -558,7 +498,7 @@ export function generateSimulateTest(input: SimulateExportInput): string {
             ? [hasClockSteps ? 'import { Effect, Fiber } from "effect"' : 'import { Effect } from "effect"']
             : []),
         ...(input.mode === "effect" && hasClockSteps ? ['import { TestClock } from "effect/testing"'] : []),
-        `import { createTestBot } from ${JSON.stringify(testingImport)}`,
+        `import { createTestBot${configured ? ", createTestWorld" : ""} } from ${JSON.stringify(testingImport)}`,
         botImport,
         "",
         `test(${JSON.stringify(testName)}, async () => {`,
@@ -568,7 +508,13 @@ export function generateSimulateTest(input: SimulateExportInput): string {
     if (input.mode === "effect") {
         lines.push("    await Effect.runPromise(", "        Effect.scoped(", "            Effect.gen(function* () {")
     }
-    pushOfflineBotSetupLines({ lines, indent, mode: input.mode, syntax, hasClockSteps, steps: input.steps })
+    if (configured)
+        lines.push(
+            `${indent}const world = createTestWorld()`,
+            `${indent}const simulate = {world, createTestWorld, preserved: false}`,
+            `${indent}const { bot } = ${input.mode === "effect" ? "yield* Effect.promise(async () => configureSimulate(simulate))" : "await configureSimulate(simulate)"}`,
+        )
+    pushOfflineBotSetupLines({ configured, lines, indent, mode: input.mode, syntax, hasClockSteps, steps: input.steps })
 
     const renderContext: RenderContext = { indent, mode: input.mode, clearedVars, hasClockSteps, disconnectSeq: 0 }
     for (const step of input.steps) {
@@ -586,6 +532,13 @@ export function generateSimulateTest(input: SimulateExportInput): string {
             `${indent}    ${JSON.stringify(input.failureCodes)},`,
             `${indent})`,
         )
+        if (input.failureStatuses?.some((status) => status !== null))
+            lines.push(
+                `${indent}assert.deepEqual(`,
+                `${indent}    testBot.failures().map((record) => record.error?.details?.status ?? null),`,
+                `${indent}    ${JSON.stringify(input.failureStatuses)},`,
+                `${indent})`,
+            )
     }
 
     if (input.mode === "effect") {
