@@ -877,6 +877,14 @@ export function encodeMessage(
     if (stickerIds instanceof InputValidationFailure) return invalid(stickerIds)
     const poll = encodePoll(field("poll"))
     if (poll instanceof InputValidationFailure) return invalid(poll)
+    if (directMessage && poll?.anonymous_voting)
+        return invalid(
+            inputValidationFailure(
+                "poll.anonymousVoting",
+                "relationship",
+                "A one-to-one conversation cannot contain an anonymous poll",
+            ),
+        )
     const flags = field("flags")
     // The range is checked on the value sent, before the VoiceMessage bit is removed by 32-bit arithmetic that would
     // drop a fraction or the bits above 32

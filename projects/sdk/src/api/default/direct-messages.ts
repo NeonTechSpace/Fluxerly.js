@@ -28,6 +28,7 @@ export interface DirectMessages<M extends MessageCore = Message> {
      * A plain string sends only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * The whole operation uses one deadline, and mentions are disabled by default.
      * Message metadata and data bytes are prepared before opening the conversation.
+     * An anonymous poll fails locally before opening a one-to-one conversation.
      * File and stream sources are captured, not copied, and read later when uploads start, using messages.send's size, upload-budget and cleanup rules.
      * An inline multipart 429 does not replay file or stream sources.
      * MessageError with outcome notDispatched does not mean opening the conversation was undone.

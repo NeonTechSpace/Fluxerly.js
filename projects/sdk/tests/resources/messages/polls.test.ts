@@ -107,6 +107,46 @@ test.each(modes)("%s pages voters without caching identities and reports permiss
     })
 })
 
+test("poll previews respect configurable limits, including normalized text and implicit durations", () => {
+    const exact = {
+        question: " " + "x".repeat(300),
+        answers: Array.from({ length: 10 }, () => ({ text: "x".repeat(55) })),
+        durationHours: 768,
+    }
+    expect(validateMessageInput({ poll: exact })).toEqual([])
+    const longer = {
+        question: "x".repeat(301),
+        answers: [...exact.answers, { text: "x".repeat(56) }],
+        durationHours: 769,
+    }
+    expect(validateMessageInput({ poll: longer }).map((i) => i.path)).toEqual([
+        "poll.question",
+        "poll.answers",
+        "poll.answers[10].text",
+        "poll.durationHours",
+    ])
+    expect(
+        validateMessageInput(
+            { poll: longer },
+            { maxPollQuestionLength: 301, maxPollAnswers: 11, maxPollAnswerLength: 56, maxPollDurationHours: 769 },
+        ),
+    ).toEqual([])
+    expect(
+        validateMessageInput({ poll: { question: "Time?", answers: [{ text: "Now" }] } }, { maxPollDurationHours: 12 }),
+    ).toMatchObject([{ path: "poll.durationHours" }])
+    expect(validateMessageInput({ poll }, { directMessage: true })).toMatchObject([{ path: "poll.anonymousVoting" }])
+})
+
+test.each(modes)("%s refuses an anonymous poll before creating a private conversation", async (mode) => {
+    const api = await setup(mode)
+    await expect(settle(api.client.directMessages.send("55", { poll }))).rejects.toMatchObject({
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: { path: "poll.anonymousVoting" },
+    })
+    expect(api.requests()).toEqual([])
+})
+
 test.each(modes)("%s rejects malformed polls and cursors before sending", async (mode) => {
     const api = await setup(mode)
     for (const invalid of [

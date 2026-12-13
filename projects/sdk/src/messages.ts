@@ -541,6 +541,14 @@ export const MessageLimits: Readonly<{
     readonly attachments: 10
     /** Maximum sticker IDs per message */
     readonly stickers: 3
+    /** Default maximum normalized poll question length in UTF-16 code units */
+    readonly pollQuestion: 300
+    /** Default maximum choices per poll */
+    readonly pollAnswers: 10
+    /** Default maximum normalized choice length in UTF-16 code units */
+    readonly pollAnswer: 55
+    /** Default maximum poll duration in whole hours */
+    readonly pollDurationHours: 768
     /** Maximum user IDs in allowedMentions.users */
     readonly mentionUsers: 100
     /** Maximum role IDs in allowedMentions.roles */
@@ -570,6 +578,10 @@ export const MessageLimits: Readonly<{
     embeds: 10,
     attachments: 10,
     stickers: 3,
+    pollQuestion: 300,
+    pollAnswers: 10,
+    pollAnswer: 55,
+    pollDurationHours: 768,
     mentionUsers: 100,
     mentionRoles: 100,
     nonce: 32,

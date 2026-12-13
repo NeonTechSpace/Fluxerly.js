@@ -158,6 +158,16 @@ export interface MessageValidationIssue {
  * @category Messages
  */
 export interface ValidateMessageOptions {
+    /** Validate for a one-to-one direct message, where anonymous voting is unavailable */
+    readonly directMessage?: boolean
+    /** Maximum normalized poll question length in UTF-16 code units, default 300 */
+    readonly maxPollQuestionLength?: number
+    /** Maximum choices per poll, default 10 */
+    readonly maxPollAnswers?: number
+    /** Maximum normalized choice length in UTF-16 code units, default 55 */
+    readonly maxPollAnswerLength?: number
+    /** Maximum poll duration in whole hours, default 768 */
+    readonly maxPollDurationHours?: number
     /** Maximum normalized content length. Defaults to MessageLimits.content (4,000) */
     readonly maxContentLength?: number
     /** Maximum embeds per message. Defaults to MessageLimits.embeds (10) */
@@ -1212,6 +1222,46 @@ function validateStickersNonceAndFlags(
     return stickerCount
 }
 
+// Preview configurable limits here. Actual sends use only hard schema constraints
+// because different guilds and instances can have higher limits
+function checkPollLimits(
+    issues: MessageValidationIssue[],
+    poll: Exclude<ReturnType<typeof encodePoll>, InputValidationFailure | null | undefined>,
+    options?: ValidateMessageOptions,
+) {
+    const question = options?.maxPollQuestionLength ?? MessageLimits.pollQuestion
+    const count = options?.maxPollAnswers ?? MessageLimits.pollAnswers
+    const answer = options?.maxPollAnswerLength ?? MessageLimits.pollAnswer
+    const duration = options?.maxPollDurationHours ?? MessageLimits.pollDurationHours
+    if (normalizedLength(poll.question.text) > question)
+        addIssue(
+            issues,
+            "poll.question",
+            "length",
+            "Poll questions may contain at most " + question + " normalized characters",
+        )
+    if (poll.answers.length > count)
+        addIssue(issues, "poll.answers", "length", "A poll may contain at most " + count + " choices")
+    poll.answers.forEach((item, index) => {
+        if (normalizedLength(item.poll_media.text) > answer)
+            addIssue(
+                issues,
+                "poll.answers[" + index + "].text",
+                "length",
+                "Poll answers may contain at most " + answer + " normalized characters",
+            )
+    })
+    if ((poll.duration ?? 24) > duration)
+        addIssue(issues, "poll.durationHours", "range", "Poll duration must be at most " + duration + " hours")
+    if (options?.directMessage && poll.anonymous_voting)
+        addIssue(
+            issues,
+            "poll.anonymousVoting",
+            "relationship",
+            "A one-to-one conversation cannot contain an anonymous poll",
+        )
+}
+
 /**
  * Validate a message string, MessageBuilder or MessageInput against Fluxer's exact local and default server limits.
  * Returns a frozen array of structured `{ path, code, message }` issues so forms and preview tools can display every
@@ -1318,7 +1368,7 @@ export function validateMessageInput(
                   : constraint,
             explanation,
         )
-    }
+    } else if (poll) checkPollLimits(issues, poll, options)
     if (!poll && !visibleText && embedCount === 0 && attachmentSummary.count === 0 && stickerCount === 0) {
         addIssue(
             issues,
