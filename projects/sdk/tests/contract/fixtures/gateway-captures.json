@@ -10,12 +10,13 @@
                 "id": "1000000000000000002",
                 "last_message_id": null,
                 "last_pin_timestamp": null,
+                "moderators_see_anonymous_votes": false,
                 "name": "name-1",
                 "nsfw": false,
                 "nsfw_override": null,
                 "parent_id": null,
                 "permission_overwrites": [],
-                "position": 5,
+                "position": 6,
                 "rate_limit_per_user": 0,
                 "topic": null,
                 "type": 0
@@ -42,27 +43,27 @@
                 "edited_timestamp": null,
                 "embeds": [],
                 "flags": 0,
-                "guild_id": "1000000000000000001",
                 "id": "1000000000000000004",
-                "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"]
-                },
                 "mention_everyone": false,
                 "mention_roles": [],
                 "mentions": [],
                 "pinned": false,
                 "stickers": [],
-                "timestamp": "2026-01-01T00:00:02.000Z",
+                "timestamp": "2026-01-01T00:00:01.000Z",
                 "tts": false,
-                "type": 0
+                "type": 0,
+                "guild_id": "1000000000000000001",
+                "member": {
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -108,19 +109,7 @@
                     }
                 ],
                 "flags": 0,
-                "guild_id": "1000000000000000001",
                 "id": "1000000000000000006",
-                "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"]
-                },
                 "mention_everyone": false,
                 "mention_roles": [],
                 "mentions": [
@@ -165,14 +154,26 @@
                     "mentions": [],
                     "pinned": false,
                     "stickers": [],
-                    "timestamp": "2026-01-01T00:00:02.000Z",
+                    "timestamp": "2026-01-01T00:00:01.000Z",
                     "tts": false,
                     "type": 0
                 },
                 "stickers": [],
                 "timestamp": "2026-01-01T00:00:04.000Z",
                 "tts": false,
-                "type": 19
+                "type": 19,
+                "guild_id": "1000000000000000001",
+                "member": {
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -195,27 +196,27 @@
                 "edited_timestamp": "2026-01-01T00:00:05.000Z",
                 "embeds": [],
                 "flags": 0,
-                "guild_id": "1000000000000000001",
                 "id": "1000000000000000004",
-                "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"]
-                },
                 "mention_everyone": false,
                 "mention_roles": [],
                 "mentions": [],
                 "pinned": false,
                 "stickers": [],
-                "timestamp": "2026-01-01T00:00:02.000Z",
+                "timestamp": "2026-01-01T00:00:01.000Z",
                 "tts": false,
-                "type": 0
+                "type": 0,
+                "guild_id": "1000000000000000001",
+                "member": {
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -226,30 +227,30 @@
                 "emoji": {
                     "name": "name-4"
                 },
+                "message_id": "1000000000000000004",
+                "user_id": "1000000000000000003",
                 "guild_id": "1000000000000000001",
                 "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"],
                     "user": {
+                        "id": "1000000000000000003",
+                        "username": "username-1",
+                        "discriminator": "0001",
+                        "global_name": null,
                         "avatar": null,
                         "avatar_color": null,
                         "bot": true,
-                        "discriminator": "0001",
-                        "flags": 16,
-                        "global_name": null,
-                        "id": "1000000000000000003",
-                        "username": "username-1"
-                    }
-                },
-                "message_id": "1000000000000000004",
-                "user_id": "1000000000000000003"
+                        "flags": 16
+                    },
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -260,30 +261,30 @@
                 "emoji": {
                     "name": "name-4"
                 },
+                "message_id": "1000000000000000004",
+                "user_id": "1000000000000000003",
                 "guild_id": "1000000000000000001",
                 "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"],
                     "user": {
+                        "id": "1000000000000000003",
+                        "username": "username-1",
+                        "discriminator": "0001",
+                        "global_name": null,
                         "avatar": null,
                         "avatar_color": null,
                         "bot": true,
-                        "discriminator": "0001",
-                        "flags": 16,
-                        "global_name": null,
-                        "id": "1000000000000000003",
-                        "username": "username-1"
-                    }
-                },
-                "message_id": "1000000000000000004",
-                "user_id": "1000000000000000003"
+                        "flags": 16
+                    },
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -291,30 +292,30 @@
             "event": "TYPING_START",
             "payload": {
                 "channel_id": "1000000000000000002",
+                "timestamp": 1767225601,
+                "user_id": "1000000000000000003",
                 "guild_id": "1000000000000000001",
                 "member": {
-                    "accent_color": null,
-                    "avatar": null,
-                    "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
-                    "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"],
                     "user": {
+                        "id": "1000000000000000003",
+                        "username": "username-1",
+                        "discriminator": "0001",
+                        "global_name": null,
                         "avatar": null,
                         "avatar_color": null,
                         "bot": true,
-                        "discriminator": "0001",
-                        "flags": 16,
-                        "global_name": null,
-                        "id": "1000000000000000003",
-                        "username": "username-1"
-                    }
-                },
-                "timestamp": 1767225601,
-                "user_id": "1000000000000000003"
+                        "flags": 16
+                    },
+                    "nick": null,
+                    "avatar": null,
+                    "banner": null,
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
+                    "mute": false,
+                    "deaf": false,
+                    "communication_disabled_until": null
+                }
             }
         },
         {
@@ -327,12 +328,13 @@
                 "id": "1000000000000000002",
                 "last_message_id": "1000000000000000006",
                 "last_pin_timestamp": null,
+                "moderators_see_anonymous_votes": false,
                 "name": "name-1",
                 "nsfw": false,
                 "nsfw_override": null,
                 "parent_id": null,
                 "permission_overwrites": [],
-                "position": 5,
+                "position": 6,
                 "rate_limit_per_user": 0,
                 "topic": "topic-1",
                 "type": 0
@@ -345,18 +347,18 @@
                 "author_id": "1000000000000000003",
                 "channel_id": "1000000000000000002",
                 "content": "content-2",
-                "guild_id": "1000000000000000001",
                 "id": "1000000000000000006",
+                "guild_id": "1000000000000000001",
                 "member": {
-                    "accent_color": null,
+                    "nick": null,
                     "avatar": null,
                     "banner": null,
-                    "communication_disabled_until": null,
-                    "deaf": false,
-                    "joined_at": "2026-01-01T00:00:01.000Z",
+                    "accent_color": null,
+                    "roles": ["1000000000000000005"],
+                    "joined_at": "2026-01-01T00:00:02.000Z",
                     "mute": false,
-                    "nick": null,
-                    "roles": ["1000000000000000005"]
+                    "deaf": false,
+                    "communication_disabled_until": null
                 }
             }
         },
@@ -370,12 +372,13 @@
                 "id": "1000000000000000002",
                 "last_message_id": "1000000000000000006",
                 "last_pin_timestamp": null,
+                "moderators_see_anonymous_votes": false,
                 "name": "name-1",
                 "nsfw": false,
                 "nsfw_override": null,
                 "parent_id": null,
                 "permission_overwrites": [],
-                "position": 5,
+                "position": 6,
                 "rate_limit_per_user": 0,
                 "topic": "topic-1",
                 "type": 0

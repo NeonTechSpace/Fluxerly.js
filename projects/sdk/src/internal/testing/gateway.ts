@@ -567,10 +567,19 @@ export class TestGatewayTransport implements TestGateway {
         } else {
             session = this.#connected(shardId, `emit(${JSON.stringify(type)})`)
         }
-        // MANY is generated from ADD after its ignored-event gate and bypasses filtering of the generated name
+        // Generated reaction batches use ADD alone. Poll batches check both their own and the single vote name
         // (session_dispatch:flush_reaction_buffer and session_dispatch_voice:dispatch_reaction_add_many at the pinned commit)
-        const filteredType = type === "MESSAGE_REACTION_ADD_MANY" ? "MESSAGE_REACTION_ADD" : type
-        if (session.ignoredEvents.has(filteredType) && !mentionedMessage(type, payload, this.settings.user.id)) {
+        const filteredType =
+            type === "MESSAGE_REACTION_ADD_MANY" ||
+            type === "MESSAGE_POLL_VOTE_ADD_MANY" ||
+            type === "MESSAGE_POLL_VOTE_REMOVE_MANY"
+                ? type.slice(0, -5)
+                : type
+        if (
+            (session.ignoredEvents.has(filteredType) ||
+                (type.startsWith("MESSAGE_POLL_") && session.ignoredEvents.has(type))) &&
+            !mentionedMessage(type, payload, this.settings.user.id)
+        ) {
             if (policy.skipIgnored) return false
             throw new ConfigurationError("event", `Fluxer would not send ${type} to this test gateway session`, {
                 hint: `Register the event handler before ready() when gateway.ignoredEvents is "auto", or remove ${filteredType} from the explicit gateway.ignoredEvents list (use [] to disable suppression). Create a new test client to apply these changes, since Resume keeps the session's filtering`,

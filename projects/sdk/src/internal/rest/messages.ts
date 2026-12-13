@@ -193,7 +193,7 @@ export function buildForwardRequest<M extends MessageCore>(
 }
 
 function buildManageMessageRequest<A>(
-    operation: "fetch" | "edit" | "delete" | "publish" | "fetchCrosspostSource",
+    operation: "fetch" | "edit" | "delete" | "endPoll" | "publish" | "fetchCrosspostSource",
     target: MessageReference,
     params: {
         readonly input: EditMessageInput | string | undefined
@@ -214,21 +214,31 @@ function buildManageMessageRequest<A>(
             method:
                 operation === "fetch" || operation === "fetchCrosspostSource"
                     ? "GET"
-                    : operation === "publish"
+                    : operation === "publish" || operation === "endPoll"
                       ? "POST"
                       : operation === "edit"
                         ? "PATCH"
                         : "DELETE",
             channel: ref.channelId,
             target: ref.id,
-            ...(operation === "publish"
-                ? { bucket: "channel:message:crosspost", messageMutation: true as const }
+            ...(operation === "publish" || operation === "endPoll"
+                ? {
+                      bucket: operation === "publish" ? "channel:message:crosspost" : "channel:poll_expire",
+                      messageMutation: true as const,
+                  }
                 : operation === "fetchCrosspostSource"
                   ? { bucket: "channel:message:crosspost_source", cache: false as const }
                   : {}),
-            path: `/channels/${ref.channelId}/messages/${ref.id}${
-                operation === "publish" ? "/crosspost" : operation === "fetchCrosspostSource" ? "/crosspost-source" : ""
-            }`,
+            path:
+                operation === "endPoll"
+                    ? `/channels/${ref.channelId}/polls/${ref.id}/expire`
+                    : `/channels/${ref.channelId}/messages/${ref.id}${
+                          operation === "publish"
+                              ? "/crosspost"
+                              : operation === "fetchCrosspostSource"
+                                ? "/crosspost-source"
+                                : ""
+                      }`,
             body,
             status: operation === "delete" ? 204 : 200,
             ...(audit?.auditReason === undefined ? {} : { auditReason: audit.auditReason }),
@@ -253,12 +263,13 @@ export function buildFetchMessageRequest<M extends MessageCore>(
     })
 }
 
-export function buildPublishMessageRequest<M extends MessageCore>(
+export function buildMessageActionRequest<M extends MessageCore>(
+    operation: "publish" | "endPoll",
     runtime: RestRuntime<M>,
     decodeMessage: MessageDecoder<M>,
     target: MessageReference,
 ): BuiltRequest<M> | RestFailure {
-    return buildManageMessageRequest("publish", target, {
+    return buildManageMessageRequest(operation, target, {
         input: undefined,
         options: undefined,
         decode: (response, ref, signal) =>

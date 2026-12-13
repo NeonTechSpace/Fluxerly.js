@@ -230,6 +230,8 @@ export interface GuildChannelBase {
     readonly permissionOverwrites?: readonly PermissionOverwrite[]
     /** Effective adult-content setting from Fluxer's older NSFW field, when supplied */
     readonly nsfw?: boolean
+    /** Permit members with SeeVotesOnAnonymousPolls to inspect anonymous votes on future polls only */
+    readonly moderatorsSeeAnonymousVotes?: boolean
     /** Channel adult-content override, with null inheriting from its category then community */
     readonly nsfwOverride?: boolean | null
     /** Channel content-warning override, when supplied. 0 inherits and 1 shows a content warning.
@@ -975,6 +977,8 @@ export interface ChannelEdit {
      * When both are present, nsfwOverride wins
      */
     readonly nsfw?: boolean | null
+    /** Permit members with SeeVotesOnAnonymousPolls to inspect anonymous votes on future polls only */
+    readonly moderatorsSeeAnonymousVotes?: boolean
     /** Explicit adult-content override, with null inheriting */
     readonly nsfwOverride?: boolean | null
     /** 0 inherits the content-warning level, 1 requests a channel content warning */

@@ -415,6 +415,8 @@ export interface ResolvedInstance {
      * The value is a snapshot from when the client resolved the instance, so an operator's later change appears only in a new client
      */
     readonly discoveryEnabled: boolean
+    /** New discovery applications and listing edits are paused. Defaults to false */
+    readonly discoveryApplicationsPaused: boolean
     /** Pure asset URL helpers bound to this instance's media and static-CDN bases.
      * They follow the assets namespace's input-field and fallback rules, return URLs directly and throw AssetUrlError for invalid input
      */
@@ -522,6 +524,8 @@ export interface InstanceDomainMigration {
     readonly anonymousRolloutBasisPoints: number | null
     /** Whether standalone app installs are forwarded to the new domain, or null when not supplied */
     readonly standaloneForwarding: boolean | null
+    /** Passkey relying party ID for old origins, if advertised */
+    readonly passkeyLegacyRpId?: string
 }
 
 /** Expected instance-resolution failures, including invalid options, connection trouble, deadline expiry, rate limits and client closure.
@@ -690,6 +694,27 @@ export interface ExperimentAssignments {
     readonly voiceP2p?: VoiceP2pExperimentAssignment
     /** Guild visits assignment when active */
     readonly guildVisits?: GuildVisitsExperimentAssignment
+    /** Favorites availability and experiment rollout when supplied */
+    readonly favorites?: {
+        /** Whether this account can use the feature */
+        readonly enabled: boolean
+        /** Whether the experiment is enabled */
+        readonly experimentEnabled: boolean
+    }
+    /** Polls availability and experiment rollout when supplied */
+    readonly polls?: {
+        /** Whether this account can use the feature */
+        readonly enabled: boolean
+        /** Whether the experiment is enabled */
+        readonly experimentEnabled: boolean
+    }
+    /** Self-assignable roles availability and experiment rollout when supplied */
+    readonly selfAssignableRoles?: {
+        /** Whether this account can use the feature */
+        readonly enabled: boolean
+        /** Whether the experiment is enabled */
+        readonly experimentEnabled: boolean
+    }
     /** Deeply frozen raw assignment object returned by Fluxer */
     readonly raw: Readonly<Record<string, unknown>>
 }

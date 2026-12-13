@@ -1,3 +1,4 @@
+import type { PollVotersQuery, MessageUser } from "#sdk/messages"
 import type {
     MessageSearchContext,
     MessageSearchIterationLimits,
@@ -81,6 +82,23 @@ import type {
  */
 
 export interface Messages<M extends MessageCore = Message> {
+    /** End an active poll sent by this bot and return the updated message. Final counts may arrive later.
+     * Fluxer rejects expired polls and other authors' messages. Cancellation cannot undo a completed change
+     */
+    endPoll(
+        target: MessageReference,
+        options?: RequestOptions,
+    ): ResultAsync<M, MessageOperationFailure | CancelledError | ConfigurationError>
+    /** Read one uncached page of voters for a positive answer ID. Defaults to 25 users, at most 100.
+     * Use the last user ID as after to continue. Hidden counts prevent access. Anonymous polls require
+     * moderator visibility at creation and SeeVotesOnAnonymousPolls. Bots cannot vote
+     */
+    fetchPollVoters(
+        target: MessageReference,
+        answerId: number,
+        query?: PollVotersQuery,
+        options?: RequestOptions,
+    ): ResultAsync<readonly MessageUser[], MessageOperationFailure | CancelledError | ConfigurationError>
     /**
      * Publish an ordinary source message from an announcement channel and return its frozen updated snapshot.
      * Fluxer requires announcements and message sending enabled, SendMessages, and ManageMessages for another author's message.

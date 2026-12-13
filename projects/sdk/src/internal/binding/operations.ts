@@ -6,6 +6,9 @@
  * an existing Operation, and public member types stay in the hand-written interfaces under src/api/.
  * Implements [SDK contracts: Public API model](/docs/SDK-CONTRACTS.md#public-api-model)
  */
+import type { SelfAssignableRoleSectionInput } from "#sdk/guilds"
+import { selfRole, setSelfAssignableRoles } from "#sdk/internal/self-roles"
+import type { PollVotersQuery } from "#sdk/messages"
 import type * as Effect from "effect/Effect"
 import type { Operation } from "#sdk/errors"
 import type { MessageBuilder } from "#sdk/builders"
@@ -691,6 +694,20 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         guilds: {
+            setSelfAssignableRoles: op(
+                2,
+                (
+                    owner: Owner,
+                    guildId: string,
+                    sections: readonly SelfAssignableRoleSectionInput[],
+                    options?: AuditedRequestOptions,
+                ) =>
+                    owner.guild(
+                        "guilds.setSelfAssignableRoles",
+                        () => setSelfAssignableRoles(guildId, sections),
+                        options,
+                    ),
+            ),
             fetchCounts: op(1, (owner: Owner, guildIds: readonly string[], options?: RequestOptions) =>
                 owner.counts.fetchGuilds(guildIds, options),
             ),
@@ -811,6 +828,12 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         members: {
+            addSelfRole: op(2, (owner: Owner, guildId: string, roleId: string, options?: AuditedRequestOptions) =>
+                owner.guild("members.addSelfRole", () => selfRole(guildId, roleId, true), options),
+            ),
+            removeSelfRole: op(2, (owner: Owner, guildId: string, roleId: string, options?: AuditedRequestOptions) =>
+                owner.guild("members.removeSelfRole", () => selfRole(guildId, roleId, false), options),
+            ),
             iterateChunks: custom("members.iterateChunks"),
             setRoles: op(
                 2,
@@ -1074,6 +1097,25 @@ function defineOperations<M extends MessageCore>() {
             stream: custom("attachments.stream"),
         },
         messages: {
+            endPoll: named(
+                "endPoll",
+                op(1, (owner: Owner, target: MessageReference, options?: RequestOptions) =>
+                    owner.endPoll(target, options),
+                ),
+            ),
+            fetchPollVoters: named(
+                "fetchPollVoters",
+                op(
+                    3,
+                    (
+                        owner: Owner,
+                        target: MessageReference,
+                        answerId: number,
+                        query?: PollVotersQuery,
+                        options?: RequestOptions,
+                    ) => owner.fetchPollVoters(target, answerId, query, options),
+                ),
+            ),
             publish: named(
                 "publish",
                 op(1, (owner: Owner, target: MessageReference, options?: RequestOptions) =>

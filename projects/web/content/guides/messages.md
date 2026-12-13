@@ -1,7 +1,12 @@
 ---
 title: Send messages, embeds and files
 navTitle: Messages
-description: Reply, send and edit messages, build embeds, attach files and send direct messages
+description: Reply, send and edit messages, run polls, build embeds, attach files and send direct messages
+search:
+    - polls
+    - voting
+    - voters
+    - anonymous votes
 ---
 
 Start with a bot that can reply to `!ping`. Add these helpers to the [first bot example](/docs/quick-start/) and call them from a command or message [handler](/docs/glossary/#handler). They use the bot's existing `client` rather than opening another connection. The [last section](/docs/messages/#wire-it-up) shows where they plug into `runBot`
@@ -111,6 +116,28 @@ If the edit fails, the first message stays posted. If the connection fails after
 The [reliability guide](/docs/reliability/) explains these uncertain writes and when a retry is safe
 
 </details>
+
+## Run a poll
+
+A poll can be the whole message. The channel must support polls and the bot needs **Create polls** in a community. If Fluxer returns `POLLS_UNAVAILABLE`, check the rollout for the bot and community before retrying
+
+```ts
+import type { Client } from "@neontechspace/fluxerly"
+
+export function chooseDay(client: Client, channelId: string) {
+    return client.messages.send(channelId, {
+        poll: {
+            question: "Which day works best?",
+            answers: [{ text: "Friday" }, { text: "Saturday" }],
+            durationHours: 24,
+        },
+    })
+}
+```
+
+Keep the successful result's message ID and channel ID. The bot can [end its own poll early](/docs/api/js-ts/messages/#messages-endpoll) but cannot vote or edit the question. Fetch the message again for current results. Wait for `poll.results.isFinalized` before announcing a winner
+
+Hidden counts differ from zero votes. If `poll.results.answerCounts` is absent, keep the breakdown private. An anonymous poll can still let authorized moderators [read voters](/docs/api/js-ts/messages/#messages-fetchpollvoters) if the channel allowed that when the poll was posted. Check `poll.moderatorsSeeVotes` before promising anonymity
 
 ## Build an embed
 

@@ -312,7 +312,7 @@ export interface WebhookForumPostOptions {
  * For a new message, supply text, embeds, uploads or stickers and omit messageReference.
  * For a reply, add a reply reference and write the content or attachments normally.
  * For a forward, supply a forward reference and optional nonce, sender, flags or mention overrides.
- * Forwards cannot also contain new text, embeds, stickers or uploads. As in Fluxer, null, empty or blank content,
+ * Forwards cannot also contain a poll, new text, embeds, stickers or uploads. As in Fluxer, null, empty or blank content,
  * empty embed, upload and sticker lists and null stickers count as none, so a forward may carry them.
  * Fluxer rejects missing or cross-channel reply or forward targets, and forwards must reference a message posted by
  * this webhook or Fluxer answers `UNKNOWN_MESSAGE` (reason `notFound`). Replies to another author's message omit

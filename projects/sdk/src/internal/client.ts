@@ -9,6 +9,7 @@
  * Invariant: The client manages its assigned sessions as one lifetime, spaces out Identify sends, coordinates initial state
  * delivery with subscription setup and retains one lifetime outcome. Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
  */
+import type { PollVotersQuery } from "#sdk/messages"
 import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
@@ -1219,6 +1220,12 @@ export class ClientOwner<M extends MessageCore = Message> {
         options?: RequestOptions,
     ) {
         return ops.sendDirectMessageOperation(this.#operations, rawUserId, input, options)
+    }
+    fetchPollVoters(target: MessageReference, answerId: number, query?: PollVotersQuery, options?: RequestOptions) {
+        return this.#open((token) => this.rest.fetchPollVoters(token, target, answerId, query, options))
+    }
+    endPoll(target: MessageReference, options?: RequestOptions) {
+        return this.#open((token) => this.rest.endPoll(token, target, options))
     }
     fetchReactionUsers(
         target: MessageReference,

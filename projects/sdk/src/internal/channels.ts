@@ -199,6 +199,7 @@ const editRules: FieldRules = {
         integerField(1, 100, "Channel voiceConnectionLimit must be null or an integer from 1 through 100"),
     ),
     nsfw: nullable(booleanField(nsfwExplanation)),
+    moderatorsSeeAnonymousVotes: booleanField("Channel moderatorsSeeAnonymousVotes must be boolean"),
     nsfwOverride: nullable(booleanField("Channel nsfwOverride must be boolean or null")),
     contentWarningLevel: choiceField([0, 1], "Channel contentWarningLevel must be 0 or 1"),
     contentWarningText: nullable(
@@ -345,6 +346,7 @@ function validateOptionalFields(
               "userLimit",
               "voiceConnectionLimit",
               "nsfw",
+              "moderatorsSeeAnonymousVotes",
               "nsfwOverride",
               "contentWarningLevel",
               "contentWarningText",
@@ -610,6 +612,9 @@ function channelBody(input: ChannelCreate | ChannelEdit, create: boolean): strin
         ...(input.voiceConnectionLimit === undefined ? {} : { voice_connection_limit: input.voiceConnectionLimit }),
         ...(permissionOverwrites === undefined ? {} : { permission_overwrites: permissionOverwrites }),
         ...(input.nsfw === undefined ? {} : { nsfw: input.nsfw }),
+        ...(input.moderatorsSeeAnonymousVotes === undefined
+            ? {}
+            : { moderators_see_anonymous_votes: input.moderatorsSeeAnonymousVotes }),
         ...(input.nsfwOverride === undefined ? {} : { nsfw_override: input.nsfwOverride }),
         ...(input.contentWarningLevel === undefined ? {} : { content_warning_level: input.contentWarningLevel }),
         ...(input.contentWarningText === undefined ? {} : { content_warning_text: input.contentWarningText }),

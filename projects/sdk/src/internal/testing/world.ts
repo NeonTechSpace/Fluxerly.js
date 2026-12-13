@@ -4,6 +4,7 @@
  * same world state, permission enforcement, role hierarchy and REST route handlers.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import type { RestRoutes } from "#sdk/rest-routes"
 import { AuditLogActions } from "../../audit-logs.js"
 import { Permissions } from "../../guilds.js"
 import { normalizeText } from "../text-normalize.js"
@@ -261,7 +262,7 @@ interface WorldState {
     readonly defaultSyncGateway: boolean
     activeEmit: ((type: string, payload: unknown) => void) | undefined
     pinSequence: number
-    readonly recordReaction: (messageId: string, emoji: string, userId: string, action: "add" | "remove") => void
+    readonly recordReaction: (messageId: string, emoji: string, userId: string, action: "add" | "remove") => boolean
     readonly clearReactions: (messageId: string, emoji?: string) => void
     readonly reactions: (messageId: string) => readonly TestWorldReactionState[]
 }
@@ -664,6 +665,49 @@ function queryAuditLogs(state: WorldState, guildState: InternalGuildState, reque
     return { audit_log_entries: pageEntries, users, webhooks: [], threads }
 }
 
+/** The deterministic world has no human voters or clock-driven jobs. Empty tallies
+ * finalize on explicit close. Tests with votes can register their own REST responses */
+function worldPoll(body: Record<string, unknown>, canInspect: boolean): WireMessage["poll"] {
+    if (!isPlainObject(body.poll) || !Array.isArray(body.poll.answers) || !isPlainObject(body.poll.question))
+        return undefined
+    const input = body.poll as NonNullable<RestRoutes["POST /channels/{channel_id}/messages"]["input"]["body"]["poll"]>
+    const anonymous = input.anonymous_voting ?? false
+    const visibility = input.results_visibility ?? (anonymous ? 2 : 0)
+    const duration = input.duration ?? 24
+    if (!Number.isInteger(duration) || duration < 1 || duration > 768) return undefined
+    const answers = input.answers.map(({ poll_media: { text, emoji } }, index) =>
+        Object.freeze({
+            answer_id: index + 1,
+            poll_media: Object.freeze({
+                text: normalizeText(text),
+                ...(emoji?.name || emoji?.id != null
+                    ? {
+                          emoji: Object.freeze({
+                              id: emoji.id == null ? null : String(emoji.id),
+                              name: emoji.name ?? "custom",
+                          }),
+                      }
+                    : {}),
+            }),
+        }),
+    )
+    return Object.freeze({
+        question: Object.freeze({ text: normalizeText(input.question.text) }),
+        answers: Object.freeze(answers),
+        expiry: new Date(fixtureEpochMs + duration * 3600000).toISOString(),
+        allow_multiselect: input.allow_multiselect ?? false,
+        anonymous_voting: anonymous,
+        moderators_see_votes: anonymous && canInspect,
+        results_visibility: visibility,
+        layout_type: 1,
+        results: Object.freeze({
+            total_votes: 0,
+            is_finalized: false,
+            ...(visibility === 0 ? { answer_counts: Object.freeze([]) } : {}),
+        }),
+    })
+}
+
 function buildWorldMessage(
     state: WorldState,
     input: {
@@ -903,8 +947,99 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
     add("POST /channels/:channelId/typing", (request) => answer(request, 204))
 }
 
+// packages/constants/src/SelfAssignableRoleRules.ts at 9f5fcfc3 checks channel
+// grants as well as guild permissions, and orders tied positions by snowflake
+const moderatorBits =
+    Permissions.Administrator |
+    Permissions.KickMembers |
+    Permissions.BanMembers |
+    Permissions.ModerateMembers |
+    Permissions.ManageNicknames |
+    Permissions.ManageRoles
+const blockedChoiceBits =
+    moderatorBits |
+    Permissions.ManageChannels |
+    Permissions.ManageGuild |
+    Permissions.ViewAuditLog |
+    Permissions.ManageMessages |
+    Permissions.MentionEveryone |
+    Permissions.MuteMembers |
+    Permissions.DeafenMembers |
+    Permissions.MoveMembers |
+    Permissions.ManageWebhooks |
+    Permissions.ManageExpressions |
+    Permissions.PinMessages |
+    Permissions.BypassSlowmode |
+    Permissions.ModerateStage |
+    Permissions.PrioritySpeaker |
+    Permissions.CreateExpressions |
+    Permissions.UpdateRtcRegion |
+    Permissions.ManageThreads
+
+function eligibleRole(guild: InternalGuildState, role: WireRole) {
+    if ((BigInt(role.permissions) & blockedChoiceBits) !== 0n) return false
+    for (const channel of guild.channels.values()) {
+        if (
+            readWireOverwrites(channel).some(
+                (entry) => entry.type === 0 && entry.id === role.id && (BigInt(entry.allow) & blockedChoiceBits) !== 0n,
+            )
+        )
+            return false
+    }
+    for (const other of guild.roles.values()) {
+        if (other.id === guild.guild.id || (BigInt(other.permissions) & moderatorBits) === 0n) continue
+        if (role.position > other.position || (role.position === other.position && BigInt(role.id) <= BigInt(other.id)))
+            return false
+    }
+    return true
+}
+
 function installRoleAndMemberRoutes(ctx: RouteContext): void {
     const { state, answer, notFound, guardWrite, dispatch, add } = ctx
+
+    add("PUT /guilds/:guildId/self-assignable-roles", (request) => {
+        const guildId = request.path.split("/")[2]
+        const guildState = guildId ? state.guildStates.get(guildId) : undefined
+        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
+        const guard = guardWrite({
+            request,
+            guildState,
+            requiredBits: Permissions.ManageGuild | Permissions.ManageRoles,
+        })
+        if (guard.denied) return guard.response
+        if (!isPlainObject(request.body) || !Array.isArray(request.body.sections))
+            return answer(request, 400, { code: "INVALID_FORM_BODY" })
+        const body = request.body as RestRoutes["PUT /guilds/{guild_id}/self-assignable-roles"]["input"]["body"]
+        const sections = Object.freeze(
+            body.sections.map((section) =>
+                Object.freeze({
+                    id: section.id == null ? state.fixtures.nextId() : String(section.id),
+                    content: section.content ?? "",
+                    roles: Object.freeze(
+                        section.roles.map((role) =>
+                            Object.freeze({ id: String(role.id), description: role.description ?? "" }),
+                        ),
+                    ),
+                    max_roles: section.max_roles ?? null,
+                    required_role_ids: Object.freeze((section.required_role_ids ?? []).map(String)),
+                }),
+            ),
+        )
+        const seen = new Set<string>()
+        for (const section of sections) {
+            for (const role of section.roles) {
+                const found = guildState.roles.get(role.id)
+                if (!found || role.id === guildId || seen.has(role.id) || !eligibleRole(guildState, found))
+                    return answer(request, 400, { code: "INVALID_FORM_BODY" })
+                seen.add(role.id)
+            }
+        }
+        const guild = Object.freeze({ ...guildState.guild, self_assignable_role_sections: sections })
+        guildState.guild = guild
+        state.guilds.set(guild.id, guild)
+        dispatch("GUILD_UPDATE", guild)
+        return answer(request, 200, sections, guard.violation ? { capabilityViolation: guard.violation } : undefined)
+    })
 
     // Role CRUD
     add("POST /guilds/:guildId/roles", (request) => {
@@ -1037,6 +1172,28 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         })
         if (guard.denied) return guard.response
         guildState.roles.delete(existing.id)
+        const sections = guildState.guild.self_assignable_role_sections
+        if (
+            sections?.some(
+                (section) =>
+                    section.roles.some((role) => role.id === existing.id) ||
+                    section.required_role_ids.includes(existing.id),
+            )
+        ) {
+            const pruned = sections.map((section) =>
+                Object.freeze({
+                    ...section,
+                    roles: Object.freeze(section.roles.filter((role) => role.id !== existing.id)),
+                    required_role_ids: Object.freeze(section.required_role_ids.filter((id) => id !== existing.id)),
+                }),
+            )
+            guildState.guild = Object.freeze({
+                ...guildState.guild,
+                self_assignable_role_sections: Object.freeze(pruned),
+            })
+            state.guilds.set(guildState.guild.id, guildState.guild)
+            dispatch("GUILD_UPDATE", guildState.guild)
+        }
         for (const [memberId, member] of guildState.members) {
             if (member.roles.includes(existing.id)) {
                 guildState.members.set(
@@ -1069,19 +1226,33 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
     })
 
     // Member single-role add/remove
-    add("PUT /guilds/:guildId/members/:userId/roles/:roleId", (request) => {
+    const changeRole = (request: TestRequest) => {
         const [, , guildId, , userId, , roleId] = request.path.split("/")
         const guildState = guildId ? state.guildStates.get(guildId) : undefined
         if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
-        const member = userId ? guildState.members.get(userId) : undefined
+        const member =
+            userId === "@me" ? currentBotMember(state, guildState) : userId ? guildState.members.get(userId) : undefined
         if (!member) return notFound(request, "UNKNOWN_MEMBER", "Unknown Member")
         const role = roleId ? guildState.roles.get(roleId) : undefined
         if (!role || role.id === guildState.guild.id) return notFound(request, "UNKNOWN_ROLE", "Unknown Role")
+        const addRole = request.method === "PUT"
+        const section =
+            userId === "@me" &&
+            guildState.guild.features.includes("SELF_ASSIGNABLE_ROLES_ENABLED") &&
+            (!addRole || eligibleRole(guildState, role))
+                ? guildState.guild.self_assignable_role_sections?.find(
+                      (group) =>
+                          group.roles.some((option) => option.id === role.id) &&
+                          (!group.required_role_ids.length ||
+                              group.required_role_ids.some((id) => member.roles.includes(id))),
+                  )
+                : undefined
         const guard = guardWrite({
             request,
             guildState,
-            requiredBits: Permissions.ManageRoles,
+            requiredBits: section ? 0n : Permissions.ManageRoles,
             checkExtra: () =>
+                section !== undefined ||
                 canManageWorldRole({
                     guild: guildState.guild,
                     actor: currentBotMember(state, guildState),
@@ -1091,51 +1262,30 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         })
         if (guard.denied) return guard.response
         const oldRoles = [...member.roles]
-        const nextRoles = oldRoles.includes(role.id) ? oldRoles : [...oldRoles, role.id]
+        let nextRoles = oldRoles.filter((id) => id !== role.id)
+        if (addRole) {
+            if (section?.max_roles != null && !oldRoles.includes(role.id)) {
+                const choices = new Set(section.roles.map((choice) => choice.id))
+                if (section.max_roles === 1) nextRoles = nextRoles.filter((id) => !choices.has(id))
+                else if (nextRoles.filter((id) => choices.has(id)).length >= section.max_roles)
+                    return answer(request, 400, { code: "MAX_SELF_ASSIGNED_ROLES" })
+            }
+            nextRoles = oldRoles.includes(role.id) ? oldRoles : [...nextRoles, role.id]
+        }
         const updated: WireMember = Object.freeze({ ...member, roles: Object.freeze(nextRoles) })
         guildState.members.set(member.user.id, updated)
         recordAudit(state, guildState, request, {
             actionType: AuditLogActions.MemberRoleUpdate,
             targetId: member.user.id,
+            ...(section ? { options: { self_assignable: true } } : {}),
             changes: [{ key: "roles", old_value: oldRoles, new_value: nextRoles }],
         })
         dispatch("GUILD_MEMBER_UPDATE", updated)
         return answer(request, 204, undefined, guard.violation ? { capabilityViolation: guard.violation } : undefined)
-    })
+    }
 
-    add("DELETE /guilds/:guildId/members/:userId/roles/:roleId", (request) => {
-        const [, , guildId, , userId, , roleId] = request.path.split("/")
-        const guildState = guildId ? state.guildStates.get(guildId) : undefined
-        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
-        const member = userId ? guildState.members.get(userId) : undefined
-        if (!member) return notFound(request, "UNKNOWN_MEMBER", "Unknown Member")
-        const role = roleId ? guildState.roles.get(roleId) : undefined
-        if (!role || role.id === guildState.guild.id) return notFound(request, "UNKNOWN_ROLE", "Unknown Role")
-        const guard = guardWrite({
-            request,
-            guildState,
-            requiredBits: Permissions.ManageRoles,
-            checkExtra: () =>
-                canManageWorldRole({
-                    guild: guildState.guild,
-                    actor: currentBotMember(state, guildState),
-                    role,
-                    roles: guildState.roles,
-                }),
-        })
-        if (guard.denied) return guard.response
-        const oldRoles = [...member.roles]
-        const nextRoles = oldRoles.filter((id) => id !== role.id)
-        const updated: WireMember = Object.freeze({ ...member, roles: Object.freeze(nextRoles) })
-        guildState.members.set(member.user.id, updated)
-        recordAudit(state, guildState, request, {
-            actionType: AuditLogActions.MemberRoleUpdate,
-            targetId: member.user.id,
-            changes: [{ key: "roles", old_value: oldRoles, new_value: nextRoles }],
-        })
-        dispatch("GUILD_MEMBER_UPDATE", updated)
-        return answer(request, 204, undefined, guard.violation ? { capabilityViolation: guard.violation } : undefined)
-    })
+    add("PUT /guilds/:guildId/members/:userId/roles/:roleId", changeRole)
+    add("DELETE /guilds/:guildId/members/:userId/roles/:roleId", changeRole)
 
     const analyzeMemberPatch = (body: Record<string, unknown>, member: WireMember) => {
         let requiredBits = 0n
@@ -1520,6 +1670,9 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
                 ? { parent_id: body.parent_id === "" ? null : (body.parent_id as string | null) }
                 : {}),
             ...(typeof body.nsfw === "boolean" ? { nsfw: body.nsfw } : {}),
+            ...(typeof body.moderators_see_anonymous_votes === "boolean"
+                ? { moderators_see_anonymous_votes: body.moderators_see_anonymous_votes }
+                : {}),
             ...(typeof body.rate_limit_per_user === "number" ? { rate_limit_per_user: body.rate_limit_per_user } : {}),
             ...(hasOverwrites ? { permission_overwrites: body.permission_overwrites as unknown[] } : {}),
             ...(typeof body.type === "number" ? { type: body.type } : {}),
@@ -2064,9 +2217,9 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         }
         if (messageId && rawEmoji) {
             const decodedEmoji = safeDecodeUriSegment(rawEmoji)
-            state.recordReaction(messageId, decodedEmoji, state.botUser.id, "add")
+            const changed = state.recordReaction(messageId, decodedEmoji, state.botUser.id, "add")
             const parsedEmoji = parseTestReactionEmoji(decodedEmoji)
-            if (parsedEmoji) {
+            if (changed && parsedEmoji) {
                 dispatch("MESSAGE_REACTION_ADD", {
                     user_id: state.botUser.id,
                     channel_id: channelId!,
@@ -2101,9 +2254,9 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         if (messageId && rawEmoji && userId) {
             const actorId = userId === "@me" ? state.botUser.id : userId
             const decodedEmoji = safeDecodeUriSegment(rawEmoji)
-            state.recordReaction(messageId, decodedEmoji, actorId, "remove")
+            const changed = state.recordReaction(messageId, decodedEmoji, actorId, "remove")
             const parsedEmoji = parseTestReactionEmoji(decodedEmoji)
-            if (parsedEmoji) {
+            if (changed && parsedEmoji) {
                 dispatch("MESSAGE_REACTION_REMOVE", {
                     user_id: actorId,
                     channel_id: channelId!,
@@ -2133,9 +2286,10 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         }
         if (messageId && rawEmoji) {
             const decodedEmoji = safeDecodeUriSegment(rawEmoji)
+            const changed = state.reactionStore.get(messageId)?.has(canonicalReactionKey(decodedEmoji))
             state.clearReactions(messageId, decodedEmoji)
             const parsedEmoji = parseTestReactionEmoji(decodedEmoji)
-            if (parsedEmoji) {
+            if (changed && parsedEmoji) {
                 dispatch("MESSAGE_REACTION_REMOVE_EMOJI", {
                     channel_id: channelId!,
                     message_id: messageId,
@@ -2184,6 +2338,54 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
 
     // Stateful message create & edit
     if (statefulMessages) {
+        add("GET /channels/:channelId/polls/:messageId/answers/:answerId", (request) => {
+            const [, , channelId, , id, , answerId] = request.path.split("/")
+            const message = id ? state.messages.get(id) : undefined
+            if (!message || message.channel_id !== channelId)
+                return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
+            const poll = message.poll
+            if (!poll) return answer(request, 400, { code: "NOT_A_POLL_MESSAGE" })
+            if (!poll.answers.some((a) => String(a.answer_id) === answerId))
+                return notFound(request, "UNKNOWN_POLL_ANSWER", "Unknown Poll Answer")
+            if (
+                (poll.anonymous_voting && !poll.moderators_see_votes) ||
+                (!poll.results?.is_finalized && poll.results_visibility !== 0)
+            )
+                return ctx.forbidden(request)
+            const location = findChannelLocation(state, message.channel_id)
+            if (poll.anonymous_voting && location && location.kind !== "dm") {
+                const denied = ctx.guardRead({
+                    request,
+                    guildState: location.guildState,
+                    requiredBits: Permissions.SeeVotesOnAnonymousPolls,
+                })
+                if (denied) return denied
+            }
+            return answer(request, 200, { users: [] })
+        })
+        add("POST /channels/:channelId/polls/:messageId/expire", (request) => {
+            const [, , channelId, , id] = request.path.split("/")
+            const message = id ? state.messages.get(id) : undefined
+            if (!message || message.channel_id !== channelId)
+                return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
+            if (!message.poll) return answer(request, 400, { code: "NOT_A_POLL_MESSAGE" })
+            if (message.author.id !== state.botUser.id)
+                return answer(request, 403, { code: "CANNOT_END_OTHER_USERS_POLL" })
+            if (message.poll.results?.is_finalized) return answer(request, 400, { code: "POLL_EXPIRED" })
+            const results = Object.freeze({
+                answer_counts: Object.freeze([]),
+                ...message.poll.results,
+                is_finalized: true,
+                total_votes: message.poll.results?.total_votes ?? 0,
+            })
+            const updated = Object.freeze({
+                ...message,
+                poll: Object.freeze({ ...message.poll, expiry: fixtureTimestamp, results }),
+            })
+            state.messages.set(message.id, updated)
+            dispatch("MESSAGE_UPDATE", updated)
+            return answer(request, 200, updated)
+        })
         add("POST /channels/:channelId/messages", (request) => {
             const [, , channelId] = request.path.split("/")
             const body = isPlainObject(request.body) ? request.body : {}
@@ -2192,6 +2394,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             if (loc && loc.kind !== "dm") {
                 let requiredBits = Permissions.ViewChannel | Permissions.SendMessages
                 if (Array.isArray(body.embeds) && body.embeds.length > 0) requiredBits |= Permissions.EmbedLinks
+                if (body.poll != null) requiredBits |= Permissions.SendPolls
                 if (request.files.length > 0) requiredBits |= Permissions.AttachFiles
                 const guard = guardWrite({
                     request,
@@ -2203,12 +2406,19 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 if (guard.denied) return guard.response
                 violation = guard.violation
             }
-            const message = buildWorldMessage(state, {
+            const poll = worldPoll(
+                body,
+                !!loc && loc.kind !== "dm" && loc.channel?.moderators_see_anonymous_votes === true,
+            )
+            if (body.poll != null && (!poll || (loc?.kind === "dm" && poll.anonymous_voting)))
+                return answer(request, 400, { code: "INVALID_FORM_BODY" })
+            const base = buildWorldMessage(state, {
                 channelId: channelId!,
                 messageId: state.fixtures.nextId(),
                 body,
                 edit: false,
             })
+            const message = poll ? Object.freeze({ ...base, poll }) : base
             state.messages.set(message.id, message)
             dispatch("MESSAGE_CREATE", {
                 ...message,
@@ -2225,6 +2435,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             const stored = messageId ? state.messages.get(messageId) : undefined
             if (stored === undefined || stored.channel_id !== channelId)
                 return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
+            if (stored.poll) return answer(request, 400, { code: "CANNOT_EDIT_POLL_MESSAGE" })
             const body = isPlainObject(request.body) ? request.body : {}
             const loc = channelId ? findChannelLocation(state, channelId) : undefined
             let violation: TestWorldCapabilityViolation | undefined
@@ -2645,14 +2856,15 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
                 reactors = new Set()
                 byEmoji.set(key, reactors)
             }
+            if (reactors.has(userId)) return false
             reactors.add(userId)
-            return
+            return true
         }
         const reactors = byEmoji?.get(key)
-        if (!reactors) return
-        reactors.delete(userId)
+        if (!reactors?.delete(userId)) return false
         if (reactors.size === 0) byEmoji!.delete(key)
         if (byEmoji!.size === 0) reactionStore.delete(messageId)
+        return true
     }
 
     const clearReactions = (messageId: string, emoji?: string) => {

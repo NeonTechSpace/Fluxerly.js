@@ -7,6 +7,7 @@
  * rate-limit rejection. Implements
  * [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import type { PollVotersQuery } from "#sdk/messages"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import type * as Redacted from "effect/Redacted"
@@ -73,7 +74,7 @@ import {
     buildFetchMessageRequest,
     buildForwardRequest,
     buildHistoryRequest,
-    buildPublishMessageRequest,
+    buildMessageActionRequest,
     buildReplyRequest,
     buildSearchRequest,
     buildTypingRequest,
@@ -85,6 +86,7 @@ import {
     buildPinsRequest,
     buildReactionRequest,
     buildReactionUsersRequest,
+    buildPollVotersRequest,
 } from "./reactions-pins.js"
 import {
     buildApplicationRequest,
@@ -239,7 +241,7 @@ export class RestOwner<M extends MessageCore = Message> {
         return this.#messageOp(
             token,
             "publish",
-            () => buildPublishMessageRequest(this.#runtime, this.#decodeMessage, target),
+            () => buildMessageActionRequest("publish", this.#runtime, this.#decodeMessage, target),
             options,
         )
     }
@@ -328,6 +330,23 @@ export class RestOwner<M extends MessageCore = Message> {
         return this.#messageOp(token, "deleteOwnMessages", () => buildDeleteOwnMessagesRequest(rawChannelId), options)
     }
 
+    fetchPollVoters(
+        token: Redacted.Redacted<string>,
+        target: MessageReference,
+        answerId: number,
+        query?: PollVotersQuery,
+        options?: RequestOptions,
+    ) {
+        return this.#messageOp(token, "fetchPollVoters", () => buildPollVotersRequest(target, answerId, query), options)
+    }
+    endPoll(token: Redacted.Redacted<string>, target: MessageReference, options?: RequestOptions) {
+        return this.#messageOp(
+            token,
+            "endPoll",
+            () => buildMessageActionRequest("endPoll", this.#runtime, this.#decodeMessage, target),
+            options,
+        )
+    }
     fetchReactionUsers(
         token: Redacted.Redacted<string>,
         target: MessageReference,

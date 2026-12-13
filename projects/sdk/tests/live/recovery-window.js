@@ -75,6 +75,7 @@ function observeGateway() {
     const originalSend = WebSocket.prototype.send
     const sockets = new Map()
     const delayedFrames = new Set()
+    let initialRateLimits = 0
     let malformed = false
     let delayRequest
 
@@ -119,6 +120,7 @@ function observeGateway() {
     WebSocket.prototype.emit = function (event, ...args) {
         if (["open", "message", "error", "close"].includes(event)) recordFor(this)
         const record = sockets.get(this)
+        if (record && event === "close") record.closeCode = args[0]
         if (record && event === "message") {
             let frame
             try {
@@ -158,8 +160,16 @@ function observeGateway() {
     return {
         initialSocket() {
             assert.ok(!malformed)
-            const entries = authenticated()
+            // Identify is only an attempt. A pre-Ready 4008 did not create a session.
+            // Keep every socket for cleanup, and count all connections after this baseline
+            const entries = authenticated().filter(([socket, record]) => {
+                if (record.closeCode !== 4008 || record.identifies !== 1 || record.ready || record.resumed) return true
+                assert.equal(socket.readyState, WebSocket.CLOSED)
+                initialRateLimits++
+                return false
+            })
             assert.equal(entries.length, 1)
+            assert.equal(sockets.size, initialRateLimits + 1)
             const [socket, record] = entries[0]
             assert.equal(record.identifies, 1)
             assert.equal(record.ready, 1)
@@ -175,7 +185,7 @@ function observeGateway() {
         },
         recoveryAfter(previous, expectedSocketCount) {
             assert.ok(!malformed)
-            assert.ok(sockets.size <= expectedSocketCount)
+            assert.ok(sockets.size <= expectedSocketCount + initialRateLimits)
             const entries = authenticated().filter(
                 ([socket]) => socket !== previous && socket.readyState === WebSocket.OPEN,
             )
@@ -190,7 +200,7 @@ function observeGateway() {
         verifyHealthy(expectedSocketCount) {
             assert.ok(!malformed)
             assert.equal(delayRequest, undefined)
-            if (expectedSocketCount !== undefined) assert.equal(sockets.size, expectedSocketCount)
+            if (expectedSocketCount !== undefined) assert.equal(sockets.size, expectedSocketCount + initialRateLimits)
             const open = authenticated().filter(([socket]) => socket.readyState === WebSocket.OPEN)
             assert.equal(open.length, 1)
         },

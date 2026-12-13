@@ -191,6 +191,7 @@ describe("Public gateway protocol constants and close code 1002", () => {
             ChannelThreads: 4,
             GuildVisits: 8,
             StageChannels: 16,
+            Favorites: 32,
         })
         expect(MemberListOps).toEqual({ Sync: 0, Ordered: 1 })
         expect(closeCodeInfo(CloseCode.protocolError)).toMatchObject({

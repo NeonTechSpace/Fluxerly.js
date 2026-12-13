@@ -71,6 +71,35 @@ function createShimPlugin(targetSdkRoot = sdkRoot) {
     }
 }
 
+// Shorten private TokenProcessor calls inside Sucrase alone. The SDK and user code
+// can use the same property names, so they must never share this mangling pass
+function compactCompiler() {
+    return {
+        name: "playground-compiler",
+        setup(plugin) {
+            plugin.onResolve({ filter: /^sucrase$/ }, () => ({ path: "sucrase", namespace: "compiler" }))
+            plugin.onLoad({ filter: /.*/, namespace: "compiler" }, async () => {
+                const compiler = await build({
+                    stdin: { contents: 'export { transform } from "sucrase"', resolveDir: webRoot },
+                    bundle: true,
+                    write: false,
+                    format: "esm",
+                    platform: "browser",
+                    target: "es2022",
+                    mangleProps: new RegExp("^(" + [
+                        "matches[1-5](?:AtIndex)?", "matchesContextual(?:AtIndex)?", "matchesContextIdAndLabel",
+                        "identifierName(?:At(?:Relative)?Index|ForToken)?", "rawCodeForToken", "stringValue(?:AtIndex|ForToken)",
+                        "previousWhitespaceAndComments", "replaceToken(?:TrimmingLeftWhitespace)?",
+                        "remove(?:InitialToken|Token|BalancedCode)", "copy(?:ExpectedToken|Token(?:WithPrefix)?)",
+                        "appendCode", "currentToken(?:Code)?", "tokenAtRelativeIndex", "currentIndex", "nextToken", "previousToken",
+                    ].join("|") + ")$"),
+                })
+                return { contents: compiler.outputFiles[0].text }
+            })
+        },
+    }
+}
+
 async function runtimeCacheKey(minify, targetSdkRoot, manifestRaw) {
     const [scriptBytes, tsconfigBytes, runtimeDirHash, sdkJsHash, esbuildVer, sucraseVer, effectVer, neverthrowVer] =
         await Promise.all([
@@ -112,7 +141,7 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
         minify,
         sourcemap: false,
         nodePaths: [join(targetSdkRoot, "node_modules"), join(sdkRoot, "node_modules"), join(webRoot, "node_modules")],
-        plugins: [createShimPlugin(targetSdkRoot)],
+        plugins: [createShimPlugin(targetSdkRoot), ...(minify ? [compactCompiler()] : [])],
         define: {
             "import.meta.url": JSON.stringify("file:///fluxerly/dist/internal/logging.js"),
             __FLUXERLY_SDK_VERSION__: JSON.stringify(manifest.version ?? "0.0.0"),

@@ -692,6 +692,8 @@ export type Operation =
     | "previewCleanup"
     | "search"
     | "fetchReactionUsers"
+    | "fetchPollVoters"
+    | "endPoll"
     | "fetchHasReaction"
     | "pin"
     | "unpin"

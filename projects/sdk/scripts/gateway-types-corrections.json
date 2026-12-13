@@ -29,6 +29,7 @@
                 "members_removed",
                 "message_id",
                 "role_name",
+                "self_assignable",
                 "temporary",
                 "type",
                 "uses"

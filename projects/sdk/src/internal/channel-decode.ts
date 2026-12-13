@@ -131,6 +131,8 @@ function decodeCommonFields(
             value.last_pin_timestamp !== null &&
             !timestamp(value.last_pin_timestamp)) ||
         (value.nsfw !== undefined && typeof value.nsfw !== "boolean") ||
+        (value.moderators_see_anonymous_votes !== undefined &&
+            typeof value.moderators_see_anonymous_votes !== "boolean") ||
         (value.nsfw_override !== undefined &&
             value.nsfw_override !== null &&
             typeof value.nsfw_override !== "boolean") ||
@@ -161,6 +163,9 @@ function decodeCommonFields(
         ...(value.last_pin_timestamp === undefined ? {} : { lastPinTimestamp: value.last_pin_timestamp }),
         ...(permissionOverwrites === undefined ? {} : { permissionOverwrites }),
         ...(value.nsfw === undefined ? {} : { nsfw: value.nsfw }),
+        ...(value.moderators_see_anonymous_votes === undefined
+            ? {}
+            : { moderatorsSeeAnonymousVotes: value.moderators_see_anonymous_votes }),
         ...(value.nsfw_override === undefined ? {} : { nsfwOverride: value.nsfw_override }),
         ...(value.content_warning_level === undefined ? {} : { contentWarningLevel: value.content_warning_level }),
         ...(value.content_warning_text === undefined ? {} : { contentWarningText: value.content_warning_text }),

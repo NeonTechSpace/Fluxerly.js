@@ -47,6 +47,8 @@ import { rejectCheck } from "./decode/trace.js"
 import type { ResourceRequest } from "./guild-cache.js"
 import type { ChannelCacheRequest } from "./channel-cache.js"
 import type { InstanceEndpointContext } from "./instance.js"
+import { mentionPreference, replyPreference } from "./decode/user.js"
+import { decodeSections } from "./self-roles.js"
 import { timestamp } from "./decode/timestamp.js"
 import { memberNickname, normalizedText as text } from "./field-text.js"
 import { decodeUser } from "./decode/user.js"
@@ -93,7 +95,6 @@ const positiveId = (value: unknown): string | undefined => {
     return id === "0" ? undefined : id
 }
 const color = (value: unknown): value is number => nonNegativeInt32(value) && value <= 0xffffff
-const mentionPreference = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2
 const guildDefaultMessageNotification = (value: unknown): value is GuildDefaultMessageNotification =>
     value === 0 || value === 1
 const guildVerificationLevel = (value: unknown): value is GuildVerificationLevel =>
@@ -397,7 +398,10 @@ export function decodeGuild(value: unknown): Guild | undefined {
         (value.max_stage_video_channel_users !== undefined && !nonNegativeInt32(value.max_stage_video_channel_users))
     )
         return undefined
+    const sections = decodeSections(value.self_assignable_role_sections)
+    if (value.self_assignable_role_sections !== undefined && sections === undefined) return undefined
     return Object.freeze({
+        ...(sections === undefined ? {} : { selfAssignableRoleSections: sections }),
         id: value.id,
         name: value.name,
         ownerId: value.owner_id,
@@ -503,6 +507,7 @@ export function decodeMember(value: unknown, guildId: string): GuildMember | und
         return undefined
     // A partial account, such as the ID and name a dispatch completes, keeps the member and leaves the account out
     const user = decodeUser(value.user)
+    const preference = replyPreference(value)
     return Object.freeze({
         guildId,
         userId: value.user.id,
@@ -520,9 +525,7 @@ export function decodeMember(value: unknown, guildId: string): GuildMember | und
         ...(value.accent_color === undefined ? {} : { accentColor: value.accent_color as number | null }),
         ...(value.profile_flags === undefined ? {} : { profileFlags: value.profile_flags as number | null }),
         // A preference this SDK version does not know is left out, so a new Fluxer value cannot fail the read
-        ...(value.mention_flags === null || mentionPreference(value.mention_flags)
-            ? { mentionFlags: value.mention_flags }
-            : {}),
+        ...(preference !== undefined ? { mentionFlags: preference } : {}),
         ...(value.mute === undefined ? {} : { isMuted: value.mute as boolean }),
         ...(value.deaf === undefined ? {} : { isDeafened: value.deaf as boolean }),
     })
@@ -765,7 +768,7 @@ export function memberEditSelf(rawGuildId: string, input: MemberProfileEdit): Gu
             "Profile flags must be an integer from 0 through 2,147,483,647",
         )
     if (input.mentionFlags !== undefined && input.mentionFlags !== null && !mentionPreference(input.mentionFlags))
-        return inputValidationFailure("mentionFlags", "allowedValue", "Mention flags must be 0, 1, or 2")
+        return inputValidationFailure("mentionFlags", "allowedValue", "Mention flags must be 0, 1, 2, 5 or 6")
     const json = JSON.stringify({
         nick: input.nickname,
         avatar: input.avatar,

@@ -53,7 +53,7 @@ const sourceRules = [
     [/^(message-cleanup|cleanup-owner)$/, ["cleanup", "cleanup-effect", "own-history"]],
     [/^(message-search|message-search-workflow)$/, ["message-content"]],
     [
-        /^(messages?|message-errors|message-fields|nonce|text|text-normalize|field-text|field-rules)$/,
+        /^(messages?|polls|message-errors|message-fields|nonce|text|text-normalize|field-text|field-rules)$/,
         ["messages", "message-content"],
     ],
     [/^(embeds|builders|colors)$/, ["message-content", "consumer-features"]],
@@ -66,7 +66,7 @@ const sourceRules = [
     [/^voice-cache$/, ["channels", "cache-collectors"]],
     [/^(threads|thread-events|voice-notes)$/, ["threads"]],
     [
-        /^(guilds|guild-cache|guild-settings|roles|role-hierarchy|role-hierarchy-workflow|moderation|timeout-state|counts)$/,
+        /^(guilds|guild-cache|guild-settings|roles|self-roles|role-hierarchy|role-hierarchy-workflow|moderation|timeout-state|counts)$/,
         ["roles", "server-settings"],
     ],
     [

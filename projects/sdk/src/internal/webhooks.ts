@@ -482,6 +482,7 @@ function avatarUrlFailure(avatarUrl: unknown): InputValidationFailure | undefine
  */
 function forwardBody(message: Record<string, unknown>): Record<string, unknown> | undefined {
     const body: Record<string, unknown> = {}
+    if (message.poll != null) return undefined
     const content = message.content
     if (content !== undefined) {
         if (content !== null && (typeof content !== "string" || normalizeText(content) !== "")) return undefined
@@ -588,7 +589,7 @@ function encodeWebhookBody(
     return inputValidationFailure(
         "messageReference",
         "relationship",
-        "Webhook messageReference must be a valid reply, or a forward with only type and source whose content is absent, null or blank, whose embeds and attachments are absent or empty and whose stickerIds are absent, empty or null",
+        "Webhook messageReference must be a valid reply, or a forward with only type and source whose poll is absent or null, whose content is absent, null or blank, whose embeds and attachments are absent or empty and whose stickerIds are absent, empty or null",
     )
 }
 
@@ -599,6 +600,7 @@ const webhookMessageKeys = [
     "embeds",
     "attachments",
     "stickerIds",
+    "poll",
     "allowedMentions",
     "flags",
     "tts",

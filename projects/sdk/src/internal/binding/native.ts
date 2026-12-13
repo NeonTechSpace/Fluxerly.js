@@ -27,10 +27,11 @@ type NativeCustomMember<M extends MessageCore, K extends CustomAdapterKey> = Ret
 >
 
 /** The native API member built from one table entry */
-export type NativeMember<E> = E extends { readonly kind: "op" | "lookup" }
-    ? Run<E> extends [infer P extends readonly unknown[], infer R]
-        ? (...args: P) => R
-        : never
+export type NativeMember<E> = E extends {
+    readonly kind: "op" | "lookup"
+    readonly run: (owner: never, ...args: infer P) => infer R
+}
+    ? (...args: P) => R
     : E extends { readonly kind: "get" }
       ? Run<E> extends [infer P extends readonly unknown[], Effect.Effect<infer A, unknown>]
           ? (...args: P) => Effect.Effect<A>

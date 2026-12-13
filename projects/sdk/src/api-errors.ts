@@ -21,6 +21,37 @@ import {
  * @category Errors
  */
 export const apiErrorMappings = {
+    UNKNOWN_POLL_ANSWER: { code: "unknownPollAnswer", explanation: "The requested poll answer does not exist" },
+    SELF_ASSIGNABLE_ROLES_UNAVAILABLE: {
+        code: "selfAssignableRolesUnavailable",
+        explanation: "Self-assignable roles are unavailable here",
+    },
+    POLL_EXPIRED: { code: "pollExpired", explanation: "The poll has already closed" },
+    POLLS_UNAVAILABLE: { code: "pollsUnavailable", explanation: "Polls are unavailable here" },
+    NOT_A_POLL_MESSAGE: { code: "notAPollMessage", explanation: "The selected message has no poll" },
+    MAX_SELF_ASSIGNED_ROLES: {
+        code: "maxSelfAssignedRoles",
+        explanation: "The member has reached the role selection limit",
+    },
+    DISCOVERY_APPLICATIONS_PAUSED: {
+        code: "discoveryApplicationsPaused",
+        explanation: "Discovery applications and listing changes are paused",
+    },
+    CANNOT_SEND_POLL_IN_PERSONAL_NOTES: {
+        code: "cannotSendPollInPersonalNotes",
+        explanation: "Personal notes cannot contain polls",
+    },
+    CANNOT_SEND_POLL_IN_CHANNEL: { code: "cannotSendPollInChannel", explanation: "This channel cannot accept polls" },
+    CANNOT_FORWARD_POLL: { code: "cannotForwardPoll", explanation: "Polls cannot be forwarded" },
+    CANNOT_END_OTHER_USERS_POLL: {
+        code: "cannotEndOtherUsersPoll",
+        explanation: "Only the poll author can end this poll",
+    },
+    CANNOT_EDIT_POLL_MESSAGE: {
+        code: "cannotEditPollMessage",
+        explanation: "Messages containing polls cannot be edited",
+    },
+    BOTS_CANNOT_VOTE: { code: "botsCannotVote", explanation: "Bots cannot vote in polls" },
     MISSING_ACCESS: { code: "missingAccess", explanation: "Fluxer denied access to the requested resource" },
     MISSING_PERMISSIONS: {
         code: "missingPermissions",
@@ -591,6 +622,19 @@ export const validationErrorMappings = {
  * @category Errors
  */
 export type ApiErrorCode =
+    | "unknownPollAnswer"
+    | "selfAssignableRolesUnavailable"
+    | "pollExpired"
+    | "pollsUnavailable"
+    | "notAPollMessage"
+    | "maxSelfAssignedRoles"
+    | "discoveryApplicationsPaused"
+    | "cannotSendPollInPersonalNotes"
+    | "cannotSendPollInChannel"
+    | "cannotForwardPoll"
+    | "cannotEndOtherUsersPoll"
+    | "cannotEditPollMessage"
+    | "botsCannotVote"
     | "missingAccess"
     | "missingPermissions"
     | "communicationDisabled"
@@ -719,6 +763,19 @@ export type ApiErrorCode =
  * @category Errors
  */
 export type ApiProviderCode =
+    | "UNKNOWN_POLL_ANSWER"
+    | "SELF_ASSIGNABLE_ROLES_UNAVAILABLE"
+    | "POLL_EXPIRED"
+    | "POLLS_UNAVAILABLE"
+    | "NOT_A_POLL_MESSAGE"
+    | "MAX_SELF_ASSIGNED_ROLES"
+    | "DISCOVERY_APPLICATIONS_PAUSED"
+    | "CANNOT_SEND_POLL_IN_PERSONAL_NOTES"
+    | "CANNOT_SEND_POLL_IN_CHANNEL"
+    | "CANNOT_FORWARD_POLL"
+    | "CANNOT_END_OTHER_USERS_POLL"
+    | "CANNOT_EDIT_POLL_MESSAGE"
+    | "BOTS_CANNOT_VOTE"
     | "MISSING_ACCESS"
     | "MISSING_PERMISSIONS"
     | "COMMUNICATION_DISABLED"
@@ -1101,6 +1158,19 @@ export function unrecognizedProviderCode(body: unknown): string | null {
  * says what to change
  */
 const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ (() => ({
+    unknownPollAnswer: "Use an answer ID from the selected poll",
+    selfAssignableRolesUnavailable: "Check the self-assignable roles rollout and guild settings",
+    pollExpired: "Fetch the latest message to check the results",
+    pollsUnavailable: "Check the poll rollout and guild settings",
+    notAPollMessage: "Choose a message with a poll",
+    maxSelfAssignedRoles: "Remove a selected role from this section before adding another",
+    discoveryApplicationsPaused: "Wait for the instance to resume discovery applications",
+    cannotSendPollInPersonalNotes: "Send the poll to a supported message channel",
+    cannotSendPollInChannel: "Choose a channel that supports polls",
+    cannotForwardPoll: "Share a link to the original message",
+    cannotEndOtherUsersPoll: "Choose an active poll sent by this bot",
+    cannotEditPollMessage: "Send a new poll with the corrected question or choices",
+    botsCannotVote: "Use messages.fetchPollVoters to read visible votes instead",
     missingPermissions:
         "Grant the bot's role the permission this operation needs in the community settings or the channel's permission overrides",
     missingAccess: `Give the bot's role ${label("ViewChannel")} for this channel or its category, and check that the bot is still in the community. For a private thread, ask a thread member to add the bot, or grant ${label("ManageThreads")} in the parent channel. Hidden community channels can also return UNKNOWN_CHANNEL (HTTP 404) instead`,

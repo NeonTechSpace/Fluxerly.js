@@ -5,6 +5,8 @@
  * issue matching Fluxer's exact limits without throwing or importing Effect or Node modules.
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
+import { encodePoll } from "./polls.js"
+import { InputValidationFailure } from "#sdk/input-validation"
 import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import { colors, type ColorInput } from "#sdk/colors"
 import {
@@ -30,6 +32,7 @@ const messageTopLevelKeys = new Set([
     "embeds",
     "attachments",
     "stickerIds",
+    "poll",
     "allowedMentions",
     "messageReference",
     "flags",
@@ -1165,6 +1168,7 @@ function validateStickersNonceAndFlags(
                 "Message flags support only SuppressEmbeds, SuppressNotifications and VoiceMessage",
             )
         } else if (isVoice) {
+            if (value.poll != null) addIssue(issues, "poll", "relationship", "A voice note cannot have a poll")
             if (summary.visibleText) {
                 addIssue(issues, "content", "relationship", "A voice note cannot have visible message content")
             }
@@ -1301,12 +1305,26 @@ export function validateMessageInput(
         normalized.content !== undefined || normalized.messageReference !== undefined,
     )
 
-    if (!visibleText && embedCount === 0 && attachmentSummary.count === 0 && stickerCount === 0) {
+    const poll = encodePoll(normalized.poll)
+    if (poll instanceof InputValidationFailure) {
+        const { path, constraint, explanation } = poll.detail
+        addIssue(
+            issues,
+            path,
+            constraint === "allowedFields"
+                ? "unknownField"
+                : constraint === "unique" || constraint === "size"
+                  ? "length"
+                  : constraint,
+            explanation,
+        )
+    }
+    if (!poll && !visibleText && embedCount === 0 && attachmentSummary.count === 0 && stickerCount === 0) {
         addIssue(
             issues,
             "input",
             "required",
-            "A message must contain visible content, an embed, an attachment or a sticker",
+            "A message must contain visible content, an embed, an attachment, a sticker or a poll",
         )
     }
 

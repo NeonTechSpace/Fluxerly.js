@@ -17,26 +17,27 @@ import { rejectCheck } from "./decode/trace.js"
 import { decodeDispatchMember } from "./guilds.js"
 import { decodeMessageUser } from "./message.js"
 
-export function encodeReactionUsersQuery(query: unknown) {
+export function encodeReactionUsersQuery(query: unknown, subject = "Reaction user") {
     const input = query === undefined ? {} : query
-    if (!record(input)) return inputValidationFailure("query", "type", "Reaction user query must be an object")
-    const unsupported = unsupportedKeyFailure(input, ["limit", "after"], "query", "the reaction user query")
+    if (!record(input)) return inputValidationFailure("query", "type", subject + " query must be an object")
+    const unsupported = unsupportedKeyFailure(
+        input,
+        ["limit", "after"],
+        "query",
+        "the " + subject.toLowerCase() + " query",
+    )
     if (unsupported) return unsupported
     const limitInput = input.limit
     const suppliedAfter = input.after
     const limit = limitInput === undefined ? 25 : limitInput
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100)
-        return inputValidationFailure(
-            "query.limit",
-            "range",
-            "Reaction user limit must be an integer from 1 through 100",
-        )
+        return inputValidationFailure("query.limit", "range", subject + " limit must be an integer from 1 through 100")
     const after = suppliedAfter === undefined ? undefined : inputId(suppliedAfter)
     if (suppliedAfter !== undefined && after === undefined)
         return inputValidationFailure(
             "query.after",
             "format",
-            "Reaction user cursor must be a decimal ID string, because JavaScript numbers cannot hold Fluxer IDs exactly",
+            subject + " cursor must be a decimal ID string, because JavaScript numbers cannot hold Fluxer IDs exactly",
         )
     const params = new URLSearchParams({ limit: String(limit) })
     if (after !== undefined) params.set("after", after)

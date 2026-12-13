@@ -143,6 +143,7 @@ test("MessageType names the type numbers Fluxer reports, and both APIs export th
         StageSpeaker: 29,
         StageRaiseHand: 30,
         StageTopic: 31,
+        PollResult: 46,
     })
     expect(NativeMessageType).toBe(MessageType)
 })

@@ -101,6 +101,8 @@ export interface Guild {
      * Read their names and images with client.instance.fetchBadges
      */
     readonly badgeIds?: readonly string[]
+    /** Ordered role choices when supplied by the server, including empty sections left by deleted roles */
+    readonly selfAssignableRoleSections?: readonly SelfAssignableRoleSection[]
     /** Bitfield of community operations temporarily disabled by Fluxer, omission means unavailable.
      * Test individual bits with GuildDisabledOperations. Unrecognized non-negative 32-bit bits are preserved.
      * Fluxer names it disabled_operations
@@ -128,6 +130,8 @@ export const GuildDisabledOperations: Readonly<{
     Reactions: 32
     /** Member list updates are disabled for this community (1 << 6) */
     MemberListUpdates: 64
+    /** Polls are disabled for this community */
+    Polls: 128
 }> = /* @__PURE__ */ Object.freeze({
     PushNotifications: 1,
     EveryoneMentions: 2,
@@ -136,6 +140,7 @@ export const GuildDisabledOperations: Readonly<{
     SendMessage: 16,
     Reactions: 32,
     MemberListUpdates: 64,
+    Polls: 128,
 })
 
 /**
@@ -380,6 +385,8 @@ export const GuildFeatureToggles: Readonly<{
     HideOwnerCrown: "HIDE_OWNER_CROWN"
     /** Let people visit the community without joining it. Fluxer enables this for new communities */
     VisitsEnabled: "VISITS_ENABLED"
+    /** Allow members to choose configured roles */
+    SelfAssignableRolesEnabled: "SELF_ASSIGNABLE_ROLES_ENABLED"
     /** Disable direct messages between community members who do not already have a direct message or friendship */
     MemberDmsDisabled: "MEMBER_DMS_DISABLED"
 }> = /* @__PURE__ */ Object.freeze({
@@ -390,6 +397,7 @@ export const GuildFeatureToggles: Readonly<{
     CloneStickerEnabled: "CLONE_STICKER_ENABLED",
     HideOwnerCrown: "HIDE_OWNER_CROWN",
     VisitsEnabled: "VISITS_ENABLED",
+    SelfAssignableRolesEnabled: "SELF_ASSIGNABLE_ROLES_ENABLED",
     MemberDmsDisabled: "MEMBER_DMS_DISABLED",
 })
 
@@ -476,6 +484,12 @@ export const GuildFeatures: Readonly<{
     AnnouncementChannelsDisabled: "ANNOUNCEMENT_CHANNELS_DISABLED"
     /** Community allows visiting without joining */
     VisitsEnabled: "VISITS_ENABLED"
+    /** Polls are available */
+    Polls: "POLLS"
+    /** Self-assignable roles are available */
+    SelfAssignableRoles: "SELF_ASSIGNABLE_ROLES"
+    /** Allow members to choose configured roles */
+    SelfAssignableRolesEnabled: "SELF_ASSIGNABLE_ROLES_ENABLED"
     /** Community disables direct messages between non-friend members */
     MemberDmsDisabled: "MEMBER_DMS_DISABLED"
     /** Community expects planned join waves */
@@ -520,6 +534,9 @@ export const GuildFeatures: Readonly<{
     VeryLargeGuild: "VERY_LARGE_GUILD",
     AnnouncementChannelsDisabled: "ANNOUNCEMENT_CHANNELS_DISABLED",
     VisitsEnabled: "VISITS_ENABLED",
+    Polls: "POLLS",
+    SelfAssignableRoles: "SELF_ASSIGNABLE_ROLES",
+    SelfAssignableRolesEnabled: "SELF_ASSIGNABLE_ROLES_ENABLED",
     MemberDmsDisabled: "MEMBER_DMS_DISABLED",
     PlannedJoinWaves: "PLANNED_JOIN_WAVES",
     StageChannels: "STAGE_CHANNELS",
@@ -805,10 +822,16 @@ export const MemberMentionPreferences: Readonly<{
     PreferMention: 1
     /** Prefer replies not to mention this member */
     PreferNoMention: 2
+    /** Prefer no mention without warning when the sender opts in */
+    PreferNoMentionNoWarning: 6
+    /** Prefer mentions without warning when the sender opts out */
+    PreferMentionNoWarning: 5
 }> = /* @__PURE__ */ Object.freeze({
     NoPreference: 0,
     PreferMention: 1,
     PreferNoMention: 2,
+    PreferNoMentionNoWarning: 6,
+    PreferMentionNoWarning: 5,
 })
 
 /**
@@ -1256,6 +1279,9 @@ export type GuildOperation =
     | "members.setDeaf"
     | "members.setRoles"
     | "members.addRole"
+    | "members.addSelfRole"
+    | "members.removeSelfRole"
+    | "guilds.setSelfAssignableRoles"
     | "members.removeRole"
     | "roles.fetchAll"
     | "roles.getAllOrFetch"
@@ -1467,3 +1493,45 @@ export const guildFeatures: GuildFeatureHelpers = /* @__PURE__ */ Object.freeze(
         return Object.freeze(next)
     },
 })
+
+/** A saved group of roles members can choose for themselves
+ * @category Guilds and members
+ */
+export interface SelfAssignableRoleSection {
+    /** Server-assigned section ID */
+    readonly id: string
+    /** Markdown shown above the choices */
+    readonly content: string
+    /** Roles in display order, with plain-text descriptions */
+    readonly roles: readonly {
+        /** ID of an existing guild role */
+        readonly id: string
+        /** Plain text displayed beside the role */
+        readonly description: string
+    }[]
+    /** Maximum simultaneous choices, or null for unlimited */
+    readonly maxRoles: number | null
+    /** Members need at least one of these roles when the list is nonempty */
+    readonly requiredRoleIds: readonly string[]
+}
+
+/** One section in a complete replacement, up to ten sections per guild
+ * @category Guilds and members
+ */
+export interface SelfAssignableRoleSectionInput {
+    /** Keep an existing section ID or omit to create a section */
+    readonly id?: string
+    /** Markdown up to 1000 characters, default empty */
+    readonly content?: string
+    /** One through 25 choices with optional plain-text descriptions up to 100 characters */
+    readonly roles: readonly {
+        /** ID of an existing guild role */
+        readonly id: string
+        /** Plain text displayed beside the role */
+        readonly description?: string
+    }[]
+    /** Limit to 1 through 25 choices. One swaps the previous choice. Omit or pass null for unlimited */
+    readonly maxRoles?: number | null
+    /** Up to 25 roles, any one required to add or remove a choice. Omit or pass an empty list for open access */
+    readonly requiredRoleIds?: readonly string[]
+}

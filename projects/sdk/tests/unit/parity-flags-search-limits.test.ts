@@ -35,6 +35,7 @@ describe("UserFlags and Guild.disabledOperations", () => {
             SendMessage: 16,
             Reactions: 32,
             MemberListUpdates: 64,
+            Polls: 128,
         })
         expect(Object.isFrozen(GuildDisabledOperations)).toBe(true)
 

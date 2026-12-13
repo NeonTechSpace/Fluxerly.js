@@ -54,6 +54,18 @@ const docsOrigin = "https://docs.fluxer.com"
  * @type {Readonly<Record<string, { type: string, words: string }>>}
  */
 const described = {
+    FAVORITES_STATE_UPDATE: {
+        type: "FavoritesStateObject & { readonly resync: boolean }",
+        words: "favorites state changed",
+    },
+    FAVORITE_ITEMS_UPDATE: {
+        type: "{ readonly items: readonly FavoriteItemObject[]; readonly version: string }",
+        words: "`items` and `version`",
+    },
+    FAVORITE_ITEM_UPDATE: {
+        type: "{readonly item: FavoriteItemObject; readonly version: string} | {readonly item: BookmarkedMessageObject; readonly version?:never}",
+        words: "`item` and `version`",
+    },
     OPERATOR_PASS_UPDATE: {
         type: "{ readonly [field: string]: unknown }",
         words: "object that `GET /v1/operator-pass/passes` returns",
@@ -422,6 +434,16 @@ export async function renderGatewayTypes(input) {
             if (!fields.some((field) => field.name === key))
                 throw new Error(`The overlay adds fields inside ${name} ${key}, which it does not list`)
         const own = literal(fields, added.within)
+        // The two kinds of favorites have different payloads. Only media favorites carry a version
+        if (name === "FAVORITE_ITEM_CREATE" || name === "FAVORITE_ITEM_DELETE") {
+            const prose = fixture.events.FAVORITE_ITEM_DELETE?.prose
+            if (!prose?.includes("bookmarked message object") || !prose.includes("no `version`"))
+                throw new Error("Review the bookmarked message dispatch variants")
+            const bookmark = objectType("/http-api/favorites/#bookmarked-message-object")
+            return name === "FAVORITE_ITEM_CREATE"
+                ? own + " | {readonly item:" + bookmark + ";readonly nonce:string|null;readonly version?:never}"
+                : own + " | {readonly item_ids:readonly string[]; readonly version:string}"
+        }
         if (!base) return own
         if (fields.length === 0) return base
         // A field the event lists replaces the base object's field of the same name

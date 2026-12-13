@@ -31,6 +31,26 @@
         "category": "paired with another field",
         "reason": "Every listed channel must belong to this guild, so a replacement alone is rejected"
     },
+    "FAVORITES_STATE_UPDATE": {
+        "category": "unhandled user-account event",
+        "reason": "Favorites and bookmarks belong to user accounts"
+    },
+    "FAVORITE_ITEMS_UPDATE": {
+        "category": "unhandled user-account event",
+        "reason": "Favorites and bookmarks belong to user accounts"
+    },
+    "FAVORITE_ITEM_CREATE": {
+        "category": "unhandled user-account event",
+        "reason": "Favorites and bookmarks belong to user accounts"
+    },
+    "FAVORITE_ITEM_DELETE": {
+        "category": "unhandled user-account event",
+        "reason": "Favorites and bookmarks belong to user accounts"
+    },
+    "FAVORITE_ITEM_UPDATE": {
+        "category": "unhandled user-account event",
+        "reason": "Favorites and bookmarks belong to user accounts"
+    },
     "FAVORITE_MEME_CREATE": {
         "category": "unhandled user-account event",
         "reason": "Saved memes of the signed-in user's account"
@@ -110,6 +130,10 @@
     "MESSAGE_ACK": {
         "category": "unhandled user-account event",
         "reason": "Read state of the signed-in user's account"
+    },
+    "MESSAGE_POLL_OWN_VOTES_UPDATE": {
+        "category": "unhandled user-account event",
+        "reason": "Only the voter's sessions receive their own choices and bots cannot vote"
     },
     "OPERATOR_PASS_UPDATE": {
         "category": "unhandled user-account event",

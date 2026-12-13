@@ -990,6 +990,8 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
  * An in-memory seeded Fluxer server with multi-guild state, roles, channels, threads, personas, members, users, direct
  * messages, bans, pins, audit logs, stateful messages, reaction tracking and opt-in permission, capability and gateway
  * synchronization. Attach to a test client through the world option or install its REST routes manually with install()
+ * Polls start with zero votes and finalize only when closed explicitly. Register REST responses for voter data or
+ * instance-specific rollout rules. Include SELF_ASSIGNABLE_ROLES_ENABLED in the guild features to exercise role choices
  *
  * @category Testing
  */

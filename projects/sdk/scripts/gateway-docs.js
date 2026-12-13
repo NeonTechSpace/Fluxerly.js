@@ -156,7 +156,10 @@ function payloadOf(text) {
         /[Tt]he payload (is|has the same fields as) (an array of every )?(?:the full |the |a |an |that guild's )?\[[^\]]+\]\(([^)]+)\)(?:(?: object)? with its \[[^\]]+\]\(([^)]+)\))?/.exec(
             text,
         )
-    if (!match) return undefined
+    if (!match) {
+        const same = /The fields are the same as \[[^\]]+\]\((#[^)]+)\)/.exec(text)
+        return same ? { link: same[1], like: /** @type {const} */ (true) } : undefined
+    }
     return {
         link: match[3],
         ...(match[2] ? { array: /** @type {const} */ (true) } : {}),
@@ -384,6 +387,10 @@ export async function writeGatewayDocs({
     }
     checkReferences([["Gateway Error", gatewayError]], objects)
     const httpObjects = await readHttpObjects(manifest, source, [
+        // The gateway describes the bookmark variant in prose after the favorite deletion table
+        ...(events.get("FAVORITE_ITEM_DELETE")?.prose.includes("bookmarked message object")
+            ? ["/http-api/favorites/#bookmarked-message-object"]
+            : []),
         ...[...events.values(), ...objects.values(), gatewayError].flatMap(({ fields }) =>
             fields.flatMap(({ shape }) => httpLinks(shape)),
         ),

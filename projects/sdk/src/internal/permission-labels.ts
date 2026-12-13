@@ -1,7 +1,7 @@
 /**
  * Fluxer's English permission labels, shared by permissionBits.label, missing-permission hints and guard denials.
  * Invariant: Each label is the title that Fluxer's own client shows for the permission, from
- * fluxer_app/src/features/permissions/utils/PermissionLabelDescriptors.ts at commit 303b2e973f, never derived from the
+ * fluxer_app/src/features/permissions/utils/PermissionLabelDescriptors.ts at commit 9f5fcfc3a0, never derived from the
  * identifier. Fluxer's client fills the mention-everyone title from its @everyone, @here and @roles placeholders
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
@@ -52,6 +52,8 @@ const permissionLabels = Object.freeze({
     UpdateRtcRegion: "Set voice region",
     ViewChannelMembers: "View channel members",
     ModerateStage: "Moderate stage",
+    SeeVotesOnAnonymousPolls: "See votes on anonymous polls",
+    SendPolls: "Create polls",
 } satisfies Record<PermissionName, string>)
 
 /** The label of a permission name already known to be valid */

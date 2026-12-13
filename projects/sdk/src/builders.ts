@@ -15,6 +15,7 @@ import {
     MessageFlags,
     type AllowedMentions,
     type MessageInput,
+    type PollInput,
     type MessageNonce,
     type MessageReference,
 } from "./messages.js"
@@ -239,6 +240,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
     private readonly embedValues: EmbedInput[] = []
     private readonly attachmentValues: AttachmentInput[] = []
     private readonly stickerValues: string[] = []
+    private pollValue?: MessageInput["poll"]
     private allowedMentionsValue: AllowedMentions | undefined
     private messageReferenceValue: MessageReference | undefined
     private flagsValue: number | undefined
@@ -256,7 +258,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
     static from<B extends boolean>(input: MessageBuilder<B>): MessageBuilder<B>
     /**
      * Create a new mutable MessageBuilder by deep-copying a text string or plain MessageInput object.
-     * Embeds, allowedMentions, messageReference, stickerIds and attachment metadata are copied, while attachment byte,
+     * Embeds, polls, allowedMentions, messageReference, stickerIds and attachment metadata are copied, while attachment byte,
      * file and stream sources stay shared just as with `attachment`.
      * Non-object input or non-array embeds, attachments or stickerIds throws ConfigurationError
      */
@@ -292,6 +294,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
         if (attachments !== undefined)
             builder.attachmentValues.push(...(attachments as readonly AttachmentInput[]).map(copyAttachment))
         if (stickerIds !== undefined) builder.stickerValues.push(...(stickerIds as readonly string[]))
+        if (source.poll !== undefined) builder.pollValue = structuredClone(source.poll as MessageInput["poll"])
         if (source.allowedMentions !== undefined)
             builder.allowedMentionsValue = copyAllowedMentions(source.allowedMentions as AllowedMentions)
         if (source.messageReference !== undefined)
@@ -311,6 +314,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
         copy.embedValues.push(...this.embedValues.map(copyEmbedInput))
         copy.attachmentValues.push(...this.attachmentValues.map(copyAttachment))
         copy.stickerValues.push(...this.stickerValues)
+        if (this.pollValue !== undefined) copy.pollValue = structuredClone(this.pollValue)
         if (this.allowedMentionsValue !== undefined)
             copy.allowedMentionsValue = copyAllowedMentions(this.allowedMentionsValue)
         if (this.messageReferenceValue !== undefined)
@@ -365,6 +369,12 @@ export class MessageBuilder<HasBody extends boolean = false> {
     addAttachments(...values: readonly AttachmentInput[]): MessageBuilder<HasBody>
     addAttachments(...values: readonly AttachmentInput[]): MessageBuilder<true> | MessageBuilder<HasBody> {
         this.attachmentValues.push(...values.map(copyAttachment))
+        return this as unknown as MessageBuilder<true>
+    }
+
+    /** Replace the poll with an independent copy. The message operation checks the poll before sending */
+    poll(value: PollInput): MessageBuilder<true> {
+        this.pollValue = structuredClone(value)
         return this as unknown as MessageBuilder<true>
     }
 
@@ -448,7 +458,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
     }
 
     /**
-     * Return a fresh plain `MessageInput` after selecting content, an embed, an attachment or a sticker.
+     * Return a fresh plain `MessageInput` after selecting content, an embed, an attachment, a sticker or a poll.
      * Before a body is selected, TypeScript rejects the call with an error naming selectContentEmbedAttachmentOrStickerBeforeBuild.
      * Sending or replying checks empty text, arrays, attachments and server limits, not this method.
      * JavaScript can call this on an empty builder and receive `{}`, which message operations reject locally
@@ -460,6 +470,7 @@ export class MessageBuilder<HasBody extends boolean = false> {
             ...(this.embedValues.length === 0 ? {} : { embeds: this.embedValues.map(copyEmbedInput) }),
             ...(this.attachmentValues.length === 0 ? {} : { attachments: this.attachmentValues.map(copyAttachment) }),
             ...(this.stickerValues.length === 0 ? {} : { stickerIds: [...this.stickerValues] }),
+            ...(this.pollValue === undefined ? {} : { poll: structuredClone(this.pollValue) }),
             ...(this.allowedMentionsValue === undefined
                 ? {}
                 : { allowedMentions: copyAllowedMentions(this.allowedMentionsValue) }),
@@ -506,6 +517,7 @@ const messageInputKeys: ReadonlySet<PropertyKey> = new Set([
     "embeds",
     "attachments",
     "stickerIds",
+    "poll",
     "allowedMentions",
     "messageReference",
     "flags",

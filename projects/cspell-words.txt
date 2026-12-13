@@ -63,6 +63,7 @@ zstd
 combinators
 econnreset
 enoent
+favorited
 finalizer
 finalizers
 interruptible

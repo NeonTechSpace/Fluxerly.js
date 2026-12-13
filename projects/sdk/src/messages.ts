@@ -156,6 +156,10 @@ export interface Message extends MessageReference {
     readonly mentionChannels?: readonly MessageChannelMention[] | null
     /** Reaction counts at observation time, not a list of users or counts that update after delivery */
     readonly reactions?: readonly MessageReactionSummary[] | null
+    /** Poll as observed on this message. Vote events do not rewrite cached snapshots */
+    readonly poll?: MessagePoll | null
+    /** Bookmark status when Fluxer supplies it. Bot requests generally omit this field */
+    readonly saved?: boolean
     /** Received context for a reply, forward, published copy or channel-follow notice, when supplied.
      * A channel-follow notice can identify only a source channel, without a message ID. Reading this field performs no request
      */
@@ -263,11 +267,12 @@ export interface MessageUser {
     readonly isSystem?: boolean
     /** Public account flags when supplied. Unrecognized 32-bit values are retained */
     readonly flags?: number
-    /** Account-wide reply mention preference: 0 for none, 1 to prefer a mention, or 2 to prefer no mention.
+    /** Account-wide reply mention preference: 0 for none, 1 to prefer a mention, 2 to prefer no mention.
+     * Values 5 and 6 have the same preferences as 1 and 2 without a warning on override.
      * Absent when Fluxer omits it or sends a value this SDK version does not know, so a new preference never fails the
      * read. This is displayable context only. Sending and replying continue to use explicit AllowedMentions
      */
-    readonly mentionFlags?: 0 | 1 | 2
+    readonly mentionFlags?: 0 | 1 | 2 | 5 | 6
 }
 
 /** One resolved reply supplied inline with a message.
@@ -679,6 +684,8 @@ export const MessageType: Readonly<{
     readonly StageRaiseHand: 30
     /** A notice in a stage channel that a live stage's topic changed */
     readonly StageTopic: 31
+    /** Automatic summary posted when a poll ends */
+    readonly PollResult: 46
 }> = /* @__PURE__ */ Object.freeze({
     Default: 0,
     RecipientAdd: 1,
@@ -697,6 +704,7 @@ export const MessageType: Readonly<{
     StageSpeaker: 29,
     StageRaiseHand: 30,
     StageTopic: 31,
+    PollResult: 46,
 } as const)
 
 /**
@@ -735,6 +743,16 @@ export type MessageNonce = string | number
 export type MessageBody = (
     | MessageContent<AttachmentInput>
     | {
+          /** A poll can supply the entire message */
+          readonly poll: PollInput
+          /** Optional accompanying text */
+          readonly content?: string | null
+          /** Embeds to send with the poll */
+          readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
+          /** New files to send with the poll */
+          readonly attachments?: readonly AttachmentInput[]
+      }
+    | {
           /** Text to send alongside stickers, without trimming, or null for none */
           readonly content?: string | null
           /** Embeds to display alongside stickers, as plain objects or EmbedBuilder instances */
@@ -752,6 +770,8 @@ export type MessageBody = (
      * In a direct message Fluxer first requires its global expressions feature for any custom sticker, so a sender without it gets a validation refusal instead
      */
     readonly stickerIds?: readonly string[] | null
+    /** Create a poll where enabled. Requires SendPolls in a guild. Poll messages cannot be edited or forwarded */
+    readonly poll?: PollInput | null
 }
 
 /** Text, embeds and files of a message body, where at least one of content, embeds or attachments is required.
@@ -978,4 +998,101 @@ export type MessageHistoryQuery = {
 export interface OwnMessageDeletionOptions extends RequestOptions {
     /** Must be true to acknowledge that the deletion is irreversible and cannot be rolled back */
     readonly confirm: true
+}
+
+/** A poll to send. Fluxer applies instance-specific size and duration limits
+ * @category Messages
+ */
+export interface PollInput {
+    /** Nonblank question text, normally up to 300 characters */
+    readonly question: string
+    /** Choices in display order. Fluxer assigns IDs starting at one and normally accepts one to ten choices */
+    readonly answers: readonly {
+        /** Nonblank answer text, normally up to 55 characters */
+        readonly text: string
+        /** Unicode name or custom emoji ID. Fluxer resolves custom emoji names */
+        readonly emoji?: {
+            /** Custom emoji ID */
+            readonly id?: string | null
+            /** Unicode emoji or custom emoji name */
+            readonly name?: string | null
+        } | null
+    }[]
+    /** Whole hours from creation, default 24 */
+    readonly durationHours?: number
+    /** Allow more than one choice per voter, default false */
+    readonly allowMultiselect?: boolean
+    /** Hide voter identities, subject to the channel's moderator policy. Defaults to false and unavailable in one-to-one DMs */
+    readonly anonymousVoting?: boolean
+    /** Show counts always (0), after voting (1) or after closing (2). Defaults to 2 for anonymous polls and 0 otherwise */
+    readonly resultsVisibility?: 0 | 1 | 2
+}
+
+/** A poll returned by Fluxer. Hidden counts and identities remain absent
+ * @category Messages
+ */
+export interface MessagePoll {
+    /** Question text */
+    readonly question: string
+    /** Choices in display order, with server-assigned IDs */
+    readonly answers: readonly {
+        /** Server-assigned answer ID */
+        readonly id: number
+
+        /** Answer text */
+        readonly text: string
+
+        /** Resolved answer emoji when present */
+        readonly emoji?: {
+            /** Custom emoji ID or null for Unicode */
+            readonly id: string | null
+            /** Unicode emoji or custom emoji name */
+            readonly name: string
+            /** Whether a custom emoji is animated */
+            readonly animated?: boolean
+        }
+    }[]
+    /** ISO 8601 closing time, which can precede finalization */
+    readonly expiry: string
+    /** Whether voters can choose several answers */
+    readonly allowMultiselect: boolean
+    /** Whether voter identities are hidden from ordinary members */
+    readonly anonymousVoting: boolean
+    /** Whether authorized moderators can inspect anonymous votes, fixed when the poll was posted */
+    readonly moderatorsSeeVotes: boolean
+    /** Counts appear always (0), after voting (1) or after closing (2) */
+    readonly resultsVisibility: 0 | 1 | 2
+    /** Fluxer's layout identifier, currently 1 */
+    readonly layoutType: number
+    /** Missing counts can mean hidden results. With visible counts Fluxer omits choices with zero votes */
+    readonly results?: {
+        /** Whether Fluxer has finished tallying the results */
+        readonly isFinalized: boolean
+
+        /** Total votes, including when per-answer counts are hidden */
+        readonly totalVotes: number
+
+        /** Visible counts for answers that received votes */
+        readonly answerCounts?: readonly {
+            /** Server-assigned answer ID */
+            readonly id: number
+            /** Votes for this answer */
+            readonly count: number
+            /** Whether the viewing account selected this answer, when disclosed */
+            readonly meVoted?: boolean
+        }[]
+
+        /** Answer IDs selected by the viewing account, when disclosed */
+        readonly meAnswerIds?: readonly number[]
+    }
+}
+
+/** One request for poll voters. Use the last returned user ID to request another page
+ * @category Messages
+ */
+export interface PollVotersQuery {
+    /** Maximum returned users, 1 through 100, default 25 */
+    readonly limit?: number
+    /** Exclusive user ID cursor */
+    readonly after?: string
 }

@@ -404,7 +404,8 @@ export interface GatewayOptions {
      * Fluxer still delivers MESSAGE_CREATE for a message that directly mentions the bot, @here or @everyone, but not
      * merely for a role mention, a direct message or a message the bot authored. A suppressed dispatch uses no sequence
      * number. MESSAGE_REACTION_ADD_MANY batches are generated from unsuppressed MESSAGE_REACTION_ADD dispatches, so
-     * ignoring ADD prevents batches, while ignoring MANY alone does not. The list is fixed for each session, so changing
+     * ignoring ADD prevents batches, while ignoring MANY alone does not. Poll vote batches check both their own
+     * type and the corresponding single vote type. The list is fixed for each session, so changing
      * an explicit list needs a new client. Resume retains the session's filtering.
      * Registering an event whose source dispatch types are all suppressed receives nothing, apart from the message
      * mention exceptions, and each new session logs gateway.ignoredEventRegistered at Warn for such registrations
@@ -435,7 +436,8 @@ export interface GatewayOptions {
          * Ask Fluxer to buffer community and direct-message reaction additions for 650 ms (up to 512 buffered entries),
          * cancelling additions removed within that window, and flush multi-reaction runs on the same message as
          * messageReactionAddMany (MESSAGE_REACTION_ADD_MANY) with optional guildId and per-entry member.
-         * A single addition still arrives as messageReactionAdd. This is Fluxer's DEBOUNCE_MESSAGE_REACTIONS flag,
+         * A single addition still arrives as messageReactionAdd. Large guilds can also deliver batched poll
+         * vote additions and removals, so subscribe to both single and batched vote events. This is Fluxer's DEBOUNCE_MESSAGE_REACTIONS flag,
          * value 2. Defaults to false
          */
         readonly debounceMessageReactions?: boolean

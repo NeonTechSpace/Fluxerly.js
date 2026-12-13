@@ -757,6 +757,29 @@ test.each(modes)("%s reads an announced web domain migration and records it once
     ])
 })
 
+test.each(modes)(
+    "%s exposes a temporary discovery pause independently of discovery and preserves the legacy passkey domain",
+    async (mode) => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json(
+                    document({
+                        features: { presigned_attachment_uploads: false, discovery_applications_paused: true },
+                        domain_migration: { enabled: true, passkey_legacy_rp_id: "old.example" },
+                    }),
+                ),
+            ),
+        )
+        const value = await client(mode)
+        expect(await settle(value.instance.resolve())).toMatchObject({
+            discoveryEnabled: true,
+            discoveryApplicationsPaused: true,
+            domainMigration: { passkeyLegacyRpId: "old.example" },
+        })
+    },
+)
+
 const discoveryFeatures = [
     ["true", { presigned_attachment_uploads: false, discovery_enabled: true }, true],
     ["false", { presigned_attachment_uploads: false, discovery_enabled: false }, false],
@@ -772,6 +795,7 @@ for (const [name, features, expected] of discoveryFeatures)
         const value = await client(mode)
         const resolved = await settle(value.instance.resolve())
         expect(resolved.discoveryEnabled).toBe(expected)
+        expect(resolved.discoveryApplicationsPaused).toBe(false)
     })
 
 test.each(modes)("%s rejects a discovery document whose discovery_enabled is not a boolean", async (mode) => {

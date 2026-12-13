@@ -1,30 +1,30 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "eaa1cd22808bcad47facd4b1eb25f27d730ad4b6",
+    "commit": "9f5fcfc3a05bc2b39b773121cf6733ae44f26a2f",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "41b5c273ce435023bc42397bd058cc3f13b1c12d9e02784511aee1c61a2b3d2c"
+        "sha256": "07c036481190ca83e03314d6043c92f32f8ee3c4c3e2421abfccf1bfcecaca62"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "packages/constants/src/ApiErrorCodes.ts",
-            "sha256": "9ebf383094311c9a9ac984cae31ec7874026742d38686bcad06b45593bb367fa"
+            "sha256": "78a9a42d45c6d11a4f5c6e49035eadcd76d1eebd64185788f87e860422275154"
         },
         {
             "key": "validationErrorCodes",
             "path": "packages/constants/src/ValidationErrorCodes.ts",
-            "sha256": "0eb15ff5705c2168fa83a4421ca8090a24ca1a0a4a6d45f287fe2e7f7c86bda5"
+            "sha256": "56299ef0f1d6a6ab636111a1ea1856e607fe8adb8581e157289941a5539a6b1a"
         },
         {
             "key": "channelConstants",
             "path": "packages/constants/src/ChannelConstants.ts",
-            "sha256": "1f2e9bf6a59409e4ea62aee4212e1f93c27253b1aec6a888c5f380fb7ed6362f"
+            "sha256": "c60d7fab6233c446072752867d0d21480bdcf5a42bd13d684bbcb64285d44788"
         },
         {
             "key": "guildConstants",
             "path": "packages/constants/src/GuildConstants.ts",
-            "sha256": "3c8a6ed0f54282ed3b951c9c6683d2dcd03ece24a4c7b025776b5f5f63f11446"
+            "sha256": "04ae6436aa4228241130f2d461fee959b4818a14f44c2b1ea0b236f9e5fe4fb2"
         },
         {
             "key": "threadConstants",
@@ -44,7 +44,7 @@
         {
             "key": "userConstants",
             "path": "packages/constants/src/UserConstants.ts",
-            "sha256": "c2af7f75a51b416a7233104939cb7960cc0f67730317d7c0423285167ffaf999"
+            "sha256": "499261032618426d7869c68752f59d2d6a7178df97456e8a0bd67037f71fb452"
         },
         {
             "key": "auditLogActionType",
@@ -54,7 +54,7 @@
         {
             "key": "gatewayConstants",
             "path": "packages/constants/src/GatewayConstants.ts",
-            "sha256": "42214603df0c5afea2ac325aa7cbbba93fb954de138073cc86de42321b074af8"
+            "sha256": "446f29365cefc096104412a9bb38733c95f99b244803ce321d416858e0c81bd6"
         },
         {
             "key": "stageConstants",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "5a2dd8ccd3ead727971a3f366eb2dd9cbe9c97d27d047a2e139c128bf155e031"
+            "sha256": "f725519f26818d0f7e919e1d1a018a6553367ace4d2e8609072658d348bf524c"
         },
         {
             "key": "gatewayOpcode",
@@ -94,7 +94,7 @@
         {
             "key": "gatewayIdentify",
             "path": "fluxer_gateway/src/fluxer_gateway/gateway/identify.gleam",
-            "sha256": "c6630384cd7d57910c3928db49f9fd5109c601c747be5ed33349fccfaa99a798"
+            "sha256": "7788917cfe0f49795a9b6119e7c8849785aa9561aa81828a51a74b261f08d33f"
         },
         {
             "key": "mediaAssetPath",
@@ -133,6 +133,7 @@
             "BLUESKY_OAUTH_NOT_ENABLED",
             "BOTS_CANNOT_CREATE_GUILDS",
             "BOTS_CANNOT_SEND_FRIEND_REQUESTS",
+            "BOTS_CANNOT_VOTE",
             "BOT_ALREADY_IN_GUILD",
             "BOT_IS_PRIVATE",
             "BOT_USER_AUTH_ENDPOINT_ACCESS_DENIED",
@@ -143,18 +144,24 @@
             "CANNOT_BLOCK_SYSTEM_USER",
             "CANNOT_CHANGE_CHANNEL_TYPE",
             "CANNOT_EDIT_OTHER_USER_MESSAGE",
+            "CANNOT_EDIT_POLL_MESSAGE",
+            "CANNOT_END_OTHER_USERS_POLL",
             "CANNOT_EXECUTE_ON_DM",
+            "CANNOT_FORWARD_POLL",
             "CANNOT_MODIFY_SYSTEM_WEBHOOK",
             "CANNOT_REDEEM_PLUTONIUM_WITH_VISIONARY",
             "CANNOT_REPORT_GUILD",
             "CANNOT_REPORT_OWN_GUILD",
             "CANNOT_REPORT_OWN_MESSAGE",
             "CANNOT_REPORT_YOURSELF",
+            "CANNOT_SELECT_MULTIPLE_ANSWERS",
             "CANNOT_SEND_EMPTY_MESSAGE",
             "CANNOT_SEND_FRIEND_REQUEST_TO_BLOCKED_USER",
             "CANNOT_SEND_FRIEND_REQUEST_TO_SELF",
             "CANNOT_SEND_MESSAGES_IN_NON_TEXT_CHANNEL",
             "CANNOT_SEND_MESSAGES_TO_USER",
+            "CANNOT_SEND_POLL_IN_CHANNEL",
+            "CANNOT_SEND_POLL_IN_PERSONAL_NOTES",
             "CANNOT_TRANSFER_OWNERSHIP_TO_BOT",
             "CAPTCHA_REQUIRED",
             "CHANNEL_ALREADY_FOLLOWED",
@@ -179,6 +186,7 @@
             "DIRECT_MESSAGES_DISABLED",
             "DIRECT_MESSAGE_EMAIL_VERIFICATION_REQUIRED",
             "DISCOVERY_ALREADY_APPLIED",
+            "DISCOVERY_APPLICATIONS_PAUSED",
             "DISCOVERY_APPLICATION_ALREADY_REVIEWED",
             "DISCOVERY_APPLICATION_NOT_FOUND",
             "DISCOVERY_DISABLED",
@@ -197,6 +205,9 @@
             "ENFORCEMENT_DECISION_REPLACED",
             "ENFORCEMENT_DELETION_STARTED",
             "EXPLICIT_CONTENT_CANNOT_BE_SENT",
+            "FAVORITES_UNAVAILABLE",
+            "FAVORITE_FILE_MISMATCH",
+            "FAVORITE_ITEM_UNAVAILABLE",
             "FEATURE_NOT_AVAILABLE_SELF_HOSTED",
             "FEATURE_TEMPORARILY_DISABLED",
             "FILE_SIZE_TOO_LARGE",
@@ -295,7 +306,9 @@
             "MAX_GUILD_ROLES",
             "MAX_INVITES",
             "MAX_PINNED_THREADS_IN_FORUM",
+            "MAX_POLL_VOTES",
             "MAX_REACTIONS",
+            "MAX_SELF_ASSIGNED_ROLES",
             "MAX_STICKERS",
             "MAX_THREAD_MEMBERS",
             "MAX_WEBHOOKS_PER_CHANNEL",
@@ -313,6 +326,7 @@
             "MISSING_PERMISSIONS",
             "NEW_CONVERSATIONS_LIMITED",
             "NOT_A_BOT_APPLICATION",
+            "NOT_A_POLL_MESSAGE",
             "NOT_FOUND",
             "NOT_FRIENDS_WITH_USER",
             "NOT_IMPLEMENTED",
@@ -355,6 +369,9 @@
             "PAYMENT_DISPUTE_WARNING_TOO_LATE",
             "PERSONAL_NOTES_DISABLED",
             "PLAY_INTEGRITY_APP_NOT_RECOGNIZED",
+            "POLLS_UNAVAILABLE",
+            "POLL_EXPIRED",
+            "POLL_VOTE_EMAIL_VERIFICATION_REQUIRED",
             "PREMIUM_PURCHASE_BLOCKED",
             "PREVIEW_MUST_BE_JPEG",
             "PROCESSING_FAILED",
@@ -378,6 +395,7 @@
             "RESOURCE_LOCKED",
             "RESPONSE_VALIDATION_ERROR",
             "SEARCH_INDEX_NOT_READY",
+            "SELF_ASSIGNABLE_ROLES_UNAVAILABLE",
             "SERVICE_UNAVAILABLE",
             "SESSION_TOKEN_MISMATCH",
             "SIGN_IN_CODE_EXPIRED",
@@ -438,6 +456,7 @@
             "UNCLAIMED_ACCOUNT_CANNOT_SEND_FRIEND_REQUESTS",
             "UNCLAIMED_ACCOUNT_CANNOT_SEND_MESSAGES",
             "UNCLAIMED_ACCOUNT_CANNOT_SUBMIT_REPORTS",
+            "UNCLAIMED_ACCOUNT_CANNOT_VOTE",
             "UNKNOWN_ACCOUNT_HANDOFF",
             "UNKNOWN_APPLICATION",
             "UNKNOWN_BADGE",
@@ -446,6 +465,7 @@
             "UNKNOWN_CONNECTION_PROVIDER",
             "UNKNOWN_EMOJI",
             "UNKNOWN_ENFORCEMENT_DECISION",
+            "UNKNOWN_FAVORITE_ITEM",
             "UNKNOWN_FAVORITE_MEME",
             "UNKNOWN_FORUM_TAG",
             "UNKNOWN_GIFT_CODE",
@@ -464,6 +484,7 @@
             "UNKNOWN_PASSKEY_BRIDGE",
             "UNKNOWN_PASSKEY_MIGRATION",
             "UNKNOWN_PAYMENT_DISPUTE_REVIEW",
+            "UNKNOWN_POLL_ANSWER",
             "UNKNOWN_REPORT",
             "UNKNOWN_ROLE",
             "UNKNOWN_SIGN_IN_TICKET",
@@ -512,6 +533,7 @@
             "ALL_CHANNELS_MUST_BELONG_TO_GUILD",
             "ANIMATED_AVATARS_REQUIRE_PREMIUM",
             "ANIMATED_GUILD_BANNER_REQUIRES_FEATURE",
+            "ANONYMOUS_POLL_IN_DM_NOT_ALLOWED",
             "ATTACHMENTS_NOT_ALLOWED_FOR_MESSAGE",
             "ATTACHMENT_ID_NOT_FOUND_IN_MESSAGE",
             "ATTACHMENT_MUST_BE_IMAGE",
@@ -559,7 +581,9 @@
             "DISCRIMINATOR_OUT_OF_RANGE",
             "DUPLICATE_ATTACHMENT_IDS_NOT_ALLOWED",
             "DUPLICATE_FILE_INDEX",
+            "DUPLICATE_POLL_ANSWER_IDS_NOT_ALLOWED",
             "DUPLICATE_RECIPIENTS_NOT_ALLOWED",
+            "DUPLICATE_SELF_ASSIGNABLE_ROLE",
             "EMAIL_ALREADY_IN_USE",
             "EMAIL_DELIVERY_REQUIRES_EMAIL_IDENTITY",
             "EMAIL_DOMAIN_CANNOT_RECEIVE_MAIL",
@@ -708,6 +732,11 @@
             "PASSWORD_IS_TOO_COMMON",
             "PASSWORD_LENGTH_INVALID",
             "PASSWORD_NOT_SET",
+            "POLL_ANSWERS_REQUIRED",
+            "POLL_ANSWER_TOO_LONG",
+            "POLL_DURATION_OUT_OF_RANGE",
+            "POLL_LAYOUT_TYPE_INVALID",
+            "POLL_QUESTION_TOO_LONG",
             "PRECEDING_CHANNEL_MUST_SHARE_PARENT",
             "PRECEDING_CHANNEL_NOT_IN_GUILD",
             "PRONOUNS_CHANGED_TOO_MANY_TIMES",
@@ -717,6 +746,8 @@
             "ROLE_ICON_AND_EMOJI_EXCLUSIVE",
             "ROLE_ICON_SOURCE_AND_ICON_EXCLUSIVE",
             "SEARCH_FILTER_NEEDS_MEMBERSHIP",
+            "SELF_ASSIGNABLE_ROLE_ABOVE_MODERATOR_ROLES",
+            "SELF_ASSIGNABLE_ROLE_HAS_ELEVATED_PERMISSIONS",
             "SESSION_TIMEOUT",
             "SETUP_TOKEN_INVALID",
             "SETUP_TOKEN_REQUIRED",
@@ -748,6 +779,7 @@
             "TOO_LARGE",
             "TOO_MANY_EMBEDS",
             "TOO_MANY_FILES",
+            "TOO_MANY_POLL_ANSWERS",
             "TOO_MANY_USERS_WITH_THIS_USERNAME",
             "TOO_MANY_USERS_WITH_USERNAME_TRY_DIFFERENT",
             "TOTP_NOT_ENABLED",
@@ -784,6 +816,7 @@
             "VOICE_MESSAGES_ATTACHMENT_DURATION_REQUIRED",
             "VOICE_MESSAGES_ATTACHMENT_MUST_BE_AUDIO",
             "VOICE_MESSAGES_ATTACHMENT_WAVEFORM_REQUIRED",
+            "VOICE_MESSAGES_CANNOT_HAVE_A_POLL",
             "VOICE_MESSAGES_CANNOT_HAVE_CONTENT",
             "VOICE_MESSAGES_CANNOT_HAVE_EMBEDS",
             "VOICE_MESSAGES_CANNOT_HAVE_FAVORITE_MEMES",
@@ -828,11 +861,13 @@
                 "USE_EXTERNAL_STICKERS": "137438953472",
                 "MODERATE_MEMBERS": "1099511627776",
                 "CREATE_EXPRESSIONS": "8796093022208",
+                "SEND_POLLS": "562949953421312",
                 "PIN_MESSAGES": "2251799813685248",
                 "BYPASS_SLOWMODE": "4503599627370496",
                 "UPDATE_RTC_REGION": "9007199254740992",
                 "VIEW_CHANNEL_MEMBERS": "18014398509481984",
                 "MODERATE_STAGE": "36028797018963968",
+                "SEE_VOTES_ON_ANONYMOUS_POLLS": "72057594037927936",
                 "MANAGE_THREADS": "17179869184",
                 "CREATE_PUBLIC_THREADS": "34359738368",
                 "CREATE_PRIVATE_THREADS": "68719476736",
@@ -887,6 +922,7 @@
                 "STAGE_SPEAKER": 29,
                 "STAGE_RAISE_HAND": 30,
                 "STAGE_TOPIC": 31,
+                "POLL_RESULT": 46,
                 "CLIENT_SYSTEM": 99
             },
             "MessageFlags": {
@@ -1018,7 +1054,10 @@
                 "MEMBER_DMS_DISABLED": "MEMBER_DMS_DISABLED",
                 "PLANNED_JOIN_WAVES": "PLANNED_JOIN_WAVES",
                 "STAGE_CHANNELS": "STAGE_CHANNELS",
-                "STAGE_CHANNELS_DISABLED": "STAGE_CHANNELS_DISABLED"
+                "STAGE_CHANNELS_DISABLED": "STAGE_CHANNELS_DISABLED",
+                "SELF_ASSIGNABLE_ROLES": "SELF_ASSIGNABLE_ROLES",
+                "SELF_ASSIGNABLE_ROLES_ENABLED": "SELF_ASSIGNABLE_ROLES_ENABLED",
+                "POLLS": "POLLS"
             },
             "ToggleableGuildFeatures": [
                 "CLONE_EMOJI_ENABLED",
@@ -1027,6 +1066,7 @@
                 "HIDE_OWNER_CROWN",
                 "INVITES_DISABLED",
                 "MEMBER_DMS_DISABLED",
+                "SELF_ASSIGNABLE_ROLES_ENABLED",
                 "TEXT_CHANNEL_FLEXIBLE_NAMES",
                 "VISITS_ENABLED"
             ],
@@ -1072,7 +1112,8 @@
                 "INSTANT_INVITES": 8,
                 "SEND_MESSAGE": 16,
                 "REACTIONS": 32,
-                "MEMBER_LIST_UPDATES": 64
+                "MEMBER_LIST_UPDATES": 64,
+                "POLLS": 128
             },
             "GuildMemberProfileFlags": {
                 "AVATAR_UNSET": 1,
@@ -1088,7 +1129,9 @@
             "MentionReplyPreferences": {
                 "NO_PREFERENCE": 0,
                 "PREFER_MENTION": 1,
-                "PREFER_NO_MENTION": 2
+                "PREFER_NO_MENTION": 2,
+                "PREFER_MENTION_NO_WARNING": 5,
+                "PREFER_NO_MENTION_NO_WARNING": 6
             },
             "JoinSourceTypes": {
                 "CREATOR": 0,
@@ -1161,7 +1204,8 @@
                 "flag_debounce_message_reactions": 2,
                 "flag_channel_threads": 4,
                 "flag_guild_visits": 8,
-                "flag_stage_channels": 16
+                "flag_stage_channels": 16,
+                "flag_favorites": 32
             },
             "tsOpcodes": {
                 "DISPATCH": 0,
@@ -1201,7 +1245,8 @@
                 "DEBOUNCE_MESSAGE_REACTIONS": 2,
                 "CHANNEL_THREADS": 4,
                 "GUILD_VISITS": 8,
-                "STAGE_CHANNELS": 16
+                "STAGE_CHANNELS": 16,
+                "FAVORITES": 32
             },
             "tsErrorCodes": [
                 "DM_INVALID_CHANNEL_TYPE",
@@ -1356,6 +1401,12 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": ["purge"]
                 },
+                "DELETE /guilds/{}/members/@me/roles/{}": {
+                    "method": "DELETE",
+                    "path": "/guilds/{guild_id}/members/@me/roles/{role_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "DELETE /guilds/{}/members/{}": {
                     "method": "DELETE",
                     "path": "/guilds/{guild_id}/members/{user_id}",
@@ -1450,19 +1501,19 @@
                     "method": "GET",
                     "path": "/channels/{channel_id}/messages",
                     "tokens": ["botToken", "sessionToken"],
-                    "query": ["after", "around", "before", "limit"]
+                    "query": ["after", "around", "before", "limit", "with_saved"]
                 },
                 "GET /channels/{}/messages/pins": {
                     "method": "GET",
                     "path": "/channels/{channel_id}/messages/pins",
                     "tokens": ["botToken", "sessionToken"],
-                    "query": ["before", "limit"]
+                    "query": ["before", "limit", "with_saved"]
                 },
                 "GET /channels/{}/messages/{}": {
                     "method": "GET",
                     "path": "/channels/{channel_id}/messages/{message_id}",
                     "tokens": ["botToken", "sessionToken"],
-                    "query": []
+                    "query": ["with_saved"]
                 },
                 "GET /channels/{}/messages/{}/crosspost-source": {
                     "method": "GET",
@@ -1479,6 +1530,12 @@
                 "GET /channels/{}/messages/{}/reactions/{}/users": {
                     "method": "GET",
                     "path": "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/users",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": ["after", "limit"]
+                },
+                "GET /channels/{}/polls/{}/answers/{}": {
+                    "method": "GET",
+                    "path": "/channels/{channel_id}/polls/{message_id}/answers/{answer_id}",
                     "tokens": ["botToken", "sessionToken"],
                     "query": ["after", "limit"]
                 },
@@ -1527,7 +1584,8 @@
                         "sort_by",
                         "sort_order",
                         "tag",
-                        "tag_setting"
+                        "tag_setting",
+                        "with_saved"
                     ]
                 },
                 "GET /channels/{}/users/@me/threads/archived/private": {
@@ -1968,11 +2026,17 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
+                "POST /channels/{}/polls/{}/expire": {
+                    "method": "POST",
+                    "path": "/channels/{channel_id}/polls/{message_id}/expire",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "POST /channels/{}/post-data": {
                     "method": "POST",
                     "path": "/channels/{channel_id}/post-data",
                     "tokens": ["botToken", "sessionToken"],
-                    "query": []
+                    "query": ["with_saved"]
                 },
                 "POST /channels/{}/tags": {
                     "method": "POST",
@@ -2074,7 +2138,7 @@
                     "method": "POST",
                     "path": "/search/messages",
                     "tokens": ["botToken", "sessionToken"],
-                    "query": []
+                    "query": ["with_saved"]
                 },
                 "POST /stage-instances": {
                     "method": "POST",
@@ -2154,9 +2218,21 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
+                "PUT /guilds/{}/members/@me/roles/{}": {
+                    "method": "PUT",
+                    "path": "/guilds/{guild_id}/members/@me/roles/{role_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "PUT /guilds/{}/members/{}/roles/{}": {
                     "method": "PUT",
                     "path": "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "PUT /guilds/{}/self-assignable-roles": {
+                    "method": "PUT",
+                    "path": "/guilds/{guild_id}/self-assignable-roles",
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
@@ -2335,6 +2411,7 @@
                 "BulkIgnoreFriendRequestsResponse": ["ignored_count"],
                 "BulkMessageFetchRequest": ["requests"],
                 "BulkMessageFetchResponse": ["channels"],
+                "BulkUnfavoriteRequest": ["item_ids"],
                 "CallEligibilityResponse": ["ringable", "silent"],
                 "CallRingBodySchema": ["latitude", "longitude", "recipients"],
                 "CallUpdateBodySchema": ["latitude", "longitude", "region"],
@@ -2371,6 +2448,7 @@
                     "member_count",
                     "member_ids_preview",
                     "message_count",
+                    "moderators_see_anonymous_votes",
                     "name",
                     "nicks",
                     "nsfw",
@@ -2411,6 +2489,7 @@
                     "default_thread_rate_limit_per_user",
                     "flags",
                     "icon",
+                    "moderators_see_anonymous_votes",
                     "name",
                     "nicks",
                     "nsfw",
@@ -2438,6 +2517,7 @@
                     "default_thread_rate_limit_per_user",
                     "flags",
                     "icon",
+                    "moderators_see_anonymous_votes",
                     "name",
                     "nicks",
                     "nsfw",
@@ -2619,6 +2699,7 @@
                     "anonymous_rollout_basis_points",
                     "enabled",
                     "moved_web_origins",
+                    "passkey_legacy_rp_id",
                     "passkey_migration_rp_id",
                     "rollout_salt",
                     "standalone_forwarding"
@@ -2716,6 +2797,42 @@
                 "EntranceSoundUploadRequest": ["audio", "name"],
                 "Error": ["code", "errors", "message"],
                 "ExperimentAssignmentsResponse": ["assignments", "poll_interval_seconds", "poll_jitter_percent"],
+                "FavoriteItemListResponse": ["items", "next_cursor"],
+                "FavoriteItemRequest": [
+                    "alt_text",
+                    "favorited_at",
+                    "kind",
+                    "name",
+                    "nonce",
+                    "preview",
+                    "source",
+                    "tags"
+                ],
+                "FavoriteItemResponse": [
+                    "alt_text",
+                    "content_hash",
+                    "content_type",
+                    "duration",
+                    "favorited_at",
+                    "height",
+                    "id",
+                    "is_gifv",
+                    "kind",
+                    "last_used_at",
+                    "media",
+                    "name",
+                    "nsfw",
+                    "placeholder",
+                    "proxy_url",
+                    "send_as",
+                    "size",
+                    "source",
+                    "status",
+                    "stored",
+                    "tags",
+                    "url",
+                    "width"
+                ],
                 "FavoriteMemeResponse": [
                     "alt_text",
                     "attachment_id",
@@ -2738,6 +2855,9 @@
                     "user_id",
                     "width"
                 ],
+                "FavoritesAssignmentResponse": ["enabled", "experiment_enabled"],
+                "FavoritesSearchResponse": ["items", "next_cursor", "partial", "scanned"],
+                "FavoritesStateResponse": ["mode", "ram_limit", "ready", "total", "version"],
                 "FollowedChannelResponse": ["channel_id", "webhook_id"],
                 "ForgotPasswordRequest": ["email"],
                 "ForumTagRequest": ["emoji_id", "emoji_name", "moderated", "name"],
@@ -2749,6 +2869,7 @@
                     "content",
                     "embeds",
                     "flags",
+                    "poll",
                     "sticker_ids"
                 ],
                 "FriendRequestByTagRequest": ["discriminator", "username"],
@@ -3070,6 +3191,7 @@
                     "deaf",
                     "joined_at",
                     "mention_flags",
+                    "mention_reply_flags",
                     "mute",
                     "nick",
                     "profile_flags",
@@ -3180,6 +3302,7 @@
                     "permissions",
                     "roles",
                     "rules_channel_id",
+                    "self_assignable_role_sections",
                     "splash",
                     "splash_card_alignment",
                     "splash_height",
@@ -3222,6 +3345,9 @@
                     "permissions",
                     "unicode_emoji"
                 ],
+                "GuildSelfAssignableRoleResponse": ["description", "id"],
+                "GuildSelfAssignableRoleSectionResponse": ["content", "id", "max_roles", "required_role_ids", "roles"],
+                "GuildSelfAssignableRoleSectionsUpdateRequest": ["sections"],
                 "GuildStageVoiceChannelCreateRequest": [
                     "bitrate",
                     "content_warning_level",
@@ -3425,6 +3551,7 @@
                     "account_identity",
                     "date_of_birth_step",
                     "desktop_modules_enabled",
+                    "discovery_applications_paused",
                     "discovery_enabled",
                     "email_codes",
                     "email_delivery_state",
@@ -3581,6 +3708,17 @@
                     "url",
                     "video"
                 ],
+                "MessagePollResponse": [
+                    "allow_multiselect",
+                    "anonymous_voting",
+                    "answers",
+                    "expiry",
+                    "layout_type",
+                    "moderators_see_votes",
+                    "question",
+                    "results",
+                    "results_visibility"
+                ],
                 "MessagePurgeResponse": ["deleted_count"],
                 "MessageReactionResponse": ["count", "emoji", "me"],
                 "MessageReferenceRequest": [
@@ -3596,10 +3734,12 @@
                     "attachments",
                     "content",
                     "embeds",
+                    "favorite_item_id",
                     "favorite_meme_id",
                     "flags",
                     "message_reference",
                     "nonce",
+                    "poll",
                     "sticker_ids",
                     "tts"
                 ],
@@ -3621,8 +3761,10 @@
                     "message_snapshots",
                     "nonce",
                     "pinned",
+                    "poll",
                     "reactions",
                     "referenced_message",
+                    "saved",
                     "stickers",
                     "thread",
                     "timestamp",
@@ -3953,6 +4095,18 @@
                     "withdrawal_ends_at",
                     "withdrawal_ends_on"
                 ],
+                "PollAnswerVotersResponse": ["users"],
+                "PollCreateRequest": [
+                    "allow_multiselect",
+                    "anonymous_voting",
+                    "answers",
+                    "duration",
+                    "layout_type",
+                    "question",
+                    "results_visibility"
+                ],
+                "PollVoteRequest": ["answer_ids"],
+                "PollsAssignmentResponse": ["enabled", "experiment_enabled"],
                 "PreloadMessagesRequest": ["channels"],
                 "PremiumBillingPaymentMethodResponse": [
                     "card_brand",
@@ -4111,7 +4265,14 @@
                 "ReportFlowChecklist": ["items", "min_checked", "outcome"],
                 "ReportFlowChecklistItem": ["description", "id", "label"],
                 "ReportFlowGuildSubmissionRequest": ["guild_id", "invite_code", "locale", "revision_hash", "steps"],
-                "ReportFlowMessageSubmissionRequest": ["channel_id", "locale", "message_id", "revision_hash", "steps"],
+                "ReportFlowMessageSubmissionRequest": [
+                    "channel_id",
+                    "locale",
+                    "message_id",
+                    "revision_hash",
+                    "saved_item_id",
+                    "steps"
+                ],
                 "ReportFlowNotice": ["body", "id", "title"],
                 "ReportFlowOption": ["id", "label", "outcome"],
                 "ReportFlowOutcome": ["notice_id", "reason", "screen_id", "type", "url"],
@@ -4166,6 +4327,24 @@
                 "RtcRegionResponse": ["emoji", "id", "name"],
                 "SaveMessageRequest": ["channel_id", "message_id"],
                 "SavedMessageEntryResponse": ["channel_id", "id", "message", "message_id", "status"],
+                "SavedMessageItemListResponse": ["items", "next_cursor"],
+                "SavedMessageItemResponse": [
+                    "available",
+                    "content_hidden",
+                    "edited_since_saved",
+                    "id",
+                    "kind",
+                    "message",
+                    "name",
+                    "origin",
+                    "saved_at",
+                    "snapshot",
+                    "snapshot_at",
+                    "snapshot_source",
+                    "source",
+                    "tags"
+                ],
+                "SavedMessageSearchResponse": ["items", "next_cursor", "partial", "scanned"],
                 "ScheduledSwitchToListPriceResponse": [
                     "currency",
                     "current_amount_minor",
@@ -4175,6 +4354,7 @@
                     "target_price_id"
                 ],
                 "SearchIndexNotReadyResponse": ["code", "documents_indexed", "message", "retry_after"],
+                "SelfAssignableRolesAssignmentResponse": ["enabled", "experiment_enabled"],
                 "SelfServeRefundEligibilityResponse": [
                     "cancels_subscription",
                     "cooldown_expires_at",
@@ -4270,6 +4450,7 @@
                     "member_ids_preview",
                     "message",
                     "message_count",
+                    "moderators_see_anonymous_votes",
                     "name",
                     "nicks",
                     "nsfw",
@@ -4409,6 +4590,7 @@
                     "member_count",
                     "member_ids_preview",
                     "message_count",
+                    "moderators_see_anonymous_votes",
                     "name",
                     "nicks",
                     "nsfw",
@@ -4449,6 +4631,7 @@
                 "UnfurlRequest": ["url"],
                 "UnregisterMobileDeviceRequest": ["app_id", "platform", "provider_environment", "token"],
                 "UpdateConnectionRequest": ["sort_order", "visibility_flags"],
+                "UpdateFavoriteItemRequest": ["alt_text", "name", "tags"],
                 "UpdateFavoriteMemeBodySchema": ["alt_text", "name", "tags"],
                 "UpdateGiftClaimRulesRequest": ["guild_id", "non_premium_only", "recipient_user_id"],
                 "UpdatePremiumPerksDisabledRequest": ["disabled"],
@@ -4522,6 +4705,7 @@
                     "global_name",
                     "id",
                     "mention_flags",
+                    "mention_reply_flags",
                     "system",
                     "username"
                 ],
@@ -4569,6 +4753,7 @@
                     "last_voice_activity_sharing_change_at",
                     "mature_content_unlocked",
                     "mention_flags",
+                    "mention_reply_flags",
                     "mfa_enabled",
                     "nsfw_allowed",
                     "operator_pass_badge_count_hidden",
@@ -4744,6 +4929,7 @@
                     "last_voice_activity_sharing_change_at",
                     "mature_content_unlocked",
                     "mention_flags",
+                    "mention_reply_flags",
                     "mfa_enabled",
                     "nsfw_allowed",
                     "operator_pass_badge_count_hidden",
@@ -4959,10 +5145,12 @@
                     "avatar_url",
                     "content",
                     "embeds",
+                    "favorite_item_id",
                     "favorite_meme_id",
                     "flags",
                     "message_reference",
                     "nonce",
+                    "poll",
                     "sticker_ids",
                     "thread_name",
                     "tts",
@@ -4975,10 +5163,12 @@
                     "avatar_url",
                     "content",
                     "embeds",
+                    "favorite_item_id",
                     "favorite_meme_id",
                     "flags",
                     "message_reference",
                     "nonce",
+                    "poll",
                     "sticker_ids",
                     "thread_name",
                     "tts",

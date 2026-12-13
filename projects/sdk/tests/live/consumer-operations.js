@@ -1,4 +1,4 @@
-// Consumer operations: profile banner URLs, attachment deletion, member role replacement with the designated bot and
+// Consumer operations: profile banner URLs, polls, attachment deletion, role changes for the designated bot and
 // gateway guild and channel member counts, including lost responses, cancellation and connection loss.
 // Journal `.env.test.consumer-operations.local` records the designated bot's original roles and the test role and
 // channel markers with their returned IDs. An existing journal triggers recovery only: Only the recorded roles
@@ -386,6 +386,59 @@ async function verifyAttachmentDeletion(channelId) {
     report(stage, true, { singleDispatch: true })
 }
 
+// Exercise the bot's own routes using the same zero-permission test role. This checks
+// the ManageRoles path without replacing the sandbox's member-facing role sections
+async function verifySelfRole() {
+    stage = "self_role_add"
+    const roleId = await ownedTestRole()
+    const baseline = journalBaseline()
+    await assertCurrentBotRoles(baseline)
+    await value(client.members.addSelfRole(guildId, roleId))
+    await assertCurrentBotRoles([...baseline, roleId])
+    report(stage)
+
+    stage = "self_role_remove"
+    await ownedTestRole()
+    await value(client.members.removeSelfRole(guildId, roleId))
+    await assertCurrentBotRoles(baseline)
+    report(stage)
+}
+
+async function verifyPoll(channelId) {
+    stage = "poll_create"
+    let sent
+    try {
+        sent = await value(
+            client.messages.send(channelId, {
+                poll: {
+                    question: "SDK sandbox check",
+                    answers: [{ text: "First" }, { text: "Second" }],
+                    durationHours: 1,
+                },
+            }),
+        )
+    } catch (error) {
+        // The instance can gate bot polls separately from human users
+        if (error?.apiError?.providerCode !== "POLLS_UNAVAILABLE") throw error
+        assert.equal(error.apiError.code, "pollsUnavailable")
+        report("poll_unavailable_on_instance")
+        return
+    }
+    assert.equal(sent.poll?.question, "SDK sandbox check")
+    assert.equal(sent.poll.answers.length, 2)
+    assert.equal(sent.poll.resultsVisibility, 0)
+    report(stage)
+    stage = "poll_voters"
+    const voters = await value(client.messages.fetchPollVoters(sent, sent.poll.answers[0].id, { limit: 1 }))
+    assert.ok(Array.isArray(voters) && voters.length <= 1)
+    report(stage)
+    stage = "poll_close"
+    const ended = await value(client.messages.endPoll(sent))
+    assert.equal(ended.id, sent.id)
+    assert.ok(Date.parse(ended.poll.expiry) < Date.parse(sent.poll.expiry))
+    report(stage)
+}
+
 async function verifyRoleReplacement() {
     const roleId = await ownedTestRole()
     const baseline = journalBaseline()
@@ -656,6 +709,8 @@ try {
         gateway = observeGateway()
         await verifyBanner(sdk)
         await verifyAttachmentDeletion(channel.id)
+        await verifyPoll(channel.id)
+        await verifySelfRole()
         await verifyRoleReplacement()
         await verifyCounts(channel.id)
 

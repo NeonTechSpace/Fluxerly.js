@@ -98,3 +98,20 @@ export function nativeApi(client: NativeClient) {
         )
     })
 }
+
+// Hidden counts can redact every entry in a batch and both IDs on a single change
+export const hiddenPollVote: GatewayDispatchPayloads["MESSAGE_POLL_VOTE_REMOVE"] = {
+    channel_id: "20",
+    message_id: "30",
+}
+export const hiddenPollBatch: GatewayDispatchPayloads["MESSAGE_POLL_VOTE_ADD_MANY"] = {
+    ...hiddenPollVote,
+    votes: [{}, {}],
+}
+export const deletedMediaFavorite: GatewayDispatchPayloads["FAVORITE_ITEM_DELETE"] = { item_ids: ["20"], version: "21" }
+export const deletedBookmark: GatewayDispatchPayloads["FAVORITE_ITEM_DELETE"] = {
+    kind: "message",
+    item_ids: ["20"],
+    message_ids: ["30"],
+    resync: false,
+}

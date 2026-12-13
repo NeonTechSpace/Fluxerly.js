@@ -172,6 +172,8 @@ export class MessageOperationError extends FluxerlyError {
         | "fetchHistory"
         | "search"
         | "fetchReactionUsers"
+        | "fetchPollVoters"
+        | "endPoll"
         | "fetchHasReaction"
         | "pin"
         | "unpin"

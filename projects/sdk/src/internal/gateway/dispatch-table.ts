@@ -4,6 +4,7 @@
  * subscriber delivery. Unknown types are counted and ignored, never treated as protocol failures.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import { decodePollVote, decodePollVoteBatch } from "../polls.js"
 import type { EventMap, EventName } from "#sdk/events"
 import type { MessageCore } from "#sdk/messages"
 import type { GatewayMessageDecoder } from "../message-fields.js"
@@ -578,6 +579,26 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         validate: validateDeletion,
         decode: (body) => decodeDeletion(body),
         project: (deletion, sinks) => sinks.emit("messageDelete", deletion),
+    }),
+    MESSAGE_POLL_VOTE_ADD: entry({
+        event: "messagePollVoteAdd",
+        decode: decodePollVote,
+        project: (vote, sinks) => sinks.emit("messagePollVoteAdd", vote),
+    }),
+    MESSAGE_POLL_VOTE_ADD_MANY: entry({
+        event: "messagePollVoteAddMany",
+        decode: decodePollVoteBatch,
+        project: (vote, sinks) => sinks.emit("messagePollVoteAddMany", vote),
+    }),
+    MESSAGE_POLL_VOTE_REMOVE: entry({
+        event: "messagePollVoteRemove",
+        decode: decodePollVote,
+        project: (vote, sinks) => sinks.emit("messagePollVoteRemove", vote),
+    }),
+    MESSAGE_POLL_VOTE_REMOVE_MANY: entry({
+        event: "messagePollVoteRemoveMany",
+        decode: decodePollVoteBatch,
+        project: (vote, sinks) => sinks.emit("messagePollVoteRemoveMany", vote),
     }),
     MESSAGE_DELETE_BULK: entry({
         event: "messageDeleteBulk",

@@ -95,6 +95,8 @@ export const Permissions: Readonly<{
     ModerateMembers: bigint
     /** Upload custom emoji and stickers and manage the member's own creations */
     CreateExpressions: bigint
+    /** Send polls */
+    SendPolls: bigint
     /** Pin or unpin messages, including messages written by other members */
     PinMessages: bigint
     /** Send messages without waiting for the channel's per-user slowmode delay */
@@ -107,6 +109,8 @@ export const Permissions: Readonly<{
      * stage without letting the member edit or delete the channel
      */
     ModerateStage: bigint
+    /** See votes on anonymous polls when allowed at creation */
+    SeeVotesOnAnonymousPolls: bigint
 }> = /* @__PURE__ */ Object.freeze({
     CreateInstantInvite: 1n << 0n,
     KickMembers: 1n << 1n,
@@ -146,9 +150,11 @@ export const Permissions: Readonly<{
     SendMessagesInThreads: 1n << 38n,
     ModerateMembers: 1n << 40n,
     CreateExpressions: 1n << 43n,
+    SendPolls: 1n << 49n,
     PinMessages: 1n << 51n,
     BypassSlowmode: 1n << 52n,
     UpdateRtcRegion: 1n << 53n,
     ViewChannelMembers: 1n << 54n,
     ModerateStage: 1n << 55n,
+    SeeVotesOnAnonymousPolls: 1n << 56n,
 })

@@ -92,6 +92,7 @@ function options(value: unknown): AuditLogOptions | undefined {
         (value.channel_id !== undefined && typeof value.channel_id !== "string") ||
         (value.count !== undefined && !finite(value.count)) ||
         (value.delete_member_days !== undefined && typeof value.delete_member_days !== "string") ||
+        (value.self_assignable !== undefined && typeof value.self_assignable !== "boolean") ||
         (value.delete_message_seconds !== undefined &&
             (!finite(value.delete_message_seconds) ||
                 !Number.isSafeInteger(Math.round(value.delete_message_seconds * 1000)))) ||
@@ -112,6 +113,7 @@ function options(value: unknown): AuditLogOptions | undefined {
         ...(value.channel_id === undefined ? {} : { channelId: value.channel_id }),
         ...(value.count === undefined ? {} : { count: value.count }),
         ...(value.delete_member_days === undefined ? {} : { deleteMemberDays: value.delete_member_days }),
+        ...(value.self_assignable === undefined ? {} : { selfAssignable: value.self_assignable }),
         // Fluxer records seconds, and the SDK reports milliseconds like the ban input
         ...(value.delete_message_seconds === undefined
             ? {}

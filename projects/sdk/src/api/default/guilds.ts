@@ -1,3 +1,4 @@
+import type { SelfAssignableRoleSection, SelfAssignableRoleSectionInput } from "#sdk/guilds"
 import type { CountOperationFailure, GuildCountsResult } from "#sdk/counts"
 import type {
     GuildListQuery,
@@ -230,6 +231,15 @@ export interface Guilds {
         code: string | null,
         options?: AuditedRequestOptions,
     ): ResultAsync<GuildVanityUrl, GuildOperationFailure | CancelledError | ConfigurationError>
+    /** Replace all self-assignable role sections in display order. Pass an empty array to clear them.
+     * Requires ManageGuild, ManageRoles and feature availability. Fluxer rejects unsafe roles.
+     * Returns the saved sections with IDs. Cancellation cannot undo a completed change
+     */
+    setSelfAssignableRoles(
+        guildId: string,
+        sections: readonly SelfAssignableRoleSectionInput[],
+        options?: AuditedRequestOptions,
+    ): ResultAsync<readonly SelfAssignableRoleSection[], GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Change only supplied community settings that a bot may edit.
      * Omitted fields remain unchanged, and no old settings are fetched or merged automatically

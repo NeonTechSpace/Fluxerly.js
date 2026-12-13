@@ -273,6 +273,7 @@ function domainMigration(value: unknown): InstanceDomainMigration | null {
                 ? rollout
                 : null,
         standaloneForwarding: typeof value.standalone_forwarding === "boolean" ? value.standalone_forwarding : null,
+        ...(typeof value.passkey_legacy_rp_id === "string" ? { passkeyLegacyRpId: value.passkey_legacy_rp_id } : {}),
     })
 }
 
@@ -365,6 +366,11 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
     // Fluxer documents a missing discovery_enabled as enabled, while a present non-boolean is an invalid document
     const advertisedDiscovery = value.features.discovery_enabled
     if (advertisedDiscovery !== undefined && typeof advertisedDiscovery !== "boolean") return undefined
+    if (
+        value.features.discovery_applications_paused !== undefined &&
+        typeof value.features.discovery_applications_paused !== "boolean"
+    )
+        return undefined
     const discoveryEnabled = advertisedDiscovery ?? true
     // Fluxer documents a missing proxy_attachments_through_api as false, while a present non-boolean is an invalid document
     const advertisedProxyAttachments = value.features.proxy_attachments_through_api
@@ -417,6 +423,7 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
             presignedAttachmentUploads: context.presignedAttachmentUploads,
             proxyAttachmentsThroughApi,
             discoveryEnabled,
+            discoveryApplicationsPaused: value.features.discovery_applications_paused === true,
             assets: createInstanceAssets(media, staticCdn),
             links: createInstanceLinks(webapp),
             domainMigration: domainMigration(value.domain_migration),

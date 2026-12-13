@@ -575,6 +575,22 @@ export interface Members {
         query?: MemberQuery,
         options?: RequestOptions,
     ): Effect.Effect<readonly GuildMember[], GuildOperationFailure>
+    /** Add a role to the bot itself. Fluxer checks section eligibility or ManageRoles and hierarchy.
+     * A single-choice section switches roles. Cancellation cannot undo a completed change
+     */
+    addSelfRole(
+        guildId: string,
+        roleId: string,
+        options?: AuditedRequestOptions,
+    ): Effect.Effect<void, GuildOperationFailure>
+    /** Remove a role from the bot itself. Fluxer checks section eligibility or ManageRoles and hierarchy.
+     * Cancellation cannot undo a completed change
+     */
+    removeSelfRole(
+        guildId: string,
+        roleId: string,
+        options?: AuditedRequestOptions,
+    ): Effect.Effect<void, GuildOperationFailure>
     /**
      * Grant one role to a member without replacing their other roles.
      * Use a decimal role ID, excluding the implicit everyone role.

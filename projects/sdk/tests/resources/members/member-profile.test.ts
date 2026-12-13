@@ -85,7 +85,7 @@ test("maps every member-profile edit field to its wire name in the PATCH body", 
         pronouns: "they/them",
         accentColor: 0x224466,
         profileFlags: 3,
-        mentionFlags: 2,
+        mentionFlags: 6,
     })
 
     expect(JSON.parse(validRequest(request).json!)).toEqual({
@@ -96,7 +96,7 @@ test("maps every member-profile edit field to its wire name in the PATCH body", 
         pronouns: "they/them",
         accent_color: 0x224466,
         profile_flags: 3,
-        mention_flags: 2,
+        mention_flags: 6,
     })
 })
 

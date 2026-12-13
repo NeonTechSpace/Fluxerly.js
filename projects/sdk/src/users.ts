@@ -167,12 +167,13 @@ export interface User {
     readonly isSystem: boolean
     /** Public account flags returned by Fluxer */
     readonly flags: number
-    /** Account-wide reply mention preference: 0 for none, 1 to prefer a mention, or 2 to prefer no mention.
+    /** Account-wide reply mention preference: 0 for none, 1 to prefer a mention, 2 to prefer no mention.
+     * Values 5 and 6 have the same preferences as 1 and 2 without a warning on override.
      * Absent when Fluxer omits it, which means no preference, and when Fluxer sends a value this SDK version does not
      * know, so a new preference never fails the read. This is descriptive only, and sending and replying keep using
      * explicit AllowedMentions
      */
-    readonly mentionFlags?: 0 | 1 | 2
+    readonly mentionFlags?: 0 | 1 | 2 | 5 | 6
 }
 
 /**

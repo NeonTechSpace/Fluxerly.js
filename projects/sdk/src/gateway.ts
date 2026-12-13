@@ -169,11 +169,14 @@ export const IdentifyFlags: Readonly<{
     readonly GuildVisits: 8
     /** Opt in to stage channel dispatches and stage voice joins (16) */
     readonly StageChannels: 16
+    /** User sessions with the favorites collection enabled (32) */
+    readonly Favorites: 32
 }> = Object.freeze({
     DebounceMessageReactions: InternalIdentifyFlag.debounceMessageReactions,
     ChannelThreads: InternalIdentifyFlag.channelThreads,
     GuildVisits: InternalIdentifyFlag.guildVisits,
     StageChannels: InternalIdentifyFlag.stageChannels,
+    Favorites: InternalIdentifyFlag.favorites,
 })
 
 /**

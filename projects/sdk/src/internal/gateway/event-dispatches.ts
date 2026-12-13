@@ -71,6 +71,10 @@ const eventDispatchMap = {
     messageDelete: ["MESSAGE_DELETE"],
     messageDeleteBulk: ["MESSAGE_DELETE_BULK"],
     messageReactionAdd: ["MESSAGE_REACTION_ADD"],
+    messagePollVoteRemoveMany: ["MESSAGE_POLL_VOTE_REMOVE"],
+    messagePollVoteRemove: ["MESSAGE_POLL_VOTE_REMOVE"],
+    messagePollVoteAddMany: ["MESSAGE_POLL_VOTE_ADD"],
+    messagePollVoteAdd: ["MESSAGE_POLL_VOTE_ADD"],
     // Fluxer filters ADD before buffering it, then generates MANY without filtering its name. Filtering follows ADD
     // (fluxer_gateway/src/fluxer_gateway/session/dispatch.gleam:164-166 at 99c155e3)
     messageReactionAddMany: ["MESSAGE_REACTION_ADD"],

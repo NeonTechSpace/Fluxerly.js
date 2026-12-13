@@ -216,7 +216,7 @@ export function threadCreateFromMessage(
 }
 
 /** Message input keys a post's first message accepts. A post cannot reply, and Fluxer drops a nonce and tts */
-const postMessageKeys = ["content", "embeds", "attachments", "stickerIds", "allowedMentions", "flags"]
+const postMessageKeys = ["content", "embeds", "attachments", "stickerIds", "poll", "allowedMentions", "flags"]
 
 export function threadPost<M extends MessageCore>(
     rawChannelId: string,

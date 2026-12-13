@@ -555,6 +555,8 @@ const neverEmpty: Readonly<Record<string, string>> = {
     "CHANNEL_UPDATE_BULK channels": "The document says an empty result produces no Dispatch",
     "GUILD_MEMBER_LIST_UPDATE ops[].range":
         "Each SYNC operation range is a two-element [start, end] tuple, never empty",
+    "MESSAGE_POLL_VOTE_ADD_MANY votes": "Fluxer batches multiple additions for one poll",
+    "MESSAGE_POLL_VOTE_REMOVE_MANY votes": "Fluxer batches multiple removals for one poll",
     "MESSAGE_REACTION_ADD_MANY reactions": "The event merges additions, so a window without any sends nothing",
     "STAGE_AUDIENCE_LIST_UPDATE ops[].range":
         "Each SYNC operation range is a two-element [start, end] tuple, never empty",
@@ -688,6 +690,12 @@ function judge({ replay, steps, delivers, documented, body, baseline }: Setting)
     /** The strongest result of replacing a leaf, over the values its kind and name allow */
     async function replaced(leaf: Leaf): Promise<Probed> {
         const original = valueAt(body, leaf.pointer)
+        // Each hidden vote is an empty object, so only changing the batch length can expose it
+        if (leaf.path === "votes[]" && original && typeof original === "object" && Object.keys(original).length === 0) {
+            const parent = leaf.pointer.slice(0, -1)
+            const votes = valueAt(body, parent)
+            if (Array.isArray(votes)) return probe(withValue(body, parent, [...votes, {}]))
+        }
         const name = leaf.path.split(/[.[]/).at(-1)!
         const partners = bodyLeaves.filter((other) => valueAt(body, other.pointer) === original)
         const verdicts: Probed[] = []

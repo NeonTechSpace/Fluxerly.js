@@ -4,6 +4,7 @@
  * real decoders without overrides, and one fixture set always produces the same IDs in the same call order.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import type { RestRoutes } from "#sdk/rest-routes"
 import { buildModelFixtures, type ModelFixtureIds, type ModelFixtures } from "./model-fixtures.js"
 
 export type { ModelFixtureIds, ModelFixtures }
@@ -60,6 +61,8 @@ export interface WireUser {
  * @category Testing
  */
 export interface WireGuild {
+    /** Self-assignable sections in display order, when supplied by the instance */
+    readonly self_assignable_role_sections?: RestRoutes["GET /guilds/{guild_id}"]["response"]["self_assignable_role_sections"]
     /** Guild snowflake ID */
     readonly id: string
     /** Community name */
@@ -144,6 +147,8 @@ export interface WireRole {
  * @category Testing
  */
 export interface WireChannel {
+    /** Whether future anonymous polls allow privileged voter lookup */
+    readonly moderators_see_anonymous_votes?: boolean
     /** Channel snowflake ID */
     readonly id: string
     /** Guild ID. Private channels omit it */
@@ -365,6 +370,8 @@ export interface WireGuildCreate {
  * @category Testing
  */
 export interface WireMessage {
+    /** Poll snapshot in the shape returned by Fluxer, including any visible results */
+    readonly poll?: RestRoutes["POST /channels/{channel_id}/messages"]["response"]["poll"]
     /** Message snowflake ID */
     readonly id: string
     /** Channel ID */

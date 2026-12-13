@@ -166,6 +166,23 @@ describe.each(modes)("%s test client", (mode) => {
             expect(await misuse(() => driver.emit(type, {}))).toBeInstanceOf(ConfigurationError)
     })
 
+    test("poll batches keep anonymous votes without inventing identities or dropping hidden changes", async () => {
+        const driver = await open(mode, { gateway: { ignoredEvents: "auto" } })
+        const received = first<EventMap["messagePollVoteRemoveMany"]>()
+        await driver.on("messagePollVoteRemoveMany", received.handler)
+        await driver.ready()
+        await driver.emit("MESSAGE_POLL_VOTE_REMOVE_MANY", {
+            channel_id: "20",
+            message_id: "30",
+            votes: [{}, { answer_id: 1 }, { answer_id: 2, user_id: "40" }],
+        })
+        expect(await received.promise).toEqual({
+            channelId: "20",
+            id: "30",
+            votes: [{}, { answerId: 1 }, { answerId: 2, userId: "40" }],
+        })
+    })
+
     test("auto filtering retains the source of registered reaction batches", async () => {
         const driver = await open(mode, {
             gateway: { ignoredEvents: "auto", flags: { debounceMessageReactions: true } },

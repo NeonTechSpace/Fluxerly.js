@@ -324,6 +324,85 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
 })
 
 describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.turn()", () => {
+    test("poll privacy is fixed on send, with deterministic closing and no simulated voters", async () => {
+        const world = createTestWorld()
+        await using test = createDefaultTestClient({ world })
+        const { messages, channels } = test.client
+        const send = () =>
+            messages.send(world.channel.id, {
+                poll: { question: "Time?", answers: [{ text: "Now" }], anonymousVoting: true },
+            })
+        const first = await send()
+        if (first.isErr()) throw first.error
+        expect(first.value.poll?.results).toEqual({ isFinalized: false, totalVotes: 0 })
+        expect((await channels.edit(world.channel.id, { moderatorsSeeAnonymousVotes: true })).isOk()).toBe(true)
+        const second = await send()
+        if (second.isErr()) throw second.error
+        expect(second.value.poll?.moderatorsSeeVotes).toBe(true)
+        expect((await messages.fetchPollVoters(second.value, 1)).isErr()).toBe(true)
+        const ended = await messages.endPoll(first.value)
+        if (ended.isErr()) throw ended.error
+        expect(ended.value.poll?.results?.isFinalized).toBe(true)
+        expect((await messages.fetchPollVoters(first.value, 1)).isErr()).toBe(true)
+        expect((await messages.endPoll(first.value)).isErr()).toBe(true)
+        expect((await messages.endPoll(second.value)).isOk()).toBe(true)
+        expect((await messages.fetchPollVoters(second.value, 1)).isOk()).toBe(true)
+    })
+
+    test("self-assignable roles reject elevated choices and swap single selections on the bot", async () => {
+        const world = createTestWorld({ guild: { features: ["SELF_ASSIGNABLE_ROLES_ENABLED"] } })
+        await using test = createDefaultTestClient({ world })
+        const { members, guilds, roles } = test.client
+        const guild = world.guild.id
+        const create = async (name: string) => {
+            const role = await roles.create(guild, { name })
+            if (role.isErr()) throw role.error
+            return { id: role.value.id }
+        }
+        const red = await create("Red")
+        const blue = await create("Blue")
+        const elevated = { id: world.botMember.roles[0]! }
+        expect((await guilds.setSelfAssignableRoles(guild, [{ roles: [elevated] }])).isErr()).toBe(true)
+        const saved = await guilds.setSelfAssignableRoles(guild, [{ roles: [red, blue], maxRoles: 1 }])
+        if (saved.isErr()) throw saved.error
+        const read = await guilds.fetch(guild)
+        if (read.isErr()) throw read.error
+        expect(read.value.selfAssignableRoleSections).toEqual(saved.value)
+        expect((await members.addSelfRole(guild, red.id)).isOk()).toBe(true)
+        expect(world.botMember.roles).toContain(red.id)
+        expect((await members.addSelfRole(guild, blue.id)).isOk()).toBe(true)
+        expect(world.botMember.roles).not.toContain(red.id)
+        expect(world.botMember.roles).toContain(blue.id)
+        expect((await members.removeSelfRole(guild, blue.id)).isOk()).toBe(true)
+        expect(world.botMember.roles).toEqual([elevated.id])
+    })
+
+    test("reaction writes dispatch only when the stored user or emoji changes", async () => {
+        const world = createTestWorld({ syncGateway: true })
+        await using test = createDefaultTestClient({ world })
+        const seen: string[] = []
+        const { client } = test
+        client.on("messageReactionAdd", () => {
+            seen.push("add")
+        })
+        client.on("messageReactionRemove", () => {
+            seen.push("remove")
+        })
+        client.on("messageReactionRemoveEmoji", () => {
+            seen.push("clear")
+        })
+        await test.ready()
+        const sent = await client.messages.send(world.channel.id, "Reactions")
+        if (sent.isErr()) throw sent.error
+        const msg = sent.value
+        for (let i = 0; i < 2; i++) expect((await client.messages.addReaction(msg, "👍")).isOk()).toBe(true)
+        expect((await client.messages.removeUserReaction(msg, "👍", world.personas.member.user.id)).isOk()).toBe(true)
+        for (let i = 0; i < 2; i++) expect((await client.messages.removeReaction(msg, "👍")).isOk()).toBe(true)
+        expect((await client.messages.clearReaction(msg, "👍")).isOk()).toBe(true)
+        await test.idle()
+        expect(seen).toEqual(["add", "remove"])
+    })
+
     test("syncGateway seeds GUILD_CREATE on ready() and dispatches mutations to client caches and handlers", async () => {
         const world = createTestWorld({ syncGateway: true })
         await using test = createDefaultTestClient({

@@ -299,20 +299,39 @@ try {
         assert.equal(replyRemote.message_reference?.guild_id, guildId)
         assert.equal(replyRemote.message_reference?.type, 0)
         assert.equal(replyRemote.attachments.length, 1)
+        stage = "webhook_foreign_forward_rejected"
+        // MessageSendService requires a forward to originate from this webhook in the target channel
+        await assert.rejects(
+            () =>
+                value(
+                    hook.send({
+                        messageReference: {
+                            type: "forward",
+                            source: { source: { id: source.id, channelId: source.channelId } },
+                        },
+                    }),
+                ),
+            (error) =>
+                error?._tag === "WebhookOperationError" &&
+                error.status === 404 &&
+                error.apiError?.providerCode === "UNKNOWN_MESSAGE",
+        )
+        report(stage)
+        const owned = await value(hook.send({ content: "SDK webhook-owned source" }))
         stage = "webhook_forward_snapshot"
         const forwarded = await value(
             hook.send({
                 messageReference: {
                     type: "forward",
-                    source: { source: { id: source.id, channelId: source.channelId } },
+                    source: { source: { id: owned.id, channelId: owned.channelId } },
                 },
                 username: "SDK webhook forward",
             }),
         )
         const forwardRemote = (await api("GET", `/channels/${forwarded.channelId}/messages/${forwarded.id}`)).data
         assert.equal(forwardRemote.message_reference?.type, 1)
-        assert.equal(forwardRemote.message_reference?.message_id, source.id)
-        assert.equal(forwardRemote.message_snapshots?.[0]?.content, "SDK webhook reference source")
+        assert.equal(forwardRemote.message_reference?.message_id, owned.id)
+        assert.equal(forwardRemote.message_snapshots?.[0]?.content, "SDK webhook-owned source")
         assert.equal(forwarded.author.username, "SDK webhook forward")
         await assert.rejects(
             () =>
@@ -320,7 +339,7 @@ try {
                     hook.send({
                         messageReference: {
                             type: "forward",
-                            source: { source: { id: source.id, channelId: journal.channels[0].id } },
+                            source: { source: { id: owned.id, channelId: journal.channels[0].id } },
                         },
                     }),
                 ),
@@ -339,15 +358,15 @@ try {
                 stickerIds: null,
                 messageReference: {
                     type: "forward",
-                    source: { source: { id: ` ${source.id} `, channelId: `\t${source.channelId}\n` } },
+                    source: { source: { id: ` ${owned.id} `, channelId: `\t${owned.channelId}\n` } },
                 },
             }),
         )
         const emptyForwardRemote = (await api("GET", `/channels/${emptyForward.channelId}/messages/${emptyForward.id}`))
             .data
         assert.equal(emptyForwardRemote.message_reference?.type, 1)
-        assert.equal(emptyForwardRemote.message_reference?.message_id, source.id)
-        assert.equal(emptyForwardRemote.message_snapshots?.[0]?.content, "SDK webhook reference source")
+        assert.equal(emptyForwardRemote.message_reference?.message_id, owned.id)
+        assert.equal(emptyForwardRemote.message_snapshots?.[0]?.content, "SDK webhook-owned source")
         // Blank content and an empty sticker list pass too. The send succeeding is the check, without another readback
         await value(
             hook.send({
@@ -355,7 +374,7 @@ try {
                 stickerIds: [],
                 messageReference: {
                     type: "forward",
-                    source: { source: { id: source.id, channelId: source.channelId } },
+                    source: { source: { id: owned.id, channelId: owned.channelId } },
                 },
             }),
         )
@@ -367,17 +386,17 @@ try {
                 error.outcome === "notDispatched",
         )
         report(stage)
-        stage = "webhook_permission_error_classification"
+        stage = "webhook_foreign_edit_rejected"
         await assert.rejects(
             () => value(hook.editMessage(source.id, { content: "Must not replace bot message" })),
             (error) =>
                 error?._tag === "WebhookOperationError" &&
                 error.outcome === "rejected" &&
-                error.status === 403 &&
-                error.apiError?.code === "missingPermissions" &&
-                error.apiError.providerCode === "MISSING_PERMISSIONS" &&
+                error.status === 404 &&
+                error.apiError?.code === "unknownResource" &&
+                error.apiError.providerCode === "UNKNOWN_MESSAGE" &&
                 error.message.includes(error.apiError.explanation) &&
-                error.message.includes("403"),
+                error.message.includes("404"),
         )
         assert.equal(
             (await api("GET", `/channels/${source.channelId}/messages/${source.id}`)).data.content,

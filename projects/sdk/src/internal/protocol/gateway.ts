@@ -99,6 +99,7 @@ export const IdentifyFlag = Object.freeze({
     guildVisits: 8,
     /** STAGE_CHANNELS: Opt in to stage channel dispatches and stage voice joins */
     stageChannels: 16,
+    favorites: 32,
 } as const)
 
 /** Most ignored_events entries Fluxer accepts in one Identify. A longer array closes with 4002 */

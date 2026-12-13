@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "eaa1cd22808bcad47facd4b1eb25f27d730ad4b6",
+        "commit": "9f5fcfc3a05bc2b39b773121cf6733ae44f26a2f",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "ed1cec46d425ef3699b6d5aea1c3a5e1a00ff8ff05f9841c773e40a7d1b46640"
+        "sha256": "8cc1c860c766f00d6bcc7bd9176ecce76a3e8e03478d41ccab0865eb38a2a53c"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -344,6 +344,96 @@
                     "shape": { "kind": "string" }
                 }
             ]
+        },
+        "FAVORITES_STATE_UPDATE": {
+            "file": "events.md",
+            "anchor": "favorites-state-update",
+            "scope": "Current user",
+            "prose": "The favorites state changed, with `resync` added. When `resync` is true, fetch Get favorites boot items again and replace your copy of the collection with the result.",
+            "fields": []
+        },
+        "FAVORITE_ITEMS_UPDATE": {
+            "file": "events.md",
+            "anchor": "favorite-items-update",
+            "scope": "Current user",
+            "prose": "Up to 100 favorites changed at once, for example when older saved items were brought in. The payload has `items` and `version`.",
+            "fields": []
+        },
+        "FAVORITE_ITEM_CREATE": {
+            "file": "events.md",
+            "anchor": "favorite-item-create",
+            "scope": "Current user",
+            "prose": "The current user favorited something.",
+            "fields": [
+                {
+                    "name": "item",
+                    "optional": false,
+                    "type": "favorites item object",
+                    "description": "The new item",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "favorites item",
+                        "link": "/http-api/favorites/#favorite-item-object"
+                    }
+                },
+                {
+                    "name": "version",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The collection version after the change",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "nonce",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The `nonce` sent with Favorite an item",
+                    "shape": { "kind": "string", "nullable": true }
+                }
+            ]
+        },
+        "FAVORITE_ITEM_DELETE": {
+            "file": "events.md",
+            "anchor": "favorite-item-delete",
+            "scope": "Current user",
+            "prose": "The current user unfavorited items. The payload has `item_ids` and `version`. For bookmarked messages the payload has `kind` set to `message` and no `version`: Favorite Item Create and Favorite Item Update have a bookmarked message object in `item` and no `version` when the item is a bookmark.",
+            "fields": [
+                {
+                    "name": "kind",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`message`",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "item_ids",
+                    "optional": false,
+                    "type": "array[snowflake]",
+                    "description": "The bookmarks that were removed",
+                    "shape": { "kind": "array", "item": { "kind": "snowflake" } }
+                },
+                {
+                    "name": "message_ids",
+                    "optional": false,
+                    "type": "array[snowflake]",
+                    "description": "The messages that are no longer bookmarked. Empty when only an older copy of a still bookmarked message was removed",
+                    "shape": { "kind": "array", "item": { "kind": "snowflake" } }
+                },
+                {
+                    "name": "resync",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "When true, too many bookmarks were removed at once and both lists are empty. Reload your bookmarks and forget which messages you knew to be bookmarked",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "FAVORITE_ITEM_UPDATE": {
+            "file": "events.md",
+            "anchor": "favorite-item-update",
+            "scope": "Current user",
+            "prose": "One favorite changed. The payload has `item` and `version`.",
+            "fields": []
         },
         "FAVORITE_MEME_CREATE": {
             "file": "events.md",
@@ -1095,6 +1185,144 @@
                 }
             ]
         },
+        "MESSAGE_POLL_OWN_VOTES_UPDATE": {
+            "file": "events.md",
+            "anchor": "message-poll-own-votes-update",
+            "scope": "Current user",
+            "prose": "Your votes on an anonymous poll, or on a poll whose results visibility isn't `ALWAYS`, changed. Every session of the voter gets it alongside the vote events, in either order, and it doesn't change any counts.",
+            "fields": [
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Channel the message is in",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "message_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Message with the poll",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "answer_ids",
+                    "optional": false,
+                    "type": "array[integer]",
+                    "description": "Every answer you now vote for, empty when you have no votes",
+                    "shape": { "kind": "array", "item": { "kind": "integer" } }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "Guild the channel belongs to",
+                    "shape": { "kind": "snowflake" }
+                }
+            ]
+        },
+        "MESSAGE_POLL_VOTE_ADD": {
+            "file": "events.md",
+            "anchor": "message-poll-vote-add",
+            "scope": "Message access",
+            "prose": "A user voted for a poll answer. Fluxer sends one event for each answer that changed. In a large guild the Gateway can hold vote events for up to a second, and drops a vote and its removal when both come in the same window. A session with the `DEBOUNCE_MESSAGE_REACTIONS` session flag then gets the held votes for one message as a Message Poll Vote Add Many. On a poll whose results visibility isn't `ALWAYS`, the event has only `channel_id`, `message_id` and `guild_id` and adds one vote to `total_votes`.",
+            "fields": [
+                {
+                    "name": "user_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "User that voted, left out on an anonymous poll and while the counts are hidden",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Channel the message is in",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "message_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Message with the poll",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "answer_id",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "The answer voted for, left out while the counts are hidden",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "Guild the channel belongs to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "session_id",
+                    "optional": true,
+                    "type": "string",
+                    "description": "The session that made the request, in a private channel. Left out on an anonymous poll and while the counts are hidden",
+                    "shape": { "kind": "string" }
+                }
+            ]
+        },
+        "MESSAGE_POLL_VOTE_ADD_MANY": {
+            "file": "events.md",
+            "anchor": "message-poll-vote-add-many",
+            "scope": "Message access",
+            "prose": "Votes held together in a large guild, for a session with the `DEBOUNCE_MESSAGE_REACTIONS` session flag. Each event is for one message. A message with only one vote in the window gets a Message Poll Vote Add.",
+            "fields": [
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Channel the message is in",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "message_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Message with the poll",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "Guild the channel belongs to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "votes",
+                    "optional": false,
+                    "type": "array[poll vote object]",
+                    "description": "The votes, oldest first",
+                    "shape": { "kind": "array", "item": { "kind": "ref", "object": "poll-vote-object" } }
+                }
+            ]
+        },
+        "MESSAGE_POLL_VOTE_REMOVE": {
+            "file": "events.md",
+            "anchor": "message-poll-vote-remove",
+            "scope": "Message access",
+            "prose": "A user removed a vote from a poll answer. The fields are the same as Message Poll Vote Add.",
+            "payload": { "event": "MESSAGE_POLL_VOTE_ADD" },
+            "fields": []
+        },
+        "MESSAGE_POLL_VOTE_REMOVE_MANY": {
+            "file": "events.md",
+            "anchor": "message-poll-vote-remove-many",
+            "scope": "Message access",
+            "prose": "Removed votes held together in the same way. The fields are the same as Message Poll Vote Add Many, and a message with only one removed vote in the window gets a Message Poll Vote Remove.",
+            "payload": { "event": "MESSAGE_POLL_VOTE_ADD_MANY" },
+            "fields": []
+        },
         "MESSAGE_REACTION_ADD": {
             "file": "events.md",
             "anchor": "message-reaction-add",
@@ -1550,10 +1778,21 @@
                     "name": "favorite_memes",
                     "optional": false,
                     "type": "array[meme object]",
-                    "description": "Saved memes",
+                    "description": "Saved memes, the newest 1000 once Favorites is on, and empty for sessions with the `FAVORITES` session flag",
                     "shape": {
                         "kind": "array",
                         "item": { "kind": "rest", "name": "meme", "link": "/http-api/memes/#meme-object" }
+                    }
+                },
+                {
+                    "name": "favorites",
+                    "optional": true,
+                    "type": "favorites state object",
+                    "description": "Only for sessions with the `FAVORITES` session flag once Favorites is on",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "favorites state",
+                        "link": "/http-api/favorites/#favorites-state-object"
                     }
                 },
                 {
@@ -2758,6 +2997,26 @@
                 }
             ]
         },
+        "poll-vote-object": {
+            "title": "Poll vote object",
+            "file": "events.md",
+            "fields": [
+                {
+                    "name": "user_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "User that voted, left out on an anonymous poll and while the counts are hidden",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "answer_id",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "The answer, left out while the counts are hidden",
+                    "shape": { "kind": "integer" }
+                }
+            ]
+        },
         "presence-object": {
             "title": "Presence object",
             "file": "events.md",
@@ -3371,6 +3630,13 @@
                     "shape": { "kind": "boolean" }
                 },
                 {
+                    "name": "moderators_see_anonymous_votes",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Whether members with `SEE_VOTES_ON_ANONYMOUS_POLLS` can see who voted on anonymous polls sent here (text, announcement, voice, forum and media channels)",
+                    "shape": { "kind": "boolean" }
+                },
+                {
                     "name": "last_message_id",
                     "optional": true,
                     "type": "?snowflake",
@@ -3611,6 +3877,405 @@
                 }
             ]
         },
+        "/http-api/favorites/#bookmarked-message-object": {
+            "title": "Bookmarked message object",
+            "file": "favorites.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the bookmark",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "kind",
+                    "optional": false,
+                    "type": "string",
+                    "description": "Always `message`",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "name",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "Your label for the bookmark",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "tags",
+                    "optional": false,
+                    "type": "array[string]",
+                    "description": "Your tags",
+                    "shape": { "kind": "array", "item": { "kind": "string" } }
+                },
+                {
+                    "name": "saved_at",
+                    "optional": false,
+                    "type": "ISO8601 timestamp",
+                    "description": "When you bookmarked the message",
+                    "shape": { "kind": "timestamp" }
+                },
+                {
+                    "name": "snapshot_at",
+                    "optional": false,
+                    "type": "?ISO8601 timestamp",
+                    "description": "When the copy was taken",
+                    "shape": { "kind": "timestamp", "nullable": true }
+                },
+                {
+                    "name": "snapshot",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`full`, or `none` for a bookmark from before copies were kept whose message you could no longer see when it was brought over",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "snapshot_source",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "`save`, or `backfill` when the copy was taken later than the bookmark",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "source",
+                    "optional": false,
+                    "type": "object",
+                    "description": "`type` (`message`), `guild_id`, `channel_id` and `message_id` of the original",
+                    "shape": { "kind": "object" }
+                },
+                {
+                    "name": "available",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether you can open the original now. A DM you closed still counts. It never says why not",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "edited_since_saved",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Only when `available`. True when the message was edited after you bookmarked it",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "content_hidden",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "True when the message is in an 18+ place you can't see right now. The copy then has no text, files or embeds",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "message",
+                    "optional": false,
+                    "type": "?message object",
+                    "description": "The copy, without reactions or the replied-to message. While `available`, the author and file links are current. Otherwise the author is as saved and there are no file links",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "message",
+                        "link": "/http-api/messages/#message-object",
+                        "nullable": true
+                    }
+                },
+                {
+                    "name": "origin",
+                    "optional": false,
+                    "type": "object",
+                    "description": "`kind` (`guild`, `dm` or `group_dm`), `guild` (`id`, `name`, `icon`), `channel` (`id`, `name`, `type`), `thread_parent` and `recipients`. `recipients` lists the other people in a DM or group DM as partial users as they are now, without you, and is null for community channels. Names are current while `available`. A channel name you couldn't see when you bookmarked is null",
+                    "shape": { "kind": "object" }
+                }
+            ]
+        },
+        "/http-api/favorites/#favorite-item-object": {
+            "title": "Favorite item object",
+            "file": "favorites.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the item. Items that were saved as memes keep the meme ID",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "kind",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`image`, `video`, `gif`, `audio`, `sticker` or `link`",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "name",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The name of the item",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "alt_text",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The accessibility description",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "tags",
+                    "optional": false,
+                    "type": "array[string]",
+                    "description": "The search tags",
+                    "shape": { "kind": "array", "item": { "kind": "string" } }
+                },
+                {
+                    "name": "url",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The stored copy when there is one, the original otherwise",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "proxy_url",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "A preview URL through the Media Proxy",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "width",
+                    "optional": false,
+                    "type": "?integer",
+                    "description": "The width in pixels",
+                    "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "height",
+                    "optional": false,
+                    "type": "?integer",
+                    "description": "The height in pixels",
+                    "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "duration",
+                    "optional": false,
+                    "type": "?number",
+                    "description": "The duration in seconds",
+                    "shape": { "kind": "number", "nullable": true }
+                },
+                {
+                    "name": "content_type",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The MIME type",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "content_hash",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The SHA-256 of the file in hex, when known",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "placeholder",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The thumbhash placeholder",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "nsfw",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the media is flagged as explicit",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "is_gifv",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the media is animated",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "media",
+                    "optional": false,
+                    "type": "?mapstring, [GIF media format object]",
+                    "description": "The provider formats of a GIF",
+                    "shape": {
+                        "kind": "map",
+                        "key": { "kind": "string" },
+                        "value": {
+                            "kind": "rest",
+                            "name": "gif media format",
+                            "link": "/http-api/memes/#gif-media-format-object"
+                        },
+                        "nullable": true
+                    }
+                },
+                {
+                    "name": "source",
+                    "optional": false,
+                    "type": "favorite source object",
+                    "description": "Where the item came from",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "favorite source",
+                        "link": "/http-api/favorites/#favorite-source-object"
+                    }
+                },
+                {
+                    "name": "send_as",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`attachment`: send it with `favorite_item_id` in Create message. `link`: put `url` in the message. Stickers and links are always `link`",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "status",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`ready`, `resolving` while Fluxer fills in details, or `unavailable` when the original is gone and Fluxer has no copy",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "stored",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether Fluxer keeps the file, for uploaded files, saved media from before Favorites and restored files",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "size",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The size in bytes, 0 while unknown",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "favorited_at",
+                    "optional": false,
+                    "type": "ISO8601 timestamp",
+                    "description": "When the item was favorited",
+                    "shape": { "kind": "timestamp" }
+                },
+                {
+                    "name": "last_used_at",
+                    "optional": false,
+                    "type": "?ISO8601 timestamp",
+                    "description": "When the item was last sent",
+                    "shape": { "kind": "timestamp", "nullable": true }
+                }
+            ]
+        },
+        "/http-api/favorites/#favorite-source-object": {
+            "title": "Favorite source object",
+            "file": "favorites.mdx",
+            "fields": [
+                {
+                    "name": "type",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`attachment`, `embed`, `provider`, `url`, or `upload` for a file uploaded with Favorite an uploaded file",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The channel of the source message",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "message_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The source message",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "attachment_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The source attachment",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "embed_index",
+                    "optional": false,
+                    "type": "?integer",
+                    "description": "The source embed",
+                    "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "embed_media",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "`image`, `video` or `thumbnail` of that embed",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "provider",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The GIF provider",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "slug",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The GIF provider slug",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "url",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The original URL",
+                    "shape": { "kind": "string", "nullable": true }
+                }
+            ]
+        },
+        "/http-api/favorites/#favorites-state-object": {
+            "title": "Favorites state object",
+            "file": "favorites.mdx",
+            "fields": [
+                {
+                    "name": "version",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Changes whenever the collection changes. Compare it for equality with the version you cached",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "mode",
+                    "optional": false,
+                    "type": "string",
+                    "description": "`local`: keep every item in memory and search locally. `server`: keep the items from Get favorites boot items and use Search favorites for the rest",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "total",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The number of favorites",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "ram_limit",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "How many items `server` mode keeps in memory",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "ready",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "`false` while older saved items are still being brought in",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
         "/http-api/forums/#default-reaction-object": {
             "title": "Default reaction object",
             "file": "forums.mdx",
@@ -3786,6 +4451,13 @@
                     "type": "string",
                     "description": "The name of the role when the entry was written",
                     "shape": { "kind": "string" }
+                },
+                {
+                    "name": "self_assignable",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the member added or removed the role themselves through self-assignable role sections, present only when true",
+                    "shape": { "kind": "boolean" }
                 },
                 {
                     "name": "temporary",
@@ -3995,7 +4667,14 @@
                     "name": "mention_flags",
                     "optional": true,
                     "type": "integer",
-                    "description": "The reply mention preference for this guild",
+                    "description": "The reply mention preference for this guild, masked to `& 3`",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "mention_reply_flags",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "The full reply mention preference bitfield for this guild",
                     "shape": { "kind": "integer" }
                 }
             ]
@@ -4284,6 +4963,20 @@
                     "shape": { "kind": "timestamp", "nullable": true }
                 },
                 {
+                    "name": "self_assignable_role_sections",
+                    "optional": false,
+                    "type": "array[self-assignable role section object]",
+                    "description": "Sections of roles that members can give themselves, in display order (at most 10)",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "self-assignable role section",
+                            "link": "/http-api/guilds/#self-assignable-role-section-object"
+                        }
+                    }
+                },
+                {
                     "name": "permissions",
                     "optional": true,
                     "type": "decimal string",
@@ -4501,6 +5194,74 @@
                     "type": "boolean",
                     "description": "Whether you can visit the guild from this invite",
                     "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "/http-api/guilds/#self-assignable-role-object": {
+            "title": "Self-assignable role object",
+            "file": "guilds.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the role",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "description",
+                    "optional": false,
+                    "type": "string",
+                    "description": "Plain text shown with the role when members choose it (at most 100 characters). Empty when the role has none",
+                    "shape": { "kind": "string" }
+                }
+            ]
+        },
+        "/http-api/guilds/#self-assignable-role-section-object": {
+            "title": "Self-assignable role section object",
+            "file": "guilds.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the section",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "content",
+                    "optional": false,
+                    "type": "string",
+                    "description": "Markdown text shown above the roles (at most 1000 characters). Empty when the section has no text",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "roles",
+                    "optional": false,
+                    "type": "array[self-assignable role object]",
+                    "description": "The roles in the section, in display order (at most 25)",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "self-assignable role",
+                            "link": "/http-api/guilds/#self-assignable-role-object"
+                        }
+                    }
+                },
+                {
+                    "name": "max_roles",
+                    "optional": false,
+                    "type": "?integer",
+                    "description": "The most roles a member can choose from the section, or null for no limit. With 1, choosing another role swaps it for the one they have",
+                    "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "required_role_ids",
+                    "optional": false,
+                    "type": "array[snowflake]",
+                    "description": "IDs of roles a member needs one of to add or remove the section's roles. Empty when everyone can",
+                    "shape": { "kind": "array", "item": { "kind": "snowflake" } }
                 }
             ]
         },
@@ -5562,6 +6323,13 @@
                     }
                 },
                 {
+                    "name": "poll",
+                    "optional": true,
+                    "type": "poll object",
+                    "description": "The poll sent with the message",
+                    "shape": { "kind": "rest", "name": "poll", "link": "/http-api/polls/#poll-object" }
+                },
+                {
                     "name": "attachments",
                     "optional": false,
                     "type": "array[message attachment object]",
@@ -5660,6 +6428,13 @@
                     "type": "thread object",
                     "description": "The thread started from this message",
                     "shape": { "kind": "rest", "name": "thread", "link": "/http-api/threads/#thread-object" }
+                },
+                {
+                    "name": "saved",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Whether you saved the message",
+                    "shape": { "kind": "boolean" }
                 }
             ]
         },
@@ -5931,6 +6706,230 @@
                     "type": "?string",
                     "description": "The Unicode emoji used as the role icon, or null",
                     "shape": { "kind": "string", "nullable": true }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-answer-count-object": {
+            "title": "Poll answer count object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The ID of the answer",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "count",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The number of votes for the answer",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "me_voted",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Whether you voted for the answer. Absent from Message Create and Message Update events, where the value you already have stays correct",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-answer-object": {
+            "title": "Poll answer object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "answer_id",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The ID of the answer. Fluxer numbers answers from 1 in the order they were sent",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "poll_media",
+                    "optional": false,
+                    "type": "poll media object",
+                    "description": "The text and emoji of the answer",
+                    "shape": { "kind": "rest", "name": "poll media", "link": "/http-api/polls/#poll-media-object" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-emoji-object": {
+            "title": "Poll emoji object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The ID of a custom emoji, or null for a Unicode emoji",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "name",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The Unicode emoji, or the name of the custom emoji",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "animated",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Whether the custom emoji is animated",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-media-object": {
+            "title": "Poll media object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "text",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The answer (1-55 characters by default)",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "emoji",
+                    "optional": true,
+                    "type": "poll emoji object",
+                    "description": "An emoji shown with the answer",
+                    "shape": { "kind": "rest", "name": "poll emoji", "link": "/http-api/polls/#poll-emoji-object" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-object": {
+            "title": "Poll object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "question",
+                    "optional": false,
+                    "type": "poll question object",
+                    "description": "The question",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "poll question",
+                        "link": "/http-api/polls/#poll-question-object"
+                    }
+                },
+                {
+                    "name": "answers",
+                    "optional": false,
+                    "type": "array[poll answer object]",
+                    "description": "The answers, in the order they were sent",
+                    "shape": {
+                        "kind": "array",
+                        "item": { "kind": "rest", "name": "poll answer", "link": "/http-api/polls/#poll-answer-object" }
+                    }
+                },
+                {
+                    "name": "expiry",
+                    "optional": false,
+                    "type": "ISO8601 timestamp",
+                    "description": "When voting ends",
+                    "shape": { "kind": "timestamp" }
+                },
+                {
+                    "name": "allow_multiselect",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether a voter can pick more than one answer",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "anonymous_voting",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the poll is anonymous",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "moderators_see_votes",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether members with `SEE_VOTES_ON_ANONYMOUS_POLLS` can see who voted on this anonymous poll",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "results_visibility",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "When the counts show, as a results visibility value",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "layout_type",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The layout type",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "results",
+                    "optional": true,
+                    "type": "poll results object",
+                    "description": "The vote counts",
+                    "shape": { "kind": "rest", "name": "poll results", "link": "/http-api/polls/#poll-results-object" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-question-object": {
+            "title": "Poll question object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "text",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The question (1-300 characters by default)",
+                    "shape": { "kind": "string" }
+                }
+            ]
+        },
+        "/http-api/polls/#poll-results-object": {
+            "title": "Poll results object",
+            "file": "polls.mdx",
+            "fields": [
+                {
+                    "name": "is_finalized",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the counts are final because the poll has ended",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "total_votes",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "The votes for all answers together",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "answer_counts",
+                    "optional": true,
+                    "type": "array[poll answer count object]",
+                    "description": "The counts of the answers that have votes",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "poll answer count",
+                            "link": "/http-api/polls/#poll-answer-count-object"
+                        }
+                    }
+                },
+                {
+                    "name": "me_answer_ids",
+                    "optional": true,
+                    "type": "array[integer]",
+                    "description": "The answers you voted for, only while `answer_counts` is left out",
+                    "shape": { "kind": "array", "item": { "kind": "integer" } }
                 }
             ]
         },
@@ -6442,7 +7441,14 @@
                     "name": "mention_flags",
                     "optional": true,
                     "type": "integer",
-                    "description": "Reply mention preference, omitted when there is none",
+                    "description": "Reply mention preference masked to `& 3`, omitted when there is none",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "mention_reply_flags",
+                    "optional": true,
+                    "type": "integer",
+                    "description": "Full reply mention preference bitfield, omitted when there is none",
                     "shape": { "kind": "integer" }
                 }
             ]

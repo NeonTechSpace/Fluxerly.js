@@ -5,7 +5,14 @@
 import type { SelfUser, User } from "#sdk/users"
 import { identifier, nullableText, record, safeInteger as integer } from "./primitives.js"
 
-const mentionPreferenceKnown = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2
+export const mentionPreference = (value: unknown): value is 0 | 1 | 2 | 5 | 6 =>
+    value === 0 || value === 1 || value === 2 || value === 5 || value === 6
+
+/** The legacy field drops the no-warning bit. Preserve explicit null overrides */
+export function replyPreference(value: Record<string, unknown>) {
+    const flags = value.mention_reply_flags === undefined ? value.mention_flags : value.mention_reply_flags
+    return flags === null || mentionPreference(flags) ? flags : undefined
+}
 
 /** Public-field allowlist, shared by explicit reads and complete user observations */
 export function decodeUser(value: unknown): User | undefined {
@@ -22,6 +29,7 @@ export function decodeUser(value: unknown): User | undefined {
         (value.system !== undefined && typeof value.system !== "boolean")
     )
         return undefined
+    const preference = replyPreference(value)
     return Object.freeze({
         id: value.id,
         username: value.username,
@@ -32,7 +40,7 @@ export function decodeUser(value: unknown): User | undefined {
         isBot: value.bot === true,
         isSystem: value.system === true,
         flags: value.flags,
-        ...(mentionPreferenceKnown(value.mention_flags) ? { mentionFlags: value.mention_flags } : {}),
+        ...(preference != null ? { mentionFlags: preference } : {}),
     })
 }
 

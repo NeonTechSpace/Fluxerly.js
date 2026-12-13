@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -48,7 +48,27 @@ function runProject({ name, buildInfo }) {
     })
 }
 
-const results = await runBounded(projects, lanes, runProject)
+// After a partial rebuild effect-tsgo can replay TS377000 for directives whose diagnostics it
+// skipped. Confirm that specific failure once without cached state. A real unused directive
+// still fails the clean run, and all other failures are reported without a retry
+async function lintProject(project) {
+    const cached = existsSync(project.buildInfo)
+    const result = await runProject(project)
+    if (
+        !cached ||
+        result.code !== 1 ||
+        !result.output.trim() ||
+        !result.output
+            .trim()
+            .split(/\r?\n/)
+            .every((line) => /\): warning TS377000:/.test(line))
+    )
+        return result
+    rmSync(project.buildInfo, { force: true })
+    return runProject(project)
+}
+
+const results = await runBounded(projects, lanes, lintProject)
 let failed = false
 for (const result of results) {
     if (result.output.trim()) process.stdout.write(result.output)

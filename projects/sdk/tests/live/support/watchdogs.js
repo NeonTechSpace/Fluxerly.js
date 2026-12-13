@@ -56,7 +56,7 @@ export const harnessWatchdogs = Object.freeze({
     },
     // 3 identity, 3 setup, 2 banner reads, 21 attachment requests counting a multipart completion for each send,
     // 17 role requests and up to 13 cleanup requests when the bot's roles drifted
-    "consumer-operations.js": { "": { baseMs: 240_000, requests: 59, clients: 1 } },
+    "consumer-operations.js": { "": { baseMs: 240_000, requests: 69, clients: 1 } },
     // 3 identity, 1 bot member, 1 discovery and a self read per cycle. --session-restart uses two clients
     "recovery-window.js": {
         "": { baseMs: 240_000, requests: 8, clients: 1 },
@@ -80,7 +80,7 @@ export const harnessWatchdogs = Object.freeze({
     "expressions.js": { "": { baseMs: 240_000, requests: 59, clients: 2 } },
     // 3 identity, 2 discoveries, the webhook, message, edit, delete and lost-send sections, a CDN read and 7 cleanup,
     // plus a webhook a failed run left, and the empty-body forwards of 3 requests for each API
-    "webhooks.js": { "": { baseMs: 180_000, requests: 58, clients: 2 } },
+    "webhooks.js": { "": { baseMs: 180_000, requests: 60, clients: 2 } },
     // 3 identity, 1 discovery, a feature read, 4 requests for each of 5 edits and 3 cleanup
     "guild-feature-toggles.js": { "": { baseMs: 180_000, requests: 28, clients: 1 } },
     // 3 identity, 1 discovery, and up to 20 raw membership pages and 20 SDK pages for a bot in up to 4,000 servers.

@@ -255,6 +255,14 @@ export function syncedChildren(category: GuildChannel, channels: readonly GuildC
 }
 ```
 
+## Let members choose roles
+
+When `GuildFeatures.SelfAssignableRolesEnabled` is active, members can pick from sections in Fluxer. Read `guild.selfAssignableRoleSections` first. The [section update](/docs/api/js-ts/guilds-and-members/#guilds-setselfassignableroles) replaces the entire list, so keep every section that should remain. An empty list clears the configuration. The bot needs **Manage community** and **Manage roles**
+
+Set `maxRoles` to 1 for a choice like a team color. Choosing another role in that section switches the member's selection. To restrict a section, set `requiredRoleIds` to the roles that qualify a member. Holding any one of them is enough
+
+The [addSelfRole](/docs/api/js-ts/guilds-and-members/#members-addselfrole) and [removeSelfRole](/docs/api/js-ts/guilds-and-members/#members-removeselfrole) methods change the bot's own roles. To grant a role to the person running a command, use the member operation below
+
 ## Grant a configured opt-in role
 
 Call this helper from a command in a community that lets a member opt into a role. Take `roleId` from trusted application configuration, not from command text, and configure only roles that members may assign to themselves. Fluxer checks the [role hierarchy](/docs/glossary/#role-hierarchy) on the request: The bot's highest role must rank above the role, whichever member receives it

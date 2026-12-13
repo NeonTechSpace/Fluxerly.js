@@ -4,6 +4,8 @@
  * and their failures stay separate from the send and reply delivery contract. Repeated deletion or a missing target never proves a
  * prior operation succeeded. History pages are explicit requests, independent of cache reads and gateway events. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import { replyPreference } from "./decode/user.js"
+import { encodePoll, decodePoll } from "./polls.js"
 import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import { MessageFlags } from "#sdk/messages"
 import type {
@@ -222,6 +224,9 @@ function decodeMessageParts(
     if (mentionChannels === undefined) return undefined
     const reactions = decodeReactionSummaries(value.reactions, selected("reactions"))
     if (reactions === undefined) return undefined
+    const poll = value.poll == null ? value.poll : decodePoll(value.poll)
+    if (value.poll != null && !poll) return undefined
+    if (value.saved !== undefined && typeof value.saved !== "boolean") return undefined
     const messageReference = decodeMessageReference(value.message_reference, selected("messageReference"))
     if (messageReference === undefined) return undefined
     const messageSnapshots = decodeMessageSnapshots(value.message_snapshots, selected("messageSnapshots"))
@@ -246,6 +251,8 @@ function decodeMessageParts(
         nsfwEmojiIds,
         mentionChannels,
         reactions,
+        poll,
+        saved: value.saved,
         messageReference,
         messageSnapshots,
         referencedMessage,
@@ -288,6 +295,8 @@ function assignMessagePartFields(
     if (parts.nsfwEmojiIds.value !== undefined) target.nsfwEmojiIds = parts.nsfwEmojiIds.value
     if (parts.mentionChannels.value !== undefined) target.mentionChannels = parts.mentionChannels.value
     if (parts.reactions.value !== undefined) target.reactions = parts.reactions.value
+    if (parts.poll !== undefined && selected("poll")) target.poll = parts.poll
+    if (parts.saved !== undefined && selected("saved")) target.saved = parts.saved
     if (parts.messageReference.value !== undefined) target.messageReference = parts.messageReference.value
     if (parts.messageSnapshots.value !== undefined) target.messageSnapshots = parts.messageSnapshots.value
     if (parts.referencedMessage.value !== undefined) target.referencedMessage = parts.referencedMessage.value
@@ -344,11 +353,6 @@ function decodeStickers(value: unknown, construct = true): readonly MessageStick
     return stickers ? Object.freeze(stickers) : true
 }
 
-/** Whether a reply mention preference is one this SDK knows. Users and message users leave out any other value instead
- * of failing, so a preference Fluxer adds later cannot break reads of a descriptive field
- */
-const mentionPreferenceKnown = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2
-
 /** Also decodes reaction-user page items, which carry the same partial user fields */
 export function decodeMessageUser(value: unknown, construct = true): MessageUser | true | undefined {
     if (
@@ -376,7 +380,8 @@ export function decodeMessageUser(value: unknown, construct = true): MessageUser
     if (value.avatar_color !== undefined) user.avatarColor = value.avatar_color
     if (value.system !== undefined) user.isSystem = value.system
     if (value.flags !== undefined) user.flags = value.flags
-    if (mentionPreferenceKnown(value.mention_flags)) user.mentionFlags = value.mention_flags
+    const flags = replyPreference(value)
+    if (flags != null) user.mentionFlags = flags
     return Object.freeze(user) as unknown as MessageUser
 }
 
@@ -816,6 +821,7 @@ const messageInputKeys: readonly string[] = [
     "embeds",
     "attachments",
     "stickerIds",
+    "poll",
     "allowedMentions",
     "messageReference",
     "flags",
@@ -869,6 +875,8 @@ export function encodeMessage(
     if (body instanceof InputValidationFailure) return invalid(body)
     const stickerIds = encodeStickerIds(field("stickerIds"))
     if (stickerIds instanceof InputValidationFailure) return invalid(stickerIds)
+    const poll = encodePoll(field("poll"))
+    if (poll instanceof InputValidationFailure) return invalid(poll)
     const flags = field("flags")
     // The range is checked on the value sent, before the VoiceMessage bit is removed by 32-bit arithmetic that would
     // drop a fraction or the bits above 32
@@ -887,6 +895,7 @@ export function encodeMessage(
             ),
         )
     if (voiceNote) {
+        if (poll) return invalid(inputValidationFailure("poll", "relationship", "A voice note cannot have a poll"))
         const failure = voiceNoteFailure(field("content"), body, stickerIds, attachments.metadata)
         if (failure) return invalid(failure)
     }
@@ -898,15 +907,15 @@ export function encodeMessage(
             inputValidationFailure(
                 "input",
                 "required",
-                "A message must contain visible content, an embed, an attachment, or a sticker",
+                "A message must contain visible content, an embed, an attachment, a sticker or a poll",
             ),
         )
-    if (!hasMessageContent(field("content"), body, attachments.files.length, stickerIds))
+    if (!poll && !hasMessageContent(field("content"), body, attachments.files.length, stickerIds))
         return invalid(
             inputValidationFailure(
                 "input",
                 "required",
-                "A message must contain visible content, an embed, an attachment, or a sticker",
+                "A message must contain visible content, an embed, an attachment, a sticker or a poll",
             ),
         )
     // Fluxer reads the mention settings of a send only when it has content or a reply reference
@@ -924,6 +933,7 @@ export function encodeMessage(
         json: JSON.stringify({
             ...body,
             ...(stickerIds === undefined ? {} : { sticker_ids: stickerIds }),
+            poll,
             ...(attachments.metadata === undefined ? {} : { attachments: attachments.metadata }),
             nonce,
             allowed_mentions: mentions,
@@ -1231,7 +1241,8 @@ function encodeBody(field: (key: string) => unknown, uploadedFilenames?: EmbedAt
         field("content") === undefined &&
         field("embeds") === undefined &&
         field("attachments") === undefined &&
-        field("stickerIds") === undefined
+        field("stickerIds") === undefined &&
+        field("poll") === undefined
     )
         return undefined
     // Fluxer accepts null content on sends, edits and webhook messages. A send then has no text and an edit clears it, as

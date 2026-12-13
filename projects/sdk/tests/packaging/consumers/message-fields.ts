@@ -192,7 +192,7 @@ export async function defaultReceivedContext(token: string) {
     const emojiIds: readonly string[] | undefined = message.nsfwEmojiIds
     const users: readonly MessageUser[] | null | undefined = message.referencedUsers
     const reply: ReferencedMessage | null | undefined = message.referencedMessage
-    const preference: 0 | 1 | 2 | undefined = reply?.author.mentionFlags
+    const preference: 0 | 1 | 2 | 5 | 6 | undefined = reply?.author.mentionFlags
     // @ts-expect-error Embedded webhook and deleted-user placeholders are not complete User values
     const completeUser: import("@neontechspace/fluxerly").User = message.author
     // @ts-expect-error Selecting received context does not widen the message to unrelated media
@@ -321,4 +321,28 @@ export function nativeDynamicCreation(token: string, fields: readonly MessageFie
             return { message, embeds }
         }),
     )
+}
+
+// Both installed surfaces must agree on the new operations and preserve selection through poll closure
+export function pollContracts(client: Client, native: NativeClient, target: { id: string; channelId: string }) {
+    const poll: import("@neontechspace/fluxerly").PollInput = {
+        question: "Time?",
+        answers: [{ text: "Morning" }],
+        resultsVisibility: 2,
+    }
+    const sections: readonly import("@neontechspace/fluxerly/effect").SelfAssignableRoleSectionInput[] = [
+        { roles: [{ id: "20" }] },
+    ]
+    return [
+        client.messages.send(target.channelId, { poll }),
+        native.messages.send(target.channelId, { poll }),
+        client.messages.endPoll(target),
+        native.messages.endPoll(target),
+        client.messages.fetchPollVoters(target, 1),
+        native.messages.fetchPollVoters(target, 1),
+        client.guilds.setSelfAssignableRoles("10", sections),
+        native.guilds.setSelfAssignableRoles("10", sections),
+        client.members.addSelfRole("10", "20"),
+        native.members.removeSelfRole("10", "20"),
+    ] as const
 }

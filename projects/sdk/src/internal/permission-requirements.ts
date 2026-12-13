@@ -193,6 +193,25 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "stickers.clone": requires("guild", ["CreateExpressions"]),
         // guild/services/data/GuildOperationsService.ts:462
         "guilds.edit": requires("guild", ["ManageGuild"]),
+        // guild/services/role/GuildSelfAssignableRoleService.ts:124-129, 175-230 at 9f5fcfc3
+        "guilds.setSelfAssignableRoles": requires("guild", ["ManageGuild", "ManageRoles"]),
+        "members.addSelfRole": requires(
+            "guild",
+            ["ManageRoles"],
+            "Eligible self-assignable roles do not need this permission",
+        ),
+        "members.removeSelfRole": requires(
+            "guild",
+            ["ManageRoles"],
+            "Eligible self-assignable roles do not need this permission",
+        ),
+        // channel/services/interaction/PollVoteService.ts and channel/services/message/MessagePollService.ts at 9f5fcfc3
+        fetchPollVoters: requires(
+            "channel",
+            ["ViewChannel"],
+            `Counts must be visible. Anonymous polls also require the channel opt-in and ${label("SeeVotesOnAnonymousPolls")}`,
+        ),
+        endPoll: requires("channel", ["ViewChannel"], "Only the author can end an active poll"),
         // guild/services/data/GuildVanityService.ts:34
         "guilds.fetchVanityUrl": requires("guild", ["ManageGuild"]),
         // guild/services/data/GuildVanityService.ts:61
@@ -288,7 +307,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         send: requires(
             "channel",
             ["ViewChannel", "SendMessages"],
-            `Embeds also need ${label("EmbedLinks")}, files need ${label("AttachFiles")}, and a forward needs ${label("ViewChannel")} in its source channel. ${threadSend}`,
+            `Embeds need ${label("EmbedLinks")}, files need ${label("AttachFiles")}, polls need ${label("SendPolls")}, forwards need ${label("ViewChannel")} at source. ${threadSend}`,
         ),
         // channel/services/MessageInteractionService.ts:75-76
         typing: requires("channel", ["ViewChannel", "SendMessages"], threadSend),

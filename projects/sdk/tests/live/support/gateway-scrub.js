@@ -33,7 +33,7 @@ export const knownKeys = new Set(
         "communication_disabled_until content content_warning_level content_warning_text deaf description " +
         "discriminator edited_timestamp embeds emoji fields flags footer global_name guild_id id inline joined_at " +
         "last_message_id last_pin_timestamp member mention_everyone mention_roles mentions message_id " +
-        "message_reference mute name nick nsfw nsfw_override parent_id permission_overwrites pinned position " +
+        "message_reference moderators_see_anonymous_votes mute name nick nsfw nsfw_override parent_id permission_overwrites pinned position " +
         "rate_limit_per_user referenced_message roles stickers text timestamp title topic tts type url user user_id " +
         "username value"
     ).split(" "),

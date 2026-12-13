@@ -1343,6 +1343,14 @@ export interface EventMap<out M extends MessageCore = Message> extends GuildLife
      * The enabled member cache stores the member Fluxer attached
      */
     readonly messageReactionAdd: MessageReaction
+    /** Poll vote removals received together. Subscribe to both forms for batched sessions */
+    readonly messagePollVoteRemoveMany: MessagePollVoteBatch
+    /** Poll vote removals received individually. Subscribe to both forms for batched sessions */
+    readonly messagePollVoteRemove: MessagePollVote
+    /** Poll vote additions received together. Subscribe to both forms for batched sessions */
+    readonly messagePollVoteAddMany: MessagePollVoteBatch
+    /** Poll vote additions received individually. Subscribe to both forms for batched sessions */
+    readonly messagePollVoteAdd: MessagePollVote
     /** Reaction additions grouped by Fluxer. Listen to this and messageReactionAdd to observe both addition forms */
     readonly messageReactionAddMany: MessageReactionBatch
     /** One user's reaction was removed, possibly by a moderator rather than that user.
@@ -1723,4 +1731,30 @@ export interface HandlerOptions<T = unknown> extends EventBufferOptions {
      * from 1 through 2,147,483,647. The handler is not interrupted or cancelled when the warning fires
      */
     readonly hungHandlerMs?: number
+}
+
+/** A poll vote change. Hidden results can leave only the message target. Cached messages keep their observed counts
+ * @category Events and collectors
+ */
+export interface MessagePollVote {
+    /** Message ID */
+    readonly id: string
+    /** Channel containing the poll */
+    readonly channelId: string
+    /** Community ID when present */
+    readonly guildId?: string
+    /** Answer affected when counts are visible */
+    readonly answerId?: number
+    /** Voter when identities are visible */
+    readonly userId?: string
+    /** Originating private channel session when disclosed */
+    readonly sessionId?: string
+}
+
+/** Vote changes delivered together for one poll, in received order. Single events are not emitted again
+ * @category Events and collectors
+ */
+export interface MessagePollVoteBatch extends Pick<MessagePollVote, "id" | "channelId" | "guildId"> {
+    /** An empty entry still represents one change when results are hidden */
+    readonly votes: readonly Pick<MessagePollVote, "userId" | "answerId">[]
 }

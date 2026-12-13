@@ -29,6 +29,7 @@ export interface InspectedBotPermissions {
 const starterDefaultPermissions: readonly PermissionName[] = ["ViewChannel", "SendMessages", "ReadMessageHistory"]
 
 const methodPermissionMap: Readonly<Record<string, Readonly<Record<string, readonly PermissionName[]>>>> = {
+    guilds: { setSelfAssignableRoles: ["ManageGuild", "ManageRoles"] },
     members: {
         kick: ["KickMembers"],
         ban: ["BanMembers"],

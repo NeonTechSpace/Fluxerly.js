@@ -3,12 +3,12 @@
  */
 import type { AuditedRequestOptions } from "#sdk/client"
 import { InputValidationFailure } from "#sdk/input-validation"
-import type { MessageCore, MessageReference } from "#sdk/messages"
+import type { PollVotersQuery, MessageUser, MessageCore, MessageReference } from "#sdk/messages"
 import type { MessagePinsPage, MessagePinsQuery } from "#sdk/pins"
 import type { ReactionEmojiInput, ReactionRequestOptions, ReactionUsersPage, ReactionUsersQuery } from "#sdk/reactions"
 import { auditSettings } from "#sdk/internal/audit"
 import { inputId, record } from "#sdk/internal/decode/primitives"
-import { snapshotReference } from "#sdk/internal/message"
+import { decodeMessageUser, snapshotReference } from "#sdk/internal/message"
 import type { MessageDecoder } from "#sdk/internal/message-fields"
 import { decodePinsPage, encodePinsQuery } from "#sdk/internal/pins"
 import { decodeReactionUsersPage, encodeReactionEmoji, encodeReactionUsersQuery } from "#sdk/internal/reactions"
@@ -178,5 +178,40 @@ export function buildPinRequest(
             decode: async () => {},
         },
         optionKeys: [...operationOptionKeys, "auditReason"],
+    }
+}
+
+export function buildPollVotersRequest(
+    target: MessageReference,
+    answerId: number,
+    query?: PollVotersQuery,
+): BuiltRequest<readonly MessageUser[]> | RestFailure {
+    const ref = snapshotReference(target)
+    if (!ref) return localInputFailure("target", "format", "Message targets require decimal id and channelId strings")
+    if (!Number.isInteger(answerId) || answerId < 1 || answerId > 2147483647)
+        return localInputFailure("answerId", "range", "Poll answer IDs must be positive signed 32-bit integers")
+    const page = encodeReactionUsersQuery(query, "Poll voter")
+    if (page instanceof InputValidationFailure) return inputFailure(page.detail)
+    return {
+        request: {
+            method: "GET",
+            channel: ref.channelId,
+            bucket: "channel:poll_voters",
+            path: `/channels/${ref.channelId}/polls/${ref.id}/answers/${answerId}?${page.params}`,
+            body: undefined,
+            status: 200,
+            decode: async (response, _instance, signal) =>
+                readDecoded(response, signal, (value) => {
+                    if (!record(value) || !Array.isArray(value.users) || value.users.length > page.limit)
+                        return undefined
+                    const voters: MessageUser[] = []
+                    for (const entry of value.users) {
+                        const user = decodeMessageUser(entry)
+                        if (!user || user === true) return undefined
+                        voters.push(user)
+                    }
+                    return Object.freeze(voters)
+                }),
+        },
     }
 }

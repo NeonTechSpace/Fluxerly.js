@@ -12,6 +12,8 @@
     "GUILD_SYNC": { "object": "guild-ready-object" },
     "GUILD_UPDATE": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
     "INVITE_CREATE": { "fields": [] },
+    "MESSAGE_POLL_VOTE_REMOVE": { "like": "MESSAGE_POLL_VOTE_ADD" },
+    "MESSAGE_POLL_VOTE_REMOVE_MANY": { "like": "MESSAGE_POLL_VOTE_ADD_MANY" },
     "MESSAGE_UPDATE": {
         "fields": [
             { "name": "guild_id", "optional": true, "shape": { "kind": "snowflake" } },

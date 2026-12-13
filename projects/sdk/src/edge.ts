@@ -33,6 +33,9 @@ import type {
     InstanceSso,
 } from "./instance.js"
 import { AllowedMentions, type MessageNonce } from "./messages.js"
+import type { PollInput, MessagePoll } from "./messages.js"
+import { encodePoll, decodePoll } from "./internal/polls.js"
+import { InputValidationFailure } from "./input-validation.js"
 import {
     createPkce,
     createState,
@@ -241,6 +244,8 @@ export interface EdgeDiscoveredInstance {
     readonly proxyAttachmentsThroughApi: boolean
     /** Whether community directory discovery is enabled on this instance */
     readonly discoveryEnabled: boolean
+    /** Whether new listings and changes to existing listings are paused. Defaults to false */
+    readonly discoveryApplicationsPaused: boolean
     /** Pure asset URL builders bound to this instance's media and static CDN origins */
     readonly assets: AssetHelpers
     /** Pure app URL builders bound to this instance's web application origin */
@@ -582,6 +587,8 @@ export interface EdgeWebhookMessageInput {
     readonly nonce?: MessageNonce
     /** Optional sticker IDs */
     readonly stickerIds?: readonly string[] | null
+    /** Optional poll for webhook sends where enabled */
+    readonly poll?: PollInput | null
     /** Optional sender display name override */
     readonly username?: string | null
     /** Optional sender avatar URL override */
@@ -638,6 +645,8 @@ export interface EdgeWebhookMessageOptions extends EdgeRequestOptions {
  * @category Edge
  */
 export interface EdgeWebhookMessage {
+    /** Poll snapshot including only the results Fluxer returned */
+    readonly poll?: MessagePoll | null
     /** Decimal message ID */
     readonly id: string
     /** Decimal channel or thread ID */
@@ -1204,6 +1213,7 @@ function parseDomainMigration(value: unknown): InstanceDomainMigration | null {
                 ? rollout
                 : null,
         standaloneForwarding: typeof value.standalone_forwarding === "boolean" ? value.standalone_forwarding : null,
+        ...(typeof value.passkey_legacy_rp_id === "string" ? { passkeyLegacyRpId: value.passkey_legacy_rp_id } : {}),
     })
 }
 
@@ -1314,6 +1324,11 @@ function decodeDiscoveryDocument(value: unknown, allowInsecure: boolean): EdgeDi
     ) {
         return undefined
     }
+    if (
+        value.features.discovery_applications_paused !== undefined &&
+        typeof value.features.discovery_applications_paused !== "boolean"
+    )
+        return undefined
     const limits = parseDiscoveryLimits(value.limits)
     if (limits === undefined) return undefined
     const endpoints: InstanceEndpoints = Object.freeze({
@@ -1332,6 +1347,7 @@ function decodeDiscoveryDocument(value: unknown, allowInsecure: boolean): EdgeDi
         presignedAttachmentUploads: value.features.presigned_attachment_uploads,
         proxyAttachmentsThroughApi: value.features.proxy_attachments_through_api ?? false,
         discoveryEnabled: value.features.discovery_enabled ?? true,
+        discoveryApplicationsPaused: value.features.discovery_applications_paused === true,
         assets: createInstanceAssets(media, staticCdn),
         links: createInstanceLinks(webapp),
         domainMigration: parseDomainMigration(value.domain_migration),
@@ -2882,6 +2898,8 @@ function decodeEdgeWebhookMessage(value: unknown): EdgeWebhookMessage | undefine
     if (!record(value) || !identifier(value.id) || !identifier(value.channel_id) || typeof value.content !== "string") {
         return undefined
     }
+    const poll = value.poll == null ? value.poll : decodePoll(value.poll)
+    if (value.poll != null && !poll) return undefined
     const embeds = Array.isArray(value.embeds)
         ? value.embeds
               .filter((entry): entry is Record<string, unknown> => record(entry))
@@ -2897,6 +2915,7 @@ function decodeEdgeWebhookMessage(value: unknown): EdgeWebhookMessage | undefine
             ? { editedAt: value.edited_timestamp }
             : {}),
         embeds: Object.freeze(embeds),
+        ...(poll === undefined ? {} : { poll }),
         ...(int32(value.flags) ? { flags: value.flags } : {}),
     })
 }
@@ -2932,6 +2951,8 @@ function serializeEdgeWebhookSendPayload(
     if (!allowedMentionsResult.ok) return allowedMentionsResult
     const embedsResult = encodeEdgeEmbeds(normalized.embeds)
     if (!embedsResult.ok) return embedsResult
+    const poll = encodePoll(normalized.poll)
+    if (poll instanceof InputValidationFailure) return { ok: false, message: poll.detail.explanation }
     if (normalized.appliedTagIds !== undefined && !isDenseArrayOf(normalized.appliedTagIds, isString)) {
         return { ok: false, message: "Webhook appliedTagIds must be an array of strings" }
     }
@@ -2960,6 +2981,7 @@ function serializeEdgeWebhookSendPayload(
         ...(normalized.tts === undefined ? {} : { tts: normalized.tts }),
         ...(encodedNonce === undefined ? {} : { nonce: encodedNonce }),
         ...(normalized.stickerIds === undefined ? {} : { sticker_ids: normalized.stickerIds }),
+        poll,
         ...(normalized.username === undefined ? {} : { username: normalized.username }),
         ...(normalized.avatarUrl === undefined ? {} : { avatar_url: normalized.avatarUrl }),
         ...(normalized.threadName === undefined ? {} : { thread_name: normalized.threadName }),

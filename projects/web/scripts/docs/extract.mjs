@@ -204,6 +204,8 @@ const permissionGroupMap = {
     AddReactions: "Messages & Channels",
     ManageMessages: "Messages & Channels",
     PinMessages: "Messages & Channels",
+    SendPolls: "Messages & Channels",
+    SeeVotesOnAnonymousPolls: "Messages & Channels",
     SendTtsMessages: "Messages & Channels",
     MentionEveryone: "Messages & Channels",
     UseExternalEmojis: "Messages & Channels",

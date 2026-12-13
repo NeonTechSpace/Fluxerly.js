@@ -207,6 +207,8 @@ export interface AuditLogOptions {
     readonly count?: number
     /** Legacy whole-day deletion value recorded for a member ban */
     readonly deleteMemberDays?: string
+    /** True when a member changed their own roles through a self-assignable section */
+    readonly selfAssignable?: boolean
     /**
      * Milliseconds of recent messages deleted for a member ban, in the unit of BanInput deleteMessagesMs.
      * Present only when Fluxer recorded a positive duration.

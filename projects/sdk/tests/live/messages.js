@@ -1082,13 +1082,15 @@ async function verifyReactions(ops, channelId, botId, interrupt) {
         stage = "named_reaction_removal"
         // This test-owned message has only the bot's reactions; targeting the guild owner must preserve them
         await ops.removeUser(message, "👍", guild.owner_id)
-        assert.equal(
-            (await wait("messageReactionRemove", (value) => value.userId === guild.owner_id)).userId,
-            guild.owner_id,
-        )
+        // MessageReactionService.removeReaction at 9f5fcfc3 returns 204 without a dispatch
+        // when there was no stored reaction. Check state, then use a real removal as the event barrier
         assert.deepEqual(await reactors(encodeURIComponent("👍")), [botId])
         await ops.removeUser(message, "👍", botId)
-        await wait("messageReactionRemove", (value) => value.userId === botId)
+        await wait("messageReactionRemove", (value) => value.userId === botId && value.emoji.name === "👍")
+        assert.equal(
+            received.some(({ event, value }) => event === "messageReactionRemove" && value.userId === guild.owner_id),
+            false,
+        )
         assert.deepEqual(await reactors(encodeURIComponent("👍")), [])
         assert.deepEqual(await reactors(customPath), [botId])
         await ops.add(message, "👍")

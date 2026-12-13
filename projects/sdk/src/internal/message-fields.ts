@@ -38,6 +38,8 @@ const fields: Record<MessageField, true> = {
     nsfwEmojiIds: true,
     mentionChannels: true,
     reactions: true,
+    poll: true,
+    saved: true,
     messageReference: true,
     messageSnapshots: true,
     referencedMessage: true,

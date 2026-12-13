@@ -32,8 +32,8 @@ import {
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
 // Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
-async function startSandboxVm() {
-    const bundle = await bundlePlaygroundRuntime({ minify: false })
+async function startSandboxVm(minify = false) {
+    const bundle = await bundlePlaygroundRuntime({ minify })
     const listeners: ((event: { data: unknown }) => void)[] = []
     const messages: Record<string, unknown>[] = []
     let wake: (() => void) | undefined
@@ -126,7 +126,8 @@ async function startSandboxVm() {
 }
 
 test("real browser Fluxerly SDK runtime boots and executes every playground preset", async () => {
-    const sandbox = await startSandboxVm()
+    // Exercise the production compiler and its private property renaming on every preset
+    const sandbox = await startSandboxVm(true)
     try {
         assert.equal(sandbox.booted.type, "booted")
         assert.equal(typeof sandbox.booted.sdkVersion, "string")
