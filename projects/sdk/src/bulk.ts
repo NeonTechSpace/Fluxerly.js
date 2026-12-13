@@ -9,7 +9,10 @@
 // IDs as missing. Channel permission denies pre-grant restorable bot member allow bits before denying `@everyone`, and
 // restore clears target denies before cleaning up bot allow bits and empty 0n/0n overwrites.
 // Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
+import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
+import * as Semaphore from "effect/Semaphore"
+import * as Stream from "effect/Stream"
 import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow"
 import type { GuildChannel, PermissionOverwrite } from "#sdk/channels"
 import type { AuditedRequestOptions, OperationSignal, RequestOptions } from "#sdk/client"
@@ -17,7 +20,10 @@ import { errors } from "#sdk/error-tools"
 import { CancelledError, ClientClosedError, ConfigurationError, FluxerlyError, SdkDefect } from "#sdk/errors"
 import { Permissions, type GuildMember, type MemberReference } from "#sdk/guilds"
 import { HelperError, permissionBits, type PermissionOverwriteBits } from "#sdk/helpers"
+import { nowMs } from "#sdk/internal/clock"
 import { inputGatewayId, inputId, integerInRange } from "#sdk/internal/decode/primitives"
+import { withDeadline } from "#sdk/internal/effect-failures"
+import { operationSignalError } from "#sdk/internal/operation-signal"
 import { MemberChunkError, type MemberChunk, type MemberChunkOptions, type MemberChunkQuery } from "#sdk/member-chunks"
 import type { PermissionTarget } from "#sdk/permissions"
 import type { SelfUser } from "#sdk/users"
@@ -32,6 +38,7 @@ const defaultRestorableBotBits = Permissions.ViewChannel | Permissions.SendMessa
 
 /** Per-client FIFO mutex tails serializing concurrent gateway `members.iterateChunks` streams */
 const memberChunkQueues = new WeakMap<object, Promise<void>>()
+const effectMemberChunkQueues = new WeakMap<object, Semaphore.Semaphore>()
 
 /**
  * Async call return accepted from a Fluxerly default client or a plain structural adapter
@@ -65,41 +72,65 @@ export interface MembersBatchClient<EChunk = unknown, EFetch = EChunk> {
 }
 
 /**
- * Options for {@link fetchMembersBatch}
+ * Minimal client for {@link fetchMembersBatchEffect}, satisfied by Fluxerly's Effect Client
+ *
+ * @category Guilds and members
+ */
+export interface MembersBatchEffectClient<EChunk = unknown, EFetch = EChunk> {
+    /** Member gateway and optional REST lookup methods */
+    readonly members: {
+        /** Stream gateway member chunks for explicit user IDs in the calling fiber */
+        iterateChunks(
+            guildId: string,
+            query: MemberChunkQuery,
+            options?: MemberChunkOptions,
+        ): Stream.Stream<MemberChunk, EChunk>
+        /** Optional per-ID REST member fetch used when `fallbackToRest` is enabled */
+        fetch?(member: MemberReference, options?: RequestOptions): Effect.Effect<GuildMember, EFetch>
+    }
+}
+
+/**
+ * Options for {@link fetchMembersBatch} and {@link fetchMembersBatchEffect}.
+ * All durations are integer milliseconds from 1 through 2,147,483,647
  *
  * @category Options
  */
 export interface FetchMembersBatchOptions {
     /** Total time budget in milliseconds across queuing, gateway chunks, rate-limit sleeps and REST fallbacks. Default 30,000 */
     readonly budgetMs?: number
-    /** Per-chunk gateway timeout ceiling in milliseconds, clamped to the remaining budget */
+    /** Per-request gateway timeout ceiling, defaulting to the remaining budget */
     readonly chunkTimeoutMs?: number
-    /** Fall back to per-ID `members.fetch` over REST for user IDs omitted by completed gateway chunks. Default false */
+    /** Per-ID REST timeout ceiling, defaulting to the remaining budget */
+    readonly restTimeoutMs?: number
+    /** Try one REST read per unresolved ID from completed or partial gateway replies when fetch is available. Default false */
     readonly fallbackToRest?: boolean
     /** Request visible presences alongside gateway member chunks. Default false */
     readonly presences?: boolean
-    /** Optional cancellation signal */
+    /** Cancel a default API call, including its queue and rate-limit waits */
     readonly signal?: OperationSignal
-    /** Optional monotonic clock returning milliseconds, defaulting to Date.now */
+    /** Optional default API clock in milliseconds for the deadline and observation times. Defaults to Date.now */
     readonly now?: () => number
-    /** Optional sleep function for rate-limit waits, defaulting to a signal-aware timer */
+    /** Optional default API sleep function for rate-limit waits, defaulting to a signal-aware timer */
     readonly sleep?: (ms: number, signal?: OperationSignal) => Promise<void>
 }
 
 /**
- * Frozen outcome returned by {@link fetchMembersBatch}.
- * Unread IDs due to timeout, rate limits or gateway failure always appear in `unknownIds`, never `missingIds`
+ * Outcome returned by {@link fetchMembersBatch} and {@link fetchMembersBatchEffect}.
+ * Every distinct requested ID appears in exactly one of members, missingIds or unknownIds
  *
  * @category Guilds and members
  */
 export interface FetchMembersBatchResult {
     /** Resolved community members keyed by decimal user ID */
     readonly members: ReadonlyMap<string, GuildMember>
-    /** User IDs absent in completed gateway chunks (or confirmed `UNKNOWN_MEMBER` when `fallbackToRest` is true) */
+    /** Milliseconds at receipt of each member or confirmed absence, keyed by user ID. Uses Unix time unless a custom clock is supplied. Unknown IDs have no entry */
+    readonly observedAt: ReadonlyMap<string, number>
+    /** User IDs confirmed absent by an HTTP 404 `UNKNOWN_MEMBER` from REST. Gateway omission alone never confirms absence */
     readonly missingIds: readonly string[]
-    /** User IDs whose membership could not be determined within the budget or after a gateway or REST failure */
+    /** User IDs still unresolved after omissions, request failures or budget expiry */
     readonly unknownIds: readonly string[]
-    /** True when the budget expired or a gateway or REST timeout stopped the batch before all IDs resolved */
+    /** True if a request timed out, the budget expired or a required retry delay would consume the remaining budget */
     readonly timedOut: boolean
 }
 
@@ -335,50 +366,30 @@ async function resolveOutcome<T, E>(outcome: BulkAsyncOutcome<T, E>): Promise<Re
     }
 }
 
-function defaultSleep(ms: number, signal?: OperationSignal): Promise<void> {
-    if (ms <= 0) return Promise.resolve()
-    if (signal?.aborted) return Promise.resolve()
-    return new Promise((resolve) => {
-        const onAbort = () => {
-            clearTimeout(timer)
-            signal?.removeEventListener("abort", onAbort)
-            resolve()
-        }
-        const timer = setTimeout(() => {
-            signal?.removeEventListener("abort", onAbort)
-            resolve()
-        }, ms)
-        signal?.addEventListener("abort", onAbort, { once: true })
-    })
-}
-
-async function waitForQueueSlot(
-    previous: Promise<void>,
-    remainingMs: number,
+// A queue slot is a release signal only and never rejects. Rate-limit sleeps use the same
+// cancellable timer without a slot. Always clean up, including when a custom listener throws.
+async function waitForMemberBatch(
+    ms: number,
     signal?: OperationSignal,
+    slot?: Promise<void>,
 ): Promise<"acquired" | "timedOut" | "cancelled"> {
     if (signal?.aborted) return "cancelled"
-    if (remainingMs <= 0) return "timedOut"
-    return await new Promise((resolve) => {
-        let settled = false
-        const finish = (status: "acquired" | "timedOut" | "cancelled") => {
-            if (settled) return
-            settled = true
-            clearTimeout(timer)
-            signal?.removeEventListener("abort", onAbort)
-            resolve(status)
-        }
-        const onAbort = () => finish("cancelled")
-        const timer = setTimeout(() => finish("timedOut"), remainingMs)
+    if (ms <= 0) return "timedOut"
+    const { promise, resolve } = Promise.withResolvers<"acquired" | "timedOut" | "cancelled">()
+    const onAbort = () => resolve("cancelled")
+    const timer = setTimeout(() => resolve("timedOut"), ms)
+    try {
         signal?.addEventListener("abort", onAbort, { once: true })
-        void previous.then(
-            () => finish("acquired"),
-            () => {
-                // allow-silent: Previous queued caller owns its own failure; the next waiter only observes slot release
-                finish("acquired")
-            },
-        )
-    })
+        void slot?.then(() => resolve("acquired"))
+        return await promise
+    } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", onAbort)
+    }
+}
+
+async function defaultSleep(ms: number, signal?: OperationSignal): Promise<void> {
+    await waitForMemberBatch(ms, signal)
 }
 
 function validateGatewayIds(userIds: readonly string[]): readonly string[] {
@@ -398,188 +409,131 @@ function validateGatewayIds(userIds: readonly string[]): readonly string[] {
     return result
 }
 
-function appendRemainingIds(target: string[], seen: Set<string>, ids: readonly string[]): void {
-    for (const id of ids) {
-        if (!seen.has(id)) {
-            seen.add(id)
-            target.push(id)
-        }
-    }
+type BatchFailure = CancelledError | ClientClosedError | ConfigurationError
+
+function batchFailure(error: unknown): error is BatchFailure {
+    return error instanceof CancelledError || error instanceof ClientClosedError || error instanceof ConfigurationError
 }
 
-interface GatewayChunkLoopResult {
-    readonly omittedByGateway: readonly string[]
-    readonly unknownIds: readonly string[]
-    readonly timedOut: boolean
+interface GatewayRequest {
+    readonly query: { readonly userIds: readonly string[]; readonly presences?: boolean }
+    readonly timeoutMs: number
 }
 
-type RateLimitRetryDecision =
-    { readonly kind: "retry"; readonly waitMs: number } | { readonly kind: "timedOut" } | { readonly kind: "stop" }
+// Each execution owns its evidence. Only a member or a confirmed REST absence earns a timestamp,
+// so even cancellation of work by the deadline leaves a complete partition of the input IDs.
+class MemberBatch {
+    readonly members = new Map<string, GuildMember>()
+    readonly observedAt = new Map<string, number>()
+    readonly missingIds: string[] = []
+    readonly fallbackIds: string[] = []
+    timedOut = false
+    #offset = 0
+    #retries = 0
+    readonly #deadline: number
 
-function computeRateLimitRetryDecision(
-    error: MemberChunkError,
-    consecutiveRateLimits: number,
-    now: number,
-    deadline: number,
-): RateLimitRetryDecision {
-    if (now >= deadline) return { kind: "timedOut" }
-    const rawWaitMs = error.retryAfterMs
-    if (
-        rawWaitMs === null ||
-        !Number.isFinite(rawWaitMs) ||
-        rawWaitMs < 0 ||
-        consecutiveRateLimits >= maxConsecutiveMemberRateLimitRetries
-    )
-        return { kind: "stop" }
-    const waitMs = Math.max(rawWaitMs, minMemberRateLimitRetryDelayMs)
-    return now + waitMs < deadline ? { kind: "retry", waitMs } : { kind: "timedOut" }
-}
-
-async function runGatewayMemberChunks<EChunk, EFetch>(input: {
-    readonly client: MembersBatchClient<EChunk, EFetch>
-    readonly guildId: string
-    readonly dedupedIds: readonly string[]
-    readonly deadline: number
-    readonly options: FetchMembersBatchOptions
-    readonly getNow: () => number
-    readonly sleep: (ms: number, signal?: OperationSignal) => Promise<void>
-    readonly members: Map<string, GuildMember>
-}): Promise<Result<GatewayChunkLoopResult, CancelledError | ClientClosedError>> {
-    const { client, guildId, dedupedIds, deadline, options, getNow, sleep, members } = input
-    const omittedByGateway: string[] = []
-    const unknownIds: string[] = []
-    const unknownSet = new Set<string>()
-    let timedOut = false
-
-    const batches: string[][] = []
-    for (let index = 0; index < dedupedIds.length; index += memberChunkMaxBatchSize) {
-        batches.push(dedupedIds.slice(index, index + memberChunkMaxBatchSize))
+    constructor(
+        readonly input: ValidatedMembersBatchInput,
+        readonly options: FetchMembersBatchOptions,
+        readonly now: () => number,
+        readonly timestamp: () => number,
+    ) {
+        this.#deadline = now() + input.budgetMs
     }
 
-    const markRemainingUnknown = (current: readonly string[], nextBatchIndex: number) => {
-        appendRemainingIds(unknownIds, unknownSet, current)
-        for (let rest = nextBatchIndex; rest < batches.length; rest++) {
-            appendRemainingIds(unknownIds, unknownSet, batches[rest]!)
-        }
+    remaining(ceiling = this.input.budgetMs): number {
+        const left = this.#deadline - this.now()
+        if (left <= 0) this.timedOut = true
+        return Math.max(0, Math.min(ceiling, Math.ceil(left)))
     }
 
-    for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
-        let pendingBatch = batches[batchIndex]!
-        let consecutiveRateLimits = 0
-        while (pendingBatch.length > 0) {
-            if (options.signal?.aborted) return err(new CancelledError())
-            const remaining = deadline - getNow()
-            if (remaining <= 0) {
-                timedOut = true
-                markRemainingUnknown(pendingBatch, batchIndex + 1)
-                return ok({ omittedByGateway, unknownIds, timedOut })
-            }
-            const timeoutMs =
-                options.chunkTimeoutMs === undefined ? remaining : Math.min(options.chunkTimeoutMs, remaining)
-            const receivedInAttempt = new Set<string>()
-            let terminalError: EChunk | undefined
-
-            for await (const chunkRes of client.members.iterateChunks(
-                guildId,
-                {
-                    userIds: pendingBatch,
-                    ...(options.presences === undefined ? {} : { presences: options.presences }),
-                },
-                {
-                    timeoutMs,
-                    ...(options.signal === undefined ? {} : { signal: options.signal }),
-                },
-            )) {
-                if (chunkRes.isOk()) {
-                    for (const member of chunkRes.value.members) {
-                        members.set(member.userId, member)
-                        receivedInAttempt.add(member.userId)
-                    }
-                } else {
-                    terminalError = chunkRes.error
-                    break
-                }
-            }
-
-            if (terminalError === undefined) {
-                for (const id of pendingBatch) {
-                    if (!receivedInAttempt.has(id) && !members.has(id)) omittedByGateway.push(id)
-                }
-                break
-            }
-
-            if (terminalError instanceof CancelledError || terminalError instanceof ClientClosedError)
-                return err(terminalError)
-
-            const unreadInBatch = pendingBatch.filter((id) => !receivedInAttempt.has(id) && !members.has(id))
-            if (terminalError instanceof MemberChunkError && terminalError.reason === "rateLimit") {
-                const decision = computeRateLimitRetryDecision(terminalError, consecutiveRateLimits, getNow(), deadline)
-                if (decision.kind === "retry") {
-                    consecutiveRateLimits++
-                    await sleep(decision.waitMs, options.signal)
-                    if (options.signal?.aborted) return err(new CancelledError())
-                    pendingBatch = unreadInBatch
-                    continue
-                }
-                if (decision.kind === "timedOut") timedOut = true
-            } else if (
-                (terminalError instanceof MemberChunkError && terminalError.reason === "timeout") ||
-                getNow() >= deadline
-            ) {
-                timedOut = true
-            }
-
-            markRemainingUnknown(unreadInBatch, batchIndex + 1)
-            return ok({ omittedByGateway, unknownIds, timedOut })
-        }
+    nextRequest(): GatewayRequest | undefined {
+        const { dedupedIds } = this.input
+        if (this.#offset >= dedupedIds.length) return
+        const timeoutMs = this.remaining(this.options.chunkTimeoutMs)
+        if (!timeoutMs) return
+        const userIds = dedupedIds
+            .slice(this.#offset, this.#offset + memberChunkMaxBatchSize)
+            .filter((id) => !this.members.has(id))
+        const { presences } = this.options
+        return { query: { userIds, ...(presences === undefined ? {} : { presences }) }, timeoutMs }
     }
 
-    return ok({ omittedByGateway, unknownIds, timedOut })
-}
-
-async function resolveOmittedMembersViaRest<EChunk, EFetch>(input: {
-    readonly membersApi: MembersBatchClient<EChunk, EFetch>["members"]
-    readonly guildId: string
-    readonly omittedIds: readonly string[]
-    readonly deadline: number
-    readonly getNow: () => number
-    readonly signal: OperationSignal | undefined
-    readonly members: Map<string, GuildMember>
-    readonly unknownIds: string[]
-    readonly unknownSet: Set<string>
-}): Promise<
-    Result<{ readonly missingIds: readonly string[]; readonly timedOut: boolean }, CancelledError | ClientClosedError>
-> {
-    const { membersApi, guildId, omittedIds, deadline, getNow, signal, members, unknownIds, unknownSet } = input
-    const missingIds: string[] = []
-    let timedOut = false
-    for (let index = 0; index < omittedIds.length; index++) {
-        const userId = omittedIds[index]!
-        if (signal?.aborted) return err(new CancelledError())
-        const remaining = deadline - getNow()
-        if (remaining <= 0) {
-            timedOut = true
-            appendRemainingIds(unknownIds, unknownSet, omittedIds.slice(index))
-            break
-        }
-        const fetched = await resolveOutcome(
-            membersApi.fetch!(
-                { guildId, userId },
-                { timeoutMs: remaining, ...(signal === undefined ? {} : { signal }) },
-            ),
+    receive(request: GatewayRequest, chunk: MemberChunk): ConfigurationError | undefined {
+        const { validGuildId } = this.input
+        if (
+            chunk.guildId !== validGuildId ||
+            chunk.members.some(
+                (member) => member.guildId !== validGuildId || !request.query.userIds.includes(member.userId),
+            )
         )
-        if (fetched.isOk()) {
-            members.set(fetched.value.userId, fetched.value)
-        } else if (fetched.error instanceof CancelledError || fetched.error instanceof ClientClosedError) {
-            return err(fetched.error)
-        } else if (errors.isNotFound(fetched.error, "member")) {
-            missingIds.push(userId)
-        } else {
-            if (errors.reason(fetched.error) === "timeout" || getNow() >= deadline) timedOut = true
-            appendRemainingIds(unknownIds, unknownSet, [userId])
+            return new ConfigurationError("configuration", "The member stream returned a different community or user")
+        if (!this.remaining()) return
+        const observedAt = this.timestamp()
+        for (const member of chunk.members) {
+            this.members.set(member.userId, member)
+            this.observedAt.set(member.userId, observedAt)
         }
     }
-    return ok({ missingIds, timedOut })
+
+    // Only retry unread IDs. A rate-limited request can have been refused before dispatch, so
+    // exhausting its retries must not turn it or any later groups into a flood of REST calls.
+    finishRequest(request: GatewayRequest, error: unknown): number | undefined {
+        const unread = request.query.userIds.filter((id) => !this.members.has(id))
+        if (error instanceof MemberChunkError && error.reason === "timeout") this.timedOut = true
+        if (unread.length && error instanceof MemberChunkError && error.reason === "rateLimit") {
+            const wait = error.retryAfterMs
+            const left = this.#deadline - this.now()
+            if (left <= 0) this.timedOut = true
+            else if (
+                wait !== null &&
+                Number.isFinite(wait) &&
+                wait >= 0 &&
+                this.#retries < maxConsecutiveMemberRateLimitRetries
+            ) {
+                const delay = Math.max(wait, minMemberRateLimitRetryDelayMs)
+                if (delay < left) {
+                    this.#retries++
+                    return delay
+                }
+                this.timedOut = true
+            }
+            this.#offset = this.input.dedupedIds.length
+            return
+        }
+        if (this.options.fallbackToRest) this.fallbackIds.push(...unread)
+        this.#offset += memberChunkMaxBatchSize
+        this.#retries = 0
+        if (error !== undefined) this.#offset = this.input.dedupedIds.length
+        if (this.now() >= this.#deadline && unread.length) this.timedOut = true
+    }
+
+    recordRest(userId: string, member: GuildMember | undefined, error: unknown): BatchFailure | undefined {
+        if (batchFailure(error)) return error
+        if (errors.reason(error) === "timeout") this.timedOut = true
+        if (!this.remaining()) return
+        if (member !== undefined) {
+            if (member.guildId !== this.input.validGuildId || member.userId !== userId)
+                return new ConfigurationError(
+                    "configuration",
+                    "The member lookup returned a different community or user",
+                )
+            this.members.set(userId, member)
+        } else if (errors.isNotFound(error, "member")) {
+            this.missingIds.push(userId)
+        } else return
+        this.observedAt.set(userId, this.timestamp())
+    }
+
+    result(): FetchMembersBatchResult {
+        return Object.freeze({
+            members: this.members,
+            observedAt: this.observedAt,
+            missingIds: Object.freeze(this.missingIds),
+            unknownIds: Object.freeze(this.input.dedupedIds.filter((id) => !this.observedAt.has(id))),
+            timedOut: this.timedOut,
+        })
+    }
 }
 
 interface ValidatedMembersBatchInput {
@@ -608,6 +562,11 @@ function validateMembersBatchInput(
             "timeoutMs",
             "The chunkTimeoutMs option must be an integer from 1 through 2,147,483,647",
         )
+    if (options.restTimeoutMs !== undefined && !integerInRange(options.restTimeoutMs, 1, 2_147_483_647))
+        throw new ConfigurationError(
+            "timeoutMs",
+            "The restTimeoutMs option must be an integer from 1 through 2,147,483,647",
+        )
     if (options.fallbackToRest !== undefined && typeof options.fallbackToRest !== "boolean")
         throw new ConfigurationError("configuration", "The fallbackToRest option must be a boolean")
     if (options.presences !== undefined && typeof options.presences !== "boolean")
@@ -621,10 +580,13 @@ function validateMembersBatchInput(
 }
 
 /**
- * Fetch community members in gateway batches of 100 within an explicit millisecond budget.
- * Serializes concurrent `members.iterateChunks` calls per client via WeakMap, sleeps `retryAfterMs` on gateway rate
- * limits when the wait fits inside the remaining budget, optionally falls back to per-ID REST `members.fetch` for
- * omitted IDs, and never marks unread IDs as absent
+ * Fetch distinct member IDs in gateway requests of up to 100. The budget starts before waiting for other batches
+ * on the same client. A rate limit retries unread IDs up to eight times with at least 50 ms between attempts.
+ * Other stream failures stop further gateway requests. Delivered members survive and optional REST reads cover
+ * omissions and unread IDs from the failed request, after releasing the gateway queue
+ *
+ * Invalid inputs and mismatched reply identities return ConfigurationError. Aborting the signal returns
+ * CancelledError and client closure returns ClientClosedError. Other read failures leave unresolved IDs unknown
  *
  * @category Guilds and members
  */
@@ -634,115 +596,170 @@ export function fetchMembersBatch<EChunk = unknown, EFetch = EChunk>(
     userIds: readonly string[],
     options: FetchMembersBatchOptions = {},
 ): ResultAsync<FetchMembersBatchResult, CancelledError | ClientClosedError | ConfigurationError> {
-    let validated: ValidatedMembersBatchInput
+    let input: ValidatedMembersBatchInput
     try {
-        validated = validateMembersBatchInput(guildId, userIds, options)
+        input = validateMembersBatchInput(guildId, userIds, options)
+        const invalidSignal = operationSignalError(options.signal)
+        if (invalidSignal) return errAsync(invalidSignal)
     } catch (error) {
         if (error instanceof ConfigurationError) return errAsync(error)
         throw error
     }
-    const { validGuildId, dedupedIds, budgetMs, getNow, sleep } = validated
 
     return new ResultAsync(
-        (async (): Promise<
-            Result<FetchMembersBatchResult, CancelledError | ClientClosedError | ConfigurationError>
-        > => {
-            if (options.signal?.aborted) return err(new CancelledError())
-            if (dedupedIds.length === 0) {
-                return ok(
-                    Object.freeze({
-                        members: new Map<string, GuildMember>(),
-                        missingIds: Object.freeze([]),
-                        unknownIds: Object.freeze([]),
-                        timedOut: false,
-                    }),
-                )
-            }
+        (async (): Promise<Result<FetchMembersBatchResult, BatchFailure>> => {
+            const { signal } = options
+            if (signal?.aborted) return err(new CancelledError())
+            const { validGuildId, getNow, sleep } = input
+            const batch = new MemberBatch(input, options, getNow, getNow)
+            if (!input.dedupedIds.length) return ok(batch.result())
 
-            const deadline = getNow() + budgetMs
             const previous = memberChunkQueues.get(client) ?? Promise.resolve()
-            let release!: () => void
-            const gate = new Promise<void>((resolve) => {
-                release = resolve
-            })
+            const { promise: gate, resolve: release } = Promise.withResolvers<void>()
             const tail = previous.then(() => gate)
             memberChunkQueues.set(client, tail)
             void tail.finally(() => {
                 if (memberChunkQueues.get(client) === tail) memberChunkQueues.delete(client)
             })
 
-            let released = false
-            const releaseSlot = () => {
-                if (released) return
-                released = true
+            try {
+                const slot = await waitForMemberBatch(batch.remaining(), signal, previous)
+                if (slot === "cancelled") return err(new CancelledError())
+                if (slot === "timedOut") {
+                    batch.timedOut = true
+                    return ok(batch.result())
+                }
+                for (let request = batch.nextRequest(); request; request = batch.nextRequest()) {
+                    if (signal?.aborted) return err(new CancelledError())
+                    let failure: EChunk | undefined
+                    for await (const chunk of client.members.iterateChunks(validGuildId, request.query, {
+                        timeoutMs: request.timeoutMs,
+                        ...(signal === undefined ? {} : { signal }),
+                    })) {
+                        if (chunk.isErr()) {
+                            if (batchFailure(chunk.error)) return err(chunk.error)
+                            failure = chunk.error
+                            break
+                        }
+                        const invalid = batch.receive(request, chunk.value)
+                        if (invalid) return err(invalid)
+                        if (batch.timedOut) break
+                    }
+                    if (signal?.aborted) return err(new CancelledError())
+                    const delay = batch.finishRequest(request, failure)
+                    if (delay !== undefined) await sleep(delay, signal)
+                }
+            } finally {
                 release()
             }
 
-            const members = new Map<string, GuildMember>()
-            let gatewayRes: Result<GatewayChunkLoopResult, CancelledError | ClientClosedError>
-            try {
-                const slotStatus = await waitForQueueSlot(previous, deadline - getNow(), options.signal)
-                if (slotStatus === "cancelled") return err(new CancelledError())
-                if (slotStatus === "timedOut") {
-                    return ok(
-                        Object.freeze({
-                            members,
-                            missingIds: Object.freeze([]),
-                            unknownIds: Object.freeze([...dedupedIds]),
-                            timedOut: true,
-                        }),
+            if (batch.fallbackIds.length && client.members.fetch) {
+                for (const userId of batch.fallbackIds) {
+                    if (signal?.aborted) return err(new CancelledError())
+                    const timeoutMs = batch.remaining(options.restTimeoutMs)
+                    if (!timeoutMs) break
+                    const fetched = await resolveOutcome(
+                        client.members.fetch(
+                            { guildId: validGuildId, userId },
+                            { timeoutMs, ...(signal === undefined ? {} : { signal }) },
+                        ),
                     )
+                    const failure = fetched.isOk()
+                        ? batch.recordRest(userId, fetched.value, undefined)
+                        : batch.recordRest(userId, undefined, fetched.error)
+                    if (failure) return err(failure)
                 }
-
-                gatewayRes = await runGatewayMemberChunks({
-                    client,
-                    guildId: validGuildId,
-                    dedupedIds,
-                    deadline,
-                    options,
-                    getNow,
-                    sleep,
-                    members,
-                })
-            } finally {
-                releaseSlot()
             }
-            if (gatewayRes.isErr()) return err(gatewayRes.error)
-
-            const unknownIds = [...gatewayRes.value.unknownIds]
-            const unknownSet = new Set<string>(unknownIds)
-            let timedOut = gatewayRes.value.timedOut
-            let missingIds: readonly string[]
-
-            if (options.fallbackToRest === true && client.members.fetch !== undefined) {
-                const restRes = await resolveOmittedMembersViaRest({
-                    membersApi: client.members,
-                    guildId: validGuildId,
-                    omittedIds: gatewayRes.value.omittedByGateway,
-                    deadline,
-                    getNow,
-                    signal: options.signal,
-                    members,
-                    unknownIds,
-                    unknownSet,
-                })
-                if (restRes.isErr()) return err(restRes.error)
-                missingIds = restRes.value.missingIds
-                timedOut = timedOut || restRes.value.timedOut
-            } else {
-                missingIds = gatewayRes.value.omittedByGateway
-            }
-
-            return ok(
-                Object.freeze({
-                    members,
-                    missingIds: Object.freeze([...missingIds]),
-                    unknownIds: Object.freeze(unknownIds),
-                    timedOut,
-                }),
-            )
+            return signal?.aborted ? err(new CancelledError()) : ok(batch.result())
         })(),
     )
+}
+
+/**
+ * Fetch members with the same batching, rate-limit and optional REST rules as {@link fetchMembersBatch}.
+ * Each execution starts a fresh budget before queuing on the client and uses the caller's Clock for deadlines,
+ * sleeps and observation times. Expiry interrupts pending work and returns evidence collected so far after cleanup.
+ * Invalid inputs and mismatched reply identities fail with ConfigurationError. Client closure fails with
+ * ClientClosedError. Caller interruption and defects keep their Cause through stream and REST cleanup
+ *
+ * @category Guilds and members
+ */
+export function fetchMembersBatchEffect<EChunk = unknown, EFetch = EChunk>(
+    client: MembersBatchEffectClient<EChunk, EFetch>,
+    guildId: string,
+    userIds: readonly string[],
+    options: Omit<FetchMembersBatchOptions, "signal" | "now" | "sleep"> = {},
+): Effect.Effect<FetchMembersBatchResult, CancelledError | ClientClosedError | ConfigurationError> {
+    return Effect.gen(function* () {
+        let input: ValidatedMembersBatchInput
+        try {
+            input = validateMembersBatchInput(guildId, userIds, options)
+        } catch (error) {
+            if (error instanceof ConfigurationError) return yield* Effect.fail(error)
+            throw error
+        }
+        const clock = yield* Clock.Clock
+        const batch = new MemberBatch(
+            input,
+            options,
+            () => nowMs(clock),
+            () => clock.currentTimeMillisUnsafe(),
+        )
+        if (!input.dedupedIds.length) return batch.result()
+        let queue = effectMemberChunkQueues.get(client)
+        if (!queue) {
+            queue = Semaphore.makeUnsafe(1)
+            effectMemberChunkQueues.set(client, queue)
+        }
+        const gateway = queue.withPermit(
+            Effect.gen(function* () {
+                for (;;) {
+                    const current = batch.nextRequest()
+                    if (!current) break
+                    const stream = client.members.iterateChunks(input.validGuildId, current.query, {
+                        timeoutMs: current.timeoutMs,
+                    })
+                    const outcome = yield* stream.pipe(
+                        Stream.runForEach((chunk) => {
+                            const invalid = batch.receive(current, chunk)
+                            return invalid ? Effect.fail(invalid) : Effect.void
+                        }),
+                        Effect.result,
+                    )
+                    const failure = outcome._tag === "Failure" ? outcome.failure : undefined
+                    if (batchFailure(failure)) return yield* Effect.fail(failure)
+                    const delay = batch.finishRequest(current, failure)
+                    if (delay !== undefined) yield* Effect.sleep(delay)
+                }
+            }),
+        )
+
+        const read = Effect.gen(function* () {
+            yield* gateway
+            if (!batch.fallbackIds.length || !client.members.fetch) return
+            for (const userId of batch.fallbackIds) {
+                const timeoutMs = batch.remaining(options.restTimeoutMs)
+                if (!timeoutMs) break
+                const fetched = yield* Effect.result(
+                    client.members.fetch({ guildId: input.validGuildId, userId }, { timeoutMs }),
+                )
+                const failure =
+                    fetched._tag === "Success"
+                        ? batch.recordRest(userId, fetched.success, undefined)
+                        : batch.recordRest(userId, undefined, fetched.failure)
+                if (failure) return yield* Effect.fail(failure)
+            }
+        })
+        const outcome = yield* read.pipe(
+            withDeadline(batch.remaining(), () => "expired" as const),
+            Effect.result,
+        )
+        if (outcome._tag === "Failure") {
+            if (outcome.failure !== "expired") return yield* Effect.fail(outcome.failure)
+            batch.timedOut = true
+        }
+        return batch.result()
+    })
 }
 
 function validateChannelIds(channelIds: readonly string[]): readonly string[] {

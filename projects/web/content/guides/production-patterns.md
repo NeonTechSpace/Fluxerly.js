@@ -12,6 +12,7 @@ search:
     - echo suppressor
     - safeDenyChannelPermissions
     - fetchMembersBatch
+    - fetchMembersBatchEffect
     - cache profiles
     - cache snapshots
     - errors.inspect
@@ -28,7 +29,7 @@ Production Fluxer bots face recurring operational hazards: Drifting guild permis
 - `@neontechspace/fluxerly/health`: Liveness and readiness evaluation plus a zero-dependency HTTP health probe server
 - `@neontechspace/fluxerly/otel`: Zero-dependency metrics aggregation, Prometheus exposition and duck-typed OpenTelemetry Meter binding
 
-The `/preflight`, `/panels` and `/bulk` entry points also provide Effect-native functions (`preflightGuildEffect`, `syncPanelEffect`, `syncReactionsEffect` and `fetchChannelsBatchEffect`), while `/health` and `/otel` accept both default and Effect clients
+The `/preflight`, `/panels` and `/bulk` entry points also provide Effect-native functions (`preflightGuildEffect`, `syncPanelEffect`, `syncReactionsEffect`, `fetchMembersBatchEffect` and `fetchChannelsBatchEffect`), while `/health` and `/otel` accept both default and Effect clients
 
 ## Declare capabilities and audit guilds with preflight
 
@@ -179,7 +180,11 @@ Both `actionBar.attach(client)` and `radioHandle` subscribe to `messageReactionA
 
 On Fluxer, denying `@everyone` `ViewChannel`, `SendMessages` or `ManageRoles` in a channel strips those rights from a non-Administrator bot unless the bot first has an explicit member allow overwrite. Calling `safeDenyChannelPermissions` from `@neontechspace/fluxerly/bulk` pre-grants a restorable bot member allow overwrite (intersected with permissions the bot holds in the channel, and skipped automatically when the bot already holds `Administrator`) before applying the target deny, and returns a frozen `ChannelPermissionSnapshot` delta. Later, `restoreChannelPermissions` reverses only the bits changed by the lock against live overwrites, restores the target overwrite before removing the bot's safety allow overwrite, and deletes empty `0n`/`0n` overwrites cleanly
 
-For bulk lookups, `fetchMembersBatch` reads members in gateway chunks of 100 within a fixed `budgetMs`, serializes concurrent gateway chunk streams per client, honors gateway rate-limit waits that fit inside the remaining budget and puts unread IDs in `unknownIds` instead of falsely marking them absent. For channels and threads, `fetchChannelsBatch` reads `channels.fetchAll(guildId)` once when more than one ID is requested and falls back to bounded-concurrency per-ID `channels.fetch` for threads or uncached channels:
+For a membership check, `fetchMembersBatch` and `fetchMembersBatchEffect` request up to 100 distinct IDs at a time. Batches on the same client take turns using the gateway. The total `budgetMs` includes time in that queue, gateway requests, rate-limit waits and optional REST reads
+
+Fluxer can omit an ID without explaining why. With `fallbackToRest: true`, the helper checks omitted IDs and IDs left unread by a failed stream one at a time. Only an HTTP 404 with `UNKNOWN_MEMBER` puts an ID in `missingIds`. Any unresolved ID stays in `unknownIds`, so a bot can defer a decision about that user. The `observedAt` map records when each member or confirmed absence was received in milliseconds
+
+For channels and threads, `fetchChannelsBatch` reads `channels.fetchAll(guildId)` once when more than one ID is requested and falls back to bounded-concurrency per-ID `channels.fetch` for threads or uncached channels
 
 ```ts
 import { Permissions, type Client } from "@neontechspace/fluxerly"
@@ -224,12 +229,28 @@ export async function inspectGuildResources(
 
     return {
         foundMembers: membersRes.value.members.size,
+        observedAt: membersRes.value.observedAt,
         missingMembers: membersRes.value.missingIds,
         unknownMembers: membersRes.value.unknownIds,
         timedOut: membersRes.value.timedOut,
         foundChannels: channelsRes.value.channels.size,
         missingChannels: channelsRes.value.missingIds,
     }
+}
+```
+
+An Effect bot can limit each REST lookup while keeping the whole check within one budget. The helper uses the caller's clock and releases the active stream on interruption
+
+```ts
+import { fetchMembersBatchEffect } from "@neontechspace/fluxerly/bulk"
+import type { Client } from "@neontechspace/fluxerly/effect"
+
+export function checkParticipants(client: Client, guildId: string, userIds: readonly string[]) {
+    return fetchMembersBatchEffect(client, guildId, userIds, {
+        budgetMs: 15_000,
+        fallbackToRest: true,
+        restTimeoutMs: 5_000,
+    })
 }
 ```
 
