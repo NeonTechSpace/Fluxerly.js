@@ -501,11 +501,12 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
         )
         for (const strict of [false, true]) {
             const streams = captureCliStreams()
-            streams.input.end(":fault 403\n!ping\n:reset\n")
+            streams.input.end(":fault 403\n!ping\n:export bad.test.ts\n:reset\n")
             const code = await runSimulateCommand(strict ? ["--json", "--strict"] : ["--json"], {
                 ...streams,
                 project: dir,
                 env: {},
+                testingImportSpecifier: defaultTestingHref,
             })
             expect(code).toBe(strict ? 1 : 0)
             expect(JSON.parse(streams.stdout())).toMatchObject({
@@ -514,37 +515,102 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
                 failures: [{ line: 2, expected: false, message: expect.stringContaining("unrelated failure") }],
             })
         }
+        await expect(executeExportedTest(dir, join(dir, "bad.test.ts"))).rejects.toThrow(/unrelated failure/)
     })
 
-    test("a handled failure still reaches strict mode while preserving the original observer and onError", async () => {
-        const dir = temporaryDir()
-        writeFileSync(
-            join(dir, "bot.ts"),
-            `
-            export const statuses = []
-            export const failures = []
-            export const bot = {
+    test.each(["default", "effect"] as const)(
+        "strict mode and %s exports preserve onError and reject unexpected handled failures",
+        async (mode) => {
+            const dir = temporaryDir()
+            const effect = mode === "effect"
+            if (effect) linkEffectNodeModules(dir)
+            writeFileSync(
+                join(dir, "bot.ts"),
+                `${effect ? 'import { Effect } from "effect"' : ""}
+            import { defineBot } from ${JSON.stringify(effect ? effectEntryHref : defaultEntryHref)}
+            export const statuses: (number | null)[] = []
+            export const failures: string[] = []
+            export const bot = defineBot({
                 observe(event) { if (event.type === "rest") statuses.push(event.status) },
-                onError(report) { failures.push(report.kind) },
+                onError(report) { ${effect ? "return Effect.sync(() => failures.push(report.kind))" : "failures.push(report.kind)"} },
                 commands: {prefix:"!",commands:{
                     ping: { execute: ({reply}) => reply("hello") },
-                    fail: { execute: () => { throw new Error("failed after recovery") } },
+                    fail: { execute: () => ${effect ? 'Effect.fail(new Error("failed after recovery"))' : '{ throw new Error("failed after recovery") }'} },
                 }},
-            }
+            })
         `,
-        )
-        const streams = captureCliStreams()
-        streams.input.end(":fault 403\n!ping\n!ping\n!fail\n")
-        expect(await runSimulateCommand(["--strict", "--json"], { ...streams, project: dir, env: {} })).toBe(1)
-        const report = JSON.parse(streams.stdout())
-        expect(report.failures).toMatchObject([
-            { expected: true, status: 403 },
-            { expected: false, line: 4 },
-        ])
-        const loaded = await import(pathToFileURL(join(dir, "bot.ts")).href)
-        expect(loaded.statuses).toEqual([403, 200])
-        expect(loaded.failures).toEqual(["handler", "handler"])
-    })
+            )
+            const streams = captureCliStreams()
+            streams.input.end(":fault 403\n!ping\n!ping\n:export recovered.test.ts\n!fail\n")
+            expect(
+                await runSimulateCommand(["--strict", "--json", "--export", "failed.test.ts"], {
+                    ...streams,
+                    project: dir,
+                    env: {},
+                    testingImportSpecifier: effect ? effectTestingHref : defaultTestingHref,
+                }),
+            ).toBe(1)
+            const report = JSON.parse(streams.stdout())
+            expect(report.failures).toMatchObject([
+                { expected: true, status: 403 },
+                { expected: false, line: 5 },
+            ])
+            const loaded = await import(pathToFileURL(join(dir, "bot.ts")).href)
+            expect(loaded.statuses).toEqual([403, 200])
+            expect(loaded.failures).toEqual(["handler", "handler"])
+            typecheckExportedPair(dir, join(dir, "bot.ts"), join(dir, "failed.test.ts"))
+            await executeExportedTest(dir, join(dir, "recovered.test.ts"))
+            expect(loaded.failures).toEqual(["handler", "handler", "handler"])
+            await expect(executeExportedTest(dir, join(dir, "failed.test.ts"))).rejects.toThrow(/failed after recovery/)
+            expect(loaded.statuses).toEqual([403, 200, 403, 200, 403, 200])
+            expect(loaded.failures).toEqual(Array(5).fill("handler"))
+        },
+    )
+
+    test.each(["default", "effect"] as const)(
+        "%s replays an emitted event with a manual clock, a 429 retry and a reply deleted before idle",
+        async (mode) => {
+            const dir = temporaryDir()
+            const effect = mode === "effect"
+            if (effect) linkEffectNodeModules(dir)
+            writeFileSync(
+                join(dir, "bot.ts"),
+                effect
+                    ? `
+                import { Effect } from "effect"
+                export const bot = { events: {
+                    guildMemberAdd: ({ client }) => Effect.gen(function* () {
+                        const message = yield* client.messages.send("20", "welcome")
+                        yield* client.messages.delete(message)
+                    }),
+                }}
+            `
+                    : `
+                export const bot = { events: {
+                    guildMemberAdd: async ({ client }) => {
+                        const message = await client.messages.send("20", "welcome")
+                        if (message.isOk()) await client.messages.delete(message.value)
+                    },
+                }}
+            `,
+            )
+            const streams = captureCliStreams()
+            streams.input.end(":clock +1s\n:fault 429\n:emit GUILD_MEMBER_ADD\n:react last ✅\n")
+            const code = await runSimulateCommand(["--strict", "--json", "--export", "replay.test.ts"], {
+                ...streams,
+                project: dir,
+                env: {},
+                testingImportSpecifier: effect ? effectTestingHref : defaultTestingHref,
+            })
+            expect(code, streams.stdout()).toBe(0)
+            expect(JSON.parse(streams.stdout()).steps[2]).toMatchObject({
+                attempts: 2,
+                delivered: [{ content: "welcome" }],
+                requests: [{ status: 429 }, { status: 200 }, { method: "DELETE", status: 204 }],
+            })
+            await executeExportedTest(dir, join(dir, "replay.test.ts"))
+        },
+    )
 
     test("rejected dispatch and scheduled sends have no reply in the transcript or its replay", async () => {
         const dir = temporaryDir()

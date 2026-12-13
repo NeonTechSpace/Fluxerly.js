@@ -1,6 +1,6 @@
 /**
  * Generates standalone runnable node:test files from recorded `fluxerly simulate` sessions, in either Default or Effect
- * API style with symbolic reply references for `:react last`, exact reply assertions and unhandled-failure checks
+ * API style with symbolic reply references for `:react last`, exact reply assertions and checks for unexpected failures
  */
 import { basename, dirname, extname, relative } from "node:path"
 import type { TestPersonaName, TestRequest } from "./testing/types.js"
@@ -210,26 +210,17 @@ function pushFaultLines(
         return
     }
     const assign = step.routeVar !== undefined && clearedVars.has(step.routeVar) ? `const ${step.routeVar} = ` : ""
-    if (step.fault === "http") {
-        lines.push(`${indent}${assign}testBot.rest.respondOnce(${JSON.stringify(step.matcher)}, {`)
-        pushHttpFaultResponseLines(lines, indent, step.status)
-        lines.push(`${indent}})`)
-        return
-    }
-    if (step.fault === "429") {
-        lines.push(
-            `${indent}${assign}testBot.rest.respondOnce("POST /channels/:id/messages", {`,
-            `${indent}    status: 429,`,
-            `${indent}    headers: { "retry-after": "0.35" },`,
-            `${indent}    body: { code: "RATE_LIMITED", message: "You are being rate limited", retry_after: 0.35 },`,
-            `${indent}})`,
-        )
-        return
-    }
+    const matcher = step.fault === "http" ? step.matcher : "POST /channels/:id/messages"
+    const status = step.fault === "http" ? step.status : Number(step.fault)
     lines.push(
-        `${indent}${assign}testBot.rest.respondOnce("POST /channels/:id/messages", {`,
-        `${indent}    status: 403,`,
-        `${indent}    body: { code: "MISSING_PERMISSIONS", message: "Missing Permissions" },`,
+        `${indent}${assign}testBot.rest.respondOnce(${JSON.stringify(matcher)}, () => {`,
+        `${indent}    const response = {`,
+    )
+    pushHttpFaultResponseLines(lines, indent + "    ", status)
+    lines.push(
+        `${indent}    }`,
+        `${indent}    injected = { status: response.status, code: response.body.code }`,
+        `${indent}    return response`,
         `${indent}})`,
     )
 }
@@ -250,15 +241,12 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
     const checkRoles = step.roleRequests !== undefined && step.roleRequests.length > 0
     if (checkAttempts || checkRoles) lines.push(`${indent}const ${variable}Start = testBot.requests().length`)
     if (manual && step.kind !== "clock") lines.push(`${indent}const ${variable}Counters = testBot.counters()`)
-    if (step.kind !== "say") lines.push(`${indent}const ${variable}Before = new Set(testBot.world?.messages.keys())`)
+    if (step.kind !== "say") lines.push(`${indent}const ${variable}Before = sent.length`)
 
     if (step.kind === "say") {
         const turn = run(`testBot.turn(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} })`)
         if (manual) {
-            lines.push(
-                `${indent}const ${variable}Turn = ${turn}`,
-                `${indent}const ${variable}Before = new Set(testBot.world?.messages.keys())`,
-            )
+            lines.push(`${indent}const ${variable}Turn = ${turn}`, `${indent}const ${variable}Before = sent.length`)
         } else {
             lines.push(`${indent}const ${variable} = (${turn}).replies`)
         }
@@ -281,7 +269,7 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
     } else if (step.kind === "emit") {
         lines.push(
             `${indent}${mode === "effect" ? "yield* " : ""}testBot.emit(${JSON.stringify(step.type)}, ${formatJson(step.payload, indent)})`,
-            `${indent}${run("testBot.idle()")}`,
+            `${indent}${run(manual ? "testBot.advance(0)" : "testBot.idle()")}`,
         )
     } else if (mode === "effect") {
         lines.push(
@@ -293,11 +281,9 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
     }
     if (manual && step.kind !== "clock") lines.push(`${indent}await drainBackoffs(${variable}Counters)`)
     if (step.kind !== "say" || manual) {
-        const worldReplies = `[...(testBot.world?.messages.values() ?? [])].filter(`
+        const replies = `sent.slice(${variable}Before)`
         lines.push(
-            `${indent}const ${variable} = ${step.kind === "say" ? `[...${variable}Turn.replies, ...` : ""}${worldReplies}`,
-            `${indent}    (message) => !${variable}Before.has(message.id) && message.author.id === testBot.world?.botUser.id,`,
-            `${indent})${step.kind === "say" ? "]" : ""}`,
+            `${indent}const ${variable} = ${step.kind === "say" ? `[...${variable}Turn.replies, ...${replies}]` : replies}`,
         )
     }
     pushReplyAssertion(lines, indent, variable, step.replies)
@@ -382,7 +368,8 @@ function pushBackoffHelperLines(options: {
 }
 
 function pushOfflineBotSetupLines(options: {
-    readonly configured: boolean
+    readonly observeSends: boolean
+    readonly hasHttpFaults: boolean
     readonly lines: string[]
     readonly indent: string
     readonly mode: SimulateMode
@@ -392,7 +379,36 @@ function pushOfflineBotSetupLines(options: {
 }): void {
     const { lines, indent, mode, syntax, hasClockSteps, steps } = options
     const isJs = syntax === "js"
+    if (options.observeSends) {
+        // Observe the original successful send, even if a handler edits or removes it before settling.
+        lines.push(
+            `${indent}const sent${isJs ? "" : ": WireMessage[]"} = []`,
+            `${indent}const install${isJs ? "" : ": typeof world.install"} = (rest, options) => world.install(rest, {`,
+            `${indent}    ...options,`,
+            `${indent}    onHandled(event) {`,
+            `${indent}        if (event.sentMessage) sent.push(event.sentMessage)`,
+            `${indent}        options?.onHandled?.(event)`,
+            `${indent}    },`,
+            `${indent}})`,
+        )
+    }
+    if (options.hasHttpFaults) {
+        lines.push(
+            `${indent}let injected${isJs ? "" : ": { status: number, code: string } | undefined"}`,
+            `${indent}const consumeFault = (error${isJs ? "" : ": unknown"}) => {`,
+            isJs
+                ? `${indent}    const details = error?.details`
+                : `${indent}    const details = (error as { details?: Record<string, unknown> } | undefined)?.details`,
+            `${indent}    if (!injected || details?.status !== injected.status ||`,
+            `${indent}        (details.apiError ?? details.providerCode) !== injected.code) return false`,
+            `${indent}    injected = undefined`,
+            `${indent}    return true`,
+            `${indent}}`,
+        )
+    }
     lines.push(
+        `${indent}const unexpected${isJs ? "" : ": string[]"} = []`,
+        `${indent}const onError = "onError" in bot ? bot.onError : undefined`,
         isJs
             ? `${indent}const botRest = "rest" in bot ? bot.rest : undefined`
             : `${indent}const botRest: unknown = "rest" in bot ? bot.rest : undefined`,
@@ -459,14 +475,36 @@ function pushOfflineBotSetupLines(options: {
     lines.push(
         `${indent}${createPrefix}createTestBot({`,
         `${indent}    ...botConfig,`,
+        `${indent}    ...(typeof onError === "function" ? {`,
+        `${indent}        onError(report) {`,
+        `${indent}            ${options.hasHttpFaults ? "if (!(report.error instanceof Error && consumeFault(report.error))) " : ""}unexpected.push(report.describe())`,
+        `${indent}            return onError(report)`,
+        `${indent}        },`,
+        `${indent}    } : {}),`,
         `${indent}    ...(offlineRest !== undefined ? { rest: offlineRest } : {}),`,
         `${indent}    ...(offlineCache !== undefined ? { cache: offlineCache } : {}),`,
         ...(mode === "default" && hasClockSteps ? [`${indent}    clock: "manual",`] : []),
         ...(hasClockSteps ? [`${indent}    heartbeatIntervalMs: 86_400_000,`] : []),
-        options.configured ? `${indent}    world,` : `${indent}    world: true,`,
+        options.observeSends
+            ? `${indent}    world: Object.create(world, { install: { value: install } }),`
+            : `${indent}    world: true,`,
         `${indent}})`,
         `${indent}${readyPrefix}testBot.ready()`,
     )
+    if (options.hasHttpFaults) {
+        lines.push(
+            `${indent}let checked = 0`,
+            `${indent}const finishStep = () => {`,
+            `${indent}    const failures = testBot.failures()`,
+            `${indent}    for (const record of failures.slice(checked)) {`,
+            `${indent}        assert.ok(!record.otherErrors?.length && consumeFault(record.error), record.message)`,
+            `${indent}    }`,
+            `${indent}    checked = failures.length`,
+            `${indent}    injected = undefined`,
+            `${indent}}`,
+            `${indent}finishStep()`,
+        )
+    }
     if (hasClockSteps) pushBackoffHelperLines({ lines, indent, mode, syntax, steps })
 }
 
@@ -484,6 +522,10 @@ export function generateSimulateTest(input: SimulateExportInput): string {
           ? `import bot from ${JSON.stringify(input.botImportPath)}`
           : `import { bot } from ${JSON.stringify(input.botImportPath)}`
     const hasClockSteps = input.steps.some((step) => step.kind === "clock")
+    const observeSends = configured || input.steps.some((step) => step.kind !== "say" && step.kind !== "fault")
+    const hasHttpFaults = input.steps.some(
+        (step) => step.kind === "fault" && step.fault !== "clear" && step.fault !== "disconnect",
+    )
 
     const clearedVars = new Set<string>()
     for (const step of input.steps) {
@@ -498,7 +540,7 @@ export function generateSimulateTest(input: SimulateExportInput): string {
             ? [hasClockSteps ? 'import { Effect, Fiber } from "effect"' : 'import { Effect } from "effect"']
             : []),
         ...(input.mode === "effect" && hasClockSteps ? ['import { TestClock } from "effect/testing"'] : []),
-        `import { createTestBot${configured ? ", createTestWorld" : ""} } from ${JSON.stringify(testingImport)}`,
+        `import { createTestBot${observeSends ? ", createTestWorld" : ""}${observeSends && syntax === "ts" ? ", type WireMessage" : ""} } from ${JSON.stringify(testingImport)}`,
         botImport,
         "",
         `test(${JSON.stringify(testName)}, async () => {`,
@@ -508,22 +550,33 @@ export function generateSimulateTest(input: SimulateExportInput): string {
     if (input.mode === "effect") {
         lines.push("    await Effect.runPromise(", "        Effect.scoped(", "            Effect.gen(function* () {")
     }
+    if (observeSends) lines.push(`${indent}const world = createTestWorld()`)
     if (configured)
         lines.push(
-            `${indent}const world = createTestWorld()`,
             `${indent}const simulate = {world, createTestWorld, preserved: false}`,
             `${indent}const { bot } = ${input.mode === "effect" ? "yield* Effect.promise(async () => configureSimulate(simulate))" : "await configureSimulate(simulate)"}`,
         )
-    pushOfflineBotSetupLines({ configured, lines, indent, mode: input.mode, syntax, hasClockSteps, steps: input.steps })
+    pushOfflineBotSetupLines({
+        observeSends,
+        hasHttpFaults,
+        lines,
+        indent,
+        mode: input.mode,
+        syntax,
+        hasClockSteps,
+        steps: input.steps,
+    })
 
     const renderContext: RenderContext = { indent, mode: input.mode, clearedVars, hasClockSteps, disconnectSeq: 0 }
     for (const step of input.steps) {
         lines.push("")
         pushStepLines(lines, step, renderContext)
+        if (hasHttpFaults && (step.kind !== "fault" || step.fault === "disconnect")) lines.push(`${indent}finishStep()`)
     }
 
     lines.push("")
-    if (input.failureCodes.length === 0) {
+    lines.push(`${indent}assert.deepEqual(unexpected, [])`)
+    if (!hasHttpFaults || input.failureCodes.length === 0) {
         lines.push(`${indent}assert.deepEqual(testBot.failures(), [])`)
     } else {
         lines.push(

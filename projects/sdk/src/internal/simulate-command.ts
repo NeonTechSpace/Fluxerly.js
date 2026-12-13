@@ -1055,13 +1055,31 @@ function sanitizeBotOptions(options: {
     return sanitized
 }
 
-// A request only proves an attempt. For reactions, dispatches and delayed work, use the messages the world stored.
-async function collectWorldReplies(world: TestWorld, action: () => Promise<unknown>): Promise<readonly WireMessage[]> {
-    const before = new Set(world.messages.keys())
-    await action()
-    return [...world.messages.values()].filter(
-        (message) => !before.has(message.id) && message.author.id === world.botUser.id,
-    )
+// Capture accepted sends before a later edit or deletion changes the message store. Each bot owns its
+// installation, even when a reload shares the same frozen world and its live getters with the previous bot.
+function trackWorldReplies(world: TestWorld) {
+    let active: WireMessage[] | undefined
+    const install: TestWorld["install"] = (rest, options) =>
+        world.install(rest, {
+            ...options,
+            onHandled(event) {
+                if (event.sentMessage) active?.push(event.sentMessage)
+                options?.onHandled?.(event)
+            },
+        })
+    return {
+        world: Object.create(world, { install: { value: install } }) as TestWorld,
+        async collect(action: () => Promise<unknown>): Promise<readonly WireMessage[]> {
+            const replies: WireMessage[] = []
+            active = replies
+            try {
+                await action()
+                return replies
+            } finally {
+                active = undefined
+            }
+        },
+    }
 }
 
 interface SessionBootOptions {
@@ -1081,9 +1099,10 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
         createTestWorld,
     })
     const { world } = setup
+    const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
         raw: setup.configuredBot ?? options.botOptions,
-        world,
+        world: deliveries.world,
         debug: options.debug,
         mode: "default",
         clock: "manual",
@@ -1126,24 +1145,25 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
         say: async (content, persona) => {
             const before = bot.counters()
             const { replies } = await bot.turn(content, { persona })
-            const extra = await collectWorldReplies(world, () => drainRestBackoffs(before))
+            const extra = await deliveries.collect(() => drainRestBackoffs(before))
             return [...replies, ...extra]
         },
         react: (target, emoji, reactOptions) =>
-            collectWorldReplies(world, async () => {
+            deliveries.collect(async () => {
                 const before = bot.counters()
                 await bot.react(target, emoji, reactOptions)
                 await drainRestBackoffs(before)
             }),
         emit: (type, payload) =>
-            collectWorldReplies(world, async () => {
+            deliveries.collect(async () => {
                 const before = bot.counters()
                 bot.emit(type, payload)
-                await bot.idle()
+                // Settle until only the manual clock can make progress. idle() would wait for the retry itself.
+                await bot.advance(0)
                 await drainRestBackoffs(before)
             }),
         advance: (ms) =>
-            collectWorldReplies(world, async () => {
+            deliveries.collect(async () => {
                 await bot.advance(ms)
                 clockOffset += ms
             }),
@@ -1325,9 +1345,10 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
         createTestWorld,
     })
     const { world } = setup
+    const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
         raw: setup.configuredBot ?? options.botOptions,
-        world,
+        world: deliveries.world,
         debug: options.debug,
         mode: "effect",
     })
@@ -1350,13 +1371,13 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
             configuredBot: setup.configuredBot !== undefined,
             say: async (content, persona) => (await runEffect(bot.turn(content, { persona }))).replies,
             react: (target, emoji, reactOptions) =>
-                collectWorldReplies(world, () => runEffect(bot.react(target, emoji, reactOptions))),
+                deliveries.collect(() => runEffect(bot.react(target, emoji, reactOptions))),
             emit: (type, payload) =>
-                collectWorldReplies(world, async () => {
+                deliveries.collect(async () => {
                     await runEffect(bot.emit(type, payload))
                     await runEffect(bot.idle())
                 }),
-            advance: (ms) => collectWorldReplies(world, () => simClock.advance(ms, () => runEffect(bot.idle()))),
+            advance: (ms) => deliveries.collect(() => simClock.advance(ms, () => runEffect(bot.idle()))),
             clockOffsetMs: () => Math.round(simClock.offsetMs()),
             disconnect: () => runEffect(bot.disconnect({ code: 4000 })),
             idle: () => runEffect(bot.idle()),
