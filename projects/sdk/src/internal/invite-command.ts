@@ -449,60 +449,122 @@ function extractPermissionLiterals(tokens: readonly SourceToken[], target: Set<P
     }
 }
 
-function hasReplyOrSendCall(tokens: readonly SourceToken[]): boolean {
-    for (let index = 0; index < tokens.length; index += 1) {
+function punct(token: SourceToken | undefined, value: string): boolean {
+    return token?.kind === "punct" && token.value === value
+}
+
+function ident(token: SourceToken | undefined, value: string): boolean {
+    return token?.kind === "ident" && token.value === value
+}
+
+/** Skip one argument or property, ignoring commas inside nested calls, objects and arrays */
+function itemEnd(tokens: readonly SourceToken[], start: number): number {
+    let depth = 0
+    for (let index = start; index < tokens.length; index += 1) {
         const token = tokens[index]!
-        if (token.kind !== "ident") continue
-        const next = tokens[index + 1]
-        if ((token.value === "reply" || token.value === "sendHelp") && next?.kind === "punct" && next.value === "(") {
-            return true
+        if (token.kind !== "punct") continue
+        if (token.value === "," && depth === 0) return index
+        if ("([{".includes(token.value)) depth += 1
+        if (")]}".includes(token.value)) {
+            if (depth === 0) return index
+            depth -= 1
         }
-        if (
-            token.value === "messages" &&
-            isMemberDot(next) &&
-            tokens[index + 2]?.kind === "ident" &&
-            (tokens[index + 2] as { readonly kind: "ident"; readonly value: string }).value === "send" &&
-            tokens[index + 3]?.kind === "punct" &&
-            (tokens[index + 3] as { readonly kind: "punct"; readonly value: string }).value === "("
-        ) {
-            return true
-        }
+    }
+    return tokens.length
+}
+
+/** Follow only the inline message builder's own method chain, skipping calls inside its arguments */
+function buildsPoll(tokens: readonly SourceToken[], start: number): boolean {
+    const construct = ident(tokens[start], "new")
+    if (!construct && !(ident(tokens[start], "builders") && isMemberDot(tokens[start + 1]))) return false
+    let method = start + (construct ? 1 : 2)
+    if (!ident(tokens[method], construct ? "MessageBuilder" : "message")) return false
+    while (punct(tokens[method + 1], "(")) {
+        if (ident(tokens[method], "poll")) return true
+        const args = extractBalancedTokens(tokens, method + 1, "(", ")")
+        if (!args) return false
+        const dot = method + args.length + 3
+        if (!isMemberDot(tokens[dot])) return false
+        method = dot + 1
     }
     return false
 }
 
-function collectOperationPermissions(tokens: readonly SourceToken[], target: Set<PermissionName>): void {
+/** Only the payload itself counts. A poll on a reply target or an overwrite list on a channel read grants nothing */
+function hasPayloadField(
+    tokens: readonly SourceToken[],
+    start: number,
+    field: "poll" | "permissionOverwrites",
+    ignoreEmpty = false,
+): boolean {
+    if (!punct(tokens[start], "{")) return field === "poll" && buildsPoll(tokens, start)
+    for (let index = start + 1; index < tokens.length;) {
+        const key = tokens[index]!
+        if ((key.kind === "ident" || key.kind === "string") && key.value === field) {
+            const next = tokens[index + 1]
+            if (punct(next, ",") || punct(next, "}")) return true
+            if (punct(next, ":")) {
+                const value = tokens[index + 2]
+                if (value?.kind === "ident" && (value.value === "null" || value.value === "undefined")) return false
+                // An empty list clears existing overwrites on edit, but creates no overwrites on a new channel
+                return !(ignoreEmpty && punct(value, "[") && punct(tokens[index + 3], "]"))
+            }
+        }
+        const end = itemEnd(tokens, index)
+        if (!punct(tokens[end], ",")) break
+        index = end + 1
+    }
+    return false
+}
+
+/** The command reply helper takes its payload first. Client methods take the target first */
+function collectPayloadPermissions(
+    tokens: readonly SourceToken[],
+    index: number,
+    resource: string | undefined,
+    target: Set<PermissionName>,
+): void {
+    let payload = index + 2
+    if (resource === "channels" || resource === "messages") {
+        const end = itemEnd(tokens, payload)
+        if (!punct(tokens[end], ",")) return
+        payload = end + 1
+    }
+    if (resource === "channels") {
+        if (hasPayloadField(tokens, payload, "permissionOverwrites", ident(tokens[index], "create")))
+            target.add("ManageRoles")
+    } else if (hasPayloadField(tokens, payload, "poll")) target.add("SendPolls")
+}
+
+/** Add operation-specific permissions and report whether a guard-based invite also needs basic messaging access */
+function collectOperationPermissions(tokens: readonly SourceToken[], target: Set<PermissionName>): boolean {
+    let sendsMessages = false
     for (let index = 0; index < tokens.length; index += 1) {
         const token = tokens[index]!
-        if (isMemberDot(token)) {
-            const resourceToken = tokens[index + 1]
-            const dotToken = tokens[index + 2]
-            const methodToken = tokens[index + 3]
-            if (resourceToken?.kind === "ident" && isMemberDot(dotToken) && methodToken?.kind === "ident") {
-                const methods = Object.hasOwn(methodPermissionMap, resourceToken.value)
-                    ? methodPermissionMap[resourceToken.value]
-                    : undefined
-                const required =
-                    methods !== undefined && Object.hasOwn(methods, methodToken.value)
-                        ? methods[methodToken.value]
-                        : undefined
-                if (required !== undefined) {
-                    for (const name of required) target.add(name)
-                }
-            }
-            continue
-        }
         if (token.kind !== "ident") continue
         if (token.value === "EmbedBuilder") {
             target.add("EmbedLinks")
             continue
         }
         const next = tokens[index + 1]
-        if (next?.kind === "punct" && next.value === ":") {
+        if (punct(next, ":")) {
             if (token.value === "embeds") target.add("EmbedLinks")
             else if (token.value === "files" || token.value === "attachments") target.add("AttachFiles")
         }
+        const receiver = isMemberDot(tokens[index - 1]) ? tokens[index - 2] : undefined
+        const resource = receiver?.kind === "ident" ? receiver.value : undefined
+        const channel =
+            resource === "channels" && (token.value === "create" || token.value === "edit") && punct(next, "(")
+        if (resource && (channel || isMemberDot(tokens[index - 3])) && Object.hasOwn(methodPermissionMap, resource)) {
+            const methods = methodPermissionMap[resource]!
+            if (Object.hasOwn(methods, token.value)) for (const name of methods[token.value]!) target.add(name)
+        }
+        if (!punct(next, "(")) continue
+        const message = token.value === "reply" || (resource === "messages" && token.value === "send")
+        if (message || token.value === "sendHelp") sendsMessages = true
+        if (message || channel) collectPayloadPermissions(tokens, index, resource, target)
     }
+    return sendsMessages
 }
 
 function collectDeclaredPermissions(tokens: readonly SourceToken[]): {
@@ -578,12 +640,13 @@ export function inspectBotPermissions(filePath: string): InspectedBotPermissions
 
     if (guardPermissions.size > 0) {
         const combined = new Set<PermissionName>()
-        if (hasReplyOrSendCall(tokens)) {
+        const operations = new Set<PermissionName>()
+        if (collectOperationPermissions(tokens, operations)) {
             combined.add("ViewChannel")
             combined.add("SendMessages")
         }
         for (const name of guardPermissions) combined.add(name)
-        collectOperationPermissions(tokens, combined)
+        for (const name of operations) combined.add(name)
         const permissions = [...combined]
         return { source: "guards", permissions, bits: permissionBits.from(permissions) }
     }

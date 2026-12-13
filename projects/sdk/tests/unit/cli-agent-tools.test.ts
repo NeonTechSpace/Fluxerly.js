@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "vitest"
+import { Permissions } from "../../src/guilds.js"
 import { checkAgentsSection, runAgentsCommand } from "../../src/internal/agents-section.js"
 import { parseInitArguments, runInit } from "../../src/internal/init-command.js"
 import { inspectBotPermissions, runInvite } from "../../src/internal/invite-command.js"
@@ -219,6 +220,55 @@ test("fluxerly invite --from computes least-privilege permission bits from capab
     const missing = captureCliStreams()
     expect(runInvite(["123456789012345678", "--from", "does-not-exist.ts"], { ...missing, project: dir })).toBe(1)
     expect(missing.stderr()).toContain("Bot file not found")
+})
+
+test("invite --from adds ManageRoles for ticket overwrites and for edits that clear them", () => {
+    const starter = Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory
+    const ticket = inspectBotPermissions(join(sdk, "examples/tickets/bot.ts"))
+    expect(ticket).toMatchObject({ bits: starter | Permissions.ManageChannels | Permissions.ManageRoles })
+    const file = join(temporary(), "channels.ts")
+    writeFileSync(file, 'client.channels.edit(channel.id, { "permissionOverwrites": [] })')
+    expect(inspectBotPermissions(file)).toMatchObject({
+        bits: starter | Permissions.ManageChannels | Permissions.ManageRoles,
+    })
+    writeFileSync(
+        file,
+        `
+        const snapshot = { permissionOverwrites: channel.permissionOverwrites }
+        client.channels.create(guild, { name: "open", permissionOverwrites: [] })
+        client.channels.edit(channel.id, { name: format(snapshot, { permissionOverwrites: list }) })
+    `,
+    )
+    expect(inspectBotPermissions(file)).toMatchObject({ bits: starter | Permissions.ManageChannels })
+})
+
+test("invite --from adds SendPolls only for poll payloads on sends and replies", () => {
+    const file = join(temporary(), "poll.ts")
+    const guarded = Permissions.ViewChannel | Permissions.SendMessages | Permissions.PinMessages
+    for (const call of [
+        "client.messages.send(pick(a, b), { poll: { question, answers, durationHours: 24 } })",
+        'client.messages.reply(message, { "poll": vote })',
+        "reply({ poll })",
+        "client.messages.send(channel, builders.message().poll(vote))",
+        "reply(new MessageBuilder().content(label).poll(vote).build())",
+    ]) {
+        writeFileSync(file, `guards.requireBotPermissions(["PinMessages"])\n${call}`)
+        expect(inspectBotPermissions(file), call).toMatchObject({ bits: guarded | Permissions.SendPolls })
+    }
+    writeFileSync(
+        file,
+        `
+        guards.requireBotPermissions(["PinMessages"])
+        const pending = { poll: message.poll }
+        client.messages.endPoll(message)
+        client.messages.reply({ ...message, poll: pending.poll }, { content: "done" })
+        client.messages.send(channel, { content: "poll: here", poll: null })
+        client.messages.send(channel, builders.message().content(queue.poll()))
+        client.directMessages.send(user, { poll: vote })
+        // reply({ poll })
+    `,
+    )
+    expect(inspectBotPermissions(file)).toMatchObject({ bits: guarded })
 })
 
 test("fluxerly invite --from ignores strings, templates and regexes while handling control-flow regexes and regexes inside defineCapabilities", () => {
