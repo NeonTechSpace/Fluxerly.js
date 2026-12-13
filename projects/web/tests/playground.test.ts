@@ -2272,6 +2272,17 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
     const homePath = new URL("../dist/index.html", import.meta.url)
     assert.ok(existsSync(homePath), "Build the site first: the check reads dist/index.html")
     const homeHtml = readFileSync(homePath, "utf8")
+    // The full footer links every feature from the Playground, even before hydration
+    const footerFeatures = (html: string) => {
+        const footer = html.match(/<footer\b[^>]*>[\s\S]*?<\/footer>/)?.[0]
+        assert.ok(footer)
+        const nav = footer.match(/<nav\b[^>]*aria-label="Features"[^>]*>([\s\S]*?)<\/nav>/)?.[1]
+        assert.ok(nav)
+        return [...nav.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map((match) => match[1])
+    }
+    const homeFeatures = footerFeatures(homeHtml)
+    assert.ok(homeFeatures.length > 0)
+    assert.deepEqual(footerFeatures(pgHtml), homeFeatures)
     const homeLogParagraphs = [...homeHtml.matchAll(/<p\b[^>]*>/g)]
         .map((match) => match[0])
         .filter((tag) => hasClass(tag, "log"))

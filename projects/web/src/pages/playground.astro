@@ -196,13 +196,13 @@ const capabilityCards: readonly {
         title: "Share Links and Starter Export",
         accent: "cyan",
         summary:
-            "Share encodes code, preset and release channel into a compressed #s= URL hash with no backend storage, pausing until Run is clicked. Copy, single-file download and starter ZIP export turn any snippet into a local project",
+            "Share code alone or include a conversation to replay. Shared bots wait for Run or Replay. Download tests to check the same replies locally. Review messages for private information before sharing",
         links: [{ label: "Quick Start Guide", href: guide("quick-start") }],
     },
 ]
 ---
 
-<Site {title} {description} plainFooter graph={playgroundGraph}>
+<Site {title} {description} graph={playgroundGraph}>
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
             <div class="pg-ambient-aurora" aria-hidden="true"></div>
