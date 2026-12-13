@@ -1,5 +1,7 @@
 // Pure export helpers turning browser sandbox defineBot configs into standalone runnable Node.js bot files and starter ZIP archives
 import type { SandboxMode } from "../playground-runtime/protocol"
+import { playgroundCommands, splitInlineBot } from "./playground-commands.ts"
+import type { PlaygroundScenarioStep } from "./playground-share.ts"
 
 const standaloneCallPattern = /\b(?:runBot|createTestBot|createTestClient)\s*\(/
 const identPattern = "[A-Za-z_$][A-Za-z0-9_$]*"
@@ -579,12 +581,19 @@ interface RunnableTransform {
     readonly code: string
     readonly binding: string | undefined
     readonly useEffect: boolean
+    readonly testOnly?: boolean
 }
 
 function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransform {
     const codeNoCommentsOrStrings = stripJsSource(code, true)
     const useEffect = detectUseEffect(code, codeNoCommentsOrStrings, mode)
-    if (standaloneCallPattern.test(codeNoCommentsOrStrings) || hasStandaloneTestImport(code, codeNoCommentsOrStrings)) {
+    if (hasStandaloneTestImport(code, codeNoCommentsOrStrings)) {
+        return { code, binding: undefined, useEffect, testOnly: true }
+    }
+
+    const pkg = useEffect ? "@neontechspace/fluxerly/effect" : "@neontechspace/fluxerly"
+    const inline = hasNamedBinding(code, pkg, "runBot", codeNoCommentsOrStrings) && splitInlineBot(code)
+    if (!inline && standaloneCallPattern.test(codeNoCommentsOrStrings)) {
         const existingNamed =
             exportNamedDefineBotPattern.exec(codeNoCommentsOrStrings) ??
             exportNamedBotObjectPattern.exec(codeNoCommentsOrStrings)
@@ -595,7 +604,11 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
     let transformed: string
     const defaultDefineMatch = exportDefaultDefineBotPattern.exec(codeNoCommentsOrStrings)
     const defaultObjectMatch = defaultDefineMatch ? null : exportDefaultObjectPattern.exec(codeNoCommentsOrStrings)
-    if (defaultDefineMatch) {
+    if (inline) {
+        binding = pickBotBinding(codeNoCommentsOrStrings)
+        const definition = `export const ${binding} = defineBot(${inline.options})`
+        transformed = ensureNamedImport(code.slice(0, inline.start) + definition + code.slice(inline.end), pkg, "defineBot")
+    } else if (defaultDefineMatch) {
         binding = pickBotBinding(codeNoCommentsOrStrings)
         const start = defaultDefineMatch.index
         const end = start + defaultDefineMatch[0].length
@@ -614,7 +627,6 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
         transformed = code
     }
 
-    const pkg = useEffect ? "@neontechspace/fluxerly/effect" : "@neontechspace/fluxerly"
     transformed = ensureNamedImport(transformed, pkg, "runBot")
 
     if (useEffect) {
@@ -628,12 +640,18 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
     }
 
     const trimmed = transformed.trimEnd()
-    const runner = useEffect
-        ? `// Running this file starts the bot with FLUXER_BOT_TOKEN, while importing it from a test does not\nif (import.meta.main) {\n    await Effect.runPromiseExit(\n        runBot({\n            ...${binding},\n            token: process.env.FLUXER_BOT_TOKEN,\n            processSignals: true,\n        }),\n    )\n}\n`
-        : `// Running this file starts the bot with FLUXER_BOT_TOKEN, while importing it from a test does not\nif (import.meta.main) {\n    await runBot({\n        ...${binding},\n        token: process.env.FLUXER_BOT_TOKEN,\n    })\n}\n`
+    const launch = inline ? inline.launch : ["token: process.env.FLUXER_BOT_TOKEN"]
+    if (useEffect && !launch.some((option) => /^processSignals\b/.test(option))) launch.push("processSignals: true")
+    const indent = useEffect ? "            " : "        "
+    const options = [`...${binding}`, ...launch].join(`,\n${indent}`)
+    const runner = useEffect && inline && inline.program
+        ? `export const ${inline.program} = runBot({ ...${binding}, ${launch.join(", ")} })\n\nif (import.meta.main) await Effect.runPromiseExit(${inline.program})\n`
+        : useEffect
+          ? `if (import.meta.main) {\n    await Effect.runPromiseExit(\n        runBot({\n            ${options},\n        }),\n    )\n}\n`
+          : `if (import.meta.main) {\n    await runBot({\n        ${options},\n    })\n}\n`
 
     return {
-        code: `${trimmed}\n\n${runner}`,
+        code: `${trimmed}\n\n// Running this file starts the bot, while importing it from a test does not\n${runner}`,
         binding,
         useEffect,
     }
@@ -772,6 +790,7 @@ export interface StarterProjectOptions {
     readonly filename?: string
     readonly sdkVersion?: string
     readonly effectVersion?: string
+    readonly scenario?: readonly PlaygroundScenarioStep[]
 }
 
 function formatDependencyRange(version: string | undefined, fallback: string): string {
@@ -798,111 +817,108 @@ const starterTsconfig = `${JSON.stringify(
     4,
 )}\n`
 
-function starterTestContent(botFile: string, binding: string | undefined, useEffect: boolean): string {
-    if (!binding) {
-        if (useEffect) {
-            return `import assert from "node:assert/strict"
-import { test } from "node:test"
-import { Effect } from "effect"
-import { createTestBot } from "@neontechspace/fluxerly/effect/testing"
+function replayTest(scenario: readonly PlaygroundScenarioStep[], wait: string) {
+    const steps = scenario.map(({ persona, content, replies }) => ({
+        persona,
+        content,
+        replies: replies.map(({ content, embeds = [] }) => ({ content, embeds })),
+    }))
+    return `const steps = ${JSON.stringify(steps, null, 4)}
 
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the test bot connects cleanly against an in-memory Fluxer", async () => {
-    const replies = await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const testBot = yield* createTestBot({
-                    world: true,
-                    commands: {
-                        prefix: "!",
-                        commands: {
-                            ping: { execute: ({ reply }) => reply("Pong!").pipe(Effect.asVoid) },
-                        },
-                    },
-                })
-                yield* testBot.ready()
-                return yield* testBot.say("!ping")
-            }),
-        ),
-    )
-
-    assert.deepEqual(
-        replies.map((message) => message.content),
-        ["Pong!"],
-    )
-})
-`
-        }
-        return `import assert from "node:assert/strict"
-import { test } from "node:test"
-import { createTestBot } from "@neontechspace/fluxerly/testing"
-
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the test bot connects cleanly against an in-memory Fluxer", async () => {
-    await using testBot = createTestBot({
-        world: true,
-        commands: {
-            prefix: "!",
-            commands: {
-                ping: { execute: ({ reply }) => reply("Pong!") },
-            },
-        },
-    })
-    await testBot.ready()
-
-    const replies = await testBot.say("!ping")
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
+for (const step of steps) {
+    const replies = ${wait} testBot.say(step.content, { persona: step.persona })
     assert.deepEqual(testBot.failures(), [])
+    assert.equal(testBot.counters().handlerFailures, 0)
+    for (const reply of replies) assert.equal(reply.channel_id, testBot.world?.channel.id)
     assert.deepEqual(
-        replies.map((message) => message.content),
-        ["Pong!"],
+        replies.map(({ content, embeds }) => ({
+            content,
+            embeds: embeds.map((embed) => {
+                assert.ok(embed && typeof embed === "object")
+                return {
+                    ...("title" in embed && { title: embed.title }),
+                    ...("description" in embed && { description: embed.description }),
+                }
+            }),
+        })),
+        step.replies,
+        step.content,
     )
-})
-`
+}`
+}
+
+function commandTest(code: string, wait: string) {
+    const checks: string[] = []
+    for (const { message, content, embed, includes, poll } of playgroundCommands(code)) {
+        if (content === undefined && !includes && !embed && !poll) continue
+        const replies = `replies${checks.length + 1}`
+        const lines = [
+            `const ${replies} = ${wait} testBot.say(${JSON.stringify(message)})`,
+            "assert.deepEqual(testBot.failures(), [])",
+            "assert.equal(testBot.counters().handlerFailures, 0)",
+        ]
+        if (includes) {
+            lines.push(`assert.ok(${replies}.some((reply) => reply.content.includes(${JSON.stringify(includes)})))`)
+        } else if (content !== undefined) {
+            lines.push(`assert.deepEqual(${replies}.map((reply) => reply.content), [${JSON.stringify(content)}])`)
+        }
+        if (embed) {
+            lines.push(`assert.partialDeepStrictEqual(${replies}[0]?.embeds, [${JSON.stringify(embed)}])`)
+        }
+        if (poll) {
+            const name = `poll${checks.length + 1}`
+            lines.push(
+                `assert.ok(${replies}[0])`,
+                `const ${name} = testBot.world?.messages.get(${replies}[0].id)?.poll`,
+                `assert.equal(${name}?.question.text, ${JSON.stringify(poll.question)})`,
+                `assert.deepEqual(${name}?.answers.map((answer) => answer.poll_media.text), ${JSON.stringify(poll.answers)})`,
+            )
+        }
+        checks.push(lines.join("\n"))
     }
+    return checks.join("\n\n")
+}
 
+function starterTestContent(
+    botFile: string,
+    binding: string,
+    useEffect: boolean,
+    options: StarterProjectOptions,
+): string {
     const importClause = binding === "bot" ? "{ bot }" : `{ ${binding} as bot }`
-    if (useEffect) {
-        return `import assert from "node:assert/strict"
-import { test } from "node:test"
-import { Effect } from "effect"
-import { createTestBot } from "@neontechspace/fluxerly/effect/testing"
-import ${importClause} from "./${botFile}"
-
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the bot connects cleanly and ignores unrelated messages", async () => {
-    // Effect.scoped shuts the test bot down once the conversation ends
-    const replies = await Effect.runPromise(
+    const wait = useEffect ? "yield*" : "await"
+    const replay = options.scenario?.length ? options.scenario : undefined
+    const checks = replay ? replayTest(replay, wait) : commandTest(options.code, wait)
+    const title = replay
+        ? "the bot replays the conversation"
+        : checks
+          ? "the bot answers its commands"
+          : "the bot starts"
+    const body = [
+        `${useEffect ? "const testBot = yield*" : "await using testBot ="} createTestBot({ ...bot, world: true })`,
+        `${wait} testBot.ready()`,
+        "",
+        checks || "assert.deepEqual(testBot.failures(), [])",
+    ]
+        .join("\n")
+        .replace(/^(.+)/gm, useEffect ? "                $1" : "    $1")
+    const run = useEffect
+        ? `    await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createTestBot({ ...bot, world: true })
-                yield* testBot.ready()
-                // Replace "hello" with a bot command to assert on its replies
-                return yield* testBot.say("hello")
+${body}
             }),
         ),
-    )
-
-    assert.deepEqual(replies, [])
-})
-`
-    }
-
+    )`
+        : body
     return `import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createTestBot } from "@neontechspace/fluxerly/testing"
+${useEffect ? 'import { Effect } from "effect"\n' : ""}import { createTestBot } from "@neontechspace/fluxerly${useEffect ? "/effect" : ""}/testing"
 import ${importClause} from "./${botFile}"
 
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the bot connects cleanly and ignores unrelated messages", async () => {
-    await using testBot = createTestBot({ ...bot, world: true })
-    await testBot.ready()
-
-    // Replace "hello" with a bot command to assert on its replies
-    const replies = await testBot.say("hello")
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
-    assert.deepEqual(testBot.failures(), [])
-    assert.deepEqual(replies, [])
+// The in-memory Fluxer needs no token or network
+test("${title}", async () => {
+${run}
 })
 `
 }
@@ -915,6 +931,14 @@ export function createStarterProjectFiles(options: StarterProjectOptions): Recor
     const runnable = transformToRunnableBot(options.code, options.mode)
     const botSource = runnable.code.endsWith("\n") ? runnable.code : `${runnable.code}\n`
 
+    const scripts: Record<string, string> = {}
+    if (!runnable.testOnly) {
+        scripts.start = `node --env-file-if-exists=.env ${botFile}`
+        scripts.dev = `node --watch --env-file-if-exists=.env ${botFile}`
+    }
+    if (runnable.testOnly || runnable.binding) scripts.test = "node --test --test-timeout=30000 --test-force-exit"
+    if (!isJs) scripts.check = "tsc"
+
     const dependencies: Record<string, string> = {
         "@neontechspace/fluxerly": formatDependencyRange(options.sdkVersion, "latest"),
         ...(runnable.useEffect ? { effect: formatDependencyRange(options.effectVersion, "^4.1.2") } : {}),
@@ -924,12 +948,7 @@ export function createStarterProjectFiles(options: StarterProjectOptions): Recor
         {
             private: true,
             type: "module",
-            scripts: {
-                start: `node --env-file-if-exists=.env ${botFile}`,
-                dev: `node --watch --env-file-if-exists=.env ${botFile}`,
-                test: "node --test --test-timeout=30000 --test-force-exit",
-                ...(isJs ? {} : { check: "tsc" }),
-            },
+            scripts,
             dependencies,
             ...(isJs
                 ? {}
@@ -947,12 +966,11 @@ export function createStarterProjectFiles(options: StarterProjectOptions): Recor
     const files: Record<string, string> = {
         "package.json": pkg,
         ...(isJs ? {} : { "tsconfig.json": starterTsconfig }),
-        [botFile]: botSource,
-        [testFile]: starterTestContent(botFile, runnable.binding, runnable.useEffect),
-        ".env.example": "FLUXER_BOT_TOKEN=\n",
+        [runnable.testOnly ? testFile : botFile]: botSource,
         ".gitignore": "node_modules\n.env\n",
     }
-
+    if (!runnable.testOnly) files[".env.example"] = "FLUXER_BOT_TOKEN=\n"
+    if (runnable.binding) files[testFile] = starterTestContent(botFile, runnable.binding, runnable.useEffect, options)
     return files
 }
 

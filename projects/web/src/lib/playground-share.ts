@@ -1,15 +1,26 @@
-// URL hash serialization for Playground snippets, including preset, mode, SDK release channel and code
+// URL hash serialization for Playground snippets and optional conversations
 import type { SandboxMode } from "../playground-runtime/protocol"
 import type { TsChannel } from "../playground-ts/protocol"
 
 const maxShareTokenChars = 65_536
-const maxSharePayloadBytes = 65_536
+export const maxSharePayloadBytes = 65_536
+export const maxScenarioSteps = 32
+
+export interface PlaygroundScenarioStep {
+    readonly persona: string
+    readonly content: string
+    readonly replies: readonly {
+        readonly content: string
+        readonly embeds?: readonly { readonly title?: string; readonly description?: string }[]
+    }[]
+}
 
 export interface PlaygroundShareInput {
     readonly preset: string
     readonly mode: SandboxMode
     readonly sdkChannel?: TsChannel
     readonly code: string
+    readonly scenario?: readonly PlaygroundScenarioStep[]
 }
 
 export interface PlaygroundShareState {
@@ -17,6 +28,63 @@ export interface PlaygroundShareState {
     readonly mode?: SandboxMode
     readonly sdkChannel: TsChannel
     readonly code: string
+    readonly scenario?: readonly PlaygroundScenarioStep[]
+}
+
+// Reject likely credentials instead of changing the bot or what its test asserts
+export function containsPlaygroundSecret(text: string): boolean {
+    return (
+        /\b\d{15,21}\.[\w-]{40,}|\/webhooks\/\d+\/[^/\s?"']+|-----BEGIN [\w ]*PRIVATE KEY-----/.test(text) ||
+        /\beyJ[\w-]{8,}\.[\w-]+|:\/\/[^\s/?#:]+:[^\s/?#]+@/.test(text) ||
+        /\bBearer\s+[\w./+=-]+|\bBasic\s+[\w/+=]{12,}|\bBot\s+[\w.-]{20,}/i.test(text) ||
+        /(?:token|secret|password|passwd|(?:api|private)[-_]?key|authorization|cookie)["']?\s*[:=]\s*(?:["'`][^"'\s`]|(?!process\.env\b|import\.meta\.env\b)[\w.-]+)/i.test(text)
+    )
+}
+
+function onlyKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+    return (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.keys(value).every((key) => keys.includes(key))
+    )
+}
+
+function safeText(value: unknown): value is string {
+    return typeof value === "string" && value.length <= maxSharePayloadBytes && !containsPlaygroundSecret(value)
+}
+
+function validEmbed(value: unknown): boolean {
+    return (
+        onlyKeys(value, ["title", "description"]) &&
+        (value.title === undefined || safeText(value.title)) &&
+        (value.description === undefined || safeText(value.description))
+    )
+}
+
+function validReply(value: unknown): boolean {
+    return (
+        onlyKeys(value, ["content", "embeds"]) &&
+        safeText(value.content) &&
+        (value.embeds === undefined ||
+            (Array.isArray(value.embeds) && value.embeds.length <= 10 && value.embeds.every(validEmbed)))
+    )
+}
+
+export function isScenarioStep(value: unknown): value is PlaygroundScenarioStep {
+    return (
+        onlyKeys(value, ["persona", "content", "replies"]) &&
+        (value.persona === "owner" || value.persona === "moderator" || value.persona === "member") &&
+        safeText(value.content) &&
+        value.content.trim() !== "" &&
+        Array.isArray(value.replies) &&
+        value.replies.length <= 16 &&
+        value.replies.every(validReply)
+    )
+}
+
+function isScenario(value: unknown): value is readonly PlaygroundScenarioStep[] {
+    return Array.isArray(value) && value.length > 0 && value.length <= maxScenarioSteps && value.every(isScenarioStep)
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -66,18 +134,30 @@ export function parseSharePayload(value: unknown): PlaygroundShareState | null {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return null
     const record = value as Record<string, unknown>
     if (typeof record.code !== "string") return null
+    const scenario = record.scenario
+    if (scenario !== undefined && (!isScenario(scenario) || containsPlaygroundSecret(record.code))) return null
     const preset = typeof record.preset === "string" ? record.preset : undefined
     const mode = record.mode === "default" || record.mode === "effect" ? record.mode : undefined
     const sdkChannel: TsChannel = record.sdkChannel === "nightly" ? "nightly" : "stable"
-    return { code: record.code, sdkChannel, ...(preset ? { preset } : {}), ...(mode ? { mode } : {}) }
+    return {
+        code: record.code,
+        sdkChannel,
+        ...(preset ? { preset } : {}),
+        ...(mode ? { mode } : {}),
+        ...(scenario ? { scenario } : {}),
+    }
 }
 
 export async function encodeShareState(payload: PlaygroundShareInput): Promise<string | null> {
+    if (containsPlaygroundSecret(payload.code) || (payload.scenario !== undefined && !isScenario(payload.scenario))) {
+        return null
+    }
     const normalized = {
         preset: payload.preset,
         mode: payload.mode,
         sdkChannel: payload.sdkChannel === "nightly" ? "nightly" : "stable",
         code: payload.code,
+        scenario: payload.scenario,
     }
     const raw = new TextEncoder().encode(JSON.stringify(normalized))
     if (raw.byteLength > maxSharePayloadBytes) return null
