@@ -307,6 +307,14 @@ A `TestWorld` models a full in-memory Fluxer server across one or more communiti
 - Declared capability checks: Pass `enforceCapabilities: { permissions, mode: "reject" }` (or `mode: "record"`) to flag any REST write whose required Fluxer permission is missing from the bot's declared bitmask (for example from [`defineCapabilities`](/docs/production-patterns/#declare-capabilities-and-audit-guilds-with-preflight)) and inspect violations through `world.capabilityViolations()`
 - Gateway sync and snapshots: Enable `syncGateway: true` to emit `GUILD_CREATE` after `ready()` and dispatch matching gateway events when stateful REST routes mutate channels, members or messages. Call `world.snapshot()` for a deep frozen snapshot of guilds, roles, channels, threads, members, messages, pins, reactions, bans, synthetic `auditLogs` and capability violations
 
+### Test a poll
+
+After the bot [sends a poll](/docs/messages/#run-a-poll), call `world.vote(message.id, [1], { persona: "member" })`. Each call replaces that person's choices. Pass `[2]` to switch answers, `[1, 2]` for both on a multiple-choice poll or `[]` to withdraw
+
+Check the member's choices with `world.pollVotes(message.id, "member")`. Anonymous polls and polls with hidden counts return `undefined`. Use `messages.fetchPollVoters(message, 1)` to check which voters the bot can see
+
+With `syncGateway: true`, wait for `idle()` after voting before checking handlers. Otherwise pass the returned changes to `replay()` to deliver them. The bot sees the total on a fresh message fetch, even when individual counts are hidden. Close the poll with `messages.endPoll(message)` to finalize the counts immediately
+
 ### Assert full turns with bot.turn()
 
 While `say` returns only messages the bot sent, `testBot.turn(content, options?)` returns a structured `TestTurnResult` grouping the incoming `message` alongside every successful `replies`, `edits`, `deletions`, `reactions`, `roleChanges`, `channelEdits`, `bans` and `kicks` action recorded during that turn:

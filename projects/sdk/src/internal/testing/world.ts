@@ -27,6 +27,7 @@ import {
 import type {
     TestPersona,
     TestPersonaName,
+    TestReplayEvent,
     TestRequest,
     TestResponse,
     TestWorld,
@@ -256,6 +257,7 @@ interface WorldState {
     readonly messages: Map<string, WireMessage>
     readonly pinsStore: Map<string, Map<string, string>>
     readonly reactionStore: Map<string, Map<string, Set<string>>>
+    readonly pollVotes: Map<string, PollVotes>
     readonly capabilityViolations: TestWorldCapabilityViolation[]
     readonly defaultEnforcePermissions: boolean
     readonly defaultEnforceCapabilities: TestWorldCapabilitiesOptions | undefined
@@ -568,16 +570,9 @@ function queryChannelMessages(state: WorldState, request: TestRequest, channelId
     return matching.slice(0, limit)
 }
 
-function queryReactionUsers(
-    state: WorldState,
-    request: TestRequest,
-    messageId: string,
-    rawEmoji: string,
-): { readonly items: readonly WireUser[]; readonly has_more: boolean; readonly next_after: string | null } {
+function queryUsers(state: WorldState, request: TestRequest, users: Set<string> | undefined) {
     const limit = parseLimit(request.query.limit, 25, 100)
     const after = request.query.after
-    const key = canonicalReactionKey(safeDecodeUriSegment(rawEmoji))
-    const users = state.reactionStore.get(messageId)?.get(key)
     const ids = users ? [...users].sort(compareSnowflakes) : []
     const filtered = after === undefined ? ids : ids.filter((id) => compareSnowflakes(id, after) > 0)
     const pageIds = filtered.slice(0, limit)
@@ -666,8 +661,88 @@ function queryAuditLogs(state: WorldState, guildState: InternalGuildState, reque
     return { audit_log_entries: pageEntries, users, webhooks: [], threads }
 }
 
-/** The deterministic world has no human voters or clock-driven jobs. Empty tallies
- * finalize on explicit close. Tests with votes can register their own REST responses */
+type WorldPoll = NonNullable<WireMessage["poll"]>
+
+interface PollVotes {
+    // A seeded tally may include voters whose identities were never supplied to the world
+    readonly initial: WorldPoll["results"]
+    readonly voters: Map<number, Set<string>>
+}
+
+function pollClosed(poll: WorldPoll): boolean {
+    return poll.results?.is_finalized === true || Date.parse(poll.expiry) <= fixtureEpochMs
+}
+
+function pollResults(
+    state: WorldState,
+    id: string,
+    poll: WorldPoll,
+    finalized: boolean,
+): NonNullable<WorldPoll["results"]> {
+    const votes = state.pollVotes.get(id)
+    const initial = votes ? votes.initial : poll.results
+    const counts = []
+    let total = initial?.total_votes ?? 0
+    for (const { answer_id } of poll.answers) {
+        const added = votes?.voters.get(answer_id)?.size ?? 0
+        total += added
+        const count = added + (initial?.answer_counts?.find((entry) => entry.id === answer_id)?.count ?? 0)
+        if (count) counts.push(Object.freeze({ id: answer_id, count }))
+    }
+    const visible = (finalized || poll.results_visibility === 0) && (!initial?.total_votes || initial.answer_counts)
+    return Object.freeze({
+        is_finalized: finalized,
+        total_votes: total,
+        ...(visible ? { answer_counts: Object.freeze(counts) } : {}),
+    })
+}
+
+function replaceVotes(
+    state: WorldState,
+    message: WireMessage,
+    poll: WorldPoll,
+    guildId: string | undefined,
+    userId: string,
+    choices: readonly number[],
+    emit: TestWorldInstallOptions["emit"],
+): readonly TestReplayEvent[] {
+    const votes = state.pollVotes.get(message.id) ?? { initial: poll.results, voters: new Map<number, Set<string>>() }
+    const { voters } = votes
+    const events: { type: string; payload: unknown }[] = []
+    const change = (type: string, id: number) => {
+        const payload = Object.freeze({
+            channel_id: message.channel_id,
+            message_id: message.id,
+            ...(guildId ? { guild_id: guildId } : {}),
+            ...(poll.results_visibility === 0 ? { answer_id: id } : {}),
+            ...(poll.results_visibility === 0 && !poll.anonymous_voting ? { user_id: userId } : {}),
+        })
+        events.push(Object.freeze({ type, payload }))
+    }
+    for (const [id, users] of voters) {
+        if (!choices.includes(id) && users.delete(userId)) change("MESSAGE_POLL_VOTE_REMOVE", id)
+    }
+    for (const id of choices) {
+        const users = voters.get(id) ?? new Set<string>()
+        if (users.has(userId)) continue
+        voters.set(id, users.add(userId))
+        change("MESSAGE_POLL_VOTE_ADD", id)
+    }
+    if (events.length) {
+        state.pollVotes.set(message.id, votes)
+        const results = pollResults(state, message.id, poll, false)
+        state.messages.set(message.id, Object.freeze({ ...message, poll: Object.freeze({ ...poll, results }) }))
+        for (const event of events) emit?.(event.type, event.payload)
+    }
+    return Object.freeze(events)
+}
+
+function deleteWorldMessage(state: WorldState, id: string) {
+    state.messages.delete(id)
+    state.clearReactions(id)
+    state.pollVotes.delete(id)
+}
+
 function worldPoll(body: Record<string, unknown>, canInspect: boolean): WireMessage["poll"] {
     if (!isPlainObject(body.poll) || !Array.isArray(body.poll.answers) || !isPlainObject(body.poll.question))
         return undefined
@@ -1535,14 +1610,23 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         })
         guildState.bans.set(userId, ban)
         if (existingMember) guildState.members.delete(userId)
+        for (const id of state.pollVotes.keys()) {
+            const message = state.messages.get(id)
+            if (
+                message?.poll &&
+                !pollClosed(message.poll) &&
+                (guildState.channels.has(message.channel_id) || guildState.threads.has(message.channel_id))
+            ) {
+                replaceVotes(state, message, message.poll, guildState.guild.id, userId, [], dispatch)
+            }
+        }
         if (deleteSeconds > 0) {
             for (const [messageId, message] of state.messages) {
                 if (
                     message.author.id === userId &&
                     (guildState.channels.has(message.channel_id) || guildState.threads.has(message.channel_id))
                 ) {
-                    state.messages.delete(messageId)
-                    state.clearReactions(messageId)
+                    deleteWorldMessage(state, messageId)
                     state.pinsStore.get(message.channel_id)?.delete(messageId)
                 }
             }
@@ -1796,8 +1880,7 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         if (request.query.delete_messages === "true") {
             for (const [messageId, message] of state.messages) {
                 if (message.channel_id === loc.channel.id) {
-                    state.messages.delete(messageId)
-                    state.clearReactions(messageId)
+                    deleteWorldMessage(state, messageId)
                 }
             }
             state.pinsStore.delete(loc.channel.id)
@@ -2025,8 +2108,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             violation = guard.violation
         }
         if (messageId) {
-            state.messages.delete(messageId)
-            state.clearReactions(messageId)
+            deleteWorldMessage(state, messageId)
             if (channelId) state.pinsStore.get(channelId)?.delete(messageId)
         }
         if (loc && loc.kind !== "dm" && messageId) {
@@ -2069,8 +2151,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             if (typeof rawId !== "string") continue
             const existing = state.messages.get(rawId)
             if (existing !== undefined && existing.channel_id !== channelId) continue
-            state.messages.delete(rawId)
-            state.clearReactions(rawId)
+            deleteWorldMessage(state, rawId)
             state.pinsStore.get(channelId!)?.delete(rawId)
             deletedIds.push(rawId)
         }
@@ -2337,10 +2418,19 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         const [, , , , messageId, , rawEmoji] = request.path.split("/")
         const page =
             messageId && rawEmoji
-                ? queryReactionUsers(state, request, messageId, rawEmoji)
+                ? queryUsers(
+                      state,
+                      request,
+                      state.reactionStore.get(messageId)?.get(canonicalReactionKey(safeDecodeUriSegment(rawEmoji))),
+                  )
                 : { items: [], has_more: false, next_after: null }
         return answer(request, 200, page)
     })
+
+    // The test control models a human voter. REST requests still authenticate as the bot
+    add("PUT /channels/:channelId/polls/:messageId/answers/@me", (request) =>
+        answer(request, 403, { code: "BOTS_CANNOT_VOTE", message: "Bots cannot vote" }),
+    )
 
     // Stateful message create & edit
     if (statefulMessages) {
@@ -2355,19 +2445,29 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 return notFound(request, "UNKNOWN_POLL_ANSWER", "Unknown Poll Answer")
             if (
                 (poll.anonymous_voting && !poll.moderators_see_votes) ||
-                (!poll.results?.is_finalized && poll.results_visibility !== 0)
+                (!pollClosed(poll) && poll.results_visibility !== 0)
             )
                 return ctx.forbidden(request)
             const location = findChannelLocation(state, message.channel_id)
-            if (poll.anonymous_voting && location && location.kind !== "dm") {
-                const denied = ctx.guardRead({
-                    request,
-                    guildState: location.guildState,
-                    requiredBits: Permissions.SeeVotesOnAnonymousPolls,
+            if (poll.anonymous_voting && (!location || location.kind === "dm")) return ctx.forbidden(request)
+            if (location && location.kind !== "dm" && (ctx.enforcePermissions || poll.anonymous_voting)) {
+                const { guildState, channel, thread } = location
+                const bits = computeWorldMemberPermissions({
+                    guild: guildState.guild,
+                    member: currentBotMember(state, guildState),
+                    roles: guildState.roles,
+                    channel,
+                    thread,
+                    parentChannel: channel,
                 })
-                if (denied) return denied
+                const required =
+                    Permissions.ViewChannel |
+                    Permissions.ReadMessageHistory |
+                    (poll.anonymous_voting ? Permissions.SeeVotesOnAnonymousPolls : 0n)
+                if (!hasAllPermissions(bits, required)) return ctx.forbidden(request)
             }
-            return answer(request, 200, { users: [] })
+            const voters = state.pollVotes.get(message.id)?.voters.get(Number(answerId))
+            return answer(request, 200, { users: queryUsers(state, request, voters).items })
         })
         add("POST /channels/:channelId/polls/:messageId/expire", (request) => {
             const [, , channelId, , id] = request.path.split("/")
@@ -2377,19 +2477,19 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             if (!message.poll) return answer(request, 400, { code: "NOT_A_POLL_MESSAGE" })
             if (message.author.id !== state.botUser.id)
                 return answer(request, 403, { code: "CANNOT_END_OTHER_USERS_POLL" })
-            if (message.poll.results?.is_finalized) return answer(request, 400, { code: "POLL_EXPIRED" })
-            const results = Object.freeze({
-                answer_counts: Object.freeze([]),
-                ...message.poll.results,
-                is_finalized: true,
-                total_votes: message.poll.results?.total_votes ?? 0,
-            })
+            if (pollClosed(message.poll)) return answer(request, 400, { code: "POLL_EXPIRED" })
+            const results = pollResults(state, message.id, message.poll, true)
             const updated = Object.freeze({
                 ...message,
                 poll: Object.freeze({ ...message.poll, expiry: fixtureTimestamp, results }),
             })
             state.messages.set(message.id, updated)
-            dispatch("MESSAGE_UPDATE", updated)
+            if (message.poll.anonymous_voting && !message.poll.moderators_see_votes) state.pollVotes.delete(message.id)
+            const location = findChannelLocation(state, channelId)
+            dispatch("MESSAGE_UPDATE", {
+                ...updated,
+                ...(location && location.kind !== "dm" ? { guild_id: location.guildState.guild.id } : {}),
+            })
             return answer(request, 200, updated)
         })
         add("POST /channels/:channelId/messages", (request) => {
@@ -2752,7 +2852,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
 /**
  * Create a seeded in-memory Fluxer server with multi-guild state, default roles (@everyone, Moderator and Bot),
  * built-in and custom personas (owner, moderator, member and dm), channels, threads, direct messages, bans, pins,
- * synthetic audit logs, stateful messages, reaction tracking and opt-in permission, capability and gateway
+ * synthetic audit logs, stateful messages, persona voting, reaction tracking and opt-in permission, capability and gateway
  * synchronization. Pass it to createTestClient({ world }) or createTestBot({ world }), or install its REST routes
  * manually with world.install(test.rest)
  *
@@ -2915,6 +3015,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         messages,
         pinsStore,
         reactionStore,
+        pollVotes: new Map(),
         capabilityViolations: [],
         defaultEnforcePermissions: options.enforcePermissions === true,
         defaultEnforceCapabilities,
@@ -3012,6 +3113,66 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         addGuild,
         getGuild: (guildId: string) => guildStates.get(guildId)?.publicView,
         guildCreate,
+        vote(messageId, answerIds, options) {
+            const message = messages.get(messageId)
+            if (!message?.poll) throw new TypeError("No poll on this message")
+            const poll = message.poll
+            if (pollClosed(poll)) throw new TypeError("This poll is closed")
+            const persona = options?.persona ?? "owner"
+            const actor = Object.hasOwn(personas, persona) ? personas[persona] : undefined
+            if (!actor?.user || actor.user.bot || actor.user.id === botUser.id)
+                throw new TypeError("Only a human persona can vote")
+            const userId = actor.user.id
+            const location = findChannelLocation(state, message.channel_id)
+            const guildState = location?.kind === "dm" ? undefined : location?.guildState
+            const member = guildState?.members.get(userId)
+            if (location?.kind === "dm") {
+                if (!location.dm.recipients.some((recipient) => recipient.id === userId))
+                    throw new TypeError("Only a recipient can vote in this direct message")
+            } else {
+                if (
+                    !location ||
+                    !guildState ||
+                    !actor.guildId ||
+                    !member ||
+                    guildState.bans.has(userId) ||
+                    member.user.bot
+                )
+                    throw new TypeError("Only a community member can vote in this poll")
+                const bits = computeWorldMemberPermissions({
+                    guild: guildState.guild,
+                    member,
+                    roles: guildState.roles,
+                    channel: location.channel,
+                    thread: location.thread,
+                    parentChannel: location.channel,
+                })
+                if (
+                    !hasAllPermissions(bits, Permissions.ViewChannel | Permissions.ReadMessageHistory) ||
+                    (member.communication_disabled_until &&
+                        Date.parse(member.communication_disabled_until) > fixtureEpochMs)
+                )
+                    throw new TypeError("This persona cannot vote in this channel")
+            }
+            if (
+                !Array.isArray(answerIds) ||
+                new Set(answerIds).size !== answerIds.length ||
+                !Array.from(answerIds).every((id) => poll.answers.some((answer) => answer.answer_id === id))
+            )
+                throw new TypeError("Choose distinct answers from this poll")
+            if (!poll.allow_multiselect && answerIds.length > 1) throw new TypeError("Choose only one answer")
+            return replaceVotes(state, message, poll, guildState?.guild.id, userId, answerIds, state.activeEmit)
+        },
+        pollVotes(messageId, persona = "owner") {
+            const poll = messages.get(messageId)?.poll
+            const userId = personas[persona]?.user?.id
+            if (!userId || !poll || poll.anonymous_voting || (!pollClosed(poll) && poll.results_visibility !== 0))
+                return undefined
+            const voters = state.pollVotes.get(messageId)?.voters
+            return Object.freeze(
+                poll.answers.map((answer) => answer.answer_id).filter((id) => voters?.get(id)?.has(userId)),
+            )
+        },
         reactions,
         recordReaction,
         clearReactions,

@@ -219,22 +219,15 @@ describe.each(modes)("%s gateway.onCommand", (mode) => {
             expect(command).toMatchObject({ op: 15, shardId: 1 })
             expect(route.commands()).toHaveLength(1)
 
-            // idle must wait until the async command handler finishes
-            let idleSettled = false
-            const idlePromise = test.idle({ timeoutMs: 2_000 }).then(() => {
-                idleSettled = true
-            })
-            await new Promise((resolve) => setTimeout(resolve, 30))
-            expect(idleSettled).toBe(false)
-
+            // The held handler prevents idle from completing until the gate opens
+            await expect(test.idle({ timeoutMs: 10 })).rejects.toBeInstanceOf(TestTimeoutError)
             gate.resolve()
             const counts = await countsPromise
             expect(counts.isOk()).toBe(true)
             if (counts.isOk()) {
                 expect(counts.value.counts).toEqual([{ guildId, memberCount: 42, onlineCount: 7 }])
             }
-            await idlePromise
-            expect(idleSettled).toBe(true)
+            await test.idle({ timeoutMs: 2000 })
             expect(observedErrors).toEqual([{ shardId: 1, d: { code: "VOICE_CHANNEL_FULL", message: "Full" } }])
             return
         }

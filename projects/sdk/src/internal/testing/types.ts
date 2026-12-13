@@ -990,8 +990,9 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
  * An in-memory seeded Fluxer server with multi-guild state, roles, channels, threads, personas, members, users, direct
  * messages, bans, pins, audit logs, stateful messages, reaction tracking and opt-in permission, capability and gateway
  * synchronization. Attach to a test client through the world option or install its REST routes manually with install()
- * Polls start with zero votes and finalize only when closed explicitly. Register REST responses for voter data or
- * instance-specific rollout rules. Include SELF_ASSIGNABLE_ROLES_ENABLED in the guild features to exercise role choices
+ * Sent polls start empty and finalize immediately on an explicit close. The fixture clock does not advance their
+ * expiry. Register REST responses for instance-specific rollout rules. Include SELF_ASSIGNABLE_ROLES_ENABLED in the
+ * guild features to exercise role choices
  *
  * @category Testing
  */
@@ -1046,6 +1047,25 @@ export interface TestWorld {
     recordReaction(messageId: string, emoji: string, userId: string, action: "add" | "remove"): void
     /** Clear all recorded reactions for one emoji on a message, or for every emoji when emoji is omitted */
     clearReactions(messageId: string, emoji?: string): void
+    /**
+     * Replace a human persona's votes on a stored poll, defaulting to the owner. Pass an empty array to withdraw.
+     * Throws TypeError before changing state for an unknown or closed poll, invalid choices, a bot, or a persona
+     * without access. A community vote needs current membership and a direct message needs its recipient.
+     * Updates the bot-visible results synchronously and returns the gateway changes, removals first. Repeating the
+     * same choices returns no changes. Hidden counts omit both answer and voter IDs, anonymous votes omit voter IDs.
+     * With syncGateway enabled, the attached client receives those changes automatically. Wait for idle() before
+     * checking handlers. Otherwise the changes can be passed to replay()
+     */
+    vote(
+        messageId: string,
+        answerIds: readonly number[],
+        options?: Pick<TestSayOptions, "persona">,
+    ): readonly TestReplayEvent[]
+    /**
+     * Read a persona's publicly visible answer IDs in display order, defaulting to the owner. An empty array means
+     * no choices. Returns undefined for unknown personas, missing polls, anonymous polls and hidden counts
+     */
+    pollVotes(messageId: string, persona?: TestPersonaName | (string & {})): readonly number[] | undefined
     /** Return a deep frozen snapshot of the world's current guilds, roles, channels, threads, members, messages, pins, reactions, bans, audit logs and capability violations */
     snapshot(): TestWorldSnapshot
     /** Return all capability violations recorded so far when enforceCapabilities is enabled */

@@ -121,19 +121,29 @@ The [reliability guide](/docs/reliability/) explains these uncertain writes and 
 
 A poll can be the whole message. The channel must support polls and the bot needs **Create polls** in a community. If Fluxer returns `POLLS_UNAVAILABLE`, check the rollout for the bot and community before retrying
 
-```ts
-import type { Client } from "@neontechspace/fluxerly"
+```ts playground
+import { defineBot } from "@neontechspace/fluxerly"
 
-export function chooseDay(client: Client, channelId: string) {
-    return client.messages.send(channelId, {
-        poll: {
-            question: "Which day works best?",
-            answers: [{ text: "Friday" }, { text: "Saturday" }],
-            durationHours: 24,
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            poll: {
+                description: "Vote on a day",
+                execute: ({ reply }) => reply({
+                    content: "Community meetup",
+                    poll: {
+                        question: "Which day works best?",
+                        answers: [{ text: "Friday" }, { text: "Saturday" }],
+                    },
+                }),
+            },
         },
-    })
-}
+    },
+})
 ```
+
+In Playground, send `!poll` and select an answer. Choose another answer to change the vote or select the same answer to withdraw it. Switch personas to try a second voter. Voting in the preview is available on public polls with always-visible results
 
 Keep the successful result's message ID and channel ID. The bot can [end its own poll early](/docs/api/js-ts/messages/#messages-endpoll) but cannot vote or edit the question. Fetch the message again for current results. Wait for `poll.results.isFinalized` before announcing a winner
 
