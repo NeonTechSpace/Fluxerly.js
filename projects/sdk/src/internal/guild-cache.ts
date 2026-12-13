@@ -58,7 +58,8 @@ export type ResourceRequest = {
     /** A write whose response is not a guild snapshot, so it only invalidates */
     evictOnly?: boolean
     replace?: boolean
-    members?: boolean
+    /** A role deletion changes assignments and may prune the guild’s self-assignable sections */
+    roleDeletion?: boolean
     batch?: boolean
     wholeGuild?: boolean
 }
@@ -681,9 +682,11 @@ export class GuildCache {
 
     #selections(request: ResourceRequest): readonly Selection[] {
         if (request.wholeGuild) return kinds.map((kind) => ({ kind, guildId: request.selection.guildId }))
-        return request.members
-            ? [request.selection, { kind: "members", guildId: request.selection.guildId }]
-            : [request.selection]
+        if (request.roleDeletion) {
+            const { guildId } = request.selection
+            return [request.selection, { kind: "members", guildId }, { kind: "guilds", guildId }]
+        }
+        return [request.selection]
     }
 
     #invalidate(selection: Selection, except?: ResourceGuard) {
@@ -817,6 +820,7 @@ export class GuildCache {
             }
         } else if (event === "guildRoleDelete") {
             const { guildId } = value as EventMap["guildRoleDelete"]
+            this.#evict({ kind: "guilds", guildId })
             this.#evict({ kind: "roles", guildId })
             this.#evict({ kind: "members", guildId })
         }

@@ -171,7 +171,7 @@ const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> =
         "CHANNEL_DELETE",
         "THREAD_DELETE",
     ],
-    guilds: ["GUILD_UPDATE"],
+    guilds: ["GUILD_UPDATE", "GUILD_ROLE_DELETE"],
     members: [
         "GUILD_MEMBER_ADD",
         "GUILD_MEMBER_UPDATE",

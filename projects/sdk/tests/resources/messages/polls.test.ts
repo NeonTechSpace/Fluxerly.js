@@ -145,6 +145,7 @@ test.each(modes)("%s replaces self-assignable sections, then adds and removes a 
     })
     expect(sections[0]).toEqual({ id: "55", content: "Choose", roles, maxRoles: 1, requiredRoleIds: ["33"] })
     expect(Object.isFrozen(sections[0]?.roles[0])).toBe(true)
+    expect(await settle(api.client.guilds.get("55"))).toBeUndefined()
     const route = "/guilds/10/members/@me/roles/77"
     api.rest.respond("PUT " + route, { status: 204 })
     api.rest.respond("DELETE " + route, { status: 204 })
@@ -178,6 +179,33 @@ test.each(modes)("%s reads saved sections on guild fetch and clears the whole li
     const clear = api.rest.respond("PUT /guilds/10/self-assignable-roles", { body: [] })
     expect(await settle(api.client.guilds.setSelfAssignableRoles("10", []))).toEqual([])
     expect(clear.requests()[0]?.body).toEqual({ sections: [] })
+    expect(await settle(api.client.guilds.get("10"))).toBeUndefined()
+})
+
+test.each(modes)("%s refreshes guild role choices after a deletion, even with only guild caching", async (mode) => {
+    const api = await setup(mode)
+    await settle(api.ready())
+    const guild = {
+        ...api.fixtures.guild({ id: "10" }),
+        self_assignable_role_sections: [
+            {
+                id: "50",
+                content: "",
+                roles: [{ id: "66", description: "Blue" }],
+                max_roles: null,
+                required_role_ids: [],
+            },
+        ],
+    }
+    api.rest.respond("GET /guilds/10", { body: guild })
+    await settle(api.client.guilds.fetch("10"))
+    expect(await settle(api.client.guilds.get("10"))).toBeDefined()
+    api.rest.respond("DELETE /guilds/10/roles/66", { status: 204 })
+    await settle(api.client.roles.delete({ guildId: "10", id: "66" }))
+    expect(await settle(api.client.guilds.get("10"))).toBeUndefined()
+    await settle(api.client.guilds.fetch("10"))
+    expect(await settle(api.client.guilds.get("10"))).toBeDefined()
+    await settle(api.emit("GUILD_ROLE_DELETE", { guild_id: "10", role_id: "66" }))
     expect(await settle(api.client.guilds.get("10"))).toBeUndefined()
 })
 

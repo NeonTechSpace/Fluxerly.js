@@ -163,6 +163,7 @@ export interface Roles {
      * Fluxer removes the role from each member in separate writes before it deletes the role, and does not roll them back.
      * A failure can leave the role in place after some members already lost it, so fetch the role and the affected members again before retrying.
      * HTTP 204 succeeds with no value, without proving member-event delivery.
+     * Deletion invalidates guild, role and member snapshots. Fluxer keeps the last required role ID in a section to prevent opening access.
      * Snapshots already returned to the caller remain unchanged
      */
     delete(

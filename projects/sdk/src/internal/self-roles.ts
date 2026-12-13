@@ -112,7 +112,7 @@ export function setSelfAssignableRoles(
         path: `/guilds/${guildId}/self-assignable-roles`,
         method: "PUT",
         audited: true,
-        cache: { selection: { kind: "guilds", guildId }, mutation: true },
+        cache: { selection: { kind: "guilds", guildId }, mutation: true, evictOnly: true },
         status: 200,
         json: JSON.stringify({ sections }),
         decode: decodeSections,

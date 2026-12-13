@@ -1184,7 +1184,12 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
                 Object.freeze({
                     ...section,
                     roles: Object.freeze(section.roles.filter((role) => role.id !== existing.id)),
-                    required_role_ids: Object.freeze(section.required_role_ids.filter((id) => id !== existing.id)),
+                    // Fluxer keeps the last requirement so deletion cannot silently open the section
+                    required_role_ids: Object.freeze(
+                        section.required_role_ids.filter(
+                            (id) => id !== existing.id || section.required_role_ids.length === 1,
+                        ),
+                    ),
                 }),
             )
             guildState.guild = Object.freeze({

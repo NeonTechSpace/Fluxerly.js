@@ -375,6 +375,10 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         expect(world.botMember.roles).toContain(blue.id)
         expect((await members.removeSelfRole(guild, blue.id)).isOk()).toBe(true)
         expect(world.botMember.roles).toEqual([elevated.id])
+        const gated = await guilds.setSelfAssignableRoles(guild, [{ roles: [blue], requiredRoleIds: [red.id] }])
+        if (gated.isErr()) throw gated.error
+        expect((await roles.delete({ guildId: guild, id: red.id })).isOk()).toBe(true)
+        expect(world.guild.self_assignable_role_sections?.[0]?.required_role_ids).toEqual([red.id])
     })
 
     test("reaction writes dispatch only when the stored user or emoji changes", async () => {

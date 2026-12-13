@@ -255,7 +255,7 @@ function enabledCacheDispatches<M extends MessageCore>(caches: ClientCaches<M>):
     }
     if (caches.resources !== undefined) {
         if (caches.resources.diagnostics("guilds").configured) {
-            add(["GUILD_CREATE", "GUILD_SYNC", "GUILD_UPDATE", "GUILD_DELETE"])
+            add(["GUILD_CREATE", "GUILD_SYNC", "GUILD_UPDATE", "GUILD_DELETE", "GUILD_ROLE_DELETE"])
         }
         if (caches.resources.diagnostics("members").configured) {
             add([

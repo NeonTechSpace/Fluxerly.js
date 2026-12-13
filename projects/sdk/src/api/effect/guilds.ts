@@ -219,7 +219,7 @@ export interface Guilds {
     ): Effect.Effect<GuildVanityUrl, GuildOperationFailure>
     /** Replace all self-assignable role sections in display order. Pass an empty array to clear them.
      * Requires ManageGuild, ManageRoles and feature availability. Fluxer rejects unsafe roles.
-     * Returns the saved sections with IDs. Cancellation cannot undo a completed change
+     * Returns the saved sections with IDs and invalidates the guild cache. Cancellation cannot undo a completed change
      */
     setSelfAssignableRoles(
         guildId: string,
