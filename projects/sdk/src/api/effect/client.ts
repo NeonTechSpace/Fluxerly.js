@@ -640,6 +640,7 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      * No request, telemetry or persistent record is created.
      * The report excludes tokens, raw request paths, resource IDs and payloads. A rate-limit hold may name a method and route template with IDs replaced, such as "POST /channels/:id/messages".
      * Counts cover only this client's assigned shards and local work.
+     * The events.accepting flag turns false at the start of a drain, even while the gateway stays Connected.
      * Event counts include open sources, message and reaction collectors and executing subscription handlers, not an enforced client-wide admission quota.
      * Accounted cache and queue bytes are not heap memory, process memory or remote storage.
      * After closure, configured limits remain visible and retained counts show cleanup progress.
@@ -717,6 +718,8 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      * Active handlers and message and reaction collector callbacks are cancelled.
      * Pass drainMs to first stop accepting events and let running handlers and REST requests finish for up to that many
      * milliseconds, as runBot does when asked to stop. See ShutdownOptions.
+     * Readiness becomes false when event intake stops. With a session store, dispatches refused during the drain
+     * remain eligible for replay on restart, subject to Fluxer's retention limits.
      * Events still waiting in a subscription's queue are discarded, with one events.discarded Info record for each
      * subscription that had any, and a drain records the events it refused in one events.refused Info record.
      * Both kinds are counted in diagnostics().counters.eventsDropped.closed.

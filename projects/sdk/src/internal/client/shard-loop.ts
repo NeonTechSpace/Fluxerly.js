@@ -572,6 +572,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     onPendingFrame: host.onPendingGatewayFrame,
                     token: configuration.token,
                     session: shard.session,
+                    acceptingEvents: () => host.events.accepting,
                     timeoutMs: Math.max(0, attemptDeadline - now()),
                     // Only Identify can wait in Fluxer's session start queue, so only Identify extends the deadline
                     onIdentify: () => {
@@ -635,7 +636,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                         host.setShardState(shard, "Recovering")
                     },
                     onDispatch: (event, message, bytes) => {
-                        if ((message as unknown) === skippedEventPlaceholder) {
+                        if (!host.events.accepting || (message as unknown) === skippedEventPlaceholder) {
                             host.events.offer(event, message, 0, shard.shardId, shard.sessionEpoch)
                             return
                         }

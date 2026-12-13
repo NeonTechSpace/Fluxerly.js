@@ -1,110 +1,39 @@
 import { Server as HttpServer } from "node:http"
-import { describe, expect, onTestFinished, test, vi } from "vitest"
-import type { Client as DefaultClient } from "../../src/index.js"
-import type { Client as EffectClient } from "../../src/effect.js"
-import type { CacheDiagnostic, CacheKind, ClientDiagnostics, ConnectionState } from "../../src/client.js"
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest"
+import type { ClientDiagnostics, ConnectionState } from "../../src/client.js"
 import { ConfigurationError } from "../../src/errors.js"
 import { createHealthProbe, evaluateHealth, type HealthDiagnosticsSource } from "../../src/health.js"
+import { TestHarness } from "../../src/internal/testing/harness.js"
 import type { ShardState } from "../../src/sharding.js"
+import { createTestClient } from "../../src/testing.js"
+import { modes, setup } from "../support/both-apis.js"
 import { fixtureHost } from "../support/loopback.js"
+import { settle } from "../support/settle.js"
 
-const emptyCache: CacheDiagnostic = Object.freeze({
-    configured: false,
-    retainedEntries: 0,
-    accountedBytes: 0,
-    maxEntries: null,
-    maxBytes: null,
-    hits: 0,
-    misses: 0,
-    evictions: Object.freeze({ capacity: 0, expiry: 0 }),
+// Structural sources written before the event intake flag still report readiness from shard state
+let baseline: ClientDiagnostics
+beforeAll(async () => {
+    const fixture = createTestClient()
+    const snapshot = fixture.client.diagnostics()
+    const { accepting: _, ...events } = snapshot.events
+    baseline = { ...snapshot, events }
+    await fixture.shutdown()
 })
-
-const cacheKinds: readonly CacheKind[] = [
-    "messages",
-    "guilds",
-    "members",
-    "roles",
-    "channels",
-    "users",
-    "directMessages",
-    "emojis",
-    "stickers",
-    "voiceStates",
-]
 
 function makeDiagnostics(options: {
     readonly state: ConnectionState
     readonly shards?: readonly ShardState[]
-    readonly dropped?: {
-        readonly overflow?: number
-        readonly malformed?: number
-        readonly collector?: number
-        readonly closed?: number
-    }
+    readonly dropped?: Partial<ClientDiagnostics["counters"]["eventsDropped"]>
 }): ClientDiagnostics {
-    const caches = Object.fromEntries(cacheKinds.map((kind) => [kind, emptyCache])) as Record<
-        CacheKind,
-        CacheDiagnostic
-    >
-    const shards = options.shards ?? [
-        Object.freeze({
-            shardId: 0,
-            state: options.state,
-            gatewayLatencyMs: options.state === "Connected" ? 42 : null,
-            recovery: null,
-            sessionEpoch: 1,
-        }),
-    ]
-    return Object.freeze({
+    return {
+        ...baseline,
         state: options.state,
-        gatewayLatencyMs: options.state === "Connected" ? 42 : null,
-        shards: Object.freeze(shards),
-        rest: Object.freeze({
-            activeRequests: 1,
-            activeCapacity: 8,
-            queuedRequests: 0,
-            queuedCapacity: 256,
-            queuedJsonBytes: 0,
-            queuedJsonByteCapacity: 67_108_864,
-            rateLimitHold: null,
-        }),
-        uploads: Object.freeze({ reservedBytes: 0, byteCapacity: 104_857_600 }),
-        gatewayRequests: Object.freeze({ activeRequests: 0, activeCapacity: 4 }),
-        events: Object.freeze({
-            subscriptions: 2,
-            messageCollectors: 0,
-            reactionCollectors: 0,
-            activeHandlers: 0,
-            queuedEvents: 0,
-            queuedBytes: 0,
-        }),
-        caches: Object.freeze(caches),
-        counters: Object.freeze({
-            handlerFailures: 0,
-            hookFailures: 0,
-            reportsDropped: 0,
-            eventsDropped: Object.freeze({
-                overflow: options.dropped?.overflow ?? 0,
-                malformed: options.dropped?.malformed ?? 0,
-                collector: options.dropped?.collector ?? 0,
-                closed: options.dropped?.closed ?? 0,
-            }),
-            eventsDroppedByEvent: Object.freeze({}),
-            cacheChangesDropped: 0,
-            protocolFailures: 0,
-            unknownDispatches: 0,
-            unknownOpcodes: 0,
-            restRetries: 0,
-            rateLimitWaits: 0,
-            restBusy: 0,
-            reconnects: 0,
-            resumes: 0,
-            sinkFailures: 0,
-            cleanupFailures: 0,
-            commandRejections: 0,
-            unmatchedCommands: 0,
-        }),
-    })
+        shards: options.shards ?? [{ ...baseline.shards[0]!, state: options.state }],
+        counters: {
+            ...baseline.counters,
+            eventsDropped: { ...baseline.counters.eventsDropped, ...options.dropped },
+        },
+    }
 }
 
 describe("health subpath", () => {
@@ -342,13 +271,18 @@ describe("health subpath", () => {
         expect(() => capturedServer!.emit("error", new Error("EMFILE"))).not.toThrow()
 
         // Concurrent /readyz requests single-flight coalesce onto one check evaluation
+        const received = Promise.withResolvers<void>()
+        let requests = 0
+        capturedServer!.on("request", () => {
+            if (++requests === 4) received.resolve()
+        })
         const pendingRequests = [
             fetch(`${baseUrl}/readyz`),
             fetch(`${baseUrl}/readyz`),
             fetch(`${baseUrl}/readyz`),
             fetch(`${baseUrl}/readyz`),
         ]
-        await new Promise((resolve) => setTimeout(resolve, 25))
+        await received.promise
         expect(checkCalls).toBe(1)
         releaseCheck()
         const responses = await Promise.all(pendingRequests)
@@ -362,8 +296,10 @@ describe("health subpath", () => {
         checkGate = new Promise<void>((resolve) => {
             releaseSecondCheck = resolve
         })
+        const started = Promise.withResolvers<void>()
+        capturedServer!.once("request", () => started.resolve())
         const inflight = fetch(`${baseUrl}/readyz`).catch(() => undefined)
-        await new Promise((resolve) => setTimeout(resolve, 25))
+        await started.promise
         expect(checkCalls).toBe(2)
 
         const closeStart = Date.now()
@@ -373,16 +309,77 @@ describe("health subpath", () => {
         await inflight
     })
 
-    test("default and Effect SDK Client types satisfy health probe interfaces without casts", () => {
-        const checkDefault = (client: DefaultClient) => ({
-            eval: evaluateHealth(client),
-            probe: createHealthProbe(client),
+    test.each(modes)("%s drains stay live but refuse readiness even across pending checks", async (mode) => {
+        const harness = new TestHarness({})
+        onTestFinished(() => void harness.close())
+        const client = await setup(mode, harness.clientOptions({}))
+        await settle(client.connect())
+        expect((await evaluateHealth(client)).ready).toBe(true)
+
+        // Drive the real HTTP listener in memory so the shutdown boundary falls between known request turns
+        let server: HttpServer
+        const listen = vi.spyOn(HttpServer.prototype, "listen").mockImplementation(function (
+            this: HttpServer,
+            ...args: unknown[]
+        ) {
+            server = this
+            vi.spyOn(this, "address").mockReturnValue({ address: "fixture", port: 80, family: "IPv4" })
+            const bound = args.at(-1)
+            if (typeof bound === "function") queueMicrotask(() => bound())
+            return this
         })
-        const checkEffect = (client: EffectClient) => ({
-            eval: evaluateHealth(client),
-            probe: createHealthProbe(client),
+        onTestFinished(() => {
+            listen.mockRestore()
         })
-        expect(typeof checkDefault).toBe("function")
-        expect(typeof checkEffect).toBe("function")
+        const get = (url: string) =>
+            new Promise<{ status: number; body: unknown }>((resolve) => {
+                server.emit(
+                    "request",
+                    { method: "GET", url, resume() {} },
+                    {
+                        statusCode: 0,
+                        setHeader() {},
+                        end(body: string) {
+                            resolve({ status: this.statusCode, body: JSON.parse(body) })
+                        },
+                    },
+                )
+            })
+        const check = Promise.withResolvers<boolean>()
+        const checking = Promise.withResolvers<void>()
+        const db = vi.fn(() => {
+            checking.resolve()
+            return check.promise
+        })
+        const probe = createHealthProbe(client, { checks: { db } })
+        onTestFinished(() => probe.close())
+        await probe.start()
+        const gate = Promise.withResolvers<void>()
+        const route = harness.http.respond("POST /channels/:id/messages", async () => {
+            await gate.promise
+            return { body: harness.fixtures.message() }
+        })
+        const sending = settle(client.messages.send(harness.fixtures.ids.channel, "before shutdown"))
+        await route.next()
+        const pendingReport = evaluateHealth(client, { db: () => check.promise })
+        const pending = get("/readyz")
+        await checking.promise
+        const stopping = settle(client.shutdown({ drainMs: 10_000 }))
+        try {
+            const draining = { alive: true, ready: false, state: "Connected", connectedShards: 1 }
+            expect(await evaluateHealth(client, { db })).toMatchObject({ ...draining, checks: {} })
+            expect(await get("/readyz")).toMatchObject({ status: 503, body: { ...draining, checks: {} } })
+            expect(await get("/livez")).toMatchObject({ status: 200, body: { alive: true } })
+            expect(db).toHaveBeenCalledTimes(1)
+            check.resolve(true)
+            expect(await pendingReport).toMatchObject({ ...draining, checks: { db: { ok: true } } })
+            expect(await pending).toMatchObject({ status: 503, body: { ...draining, checks: { db: { ok: true } } } })
+        } finally {
+            check.resolve(true)
+            gate.resolve()
+            await Promise.all([sending, stopping])
+        }
+        expect(await get("/livez")).toMatchObject({ status: 503, body: { alive: false } })
+        expect(await get("/readyz")).toMatchObject({ status: 503, body: { ready: false } })
     })
 })

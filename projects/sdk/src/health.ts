@@ -92,7 +92,7 @@ export interface EvaluateHealthOptions {
 export interface HealthReport {
     /** True while the client has not reached the Closed state */
     readonly alive: boolean
-    /** True when the client is Connected with at least one shard, all local shards connected and every custom readiness check passing */
+    /** True when event intake is open, the client and all local shards are Connected, at least one shard exists and every custom check passes */
     readonly ready: boolean
     /** Current aggregate client connection state */
     readonly state: ConnectionState
@@ -102,7 +102,7 @@ export interface HealthReport {
     readonly totalShards: number
     /** Sum of dropped events across overflow, malformed, collector and closed counters */
     readonly droppedEvents: number
-    /** Frozen map of custom readiness check outcomes, keyed by check name */
+    /** Frozen outcomes by check name. Empty when event intake has already stopped and the checks were skipped */
     readonly checks: Readonly<Record<string, HealthCheckResult>>
 }
 
@@ -214,13 +214,18 @@ function totalDroppedEvents(diagnostics: ClientDiagnostics): number {
     return dropped.overflow + dropped.malformed + dropped.collector + dropped.closed
 }
 
-async function evaluateHealthInternal(
-    client: HealthDiagnosticsSource,
+async function runChecks(
     checkEntries: readonly (readonly [string, HealthCheck])[],
     checkTimeoutMs: number,
     signal?: AbortSignal,
-): Promise<HealthReport> {
-    const diag = client.diagnostics()
+): Promise<HealthReport["checks"]> {
+    const settled = await Promise.all(
+        checkEntries.map(async ([name, fn]) => [name, await runSingleCheck(fn, checkTimeoutMs, signal)] as const),
+    )
+    return Object.freeze(Object.fromEntries(settled))
+}
+
+function healthReport(diag: ClientDiagnostics, checks: HealthReport["checks"] = Object.freeze({})): HealthReport {
     const state = diag.state
     const alive = state !== "Closed"
     const totalShards = diag.shards.length
@@ -230,22 +235,12 @@ async function evaluateHealthInternal(
     }
     const droppedEvents = totalDroppedEvents(diag)
 
-    const settledChecks = await Promise.all(
-        checkEntries.map(async ([name, fn]) => [name, await runSingleCheck(fn, checkTimeoutMs, signal)] as const),
-    )
-    const checksRecord: Record<string, HealthCheckResult> = {}
-    let allChecksOk = true
-    for (const [name, result] of settledChecks) {
-        Object.defineProperty(checksRecord, name, {
-            value: result,
-            enumerable: true,
-            configurable: true,
-            writable: false,
-        })
-        if (!result.ok) allChecksOk = false
-    }
-
-    const ready = state === "Connected" && totalShards > 0 && connectedShards === totalShards && allChecksOk
+    const ready =
+        diag.events.accepting !== false &&
+        state === "Connected" &&
+        totalShards > 0 &&
+        connectedShards === totalShards &&
+        Object.values(checks).every((check) => check.ok)
 
     return Object.freeze({
         alive,
@@ -254,12 +249,25 @@ async function evaluateHealthInternal(
         connectedShards,
         totalShards,
         droppedEvents,
-        checks: Object.freeze(checksRecord),
+        checks,
     })
+}
+
+async function evaluateHealthInternal(
+    client: HealthDiagnosticsSource,
+    check?: () => Promise<HealthReport["checks"]>,
+): Promise<HealthReport> {
+    const initial = client.diagnostics()
+    if (!check || initial.events.accepting === false) return healthReport(initial)
+    const checks = await check()
+    // A drain, disconnect or closure can begin while a dependency check is pending
+    return healthReport(client.diagnostics(), checks)
 }
 
 /**
  * Evaluate client liveness and readiness from `client.diagnostics()` and optional custom readiness checks.
+ * A draining client is alive but unready even while Connected. Checks are skipped when event intake has stopped.
+ * When checks run, diagnostics are read again after they settle so the report reflects the latest client state.
  * Never throws on check failures and returns a frozen PII-free {@link HealthReport}
  *
  * @category Logging and diagnostics
@@ -277,7 +285,10 @@ export async function evaluateHealth(
     if (!integerInRange(checkTimeoutMs, 1, 60_000))
         throw new ConfigurationError("timeoutMs", "The checkTimeoutMs option must be an integer from 1 through 60,000")
     const checkEntries = validateChecks(checks)
-    return await evaluateHealthInternal(client, checkEntries, checkTimeoutMs)
+    return evaluateHealthInternal(
+        client,
+        checkEntries.length ? () => runChecks(checkEntries, checkTimeoutMs) : undefined,
+    )
 }
 
 function formatHostForUrl(host: string): string {
@@ -327,8 +338,10 @@ function validateProbePath(value: string, label: string): string {
 /**
  * Create a zero-dependency HTTP liveness and readiness probe server backed by `#sdk/internal/transport/coordinator-server`.
  * Binds `127.0.0.1` by default, serves `/livez` (HTTP 200 while alive, 503 if Closed) and `/readyz` (HTTP 200 when
- * Connected with all local shards connected and custom checks passing, 503 otherwise), and never emits tokens, raw
- * error messages or payloads
+ * Connected with open event intake, at least one local shard, all shards connected and custom checks passing, 503
+ * otherwise). During a drain, new readiness requests return 503 without waiting on checks already in progress.
+ * Concurrent requests share only the checks and read fresh diagnostics on completion.
+ * Responses never include tokens, raw error messages or payloads
  *
  * @category Logging and diagnostics
  */
@@ -361,16 +374,14 @@ export function createHealthProbe(client: HealthDiagnosticsSource, options: Heal
     let closed = false
     let startPromise: Promise<string> | undefined
     let closePromise: Promise<void> | undefined
-    let inFlightReady: Promise<HealthReport> | undefined
+    let inFlightReady: Promise<HealthReport["checks"]> | undefined
     const closeController = new AbortController()
 
-    const evaluateReadySingleFlight = (): Promise<HealthReport> => {
+    const evaluateReadySingleFlight = (): Promise<HealthReport["checks"]> => {
         if (inFlightReady !== undefined) return inFlightReady
-        const current = evaluateHealthInternal(client, validatedChecks, checkTimeoutMs, closeController.signal).finally(
-            () => {
-                if (inFlightReady === current) inFlightReady = undefined
-            },
-        )
+        const current = runChecks(validatedChecks, checkTimeoutMs, closeController.signal).finally(() => {
+            if (inFlightReady === current) inFlightReady = undefined
+        })
         inFlightReady = current
         return current
     }
@@ -387,7 +398,7 @@ export function createHealthProbe(client: HealthDiagnosticsSource, options: Heal
         }
         const pathname = (request.url ?? "/").split("?")[0]
         if (pathname === livePath) {
-            const report = await evaluateHealthInternal(client, [], checkTimeoutMs, closeController.signal)
+            const report = healthReport(client.diagnostics())
             sendJsonResponse(
                 response,
                 report.alive ? 200 : 503,
@@ -403,7 +414,10 @@ export function createHealthProbe(client: HealthDiagnosticsSource, options: Heal
             return
         }
         if (pathname === readyPath) {
-            const report = await evaluateReadySingleFlight()
+            const report = await evaluateHealthInternal(
+                client,
+                validatedChecks.length ? evaluateReadySingleFlight : undefined,
+            )
             sendJsonResponse(response, report.ready ? 200 : 503, report, headOnly)
             return
         }

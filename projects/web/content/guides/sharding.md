@@ -82,7 +82,9 @@ Separate processes need separate folders unless their shard IDs never overlap. T
 <details>
 <summary>When a saved session is not used</summary>
 
-Resumable snapshots are saved only during a clean shutdown, after each socket has closed. Before a shard resumes a snapshot, it marks the stored one as used, so a crash leaves no resumable snapshot and the same snapshot is never resumed twice. A snapshot older than 60 seconds, a malformed or used one, or one for another gateway address is ignored and logged at Warn
+Resumable snapshots are saved only during a clean shutdown, after each socket has closed. Before a shard resumes a snapshot, it marks the stored one as used, so a crash leaves no resumable snapshot and the same snapshot is never resumed twice. A snapshot at least 60 seconds old, a malformed or used one, or one for another gateway address is ignored and logged at Warn
+
+When shutdown stops accepting events, new dispatches no longer advance the saved sequence or update gateway caches. A command refused during the drain can reach the restarted bot if Fluxer still holds the session and replays the command. A command already accepted before the drain is not retried if its handler fails or runs out of time
 
 A failed `load` or `save`, or one that takes longer than 5 seconds, is logged in full at Error. In every case the shard starts a new session, so a store problem never stops the bot. If Fluxer no longer holds the session, the resume fails and the shard starts a new session as it would after any lost connection
 

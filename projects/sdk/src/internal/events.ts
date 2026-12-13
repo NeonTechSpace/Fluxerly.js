@@ -190,6 +190,10 @@ export class EventBus<M extends MessageCore = Message> {
     get closed() {
         return this.#closed
     }
+    /** Gateway intake, event registration and health checks must agree on when a drain starts */
+    get accepting() {
+        return !this.#sealed && !this.#closed
+    }
     /** Add middleware around later on handler invocations, returning its idempotent removal */
     addMiddleware(middleware: InternalMiddleware): () => void {
         // A wrapper gives each registration its own identity, even for a middleware function registered twice
@@ -275,6 +279,7 @@ export class EventBus<M extends MessageCore = Message> {
             queuedBytes += source.pendingBytes
         }
         return {
+            accepting: this.accepting,
             subscriptions: this.#activeSources.size,
             messageCollectors: [...this.#collectors.values()].reduce((total, listeners) => total + listeners.size, 0),
             reactionCollectors: [...this.#reactionCollectors.values()].reduce(
@@ -324,7 +329,7 @@ export class EventBus<M extends MessageCore = Message> {
             const misuse = partitionReadyError(behavior.partitionReady, settings.partition)
             if (misuse) return Effect.fail(misuse)
             // A draining client receives no new events, so a new registration is as closed as after shutdown
-            if (this.#closed || this.#sealed)
+            if (!this.accepting)
                 return whenClosed === "fail"
                     ? Effect.fail(new ClientClosedError())
                     : Effect.succeed(this.#closedSource(event, settings, managed))
@@ -398,7 +403,7 @@ export class EventBus<M extends MessageCore = Message> {
             if (settings instanceof ConfigurationError) return Effect.fail(settings)
             const misuse = partitionReadyError(behavior.partitionReady, settings.partition)
             if (misuse) return Effect.fail(misuse)
-            if (this.#closed || this.#sealed)
+            if (!this.accepting)
                 return Effect.succeed(this.#closedSource(frozenEvents[0]!, settings, managed, frozenEvents))
             const source = new EventSource<EventMap<M>[K]>(
                 settings,
@@ -463,6 +468,7 @@ export class EventBus<M extends MessageCore = Message> {
         sessionEpoch = 0,
         previous?: PreviousSnapshot<K, M>,
     ) {
+        if (this.#closed) return
         const reaction =
             event === "messageReactionAdd" ||
             event === "messageReactionAddMany" ||

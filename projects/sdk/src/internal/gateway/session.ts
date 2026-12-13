@@ -60,6 +60,7 @@ const gracefulCloseMs = 5_000
 /** Resumable session state, shared across attempts of one shard and mutated by the session that owns it */
 export interface Session {
     id: string | undefined
+    /** Last sequence admitted for this session, shared by heartbeats, Resume and cache snapshots */
     sequence: number | null
     /** Paced send history persists across Resume attempts and is cleared before a fresh Identify */
     commandSentAt?: number[]
@@ -168,8 +169,10 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     /** Complete gateway URL, including the protocol version and encoding query */
     readonly url: string
     readonly token: Redacted.Redacted<string>
-    /** Resumed when it holds an ID and sequence, and updated by READY and each dispatch sequence */
+    /** Resumed when it holds an ID and sequence, and updated by READY and each admitted dispatch */
     readonly session: Session
+    /** Whether dispatches can still advance the Resume sequence and update gateway caches */
+    readonly acceptingEvents?: () => boolean
     /** Budget for HELLO, authentication and READY or RESUMED together */
     readonly timeoutMs: number
     /**
@@ -291,6 +294,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 url,
                 token,
                 session,
+                acceptingEvents = () => true,
                 timeoutMs,
                 onReady,
                 onSessionStart,
@@ -320,6 +324,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const ready = Deferred.makeUnsafe<void, AttemptFailure>()
             const ended = Deferred.makeUnsafe<never, AttemptFailure>()
             let phase: SessionPhase = { kind: "awaitingHello" }
+            // Validate wire order even when shutdown freezes the sequence acknowledged to Fluxer
+            let receivedSequence = session.sequence
             let pendingHeartbeat: number | undefined
             let identifyRetryAfterMs: number | undefined
             let activeZstd: ReturnType<typeof createZstdCodec> | undefined
@@ -440,19 +446,21 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 false,
                             )
                         observer.logger.count("protocolFailures")
+                        const accepting = acceptingEvents()
+                        const cacheAction = accepting ? ", and cache entries it could have changed were cleared" : ""
                         observer.logger.drop(
                             { event: "malformed", eventName: dispatchEvent(type) },
                             {
                                 level: "warn",
                                 category: "gateway",
                                 code: "gateway.dispatchRejected",
-                                message: `Skipped a ${type} dispatch because its data did not match the expected shape${field === undefined ? "" : ` at ${field}`}. Handlers do not receive it, and cache entries it could have changed were cleared`,
+                                message: `Skipped a ${type} dispatch because its data did not match the expected shape${field === undefined ? "" : ` at ${field}`}. Handlers do not receive it${cacheAction}`,
                                 shardId,
                                 fields: { dispatch: type, field: field ?? null, sequence },
                             },
                             context,
                         )
-                        observer.invalidate(type, body)
+                        if (accepting) observer.invalidate(type, body)
                     }
                     const recordIdentifyRateLimit = (
                         envelope: Exclude<ReturnType<typeof readDispatchEnvelope>, FrameRejection>,
@@ -541,14 +549,18 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 opcode: Opcode.dispatch,
                                 dispatch: type,
                             })
-                        if (session.sequence !== null && sequence < session.sequence)
+                        if (receivedSequence !== null && sequence < receivedSequence)
                             return protocolFailure({
                                 detail: "the dispatch sequence went backwards",
                                 opcode: Opcode.dispatch,
                                 dispatch: type,
                                 field: "s",
                             })
-                        session.sequence = sequence
+                        receivedSequence = sequence
+                        // Heartbeats discard retained dispatches through the acknowledged sequence. READY starts
+                        // a fresh session, but RESUMED can follow replay refused during a drain, so keep its cursor
+                        const accepting = acceptingEvents()
+                        if (accepting || type === "READY") session.sequence = sequence
                         if (type === "READY") onSessionStart?.()
                         onRaw?.(type, sequence, body, bytes)
                         if (logger?.enabled("debug", "gateway"))
@@ -568,7 +580,14 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             return
                         }
                         frameBytes = bytes
-                        const result = routeDispatch(type, body, dispatchContext, sinks)
+                        // Still decode for refusal accounting and outstanding gateway requests. A refused dispatch
+                        // cannot update raw guild caches or start presence work ahead of a possible replay
+                        const result = routeDispatch(
+                            type,
+                            body,
+                            dispatchContext,
+                            accepting ? sinks : { ...sinks, guildCache: undefined, presence: undefined },
+                        )
                         if (result.kind === "malformed") malformed(type, body, sequence, result.decode)
                         else if (result.kind === "unknown")
                             logger?.drop(

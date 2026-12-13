@@ -121,6 +121,7 @@ test.each(modes)("%s exposes deeply frozen payload-free diagnostics and bounded 
         expect(Object.isFrozen(diagnostics.uploads)).toBe(true)
         expect(Object.isFrozen(diagnostics.gatewayRequests)).toBe(true)
         expect(diagnostics.events).toEqual({
+            accepting: true,
             subscriptions: 0,
             messageCollectors: 0,
             reactionCollectors: 0,

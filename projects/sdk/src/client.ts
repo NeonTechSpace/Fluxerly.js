@@ -391,6 +391,7 @@ export interface GatewayOptions {
      * The default, skip, drops that event, logs gateway.dispatchRejected at Warn with the dispatch type and failing field path,
      * clears cache entries it could have changed and keeps the session running. When the dispatch lacks a usable
      * channel or community ID, the entries it could have changed are found by message ID or cleared more widely.
+     * During a drain the warning still appears, but skipped dispatches leave caches and the Resume sequence unchanged.
      * The value terminate ends the shard with a protocol ConnectionError instead, without the new-session retry that
      * other invalid gateway data gets
      */
@@ -685,6 +686,11 @@ export interface ClientDiagnostics {
      * Counts exclude other clients and application tasks outside SDK event handlers
      */
     readonly events: {
+        /**
+         * Whether event intake is open. False as soon as shutdown stops accepting events, even while the gateway
+         * stays Connected during a drain. Older diagnostics sources may omit this flag
+         */
+        readonly accepting?: boolean
         /** Open event sources, including subscriptions, event streams and single-event waits */
         readonly subscriptions: number
         /** Registered message collectors, including collectors waiting for matching messages */
@@ -776,7 +782,11 @@ export interface ShutdownOptions {
      * During the drain the client accepts no new events. New subscriptions and event waits start closed, as after shutdown.
      * Running handlers and commands continue, events already waiting in on handler queues still run, and REST requests
      * continue, including new ones that handlers send. Scheduled task runs in progress continue, while tasks start no new
-     * run and new tasks are refused. The connection state stays as it was until the drain ends.
+     * run and new tasks are refused. The gateway may remain Connected, but diagnostics().events.accepting and
+     * health probe readiness become false immediately. Liveness stays true until Closed.
+     * Dispatches refused during the drain leave gateway caches and the saved Resume sequence unchanged.
+     * A restart with a session store can receive them only if Fluxer still retains and replays them.
+     * Work already accepted is not retried, even when it runs out of time.
      * The drain ends as soon as no handler or scheduled task is running, no event is waiting and no REST request is in
      * progress, logging lifecycle.drained, or when the time runs out. Then shutdown continues as usual and cancels what is
      * left, logging how many handlers, events, tasks and requests it cut off as a lifecycle.drainTimedOut Warn record.

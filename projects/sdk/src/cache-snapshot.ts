@@ -100,7 +100,7 @@ export interface CacheSnapshotEntries<M extends MessageCore = Message> {
 export interface CacheSnapshotShardSession {
     /** Gateway session ID at export time */
     readonly id: string
-    /** Last processed gateway dispatch sequence number at export time */
+    /** Last admitted gateway sequence at export time. Dispatches refused during a drain leave it and the gateway cache entries unchanged */
     readonly sequence: number
 }
 

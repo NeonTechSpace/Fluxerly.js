@@ -46,7 +46,8 @@ export interface EffectSessionStore<
         shardId: number,
     ): Effect.Effect<SessionSnapshot | undefined, LoadError, LoadServices> | Promise<SessionSnapshot | undefined>
     /**
-     * Save a snapshot for this shard during shutdown, or mark a loaded snapshot as used at startup.
+     * Save a connected shard's snapshot after its socket closes, or mark a loaded snapshot as used at startup.
+     * Dispatches refused during a drain do not advance the saved sequence. Replay depends on Fluxer's retention limits.
      * Allowed 5,000 ms, and failures log lifecycle.sessionSaveFailed without blocking startup or shutdown
      *
      * @param shardId The local shard the snapshot belongs to

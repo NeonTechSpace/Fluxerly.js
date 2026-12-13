@@ -139,7 +139,7 @@ function closeClientServices<M extends MessageCore>(host: LifecycleHost<M>): Eff
 }
 
 /**
- * Save the resumable session of each shard that was Connected when shutdown began, once, after its socket closed.
+ * Save the resumable session of each shard still Connected after any drain, once, after its socket closed.
  * A shard that was recovering is skipped, because its session may already have expired. Failures are logged in
  * full and never block shutdown
  */
@@ -700,6 +700,11 @@ function performClientShutdown<M extends MessageCore>(host: LifecycleHost<M>, dr
                 return Deferred.await(lifecycle.explicitShutdown)
             const done = Deferred.makeUnsafe<void>()
             if (lifecycle.kind === "open") {
+                // Close intake on this turn, before the drain wait races connection closure in separate fibers
+                if (drainMs > 0) {
+                    events.seal()
+                    tasks.seal()
+                }
                 state.lifecycle = {
                     kind: "draining",
                     state: lifecycle.state,

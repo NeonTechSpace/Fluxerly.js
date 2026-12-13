@@ -122,7 +122,10 @@ export interface IdentifyCoordinator {
 export interface SessionSnapshot {
     /** Session ID from Fluxer's READY, or empty in the copy that marks a loaded snapshot as used */
     readonly sessionId: string
-    /** Last dispatch sequence this client received on the session, a non-negative integer */
+    /**
+     * Last dispatch sequence admitted before event intake stopped, a non-negative integer.
+     * Events refused during a drain do not advance it. The sequence tracks intake, not successful handler completion
+     */
     readonly sequence: number
     /**
      * Gateway URL the session connected to. Fluxer publishes no separate resume URL, so this is the discovered gateway
@@ -141,7 +144,8 @@ export interface SessionSnapshot {
 /**
  * Persist resumable gateway sessions across restarts. Fluxer retains a disconnected session for 60,000 ms, so a
  * process that restarts within that window can Resume and receive the dispatches it missed, subject to Fluxer's replay
- * limits. Creation copies both functions, bound to their object.
+ * limits. A drain keeps the sequence before refused dispatches so they remain eligible for replay.
+ * Accepted work that times out or fails is not retried. Creation copies both functions, bound to their object.
  * Resumable snapshots are saved only during shutdown, after each shard's socket has closed, never while a session is live
  * and not after a permanent connection failure. Before resuming a loaded snapshot, the SDK replaces it with a used copy
  * whose sessionId is empty, so a crash leaves no resumable snapshot and each snapshot is resumed at most once.
@@ -154,7 +158,7 @@ export interface SessionStore {
     /**
      * Return the snapshot saved for this shard, or undefined when none exists. The SDK calls this once per shard at the
      * first connection attempt after discovery, and allows 5,000 ms, within the startup deadline.
-     * A snapshot older than 60,000 ms, saved more than 5,000 ms in the future, malformed, already marked as used, for a
+     * A snapshot at least 60,000 ms old, saved more than 5,000 ms in the future, malformed, already marked as used, for a
      * different gateway endpoint or for a plan with a different totalShards is ignored and logged at Warn with code
      * lifecycle.sessionSnapshotIgnored.
      * A rejection, thrown error or timeout is logged in full at Error with code lifecycle.sessionLoadFailed.
@@ -167,8 +171,8 @@ export interface SessionStore {
      */
     load(shardId: number): Promise<SessionSnapshot | undefined>
     /**
-     * Store a snapshot for this shard. The SDK calls this during shutdown for each shard that was connected when
-     * shutdown began, after its socket has closed and before shutdown completes, and allows each call 5,000 ms.
+     * Store a snapshot for this shard. The SDK calls this for each shard still connected after any drain,
+     * after its socket has closed and before shutdown completes, and allows each call 5,000 ms.
      * A shard that was reconnecting is not saved and starts a new session after the restart.
      * Shutdown waits for these calls, then continues regardless of the outcome.
      * At startup, after load returns a resumable snapshot, the SDK also calls this once with a copy whose sessionId is

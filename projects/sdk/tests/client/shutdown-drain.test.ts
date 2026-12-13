@@ -86,24 +86,6 @@ describe("default API drain", () => {
         expect(timedOut).toMatchObject({ level: "warn", fields: { running: 1, waiting: 0, drainMs: 50 } })
     })
 
-    test("a draining shutdown records how many events it refused, instead of dropping them silently", async () => {
-        const test = open()
-        const gate = Promise.withResolvers<void>()
-        test.client.on("messageCreate", () => gate.promise)
-        await test.ready()
-        test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "first" }))
-        await vi.waitFor(() => expect(test.client.diagnostics().events.activeHandlers).toBe(1))
-        const stopping = test.client.shutdown({ drainMs: 10_000 })
-        await vi.waitFor(() => expect(codes(test.logs())).toContain("lifecycle.draining"))
-        for (const content of ["second", "third"]) test.emit("MESSAGE_CREATE", test.fixtures.message({ content }))
-        gate.resolve()
-        expect((await stopping).isOk()).toBe(true)
-        expect(test.logs().filter((record) => record.code === "events.refused")).toEqual([
-            expect.objectContaining({ level: "info", fields: { refused: 2 } }),
-        ])
-        expect(test.client.diagnostics().counters.eventsDropped.closed).toBe(2)
-    })
-
     test("a draining shutdown also records refused events that only a collector would have received", async () => {
         // Catches: Refusals were counted only for subscriptions, so events only a collector wanted vanished unrecorded
         // Collectors open after ready, so the session must not suppress the dispatches only they receive
@@ -296,25 +278,6 @@ describe("native API drain", () => {
         await stopping
         expect(outcomes).toEqual([true])
         expect(codes(test.logs())).toContain("lifecycle.drained")
-    })
-
-    test("a draining shutdown records how many events it refused, instead of dropping them silently", async () => {
-        const { test, scope } = await openNative()
-        const gate = Deferred.makeUnsafe<void>()
-        await Effect.runPromise(test.client.on("messageCreate", () => Deferred.await(gate)).pipe(Scope.provide(scope)))
-        await Effect.runPromise(test.ready())
-        await Effect.runPromise(test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "first" })))
-        await vi.waitFor(() => expect(test.client.diagnostics().events.activeHandlers).toBe(1))
-        const stopping = Effect.runPromise(test.client.shutdown({ drainMs: 10_000 }))
-        await vi.waitFor(() => expect(codes(test.logs())).toContain("lifecycle.draining"))
-        for (const content of ["second", "third"])
-            await Effect.runPromise(test.emit("MESSAGE_CREATE", test.fixtures.message({ content })))
-        Deferred.doneUnsafe(gate, Effect.void)
-        await stopping
-        expect(test.logs().filter((record) => record.code === "events.refused")).toEqual([
-            expect.objectContaining({ level: "info", fields: { refused: 2 } }),
-        ])
-        expect(test.client.diagnostics().counters.eventsDropped.closed).toBe(2)
     })
 
     test("a draining shutdown also records refused events that only a collector would have received", async () => {

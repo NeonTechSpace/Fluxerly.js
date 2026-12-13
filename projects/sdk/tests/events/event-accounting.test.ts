@@ -8,6 +8,7 @@ test("event registration accounting follows actual owners and idempotent cleanup
     const messages = Array.from({ length: 12 }, () => bus.listenMessages("20", () => {}))
     const reactions = Array.from({ length: 7 }, () => bus.listenReactions({ channelId: "20", id: "10" }, () => {}))
     expect(bus.diagnostics()).toEqual({
+        accepting: true,
         subscriptions: 80,
         messageCollectors: 12,
         reactionCollectors: 7,
@@ -21,6 +22,7 @@ test("event registration accounting follows actual owners and idempotent cleanup
         stop()
     }
     expect(bus.diagnostics()).toEqual({
+        accepting: true,
         subscriptions: 0,
         messageCollectors: 0,
         reactionCollectors: 0,
@@ -35,7 +37,7 @@ test("event registration accounting follows actual owners and idempotent cleanup
     expect(
         Exit.isFailure(await Effect.runPromiseExit(bus.open("messageCreate", undefined, { whenClosed: "fail" }))),
     ).toBe(true)
-    expect(bus.diagnostics().subscriptions).toBe(0)
+    expect(bus.diagnostics()).toMatchObject({ accepting: false, subscriptions: 0 })
 })
 
 test("executing handler accounting releases after interruption and failure", async () => {
@@ -69,6 +71,7 @@ test("executing handler accounting releases after interruption and failure", asy
             await Effect.runPromise(Scope.close(scope, Exit.void))
         }
         expect(bus.diagnostics()).toEqual({
+            accepting: true,
             subscriptions: 0,
             messageCollectors: 0,
             reactionCollectors: 0,

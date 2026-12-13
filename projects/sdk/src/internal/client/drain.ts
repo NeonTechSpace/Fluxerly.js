@@ -63,12 +63,12 @@ function describeWork(work: DrainWork): string {
 }
 
 /**
- * Seal the event bus and scheduled tasks, then wait until no handler or task is running, no event is waiting and no REST
+ * With event and task intake sealed, wait until no handler or task is running, no event is waiting and no REST
  * request is in flight, or until drainMs passes. Logs the start and the result. Runs with the caller's Clock and never fails
  */
 export function drainWork(options: {
-    readonly events: Pick<EventBus, "seal" | "drainState" | "progress">
-    readonly tasks: Pick<ScheduledTasks, "seal" | "running" | "progress">
+    readonly events: Pick<EventBus, "drainState" | "progress">
+    readonly tasks: Pick<ScheduledTasks, "running" | "progress">
     /** Completion signals of the REST operations in flight now */
     readonly requests: () => readonly Deferred.Deferred<void>[]
     readonly logging: ClientLogger
@@ -77,8 +77,6 @@ export function drainWork(options: {
 }): Effect.Effect<void> {
     const { events, tasks, requests, logging, drainMs, context } = options
     return Effect.suspend(() => {
-        events.seal()
-        tasks.seal()
         const work = (): DrainWork => ({ ...events.drainState(), tasks: tasks.running, requests: requests().length })
         const initial = work()
         if (initial.running + initial.waiting + initial.tasks + initial.requests === 0) return Effect.void
