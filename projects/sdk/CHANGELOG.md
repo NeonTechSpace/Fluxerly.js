@@ -1,5 +1,48 @@
 # @neontechspace/fluxerly
 
+## 1010.0.0
+
+### Major Changes
+
+- be08ab9: ### Bot workflows
+
+    - Ask a question with `messages.ask` or the command context’s `ask`. Only a direct reply from the intended person answers it, even when two questions overlap. Use `commands.parseList` to check several arguments at once
+    - Preview additions, changes and removals with `guilds.previewSelfAssignableRoles`. After review, `guilds.applySelfAssignableRoles` checks the current menu again before replacing it
+    - Read members in bounded batches with `fetchMembersBatchEffect`. Use `createPanelIndex` to route reactions without querying storage for every unrelated message
+    - The SDK rejects anonymous one-to-one polls before opening a conversation. Message previews can use the instance's poll limits
+    - Draining immediately stops readiness and keeps refused events out of the saved resume position. Final HTTP operation outcomes and recovery times are available to observers and metrics consumers
+
+    ### Testing and development
+    - Simulate votes with `world.vote` and inspect public choices with `world.pollVotes`. Test role menu changes without a live community
+    - Simulate starter bots without setup IDs. Use `simulate --strict --json` to check scripted runs and distinguish rejected attempts from delivered messages
+    - Generate invites that account for polls and channel permission overrides. The Playground can share a recorded conversation for manual replay and export tests against the actual bot
+
+    ### Breaking Changes
+    - Member batch results now include `observedAt` and only classify a user as missing after explicit REST confirmation
+      Affected: Consumers of `fetchMembersBatch` and mocks of its result
+      Migration: Handle omitted gateway IDs in `unknownIds`, enable `fallbackToRest` for confirmation and include an observation time map in fixtures
+    - Observers receive `restOperation` and `newSession` events. Client and testing interfaces add prompt, role preview and simulated poll methods
+      Affected: Exhaustive observation handlers and hand-written SDK mocks
+      Migration: Handle both new variants and update mocks or use the supplied testing clients
+    - Scripted simulations fail on invalid steps and show delivered replies separately from attempted sends
+      Affected: Automation that reads simulator output or expects invalid commands to succeed
+      Migration: Fix invalid script lines and read structured results with `--json`
+
+- 3b22743: Align the SDK with Fluxer commit `9f5fcfc3a05b`
+
+    - Send polls with messages, replies, webhooks and forum posts. Read visible voters with `messages.fetchPollVoters` and close the bot's own polls with `messages.endPoll`. Listen for single and batched vote additions and removals. Hidden results keep voter and answer IDs absent
+    - Configure future anonymous poll visibility with `channels.edit`. Existing polls keep their original visibility
+    - Replace role choices with `guilds.setSelfAssignableRoles` and use `members.addSelfRole` and `members.removeSelfRole` for the bot itself
+    - Read discovery application pauses, experiment assignments and the legacy passkey relying party ID
+
+    ### Breaking Changes
+    - Reply mention preferences now include 5 and 6 for overrides without warnings. Polls add message, event, permission and error variants
+      Affected: Exhaustive switches and records over message types, preferences, events, permissions, operations and error codes
+      Migration: Handle the new members, including anonymous votes without IDs. Treat 5 like 1 and 6 like 2 when no warning is needed
+    - Discovery snapshots add required `discoveryApplicationsPaused`. Raw guild and migration responses add required `self_assignable_role_sections` and `passkey_legacy_rp_id`
+      Affected: Custom clients and fixtures constructing SDK or raw responses
+      Migration: Add the five new client methods to mocks. Use false for an unpaused instance, an empty array for no sections and the old passkey relying party ID for migration fixtures
+
 ## 1009.0.0
 
 ### Major Changes
