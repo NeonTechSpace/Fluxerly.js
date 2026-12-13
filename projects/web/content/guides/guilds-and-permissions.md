@@ -263,6 +263,24 @@ Set `maxRoles` to 1 for a choice like a team color. Choosing another role in tha
 
 The [addSelfRole](/docs/api/js-ts/guilds-and-members/#members-addselfrole) and [removeSelfRole](/docs/api/js-ts/guilds-and-members/#members-removeselfrole) methods change the bot's own roles. To grant a role to the person running a command, use the member operation below
 
+### Preview a role menu before saving
+
+Use `guilds.previewSelfAssignableRoles` to see which choices would disappear before sending a write. An `upsert` with no section ID adds a new section. Supplying an existing section ID replaces that section, so include its prerequisites to keep restrictions in place
+
+```ts
+import type { Client } from "@neontechspace/fluxerly"
+
+export function previewTeamMenu(client: Client, guildId: string, red: string, blue: string) {
+    return client.guilds.previewSelfAssignableRoles(guildId, {
+        upsert: [{ content: "Pick one team", roles: [{ id: red }, { id: blue }], maxRoles: 1 }],
+    })
+}
+```
+
+Show the successful result’s `before` and `after` menus to the person approving the change. Review `removedSectionIds`, `removedRoleIds` and `changedRequirementSectionIds`. Fill or explicitly remove any `emptySectionIds` in a new preview. Deleting the last required role leaves the restriction in place until an editor changes it
+
+After approval, pass the original result value to `client.guilds.applySelfAssignableRoles(preview)` once. The client checks the menu again and refuses a stale preview. Another editor can still make a change between that read and the write. After a lost response, fetch the guild again before deciding what to do
+
 ## Grant a configured opt-in role
 
 Call this helper from a command in a community that lets a member opt into a role. Take `roleId` from trusted application configuration, not from command text, and configure only roles that members may assign to themselves. Fluxer checks the [role hierarchy](/docs/glossary/#role-hierarchy) on the request: The bot's highest role must rank above the role, whichever member receives it

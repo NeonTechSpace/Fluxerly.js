@@ -1282,6 +1282,8 @@ export type GuildOperation =
     | "members.addSelfRole"
     | "members.removeSelfRole"
     | "guilds.setSelfAssignableRoles"
+    | "guilds.previewSelfAssignableRoles"
+    | "guilds.applySelfAssignableRoles"
     | "members.removeRole"
     | "roles.fetchAll"
     | "roles.getAllOrFetch"
@@ -1534,4 +1536,42 @@ export interface SelfAssignableRoleSectionInput {
     readonly maxRoles?: number | null
     /** Up to 25 roles, any one required to add or remove a choice. Omit or pass an empty list for open access */
     readonly requiredRoleIds?: readonly string[]
+}
+
+/** Changes to review before replacing role choices. A patch keeps untouched sections in place.
+ * Each supplied section is complete, including its access requirements
+ * @category Guilds and members
+ */
+export type SelfAssignableRoleChanges =
+    | {
+          /** Replace the entire list, in order. An empty list clears it */
+          readonly replace: readonly SelfAssignableRoleSectionInput[]
+      }
+    | {
+          /** Replace sections with matching IDs in place and append sections without IDs */
+          readonly upsert?: readonly SelfAssignableRoleSectionInput[]
+          /** Existing section IDs to remove */
+          readonly remove?: readonly string[]
+      }
+
+/** Frozen role menu preview bound to its creating client. Pass the original to guilds.applySelfAssignableRoles after review
+ * @category Guilds and members
+ */
+export interface SelfAssignableRolePreview {
+    /** Community whose full menu was read */
+    readonly guildId: string
+    /** Server state observed by this preview */
+    readonly before: readonly SelfAssignableRoleSection[]
+    /** Complete proposed replacement in display order. New sections have no ID yet */
+    readonly after: readonly SelfAssignableRoleSectionInput[]
+    /** Existing sections disappearing entirely */
+    readonly removedSectionIds: readonly string[]
+    /** IDs of choices disappearing from all sections */
+    readonly removedRoleIds: readonly string[]
+    /** IDs newly offered as choices */
+    readonly addedRoleIds: readonly string[]
+    /** Retained sections whose eligibility rules change. Inspect before and after to see who qualifies */
+    readonly changedRequirementSectionIds: readonly string[]
+    /** Retained sections left empty by earlier role deletions. Fill or remove these explicitly before applying */
+    readonly emptySectionIds: readonly string[]
 }

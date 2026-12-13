@@ -6,7 +6,8 @@
  * an existing Operation, and public member types stay in the hand-written interfaces under src/api/.
  * Implements [SDK contracts: Public API model](/docs/SDK-CONTRACTS.md#public-api-model)
  */
-import type { SelfAssignableRoleSectionInput } from "#sdk/guilds"
+import type { SelfAssignableRoleSectionInput, SelfAssignableRoleChanges, SelfAssignableRolePreview } from "#sdk/guilds"
+import { previewSelfAssignableRoles, applySelfAssignableRoles } from "#sdk/internal/role-menu"
 import { selfRole, setSelfAssignableRoles } from "#sdk/internal/self-roles"
 import type { PollVotersQuery } from "#sdk/messages"
 import type * as Effect from "effect/Effect"
@@ -694,6 +695,16 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         guilds: {
+            previewSelfAssignableRoles: op(
+                2,
+                (owner: Owner, guildId: string, changes: SelfAssignableRoleChanges, options?: RequestOptions) =>
+                    previewSelfAssignableRoles(owner, guildId, changes, options),
+            ),
+            applySelfAssignableRoles: op(
+                1,
+                (owner: Owner, preview: SelfAssignableRolePreview, options?: AuditedRequestOptions) =>
+                    applySelfAssignableRoles(owner, preview, options),
+            ),
             setSelfAssignableRoles: op(
                 2,
                 (

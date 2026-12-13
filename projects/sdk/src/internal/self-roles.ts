@@ -53,7 +53,7 @@ function encodeRole(role: unknown, path: string) {
     return { id, description }
 }
 
-function encodeSection(entry: unknown, index: number) {
+export function encodeSection(entry: unknown, index: number) {
     const path = "sections[" + index + "]"
     if (!record(entry)) return inputValidationFailure(path, "type", "A section must be an object")
     const extra = unsupportedKeyFailure(

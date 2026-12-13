@@ -195,6 +195,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "guilds.edit": requires("guild", ["ManageGuild"]),
         // guild/services/role/GuildSelfAssignableRoleService.ts:124-129, 175-230 at 9f5fcfc3
         "guilds.setSelfAssignableRoles": requires("guild", ["ManageGuild", "ManageRoles"]),
+        "guilds.applySelfAssignableRoles": requires("guild", ["ManageGuild", "ManageRoles"]),
         "members.addSelfRole": requires(
             "guild",
             ["ManageRoles"],

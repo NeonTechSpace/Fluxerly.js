@@ -740,6 +740,8 @@ export type {
     MemberMentionPreference,
     SelfAssignableRoleSection,
     SelfAssignableRoleSectionInput,
+    SelfAssignableRoleChanges,
+    SelfAssignableRolePreview,
     VoiceConnectionReference,
     VoiceMuteInput,
     VoiceDeafenInput,

@@ -402,6 +402,7 @@ function createGuildState(
     const defaultChannelId = usePrimaryIds ? fixtures.ids.channel : fixtures.nextId()
 
     const guild = fixtures.guild({
+        self_assignable_role_sections: [],
         id: defaultGuildId,
         owner_id: ownerUser.id,
         system_channel_id: defaultChannelId,

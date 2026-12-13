@@ -1,4 +1,9 @@
-import type { SelfAssignableRoleSection, SelfAssignableRoleSectionInput } from "#sdk/guilds"
+import type {
+    SelfAssignableRoleSection,
+    SelfAssignableRoleSectionInput,
+    SelfAssignableRolePreview,
+    SelfAssignableRoleChanges,
+} from "#sdk/guilds"
 import type { CountOperationFailure, GuildCountsResult } from "#sdk/counts"
 import type {
     GuildListQuery,
@@ -231,6 +236,24 @@ export interface Guilds {
         code: string | null,
         options?: AuditedRequestOptions,
     ): ResultAsync<GuildVanityUrl, GuildOperationFailure | CancelledError | ConfigurationError>
+    /** Fetch the current role menu without using cached data, then preview a patch or complete replacement.
+     * No write occurs. Review removed roles and sections and any change to prerequisites.
+     * Missing menu data, unknown section IDs and conflicting edits fail locally. Each upsert supplies a whole section
+     */
+    previewSelfAssignableRoles(
+        guildId: string,
+        changes: SelfAssignableRoleChanges,
+        options?: RequestOptions,
+    ): ResultAsync<SelfAssignableRolePreview, GuildOperationFailure | CancelledError | ConfigurationError>
+    /** Apply an original preview once on the same client. Re-read the menu and refuse a stale or blocked preview
+     * before writing. Fluxer has no atomic comparison, so another editor can still race the final write.
+     * One timeout covers both requests. Applying consumes the preview even on failure. After cancellation or a lost
+     * response, inspect the menu again before retrying. Guild permissions and cache rules match setSelfAssignableRoles
+     */
+    applySelfAssignableRoles(
+        preview: SelfAssignableRolePreview,
+        options?: AuditedRequestOptions,
+    ): ResultAsync<readonly SelfAssignableRoleSection[], GuildOperationFailure | CancelledError | ConfigurationError>
     /** Replace all self-assignable role sections in display order. Pass an empty array to clear them.
      * Requires ManageGuild, ManageRoles and feature availability. Fluxer rejects unsafe roles.
      * Returns the saved sections with IDs and invalidates the guild cache. Cancellation cannot undo a completed change
