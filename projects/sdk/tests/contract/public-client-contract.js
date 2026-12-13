@@ -374,6 +374,7 @@ function fixtureTestingInterfaces(includeDefaultOnly = false) {
 const parityFixtures = new URL("./fixtures/public-client-parity/", import.meta.url)
 
 const parityMutationMarkers = [
+    "            readonly parse?: (answer: string) => number // parity-parser\n",
     "    readonly includeAutomations?: boolean // parity-option\n",
     "    readonly actorId: string // parity-projection\n",
     "        options?: NativeAuditOptions, // parity-parameter\n",

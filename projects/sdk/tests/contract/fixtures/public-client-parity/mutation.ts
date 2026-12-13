@@ -27,11 +27,22 @@ interface NativeAuditEntry {
 }
 
 interface DefaultAudit {
+    ask(options: {
+        readonly userId: string
+        readonly timeoutMs?: number
+        readonly parse?: (answer: string) => number
+        readonly signal?: { readonly aborted: boolean }
+    }): ResultAsync<number, AuditFailure>
     fetch(input: string, options?: DefaultAuditOptions): ResultAsync<AuditEntry, AuditFailure>
     wait(options?: { readonly signal?: { readonly aborted: boolean } }): ResultAsync<void, never>
 }
 
 interface NativeAudit {
+    ask(
+        options: { readonly timeoutMs?: number; readonly userId: string } & {
+            readonly parse?: (answer: string) => number // parity-parser
+        },
+    ): Effect.Effect<number, AuditFailure>
     fetch(
         input: string,
         options?: NativeAuditOptions, // parity-parameter

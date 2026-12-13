@@ -47,7 +47,17 @@ type NormalizeReturn<T, Ignored, Handles extends Record<string, readonly [object
                   ? Outcome<"stream", NormalizeHandle<A, Handles>, Exclude<E, Ignored>>
                   : NormalizeHandle<T, Handles>
 
-type WithoutSignal<T> = T extends unknown ? ("signal" extends keyof T ? Omit<T, "signal"> : T) : never
+// Removing signal flattens intersections on the default side. Compare the same
+// request fields on the native side, retaining optionality, readonly and parser signatures
+type WithoutSignal<T> = T extends unknown
+    ? "signal" extends keyof T
+        ? Omit<T, "signal">
+        : "timeoutMs" extends keyof T
+          ? T extends (...args: never[]) => unknown
+              ? T
+              : { [K in keyof T]: T[K] }
+          : T
+    : never
 
 // A trailing options parameter that carries only the default API's AbortSignal has no native counterpart
 type SignalOnly<T> = "signal" extends keyof Exclude<T, undefined>
