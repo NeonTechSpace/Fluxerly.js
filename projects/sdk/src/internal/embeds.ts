@@ -34,7 +34,7 @@ const length =
  */
 const inputUrl = (value: unknown): string | undefined => (fluxerHttpUrl(value) ? value : undefined)
 /** Optional embed URL fields preprocess an exact empty string to undefined through Fluxer's omitEmptyString
- * (packages/schema/src/domains/message/MessageRequestSchemas.ts:50-108 at 75781bf9)
+ * (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:50-108)
  */
 const inputUrlOrEmpty: Reader = (value) => (value === "" ? value : inputUrl(value))
 // Fluxer's MessageHelpers.getContentType uses mime 4.1.0 standard and other image/video mappings,
@@ -60,9 +60,9 @@ const attachmentMediaExtensions: ReadonlySet<string> = Object.freeze(
 export type EmbedAttachmentFiles = readonly string[] | "existing" | undefined
 
 /** Fluxer stores an upload under this name, which an attachment:// reference must equal
- * (packages/schema/src/primitives/FileValidators.ts:12-14, 50-66 at 66cede64).
+ * (fluxer_common/js/fluxer-schema/src/primitives/FileValidators.ts:12-14, 50-66).
  * Note: FileValidators.ts retains URI sub-delimiters and brackets (! $ & ' ( ) + , ; = @ [ ] ~) in stored upload
- * filenames, whereas packages/schema/src/primitives/UrlValidators.ts:9 still restricts attachment:// URLs to
+ * filenames, whereas fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:9 still restricts attachment:// URLs to
  * /^[\p{L}\p{N}\p{M}_.-]+$/u. Keeping both rules exact here ensures the SDK does not fabricate an attachment:// match
  * for a filename whose stored name Fluxer's attachment:// parser rejects
  */
@@ -84,7 +84,7 @@ function uploadedFilename(value: string): string {
 const attachmentUrl = (value: unknown, uploadedFilenames: EmbedAttachmentFiles): string | undefined => {
     if (typeof value !== "string") return undefined
     // Fluxer checks the prefix and the filename on the normalized value
-    // (packages/schema/src/primitives/UrlValidators.ts:81-95 at 0098958f)
+    // (fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:81-95)
     const normalized = normalizeText(value)
     if (normalized.length < 1 || normalized.length > 2048) return undefined
     if (!normalized.startsWith("attachment://")) return inputUrl(value)
@@ -143,7 +143,7 @@ type ProjectInputOptions = {
 
 /** On all message routes, Fluxer drops an embed author, footer or media object whose required field is an empty string
  * without reading its other values (omitEmbedObjectWithoutRequiredField in
- * packages/schema/src/domains/message/MessageRequestSchemas.ts:39-89 at 75781bf9), so omitWhenRequiredEmpty sends that
+ * fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:39-89), so omitWhenRequiredEmpty sends that
  * object's string fields unchecked. Fluxer also omits an exact empty string on optional embed URL and description
  * fields through omitEmptyString, while timestamp is omitted only with emptyIsAbsent on Fluxer's webhook message edit
  * route, the only message route whose body passes through Validator('json')
@@ -337,8 +337,8 @@ const inputMedia = (uploadedFilenames: EmbedAttachmentFiles): Shape => ({
     ],
 })
 // Fluxer's documents and server disagree on field names: fluxer_docs/src/content/docs/http-api/messages.mdx:551 says
-// "1-256 characters", but packages/schema/src/domains/message/MessageRequestSchemas.ts:88-98 accepts 0 to 256 and keeps
-// an empty name (at 0098958f). The server decides, so an empty name is sent. Hosted Fluxer stored "" in the live embeds
+// "1-256 characters", but fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:93-103 accepts 0 to 256 and keeps
+// an empty name. The server decides, so an empty name is sent. Hosted Fluxer stored "" in the live embeds
 // check. Narrow this again only if Fluxer's server starts refusing empty names
 const inputField: Shape = {
     name: [
@@ -530,8 +530,7 @@ export const encodeEmbeds = (value: unknown, uploadedFilenames?: EmbedAttachment
 const absent = (value: unknown): boolean => value === "" || (object(value) && Object.values(value).every(absent))
 
 /** Where empty strings count as absent, Fluxer turns an embed whose values are all absent into null and then refuses
- * it (fluxer_api/src/api/Validator.ts:68-78 and packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:161 at
- * 0098958f), so such an embed fails locally
+ * it (fluxer_api/src/api/Validator.ts:68-78 and fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:170), so such an embed fails locally
  */
 const keptEmbed = (embed: Record<string, unknown> | InputValidationFailure) =>
     embed instanceof InputValidationFailure || !absent(embed)

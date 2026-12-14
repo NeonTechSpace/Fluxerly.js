@@ -140,7 +140,7 @@ function calculate(input: ValidatedInput): bigint {
 /**
  * Calculates Fluxer's raw guild, explicit-channel or thread permission bitfield from one validated local snapshot.
  * A thread is calculated in its parent channel, matching upstream threadViewPermissions in
- * packages/constants/src/ThreadPermissionUtils.ts at 4749eb7f
+ * fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts
  */
 export function calculatePermissions(input: PermissionInput): Effect.Effect<bigint, GuildOperationError> {
     // Only reading the caller input is marked, so a fault in the calculation stays an SDK fault

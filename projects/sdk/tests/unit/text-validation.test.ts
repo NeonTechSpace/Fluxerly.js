@@ -610,7 +610,7 @@ test.each(modes)("%s preserves embed and retained-attachment metadata distinctio
 })
 
 // Fluxer keeps inner ZWJ and ZWNJ in channel names while stripping stray boundary, whitespace-adjacent and consecutive
-// join controls (packages/schema/src/primitives/SchemaPrimitives.ts:195 and 226-237 at 66cede64)
+// join controls (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:195 and 226-237)
 test.each(modes)(
     "%s preserves inner ZWJ and ZWNJ in channel names while stripping stray join controls",
     async (mode) => {

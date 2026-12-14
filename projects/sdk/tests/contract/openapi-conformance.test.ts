@@ -221,7 +221,7 @@ const decoders: Record<string, Decoder> = {
     },
     ThreadSearchResult: {
         route: (page) => `GET /channels/${first(page.threads)?.parent_id ?? channelId}/threads/search`,
-        // Upstream SearchIndexNotReadyError.ts in packages/errors sends the not-ready body with status 202
+        // Upstream SearchIndexNotReadyError.ts in fluxer_common/js/fluxer-errors sends the not-ready body with status 202
         status: (page) => (page.code === "SEARCH_INDEX_NOT_READY" ? 202 : 200),
         // Upstream fluxer_api/src/api/channel/services/thread/ThreadForumService.ts lists the first message of a post
         consistent: (result) => {

@@ -33,8 +33,8 @@ test.each([
     expect((refused as InputValidationFailure).detail).toMatchObject({ path: "input", constraint: "size" })
 })
 
-// Fluxer caps these lists at 10,000 entries (packages/schema/src/domains/channel/ChannelRequestSchemas.ts:96-99, 464-476,
-// GuildRequestSchemas.ts:376, 385 at 0098958f). 10,000 entries with 19-digit IDs stay far below each route's body
+// Fluxer caps these lists at 10,000 entries (fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:97-100, 509-521,
+// GuildRequestSchemas.ts:384, 393). 10,000 entries with 19-digit IDs stay far below each route's body
 // limit, so the count is the only local check. Fails on the old code, which sent longer lists for Fluxer to refuse
 const ids = (count: number) => Array.from({ length: count }, (_, index) => String(10n ** 18n + BigInt(index)))
 const overwrites = (count: number) => ids(count).map((id) => ({ id, type: "role" as const, allow: 0n, deny: 0n }))

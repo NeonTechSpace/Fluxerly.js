@@ -1241,9 +1241,9 @@ test("The command exits 0 when Fluxer changed and 1 when the check itself breaks
     assert.match(comment, /Gateway change/)
     assert.doesNotMatch(comment, /Later body text/)
 
-    const missing = run("missing", "packages/errors")
+    const missing = run("missing", "fluxer_common/js/fluxer-errors")
     assert.equal(missing.status, 1)
-    assert.match(missing.stderr, /packages\/errors/)
+    assert.match(missing.stderr, /fluxer_common\/js\/fluxer-errors/)
     assert.equal(existsSync(missing.comment), false)
 })
 
@@ -1353,7 +1353,7 @@ test("A downloaded file that differs from the Git object its folder lists fails,
 })
 
 // A Fluxer source file whose rules the SDK copies, such as a request limit its OpenAPI document leaves out
-const rules = "packages/schema/src/domains/webhook/WebhookRequestSchemas.ts"
+const rules = "fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts"
 const withRules = (files, text) => ({ ...files, [rules]: text })
 const watchingRules = (manifest, text) => ({
     ...manifest,
@@ -1408,7 +1408,7 @@ test("A changed Fluxer source file the SDK copies rules from is drift, and an un
 })
 
 test("Removed or unreadable watched source files report every missing path in one error", async () => {
-    const other = "packages/schema/src/domains/channel/ChannelRequestSchemas.ts"
+    const other = "fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts"
     const text = "export const limit = 25\n"
     const { manifest, source } = upstream({
         [pinned]: { ...document, [rules]: text, [other]: text },
@@ -1424,7 +1424,7 @@ test("Removed or unreadable watched source files report every missing path in on
     }
     await assert.rejects(
         checkUpstream({ ...manifest, sourceFacts: [{ path: rules, sha256: hash(text) }] }, missing),
-        /Cannot read watched source file packages\/schema\/src\/domains\/webhook\/WebhookRequestSchemas\.ts: Upstream request returned HTTP 404/,
+        /Cannot read watched source file fluxer_common\/js\/fluxer-schema\/src\/domains\/webhook\/WebhookRequestSchemas\.ts: Upstream request returned HTTP 404/,
     )
     await assert.rejects(
         checkUpstream(
@@ -1491,7 +1491,7 @@ test("Every Fluxer schema, constants, limits, errors, gateway or voice note file
     ]
     for (const file of sources)
         for (const [path] of readFileSync(file, "utf8").matchAll(
-            /(?:fluxer_gateway\/(?:src|rust\/crates)|packages\/(?:schema|constants|limits|errors)\/src|fluxer_app\/src\/features\/voice)\/[\w/.-]+\.(?:ts|gleam|rs)/g,
+            /(?:fluxer_gateway\/(?:src|rust\/crates)|fluxer_common\/js\/fluxer-(?:schema|constants|limits|errors)\/src|fluxer_app\/src\/features\/voice)\/[\w/.-]+\.(?:ts|gleam|rs)/g,
         ))
             cited.add(path)
     assert.ok(cited.size > 5)
@@ -1637,19 +1637,19 @@ test("A previous observation recorded before voice paths were watched compares t
 test("A new folder named for voice, RTC, media or WebTransport is reported once without failing, and other new folders are not", async (t) => {
     const before = {
         ...document,
-        "packages/schema/index.ts": "",
+        "fluxer_common/js/fluxer-schema/index.ts": "",
         "fluxer_app/pkgs/livekit-client/index.ts": "",
     }
     const after = {
         ...before,
         "fluxer_voice/Cargo.toml": "",
-        "packages/webtransport_client/index.ts": "",
-        "packages/RTC/index.ts": "",
+        "fluxer_common/js/fluxer-webtransport-client/index.ts": "",
+        "fluxer_common/rs/fluxer-rtc/index.ts": "",
         "fluxer_app/pkgs/media-engine/index.ts": "",
-        "packages/markdown/index.ts": "",
+        "fluxer_common/js/fluxer-markdown-parser/index.ts": "",
         // A file is not a folder, and a nested folder is not a package
         "voice.md": "",
-        "packages/schema/voice/index.ts": "",
+        "fluxer_common/js/fluxer-schema/voice/index.ts": "",
     }
     const { manifest, source } = upstream({ [pinned]: before, [current]: after })
     const folders = [
@@ -1658,8 +1658,8 @@ test("A new folder named for voice, RTC, media or WebTransport is reported once 
         "fluxer_docs",
         gateway,
         limits,
-        "packages",
-        "packages/schema",
+        "fluxer_common",
+        "fluxer_common/js/fluxer-schema",
     ]
     const files = workspace(t, { ...manifest, folders })
     const args = ["--baseline", files.baselineFile, "--record", files.recordFile, "--comment", files.commentFile]
@@ -1672,19 +1672,22 @@ test("A new folder named for voice, RTC, media or WebTransport is reported once 
     assert.deepEqual(first.commits, [], "No commit touched a watched path")
     assert.deepEqual(first.result.newVoiceFolders, [
         "fluxer_app/pkgs/media-engine",
+        "fluxer_common/js/fluxer-webtransport-client",
+        "fluxer_common/rs/fluxer-rtc",
         "fluxer_voice",
-        "packages/RTC",
-        "packages/webtransport_client",
     ])
     const comment = readFileSync(files.commentFile, "utf8")
     assert.match(comment, /### New folders that may hold voice work/)
     assert.match(
         comment,
-        /- Added \(4\): fluxer&#95;app\/pkgs\/media-engine, fluxer&#95;voice, packages\/RTC, packages\/webtransport&#95;client/,
+        /- Added \(4\): fluxer&#95;app\/pkgs\/media-engine, fluxer&#95;common\/js\/fluxer-webtransport-client, fluxer&#95;common\/rs\/fluxer-rtc, fluxer&#95;voice/,
     )
-    assert.doesNotMatch(comment, /packages\/markdown/)
+    assert.doesNotMatch(comment, /fluxer&#95;common\/js\/fluxer-markdown-parser/)
     const recorded = JSON.parse(readFileSync(files.recordFile, "utf8"))
-    assert.ok(recorded.folders.includes("fluxer_voice") && recorded.folders.includes("packages/markdown"))
+    assert.ok(
+        recorded.folders.includes("fluxer_voice") &&
+            recorded.folders.includes("fluxer_common/js/fluxer-markdown-parser"),
+    )
     assert.equal(recorded.folders.includes("fluxer_api/pkgs"), false, "A missing package folder is skipped")
 
     writeFileSync(files.baselineFile, JSON.stringify(recorded))
@@ -1706,11 +1709,12 @@ test("The repository pin watches Fluxer's voice docs and code, and its folder li
     const value = JSON.parse(readFileSync(new URL("../upstream/manifest.json", import.meta.url), "utf8"))
     assert.deepEqual(
         value.voice.map(({ path }) => path),
-        [voiceDocs, liveKit, "packages/voice_engine_v2", "fluxer_app/pkgs/livekit-client"],
+        [voiceDocs, liveKit, "fluxer_common/js/fluxer-voice-engine-v2", "fluxer_app/pkgs/livekit-client"],
     )
     for (const path of [
         "fluxer_api",
-        "packages/voice_engine_v2",
+        "fluxer_common/rs/fluxer-common",
+        "fluxer_common/js/fluxer-voice-engine-v2",
         "fluxer_app/pkgs/livekit-client",
         "fluxer_api/pkgs/media_proxy_utils",
     ])
@@ -1722,10 +1726,10 @@ test("The repository pin watches Fluxer's voice docs and code, and its folder li
         [
             "fluxer_gateway/rust/crates",
             "fluxer_gateway/src",
-            "packages/constants/src",
-            "packages/errors/src",
-            "packages/limits/src",
-            "packages/schema/src",
+            "fluxer_common/js/fluxer-constants/src",
+            "fluxer_common/js/fluxer-errors/src",
+            "fluxer_common/js/fluxer-limits/src",
+            "fluxer_common/js/fluxer-schema/src",
         ],
     )
     for (const invalid of [
@@ -1737,9 +1741,9 @@ test("The repository pin watches Fluxer's voice docs and code, and its folder li
         { voice: [{ ...voice[0], sha256: "main" }] },
         { folders: [...value.folders, value.folders[0]] },
         { folders: ["/absolute"] },
-        { folders: ["packages/../outside"] },
+        { folders: ["fluxer_common/../outside"] },
         { folders: [""] },
-        { folders: "packages" },
+        { folders: "fluxer_common/js" },
     ])
         assert.throws(() => validateManifest({ ...value, ...invalid }), /invalid/)
 })
@@ -2034,7 +2038,8 @@ test("Drift checks support --commits bot-area grouping, --full untruncated diffs
     const history = [
         commit("b", "Gateway opcode update", "fluxer_gateway/src/fluxer_gateway/session/ready.gleam"),
         commit("d", "API endpoint addition", "fluxer_api/src/api/user.ts"),
-        commit("e", "Schema limit tweak", "packages/schema/src/message.ts"),
+        commit("e", "Schema limit tweak", rules),
+        commit("f", "Common service change", "fluxer_common/rs/fluxer-common/src/lib.rs"),
         commit("a", "Baseline"),
     ]
     const files = workspace(t, manifest)
@@ -2066,10 +2071,10 @@ test("Drift checks support --commits bot-area grouping, --full untruncated diffs
     assert.equal(parsed.mode, "check")
     assert.equal(parsed.result.drift, true)
     assert.equal(parsed.result.openapi.endpoints.application.added.length, 35)
-    assert.equal(parsed.commits.length, 3)
+    assert.equal(parsed.commits.length, 4)
     assert.deepEqual(
         parsed.commitsByArea.map(({ area }) => area),
-        ["REST API & HTTP docs", "Gateway", "Schemas, constants, limits & errors"],
+        ["REST API & HTTP docs", "Gateway", "Schemas, constants, limits & errors", "Messages, users & common services"],
     )
 
     // Rejects invalid flag combinations before reading upstream
@@ -2106,9 +2111,17 @@ test("regeneratePinnedArtifacts syncs Fluxer contract sources before regeneratin
             assert.equal(manifestPath, "/tmp/manifest.json")
             assert.equal(sourcesPath, "/tmp/sources.json")
             assert.ok(fetchFile)
-            const bytes = await fetchFile("fluxerapp/fluxer", current, "packages/constants/src/ApiErrorCodes.ts")
+            const bytes = await fetchFile(
+                "fluxerapp/fluxer",
+                current,
+                "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
+            )
             assert.equal(bytes.toString("utf8"), "ok")
-            return { commit: current, fileCount: 22, downloaded: ["packages/constants/src/ApiErrorCodes.ts"] }
+            return {
+                commit: current,
+                fileCount: 22,
+                downloaded: ["fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts"],
+            }
         },
         writeRestRoutes: async () => {
             order.push("restRoutes")
@@ -2132,7 +2145,9 @@ test("regeneratePinnedArtifacts syncs Fluxer contract sources before regeneratin
         },
     })
     assert.deepEqual(order, ["contractSources", "restRoutes", "openapiExamples", "gatewayDocs", "gatewayTypes"])
-    assert.deepEqual(fetched, [`fluxerapp/fluxer@${current.slice(0, 6)}:packages/constants/src/ApiErrorCodes.ts`])
+    assert.deepEqual(fetched, [
+        `fluxerapp/fluxer@${current.slice(0, 6)}:fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts`,
+    ])
     assert.equal(result.contractSources.fileCount, 22)
     assert.equal(result.restRoutes.routes, 149)
 })

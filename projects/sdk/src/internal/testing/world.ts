@@ -1023,7 +1023,7 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
     add("POST /channels/:channelId/typing", (request) => answer(request, 204))
 }
 
-// packages/constants/src/SelfAssignableRoleRules.ts at 9f5fcfc3 checks channel
+// fluxer_common/js/fluxer-constants/src/SelfAssignableRoleRules.ts checks channel
 // grants as well as guild permissions, and orders tied positions by snowflake
 const moderatorBits =
     Permissions.Administrator |

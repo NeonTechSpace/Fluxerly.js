@@ -209,7 +209,8 @@ export interface Members {
      * An empty input or unknown key fails locally.
      * Fluxer checks permissions and field-specific rate limits.
      * Changing the bot's own nickname requires ChangeNickname. Without it, Fluxer can return success with the old nickname, so inspect the returned member.
-     * Avatar, banner, bio and accentColor can be silently ignored without the community-profile entitlement.
+     * Clearing avatar, banner, bio or accentColor requires no community-profile entitlement.
+     * Without it, Fluxer silently ignores new values for those fields.
      * The returned member excludes bio and pronouns, so success does not prove those fields were stored.
      * Writes with unknown outcomes or cancellation remove the affected cache entry.
      * A definite rejection preserves the old snapshot

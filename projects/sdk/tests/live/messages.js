@@ -1663,7 +1663,7 @@ async function verifyEmbeds(ops, channelId) {
     report(stage, true)
 
     // Fluxer's URLType runs validator.isURL with require_tld outside development mode, so a host without a top-level
-    // domain fails, and its SnowflakeType trims IDs (UrlValidators.ts:8-21, 44-49, SchemaPrimitives.ts:39-52, 110-116).
+    // domain fails, and its SnowflakeType trims IDs (UrlValidators.ts:8-21, 44-49, SchemaPrimitives.ts:39-52, 113-119).
     // The raw requests confirm both on hosted Fluxer: The SDK refuses the URL locally and sends padded IDs trimmed
     stage = "embeds_url_hosts_and_padded_ids"
     const localHost = await sandboxApi("POST", `/channels/${channelId}/messages`, {
@@ -1688,7 +1688,7 @@ async function verifyEmbeds(ops, channelId) {
 
     // Fluxer's embed send schema strips nested objects whose required field is omitted, null or "", so author: { name: "" }
     // succeeds with HTTP 200 and omits author, while a blank name such as "   " is kept and fails length validation with
-    // HTTP 400 (packages/schema/src/domains/message/MessageRequestSchemas.ts:39-62, 104-123 at 66cede64)
+    // HTTP 400 (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:39-62, 104-123)
     stage = "embeds_empty_text_literal_on_sends"
     const emptyName = await sandboxApi("POST", `/channels/${channelId}/messages`, {
         content: "Text",
@@ -3224,7 +3224,7 @@ async function inspectStoredEmbedFlags(client, temporaryChannelId) {
     assert.equal(listed.status, 200)
     // Only channels created over an hour before this check's own channel, so none is another live check's temporary
     // channel, which that check may delete between the raw read and the SDK read. Fluxer IDs hold their creation time
-    // in milliseconds above bit 22 (packages/snowflake/src/Snowflake.ts:6-9)
+    // in milliseconds above bit 22 (fluxer_common/js/fluxer-snowflake/src/Snowflake.ts:6-9)
     const createdMs = (id) => BigInt(id) >> 22n
     const channels = listed.data
         .filter(

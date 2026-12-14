@@ -26,7 +26,7 @@ export function attachmentRefresh(urls: readonly string[]): AttachmentRefreshReq
     if (!original.every((url) => typeof url === "string"))
         return inputValidationFailure("urls[]", "type", "Each attachment URL must be a string")
     // Fluxer reads an empty URL as null and refuses the whole request (fluxer_api/src/api/Validator.ts:59-67 and
-    // packages/schema/src/domains/message/AttachmentSchemas.ts:58-63 at 0098958f)
+    // fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts:59-64)
     if (!original.every((url) => url.length >= 1 && url.length <= 2_048))
         return inputValidationFailure(
             "urls[]",

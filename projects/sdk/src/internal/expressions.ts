@@ -178,8 +178,8 @@ function encode(kind: ExpressionKind, value: unknown, create: boolean, prefix = 
     )
     if (unsupported) return unsupported
     // Fluxer measures and tests the normalized name, so the raw name may carry surrounding whitespace, form feeds or
-    // U+202E (packages/schema/src/domains/guild/GuildRequestSchemas.ts:226-228 with
-    // packages/schema/src/primitives/SchemaPrimitives.ts:20-22 and :176-183 at 0098958f). The raw name is sent as given
+    // U+202E (fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:234-236 with
+    // fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:20-22 and :179-186). The raw name is sent as given
     if (kind === "emojis" && !(typeof value.name === "string" && emojiName(value.name)))
         return inputValidationFailure(
             path("name"),
@@ -196,7 +196,7 @@ function encode(kind: ExpressionKind, value: unknown, create: boolean, prefix = 
         // Fluxer reads the base64 text of the image as for every image. Its decoded size limit comes from each
         // community's emoji_max_size or sticker_max_size, which an instance may raise to 100 MiB, so only Fluxer checks
         // it (fluxer_api/src/api/infrastructure/AvatarService.ts:111-136 and :214-220 and ImageUploadValidation.ts:30-55,
-        // with the 100 MiB ceiling in the constants package's LimitConfigMetadata.ts:348-368, at 0098958f). The SDK
+        // with the 100 MiB ceiling in the constants package's LimitConfigMetadata.ts:417-438, at 0098958f). The SDK
         // copies no rule from that limit configuration, so the release drift check does not need to watch it
         const image = value.image
         const checked = base64ImagePayload(image)

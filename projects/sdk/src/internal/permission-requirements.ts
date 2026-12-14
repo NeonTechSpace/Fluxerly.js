@@ -46,7 +46,7 @@ const memberHierarchy =
 const ownPermissions = "it can allow, or stop denying, only permissions it has in the channel"
 const refusedGrantsHint = "The permissionBits.refusedGrants helper shows which bits Fluxer would refuse"
 // Threads take their permissions from the parent channel, where Send Messages is replaced by Send Messages in Threads
-// (packages/constants/src/ThreadPermissionUtils.ts:83-88 at 5f3fc0b1)
+// (fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:83-88)
 /** @internal The thread replacement for Send Messages, shared by operation errors and the rest.rejected hint */
 export const threadSend = /* @__PURE__ */ (() =>
     `In a thread, ${label("SendMessagesInThreads")} in the parent channel replaces ${label("SendMessages")}`)()
@@ -66,7 +66,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         // channel/services/channel_data/ChannelOperationsService.ts:114
         "channels.fetch": requires("channel", ["ViewChannel"]),
         "channels.getOrFetch": requires("channel", ["ViewChannel"]),
-        // stage/StageService.ts and packages/constants/src/StageConstants.ts at 303b2e973f
+        // stage/StageService.ts and fluxer_common/js/fluxer-constants/src/StageConstants.ts
         "stages.create": requires(
             "channel",
             ["ViewChannel", "ModerateStage"],
@@ -99,8 +99,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         ),
         // channel/services/channel_data/ChannelOperationsService.ts:164, 189, 217-261 at 597116a, where every target of the old
         // or new overwrite list is compared and the community owner skips the comparison. A thread goes to the thread rules in
-        // channel/services/ChannelDataService.ts:168-174 and packages/constants/src/ThreadPermissionUtils.ts:117-158
-        // at 5f3fc0b1
+        // channel/services/ChannelDataService.ts:168-174 and fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:119-160
         "channels.edit": requires(
             "channel",
             ["ViewChannel", "ManageChannels"],
@@ -371,20 +370,19 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         clearReaction: requires("channel", ["ViewChannel", "ManageMessages"]),
         // channel/services/MessageInteractionService.ts:273, channel/services/interaction/MessageReactionService.ts:347
         clearReactions: requires("channel", ["ViewChannel", "ManageMessages"]),
-        // The threads.* entries come from fluxerapp/fluxer commit 4749eb7f866ceba0c9622014a9824900d5be8172, where paths
-        // starting with packages/ are relative to the repository root. Fluxer reads a thread's permissions in its parent
+        // Paths starting with fluxer_common/ are relative to the repository root. Fluxer reads a thread's permissions in its parent
         // channel, and a thread it cannot view fails with MISSING_ACCESS instead, so thread-targeted entries leave out
         // View Channel. Join, leave, fetchActive and member reads have no entry because none of their checks fails with
         // MISSING_PERMISSIONS.
         // channel/services/BaseChannelAuthService.ts:248, channel/services/thread/ThreadCreationService.ts:378,
-        // packages/constants/src/ThreadPermissionUtils.ts:214-231
+        // fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:214-231
         "threads.create": requires(
             "channel",
             ["ViewChannel", "CreatePublicThreads"],
             `A private thread needs ${label("CreatePrivateThreads")} instead`,
         ),
         // channel/services/BaseChannelAuthService.ts:248, channel/services/thread/ThreadCreationService.ts:120, 378,
-        // packages/constants/src/ThreadPermissionUtils.ts:222-225
+        // fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:222-225
         "threads.createFromMessage": requires("channel", ["ViewChannel", "CreatePublicThreads", "ReadMessageHistory"]),
         // channel/services/BaseChannelAuthService.ts:248, channel/services/thread/ThreadCreationService.ts:228, 236,
         // channel/services/message/MessageSendService.ts:254-298
@@ -393,14 +391,14 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
             ["ViewChannel", "SendMessages"],
             `Embeds in the first message also need ${label("EmbedLinks")}, and files need ${label("AttachFiles")}`,
         ),
-        // channel/services/thread/ThreadModifyService.ts:137, packages/constants/src/ThreadPermissionUtils.ts:124-158
+        // channel/services/thread/ThreadModifyService.ts:137, fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:124-158
         "threads.edit": requires(
             "channel",
             ["ManageThreads"],
             "The thread's creator needs it only to unlock the thread or change rateLimitPerUser, pinned or moderated tags, and every change in a locked thread needs it",
         ),
         // channel/services/BaseChannelAuthService.ts:248, channel/services/thread/ThreadListService.ts:144,
-        // packages/constants/src/ThreadPermissionUtils.ts:233-241
+        // fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:233-241
         "threads.fetchArchived": requires(
             "channel",
             ["ViewChannel", "ReadMessageHistory"],
@@ -408,13 +406,13 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         ),
         // channel/services/BaseChannelAuthService.ts:248, channel/services/thread/ThreadForumService.ts:217
         "threads.search": requires("channel", ["ViewChannel", "ReadMessageHistory"]),
-        // channel/services/thread/ThreadMemberService.ts:80, packages/constants/src/ThreadPermissionUtils.ts:179-193
+        // channel/services/thread/ThreadMemberService.ts:80, fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:179-193
         "threads.addMember": requires(
             "channel",
             ["SendMessagesInThreads"],
             `Adding to a private thread that is not invitable also needs ${label("ManageThreads")}, unless the added member has it`,
         ),
-        // channel/services/thread/ThreadMemberService.ts:105, packages/constants/src/ThreadPermissionUtils.ts:195-201
+        // channel/services/thread/ThreadMemberService.ts:105, fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts:195-201
         "threads.removeMember": requires(
             "channel",
             ["ManageThreads"],

@@ -86,7 +86,7 @@ const validToken = (value: unknown): value is string =>
     typeof value === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(value)
 // A token-authenticated route reads the token path segment as createStringType(), so the token to send holds 1 through
 // 256 characters. The pattern leaves nothing for normalization to remove. Received tokens keep the wider bound above
-// (packages/schema/src/domains/common/CommonParamSchemas.ts:87-89 at 0098958f, applied by
+// (fluxer_common/js/fluxer-schema/src/domains/common/CommonParamSchemas.ts:92-94, applied by
 // fluxer_api/src/api/webhook/WebhookController.ts:324-603)
 const tokenToSend = (value: unknown): value is string => validToken(value) && value.length <= 256
 const name = (value: unknown): value is string => normalizedText(value, 1, 80)
@@ -460,9 +460,9 @@ function existingMessageRequest(
 }
 
 // Fluxer's URLType strips U+000C and U+202E, trims, then allows 1 to 2,048 UTF-16 code units
-// (packages/schema/src/primitives/UrlValidators.ts:28-31, WebhookRequestSchemas.ts:107 at 0098958f)
+// (fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:28-31, WebhookRequestSchemas.ts:114-116)
 /** Fluxer reads a webhook avatar URL as URLType, so the SDK applies the same normalized checks as for embed URLs
- * (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:107 at 0098958f)
+ * (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:114-116)
  */
 function avatarUrlFailure(avatarUrl: unknown): InputValidationFailure | undefined {
     if (fluxerHttpUrl(avatarUrl)) return undefined
@@ -478,7 +478,7 @@ function avatarUrlFailure(avatarUrl: unknown): InputValidationFailure | undefine
  * refuses a forward whose content is nonempty after its normalization or whose embed, attachment or sticker list is
  * nonempty, so absent, null or blank content, empty lists and null stickers pass, and the SDK sends them as given
  * (fluxer_api/src/api/channel/services/message/MessageSendService.ts:310, 395-413,
- * packages/schema/src/domains/message/MessageRequestSchemas.ts:330 and SchemaPrimitives.ts:185-187 at 0098958f)
+ * fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:335 and SchemaPrimitives.ts:188-190)
  */
 function forwardBody(message: Record<string, unknown>): Record<string, unknown> | undefined {
     const body: Record<string, unknown> = {}
@@ -567,8 +567,7 @@ function encodeWebhookBody(
             ? webhookReplyTarget(messageReference, reference)
             : undefined
     // The SDK always sends webhook files as multipart, and Fluxer's WebhookMultipartMessageRequest reads attachment
-    // waveforms of at most 256 characters (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:64 to :86 at
-    // 5f3fc0b1), so a webhook voice note has the shorter limit
+    // waveforms of at most 256 characters (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:69-87), so a webhook voice note has the shorter limit
     if (messageReference === undefined) return encodeMessage("0", message, "", undefined, false, "webhook")
     if (replyTarget !== undefined)
         return encodeMessage(
@@ -679,7 +678,7 @@ export function webhookSend(
             "A new post has no earlier message to refer to, so a message with a messageReference cannot set threadName",
         )
     // Fluxer accepts null and an empty string for both, which keep the webhook's own name and avatar
-    // (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:108-113,
+    // (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:111-116,
     // fluxer_api/src/api/webhook/WebhookService.ts:458, 473-475 and MessageSendService.ts:1186-1187 at 75781bf9)
     if (username !== undefined && username !== null && username !== "" && !name(username))
         return inputValidationFailure(

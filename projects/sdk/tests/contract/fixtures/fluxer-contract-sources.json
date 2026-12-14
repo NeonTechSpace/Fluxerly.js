@@ -1,79 +1,79 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "9f5fcfc3a05bc2b39b773121cf6733ae44f26a2f",
+    "commit": "a53b83280dd9b1d233504110477bef3e9e721511",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "07c036481190ca83e03314d6043c92f32f8ee3c4c3e2421abfccf1bfcecaca62"
+        "sha256": "8375337dd4d7ac016096414e12f994deee77d45f4c539194b4ba7388cf7e8d12"
     },
     "files": [
         {
             "key": "apiErrorCodes",
-            "path": "packages/constants/src/ApiErrorCodes.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
             "sha256": "78a9a42d45c6d11a4f5c6e49035eadcd76d1eebd64185788f87e860422275154"
         },
         {
             "key": "validationErrorCodes",
-            "path": "packages/constants/src/ValidationErrorCodes.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts",
             "sha256": "56299ef0f1d6a6ab636111a1ea1856e607fe8adb8581e157289941a5539a6b1a"
         },
         {
             "key": "channelConstants",
-            "path": "packages/constants/src/ChannelConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ChannelConstants.ts",
             "sha256": "c60d7fab6233c446072752867d0d21480bdcf5a42bd13d684bbcb64285d44788"
         },
         {
             "key": "guildConstants",
-            "path": "packages/constants/src/GuildConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/GuildConstants.ts",
             "sha256": "04ae6436aa4228241130f2d461fee959b4818a14f44c2b1ea0b236f9e5fe4fb2"
         },
         {
             "key": "threadConstants",
-            "path": "packages/constants/src/ThreadConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ThreadConstants.ts",
             "sha256": "5f8aececf5096bcc9d6223461d2a042c946f0bfc17d41661bd048d5457921cc4"
         },
         {
             "key": "threadPermissionUtils",
-            "path": "packages/constants/src/ThreadPermissionUtils.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts",
             "sha256": "4c50d68e0b6297d5e013f65d59c6c9689c36786ee853c43a83b35ac1343f78a4"
         },
         {
             "key": "connectionConstants",
-            "path": "packages/constants/src/ConnectionConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/ConnectionConstants.ts",
             "sha256": "141073d7c4c7f464cff9338d1cbb372352828441b477cce99e80db85949f81aa"
         },
         {
             "key": "userConstants",
-            "path": "packages/constants/src/UserConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/UserConstants.ts",
             "sha256": "499261032618426d7869c68752f59d2d6a7178df97456e8a0bd67037f71fb452"
         },
         {
             "key": "auditLogActionType",
-            "path": "packages/constants/src/AuditLogActionType.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/AuditLogActionType.ts",
             "sha256": "3d0a87b1fab17f40002f42ea988a4d8454b099a5b41d039e442919324c3a19b0"
         },
         {
             "key": "gatewayConstants",
-            "path": "packages/constants/src/GatewayConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/GatewayConstants.ts",
             "sha256": "446f29365cefc096104412a9bb38733c95f99b244803ce321d416858e0c81bd6"
         },
         {
             "key": "stageConstants",
-            "path": "packages/constants/src/StageConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/StageConstants.ts",
             "sha256": "c045a64548cc682d1fc3b5d26a567fd07a1d584d91170c99fbb04c0e9aa90a4d"
         },
         {
             "key": "discoveryConstants",
-            "path": "packages/constants/src/DiscoveryConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/DiscoveryConstants.ts",
             "sha256": "873b40c9b903754e560c2c79db3013a6bdec3e2721007d09a04df7791291b72c"
         },
         {
             "key": "oauth2Constants",
-            "path": "packages/constants/src/OAuth2Constants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/OAuth2Constants.ts",
             "sha256": "e112a979af6177c9e07fb121e0b3ab9e0fa92fd3461f8b96f6d405bc3b9b68fb"
         },
         {
             "key": "notificationConstants",
-            "path": "packages/constants/src/NotificationConstants.ts",
+            "path": "fluxer_common/js/fluxer-constants/src/NotificationConstants.ts",
             "sha256": "439622c0cc71abeec3c91ecb2eacd7c678a43a169464230b52c786aa055416af"
         },
         {
@@ -2812,11 +2812,13 @@
                     "alt_text",
                     "content_hash",
                     "content_type",
+                    "copy_expired",
                     "duration",
                     "favorited_at",
                     "height",
                     "id",
                     "is_gifv",
+                    "kept_until",
                     "kind",
                     "last_used_at",
                     "media",

@@ -696,7 +696,7 @@ export const MessageType: Readonly<{
     readonly StageRaiseHand: 30
     /** A notice in a stage channel that a live stage's topic changed */
     readonly StageTopic: 31
-    /** Automatic summary posted when a poll ends */
+    /** Automatic summary posted when a poll ends, with the poll author in the mentions */
     readonly PollResult: 46
 }> = /* @__PURE__ */ Object.freeze({
     Default: 0,
@@ -1012,7 +1012,9 @@ export interface OwnMessageDeletionOptions extends RequestOptions {
     readonly confirm: true
 }
 
-/** A poll to send. Fluxer applies instance-specific size and duration limits
+/** A poll to send. Fluxer applies instance-specific size and duration limits.
+ * The SDK sends question and answer text unchanged. Fluxer replaces unavailable custom emoji in that text
+ * with `:name:` using the same permissions as message content
  * @category Messages
  */
 export interface PollInput {

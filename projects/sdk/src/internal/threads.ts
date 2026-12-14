@@ -484,7 +484,7 @@ export function threadSearch<M extends MessageCore>(
     if (checked instanceof InputValidationFailure) return checked
     const limit = checked.limit as number
     // Fluxer turns an empty query value into null and then refuses it (fluxer_api/src/api/Validator.ts:220,
-    // packages/schema/src/domains/channel/ForumRequestSchemas.ts:225-229 at 0098958f), so an empty name is omitted,
+    // fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:231-235), so an empty name is omitted,
     // which matches every name
     const sent = wireFields(
         {

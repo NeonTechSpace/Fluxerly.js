@@ -170,7 +170,7 @@ test.each(modes)(
     async (mode) => {
         const client = await setup(mode)
         // Fluxer removes U+000C and U+202E from the code path segment and trims it before looking the invite up, then
-        // answers with the stored code (packages/schema/src/primitives/SchemaPrimitives.ts:15-22 and 176-182,
+        // answers with the stored code (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:15-22 and 179-186,
         // fluxer_api/src/api/invite/InviteRequestService.ts:64-65 at 0098958f)
         const requests: string[] = []
         let code = "FixtureCode"

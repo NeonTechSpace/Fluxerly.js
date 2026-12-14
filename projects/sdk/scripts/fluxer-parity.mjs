@@ -2,7 +2,7 @@
 // Unified offline Fluxer contract verifier for the SDK.
 // Verifies five fail-closed matrices against Fluxer's pinned source at projects/release/upstream/manifest.json:
 // 1. Error codes (api-errors.ts <-> ApiErrorCodes.ts and ValidationErrorCodes.ts)
-// 2. Domain constants, bitflags and media proxy contract (packages/constants/src/*.ts, GuildOperationsService.ts and fluxer_media_proxy <-> sdk/src/*.ts)
+// 2. Domain constants, bitflags and media proxy contract (fluxer_common/js/fluxer-constants/src/*.ts, GuildOperationsService.ts and fluxer_media_proxy <-> sdk/src/*.ts)
 // 3. Gateway protocol and ledger truthfulness (opcode.gleam, core/error.gleam, identify.gleam, GatewayConstants.ts and gateway-docs.json <-> protocol/gateway.ts, dispatch-table.ts, internal/ and gateway-docs-ledger.json)
 // 4. OpenAPI bot routes, query parameters and schema fields (openapi.json <-> rest-routes.ts, rest-routes-corrections.json and src/internal/)
 // 5. Pin freshness (manifest.json <-> fluxer-pin.ts, fluxer-contract-sources.json, gateway-docs.json, openapi-examples.json and rest-routes.ts)
@@ -53,20 +53,20 @@ const sorted = (/** @type {Iterable<string>} */ values) => [...new Set(values)].
 
 /** Ordered list of pinned Fluxer TS, Gleam and Rust contract source files */
 export const pinnedContractFiles = Object.freeze([
-    { key: "apiErrorCodes", path: "packages/constants/src/ApiErrorCodes.ts" },
-    { key: "validationErrorCodes", path: "packages/constants/src/ValidationErrorCodes.ts" },
-    { key: "channelConstants", path: "packages/constants/src/ChannelConstants.ts" },
-    { key: "guildConstants", path: "packages/constants/src/GuildConstants.ts" },
-    { key: "threadConstants", path: "packages/constants/src/ThreadConstants.ts" },
-    { key: "threadPermissionUtils", path: "packages/constants/src/ThreadPermissionUtils.ts" },
-    { key: "connectionConstants", path: "packages/constants/src/ConnectionConstants.ts" },
-    { key: "userConstants", path: "packages/constants/src/UserConstants.ts" },
-    { key: "auditLogActionType", path: "packages/constants/src/AuditLogActionType.ts" },
-    { key: "gatewayConstants", path: "packages/constants/src/GatewayConstants.ts" },
-    { key: "stageConstants", path: "packages/constants/src/StageConstants.ts" },
-    { key: "discoveryConstants", path: "packages/constants/src/DiscoveryConstants.ts" },
-    { key: "oauth2Constants", path: "packages/constants/src/OAuth2Constants.ts" },
-    { key: "notificationConstants", path: "packages/constants/src/NotificationConstants.ts" },
+    { key: "apiErrorCodes", path: "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts" },
+    { key: "validationErrorCodes", path: "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts" },
+    { key: "channelConstants", path: "fluxer_common/js/fluxer-constants/src/ChannelConstants.ts" },
+    { key: "guildConstants", path: "fluxer_common/js/fluxer-constants/src/GuildConstants.ts" },
+    { key: "threadConstants", path: "fluxer_common/js/fluxer-constants/src/ThreadConstants.ts" },
+    { key: "threadPermissionUtils", path: "fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts" },
+    { key: "connectionConstants", path: "fluxer_common/js/fluxer-constants/src/ConnectionConstants.ts" },
+    { key: "userConstants", path: "fluxer_common/js/fluxer-constants/src/UserConstants.ts" },
+    { key: "auditLogActionType", path: "fluxer_common/js/fluxer-constants/src/AuditLogActionType.ts" },
+    { key: "gatewayConstants", path: "fluxer_common/js/fluxer-constants/src/GatewayConstants.ts" },
+    { key: "stageConstants", path: "fluxer_common/js/fluxer-constants/src/StageConstants.ts" },
+    { key: "discoveryConstants", path: "fluxer_common/js/fluxer-constants/src/DiscoveryConstants.ts" },
+    { key: "oauth2Constants", path: "fluxer_common/js/fluxer-constants/src/OAuth2Constants.ts" },
+    { key: "notificationConstants", path: "fluxer_common/js/fluxer-constants/src/NotificationConstants.ts" },
     { key: "guildOperationsService", path: "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts" },
     { key: "gatewayOpcode", path: "fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam" },
     { key: "gatewayError", path: "fluxer_gateway/src/fluxer_gateway/core/error.gleam" },

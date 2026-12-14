@@ -465,7 +465,7 @@ test.each(modes)("%s permission fetch awaits request cleanup on cancellation", a
     }
 })
 
-// Fluxer 4749eb7f: threadViewPermissions in packages/constants/src/ThreadPermissionUtils.ts calculates a thread in its
+// The function threadViewPermissions in fluxer_common/js/fluxer-constants/src/ThreadPermissionUtils.ts calculates a thread in its
 // parent channel, then sets SendMessages exactly when SendMessagesInThreads is set. The gateway's
 // guild_thread_permissions:alias_permissions applies the same rule
 const thread = (overrides: Partial<GuildPublicThreadChannel> = {}): GuildPublicThreadChannel => ({

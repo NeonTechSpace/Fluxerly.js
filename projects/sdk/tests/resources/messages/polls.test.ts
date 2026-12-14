@@ -45,6 +45,30 @@ const wire = {
     results: { is_finalized: false, total_votes: 2 },
 }
 
+test.each(modes)("%s sends poll emoji unchanged and reads the text Fluxer returns", async (mode) => {
+    const api = await setup(mode)
+    const send = api.rest.respond("POST /channels/10/messages", {
+        body: {
+            ...api.fixtures.message({ id: target.id, channel_id: target.channelId }),
+            poll: {
+                ...wire,
+                question: { text: "Which :day:?" },
+                answers: [{ answer_id: 1, poll_media: { text: ":friday:" } }, wire.answers[1]],
+            },
+        },
+    })
+    const input = { question: "Which <:day:123>?", answers: [{ text: "<:friday:456>" }, { text: "Saturday" }] }
+    const sent = await settle(api.client.messages.send(target.channelId, { poll: input }))
+    expect(send.requests()[0]?.body).toMatchObject({
+        poll: {
+            question: { text: input.question },
+            answers: input.answers.map(({ text }) => ({ poll_media: { text } })),
+        },
+    })
+    expect(sent.poll?.question).toBe("Which :day:?")
+    expect(sent.poll?.answers[0]?.text).toBe(":friday:")
+})
+
 test.each(modes)(
     "%s sends a poll alone, preserves hidden results and replaces cached counts on close",
     async (mode) => {

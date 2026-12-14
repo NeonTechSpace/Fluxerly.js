@@ -39,7 +39,7 @@ const rawFetch = globalThis.fetch
 const journalFile = openJournal("voice-notes")
 const markerPattern = /^fluxerly-voice-notes-[a-f0-9]{32}$/
 const threadTypes = [10, 11, 12]
-/** MessageFlags.VoiceMessage on the wire (packages/constants/src/ChannelConstants.ts:122 at 5f3fc0b1) */
+/** MessageFlags.VoiceMessage on the wire (fluxer_common/js/fluxer-constants/src/ChannelConstants.ts:140) */
 const voiceMessageFlag = 1 << 13
 const report = createReporter({ mode }, { passed: true })
 

@@ -33,17 +33,17 @@ export const watchedPaths = [
     // The message, user and shared services that build message, history, embed and partial user JSON
     "fluxer_messages/src",
     "fluxer_users/src",
-    "fluxer_common/src",
+    "fluxer_common/rs/fluxer-common/src",
     "fluxer_gateway/src",
     "fluxer_gateway/gleam.toml",
     "fluxer_gateway/manifest.toml",
     "fluxer_gateway/rust",
-    "packages/schema",
-    "packages/constants",
+    "fluxer_common/js/fluxer-schema",
+    "fluxer_common/js/fluxer-constants",
     // Default and trait limits, such as bot attachment sizes and attachment counts
-    "packages/limits/src",
-    "packages/errors",
-    "packages/instance_bootstrap",
+    "fluxer_common/js/fluxer-limits/src",
+    "fluxer_common/js/fluxer-errors",
+    "fluxer_common/js/fluxer-instance-bootstrap",
     "fluxer_media_proxy/src",
     "fluxer_unfurl/src",
     "fluxer_docs/src/content/docs/gateway",
@@ -73,16 +73,16 @@ export const watchedPathAreas = [
     {
         area: "Schemas, constants, limits & errors",
         paths: [
-            "packages/schema",
-            "packages/constants",
-            "packages/limits/src",
-            "packages/errors",
-            "packages/instance_bootstrap",
+            "fluxer_common/js/fluxer-schema",
+            "fluxer_common/js/fluxer-constants",
+            "fluxer_common/js/fluxer-limits/src",
+            "fluxer_common/js/fluxer-errors",
+            "fluxer_common/js/fluxer-instance-bootstrap",
         ],
     },
     {
         area: "Messages, users & common services",
-        paths: ["fluxer_messages/src", "fluxer_users/src", "fluxer_common/src"],
+        paths: ["fluxer_messages/src", "fluxer_users/src", "fluxer_common/rs/fluxer-common/src"],
     },
     {
         area: "Rate limits & media",
@@ -114,7 +114,7 @@ export const areaOfWatchedPath = (path) => areaByPath.get(path) ?? "Other"
 // Folders whose subfolders are compared with the baseline's: The repository root and Fluxer's package folders. A new
 // subfolder whose name matches voiceNames may hold Fluxer's new voice system, which no watched path can name before it
 // exists. A missing folder here is skipped, since it only narrows the comparison
-export const folderParents = ["", "packages", "fluxer_app/pkgs", "fluxer_api/pkgs"]
+export const folderParents = ["", "fluxer_common/js", "fluxer_common/rs", "fluxer_app/pkgs", "fluxer_api/pkgs"]
 export const voiceNames = /voice|rtc|media|webtransport|quic|dave|livekit|sfu/i
 
 /**

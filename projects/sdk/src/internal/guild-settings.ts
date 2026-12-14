@@ -109,7 +109,7 @@ const wireNames: Readonly<Record<string, string>> = {
 }
 
 /** Fluxer reads the cutoff with z.iso.datetime({ offset: true }), which accepts Z and ±hh:mm offsets and hours 00 to 23
- * (packages/schema/src/domains/guild/GuildRequestSchemas.ts:121-123 at 66cede64). An end-of-day 24:00:00 value becomes
+ * (fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:126-128). An end-of-day 24:00:00 value becomes
  * the same instant in UTC with a Z suffix, keeping its fraction digits unchanged. Any other Z or ±hh:mm value is sent
  * as given
  */

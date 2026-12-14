@@ -86,7 +86,7 @@ const queryRules: FieldRules = {
         listField(
             10,
             // Fluxer reads an empty code as null and refuses it (fluxer_api/src/api/Validator.ts:59-67 and
-            // packages/schema/src/domains/guild/GuildMemberSearchSchemas.ts:18 at 0098958f)
+            // fluxer_common/js/fluxer-schema/src/domains/guild/GuildMemberSearchSchemas.ts:18)
             (value) => typeof value === "string" && value !== "",
             "unique",
             "Source invite codes must be an array of at most 10 unique nonempty strings",
@@ -145,7 +145,7 @@ export function encodeMemberSearchQuery(query?: unknown): EncodedMemberSearchQue
     input.joinSourceTypes = checked.joinSourceTypes
     input.sourceInviteCodes = checked.sourceInviteCodes
     // Fluxer turns "" into null and then refuses it (fluxer_api/src/api/Validator.ts:63,
-    // packages/schema/src/domains/guild/GuildMemberSearchSchemas.ts:7 at 0098958f), so empty search text is omitted,
+    // fluxer_common/js/fluxer-schema/src/domains/guild/GuildMemberSearchSchemas.ts:7), so empty search text is omitted,
     // which matches every member as the caller means
     if (checked.query === "") delete checked.query
     return Object.freeze({

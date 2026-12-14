@@ -1,11 +1,11 @@
 {
     "repository": "fluxerapp/fluxer",
     "branch": "main",
-    "commit": "9f5fcfc3a05bc2b39b773121cf6733ae44f26a2f",
+    "commit": "a53b83280dd9b1d233504110477bef3e9e721511",
     "files": {
         "openapi": {
             "path": "fluxer_api/src/api/openapi/openapi.json",
-            "sha256": "07c036481190ca83e03314d6043c92f32f8ee3c4c3e2421abfccf1bfcecaca62"
+            "sha256": "8375337dd4d7ac016096414e12f994deee77d45f4c539194b4ba7388cf7e8d12"
         }
     },
     "endpointDocs": [
@@ -51,7 +51,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/errors.md",
-            "sha256": "562ee22c9f8cde108922ef13f1e34e54b06d810521eae7ef6221edb09dcacd09"
+            "sha256": "c36872456a275f7418afafb7a7171e49a3e3bc8acd1ac87c6c58124cb5451686"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/experiments.mdx",
@@ -63,7 +63,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/favorites.mdx",
-            "sha256": "c67b0f5a922cdaca5cb4f7eabb9e03c07b595dc38409f991f0e8bd77ae8262d5"
+            "sha256": "b4dbc05f83024a06f0b6814ed10cafcf6ad6b4fe0adb6e79d5b08180b811aca8"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/forums.mdx",
@@ -235,7 +235,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/users/settings-protobuf.md",
-            "sha256": "9aadf5a5866107acfe82ae9a4748d9532386da5118b2d5535f5f8b4ad0f89e5b"
+            "sha256": "e1bc68f34da3b09292285067a7ba98c74953af065a67969204bb0e7220416fe4"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/users/settings.mdx",
@@ -295,27 +295,27 @@
     "sourceTrees": [
         {
             "path": "fluxer_gateway/rust/crates",
-            "sha256": "1920758d495e9bf6ce29662876f3487752916df2671402a725402f07952a0bc9"
+            "sha256": "2d2106b1b0b6166be3854030610b9be421d8dc65bd251614d66685b177c90260"
         },
         {
             "path": "fluxer_gateway/src",
-            "sha256": "bc21e9fda270a0759b77c7542c5a6d79fe298821a2e85abb612cee18689d629c"
+            "sha256": "dc17acedc4857cd0a32da76724e1b366c0547bbbc9bccc166c806a61692fa5b9"
         },
         {
-            "path": "packages/constants/src",
-            "sha256": "e21bd438f593980079d0a9e77cba48ffccf43baa34cd1459f212090dfe4ca594"
+            "path": "fluxer_common/js/fluxer-constants/src",
+            "sha256": "805dcd3e960b67ac6f5b911b2456587d7b46c4d5a93ec00b71fa435866a5c746"
         },
         {
-            "path": "packages/errors/src",
-            "sha256": "01c8cd4e6db05105a6efe8bed99019e9453561bcba76bfbee3f078033da4a6bc"
+            "path": "fluxer_common/js/fluxer-errors/src",
+            "sha256": "3775c036dcb7e313d1671e0393c26e2d8c4f285b178cc52b5d0f413c823fdc7f"
         },
         {
-            "path": "packages/limits/src",
-            "sha256": "a88dbb340ea8918093218aea90ad97a726f087efb3434856b36a425fd0518147"
+            "path": "fluxer_common/js/fluxer-limits/src",
+            "sha256": "6540c2c5e0a8bc1aeae14d4fed4454f58d567b813d58e80515d79a848498000b"
         },
         {
-            "path": "packages/schema/src",
-            "sha256": "13c6da360b288cc176b447f73fb519051ad824006b151609c4d5879672ab87a0"
+            "path": "fluxer_common/js/fluxer-schema/src",
+            "sha256": "07369a61ec962ba0c4a4313f09b11c6f4197dc1518e41e15da20f0026c3b3fe8"
         }
     ],
     "voice": [
@@ -328,8 +328,8 @@
             "sha256": "ee7e2f23d7d4ffe59ea471e39cb2966ccc1f0343ab3c0961fb771f4dcd5017e4"
         },
         {
-            "path": "packages/voice_engine_v2",
-            "sha256": "49e3cbc1f325ad839c29aead2dc0dd9937fbac9d8cc16258b484cb9582da326c"
+            "path": "fluxer_common/js/fluxer-voice-engine-v2",
+            "sha256": "62bf6e907a0409af797b18492fc3a7bc5a536bc611cbdb51be5cd1583b4bea13"
         },
         {
             "path": "fluxer_app/pkgs/livekit-client",
@@ -363,6 +363,28 @@
         "fluxer_app/pkgs/livekit-client",
         "fluxer_app_proxy",
         "fluxer_common",
+        "fluxer_common/js/fluxer-config",
+        "fluxer_common/js/fluxer-constants",
+        "fluxer_common/js/fluxer-date-utils",
+        "fluxer_common/js/fluxer-desktop-ipc",
+        "fluxer_common/js/fluxer-errors",
+        "fluxer_common/js/fluxer-fonts",
+        "fluxer_common/js/fluxer-geo-utils",
+        "fluxer_common/js/fluxer-hono",
+        "fluxer_common/js/fluxer-i18n",
+        "fluxer_common/js/fluxer-instance-bootstrap",
+        "fluxer_common/js/fluxer-ip-utils",
+        "fluxer_common/js/fluxer-limits",
+        "fluxer_common/js/fluxer-logger",
+        "fluxer_common/js/fluxer-markdown-parser",
+        "fluxer_common/js/fluxer-number-utils",
+        "fluxer_common/js/fluxer-openapi",
+        "fluxer_common/js/fluxer-record-utils",
+        "fluxer_common/js/fluxer-schema",
+        "fluxer_common/js/fluxer-snowflake",
+        "fluxer_common/js/fluxer-voice-engine-v2",
+        "fluxer_common/rs/fluxer-common",
+        "fluxer_common/rs/fluxer-svc",
         "fluxer_desktop",
         "fluxer_docs",
         "fluxer_gateway",
@@ -376,30 +398,8 @@
         "fluxer_snowflakes",
         "fluxer_stage_relay",
         "fluxer_static",
-        "fluxer_svc",
         "fluxer_unfurl",
         "fluxer_users",
-        "packages",
-        "packages/config",
-        "packages/constants",
-        "packages/date_utils",
-        "packages/desktop_ipc",
-        "packages/errors",
-        "packages/fonts",
-        "packages/geo_utils",
-        "packages/hono",
-        "packages/i18n",
-        "packages/instance_bootstrap",
-        "packages/ip_utils",
-        "packages/limits",
-        "packages/logger",
-        "packages/markdown_parser",
-        "packages/number_utils",
-        "packages/openapi",
-        "packages/record_utils",
-        "packages/schema",
-        "packages/snowflake",
-        "packages/voice_engine_v2",
         "packaging",
         "patches",
         "tools",

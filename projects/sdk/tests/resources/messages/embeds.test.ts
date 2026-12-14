@@ -220,7 +220,7 @@ test.each(modes)(
         const server = await fixture()
         const api = await driver(mode)
         // Fluxer's MessageEmbed*Schema transforms empty required author, footer, image and thumbnail fields to undefined
-        // (packages/schema/src/domains/message/MessageRequestSchemas.ts:39-89 at 66cede64)
+        // (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:39-89)
         const embed = {
             title: "Kept",
             author: { name: "", url: "not a URL", iconUrl: "javascript:void 0" },
@@ -246,7 +246,7 @@ test.each(modes)(
         const server = await fixture()
         const api = await driver(mode)
         // Fluxer preprocesses exact "" to undefined through omitEmptyString on these optional fields
-        // (packages/schema/src/domains/message/MessageRequestSchemas.ts:50-108 at 75781bf9)
+        // (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:50-108)
         const embed: EmbedInput = {
             title: "Kept",
             description: "",

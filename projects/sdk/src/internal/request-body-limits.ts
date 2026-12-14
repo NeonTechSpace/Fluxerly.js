@@ -2,8 +2,7 @@
  * Fluxer's JSON body limits for routes that carry base64 images, so the SDK refuses locally only what Fluxer refuses.
  * Fluxer allows 4/3 of the raw bytes of each image the route accepts, at 10 MiB each, plus a 1 MiB envelope, and every
  * route without its own limit gets the limit for one such image
- * (fluxer_api/src/api/middleware/RequestBodyLimitMiddleware.ts:12-28, packages/constants/src/AssetFormatPolicy.ts:111-143
- * at 0098958f). The limit is fixed per route, even where an instance lets one uploader send larger images
+ * (fluxer_api/src/api/middleware/RequestBodyLimitMiddleware.ts:12-28, fluxer_common/js/fluxer-constants/src/AssetFormatPolicy.ts:111-143). The limit is fixed per route, even where an instance lets one uploader send larger images
  */
 const imageBytes = 10 * 1024 * 1024
 const envelopeBytes = 1024 * 1024
@@ -20,6 +19,6 @@ export const defaultBodyLimit = jsonAssetBodyLimit(1)
 /** POST /guilds/{guild_id}/emojis/bulk and POST /guilds/{guild_id}/stickers/bulk allow 50 images at Fluxer's default
  * 512 KiB expression size: 36,001,112 bytes. The route limit stays fixed when a community allows larger expressions
  * (fluxer_api/src/api/guild/controllers/GuildEmojiController.ts:57, GuildStickerController.ts:61,
- * packages/constants/src/AssetFormatPolicy.ts:162-177 at 0098958f)
+ * fluxer_common/js/fluxer-constants/src/AssetFormatPolicy.ts:162-177)
  */
 export const expressionBatchBodyLimit = 4 * Math.ceil((512 * 1024 * 50) / 3) + envelopeBytes

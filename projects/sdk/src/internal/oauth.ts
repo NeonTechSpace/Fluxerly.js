@@ -93,7 +93,7 @@ function canonicalText(value: unknown): value is string {
 const oauthScopeInputCapacity = 256
 
 /** Fluxer's normalizeString for OAuth text: Remove form feed and U+202E, then trim
- * (packages/schema/src/primitives/SchemaPrimitives.ts:20 to :21 at 5f3fc0b1)
+ * (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:20 to :21)
  */
 const normalizeString = (value: string) =>
     // oxlint-disable-next-line no-control-regex -- the provider strips form feed before validating text
@@ -110,7 +110,7 @@ const ipLiteralHost = (hostname: string) =>
  * serialization with the code, and the token exchange compares its redirect_uri exactly with that serialization
  * (fluxer_api/src/api/oauth/OAuth2Service.ts:55 to :60, :116 to :129 and :271 to :279 at 5f3fc0b1). So authorize
  * receives the normalized text and the exchange its serialization. Fluxer registers HTTPS URIs, and HTTP ones only
- * for a loopback host or an IP address (packages/schema/src/domains/oauth/OAuthSchemas.ts:368 to :380). Both forms
+ * for a loopback host or an IP address (fluxer_common/js/fluxer-schema/src/domains/oauth/OAuthSchemas.ts:368 to :380). Both forms
  * must fit Fluxer's 256-unit limit, and credentials or a fragment are refused locally
  */
 function redirectUri(value: unknown): { readonly authorize: string; readonly exchange: string } | undefined {
@@ -193,7 +193,7 @@ function identity(value: unknown): OAuthIdentity | undefined {
     })
 }
 
-/** GET /oauth2/@me, an OAuth2MeResponse (packages/schema/src/domains/oauth/OAuthSchemas.ts:236 at 75781bf9) */
+/** GET /oauth2/@me, an OAuth2MeResponse (fluxer_common/js/fluxer-schema/src/domains/oauth/OAuthSchemas.ts:236) */
 function authorization(value: unknown): OAuthAuthorization | undefined {
     if (!record(value) || !record(value.application)) return undefined
     const application = value.application

@@ -114,19 +114,19 @@
         "schema": "GuildMemberResponse",
         "property": "accent_color",
         "values": [0, 16777215],
-        "evidence": "In packages/schema/src/domains/guild/GuildRequestSchemas.ts, members set accent_color only as a ColorType from 0 through 16777215"
+        "evidence": "In fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts, members set accent_color only as a ColorType from 0 through 16777215"
     },
     {
         "schema": "MessageSearchResultsResponse",
         "property": "hits_per_page",
         "values": [1, 25],
-        "evidence": "In fluxer_api/src/api/search/GlobalSearchService.ts, hits_per_page echoes the request, which packages/schema/src/domains/message/MessageRequestSchemas.ts limits to 1 through 25"
+        "evidence": "In fluxer_api/src/api/search/GlobalSearchService.ts, hits_per_page echoes the request, which fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts limits to 1 through 25"
     },
     {
         "schema": "MessageSearchResultsResponse",
         "property": "page",
         "values": [1, 400],
-        "evidence": "In fluxer_api/src/api/search/GlobalSearchService.ts, page echoes the request, which packages/schema/src/domains/message/MessageRequestSchemas.ts limits to 1 through 400"
+        "evidence": "In fluxer_api/src/api/search/GlobalSearchService.ts, page echoes the request, which fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts limits to 1 through 400"
     },
     {
         "schema": "GuildMemberSearchResponse",

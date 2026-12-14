@@ -8,7 +8,7 @@ import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure }
 import { fieldsOnce, identifier, inputId, record } from "./decode/primitives.js"
 import { normalizedText } from "./field-text.js"
 
-/** Fluxer's attachment flag bits a caller sets: IS_SPOILER and CONTAINS_EXPLICIT_MEDIA (packages/constants/src/ChannelConstants.ts at 5f3fc0b1) */
+/** Fluxer's attachment flag bits a caller sets: IS_SPOILER and CONTAINS_EXPLICIT_MEDIA (fluxer_common/js/fluxer-constants/src/ChannelConstants.ts) */
 const spoilerFlag = 8
 const explicitMediaFlag = 16
 
@@ -32,7 +32,7 @@ function filename(value: unknown): value is string {
 }
 
 /** A content type of printable ASCII that holds 1 through 255 UTF-16 code units after Fluxer's normalization, which
- * trims it, so a blank one fails (packages/schema/src/domains/message/AttachmentSchemas.ts:34, 44 at 0098958f). It is
+ * trims it, so a blank one fails (fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts:35, 45). It is
  * sent as given
  */
 function contentType(value: unknown): value is string {
@@ -60,9 +60,9 @@ function metadata(
             "Attachment content types must contain only printable ASCII characters, 1 through 255 of them after Fluxer trims surrounding whitespace, so a blank one fails",
         )
     // A new attachment's title, description, duration and waveform may be null, which Fluxer stores as none
-    // (packages/schema/src/domains/message/AttachmentSchemas.ts:15-29 at 0098958f). A webhook send's files are always
+    // (fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts:16-30). A webhook send's files are always
     // multipart, whose own metadata schema also reads description, duration and waveform without null, so there only the
-    // title may be null (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:64-86,
+    // title may be null (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:69-87,
     // fluxer_api/src/api/webhook/WebhookController.ts:108-140)
     const nullAllowed = (key: "title" | "description" | "duration" | "waveform") =>
         key === "title" || waveformTarget !== "webhook"
@@ -95,7 +95,7 @@ function metadata(
     const duration = field("duration")
     const waveform = field("waveform")
     // Fluxer reads duration as a 32-bit integer of seconds and waveform as 1 through 4,096 characters after its string
-    // normalization (packages/schema/src/domains/message/AttachmentSchemas.ts at 5f3fc0b1). A negative length is refused here
+    // normalization (fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts). A negative length is refused here
     if (
         duration !== undefined &&
         !(duration === null && nullAllowed("duration")) &&
@@ -135,9 +135,9 @@ function metadata(
 
 /**
  * The longest waveform Fluxer reads for a new attachment, by where it is sent. Messages and forum posts use the message
- * attachment schema (packages/schema/src/domains/message/AttachmentSchemas.ts:29 at 5f3fc0b1). Webhook sends with files
+ * attachment schema (fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts:30). Webhook sends with files
  * are always multipart, whose attachment schema keeps the default string limit of 256
- * (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:79 and primitives/SchemaPrimitives.ts:176)
+ * (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:82 and primitives/SchemaPrimitives.ts:179)
  */
 const waveformLimits = { message: 4096, webhook: 256 } as const
 

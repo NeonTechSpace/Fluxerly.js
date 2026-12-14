@@ -447,7 +447,7 @@ export function decodeGuild(value: unknown): Guild | undefined {
         ...(value.mfa_level === undefined ? {} : { mfaLevel: value.mfa_level as GuildMfaLevel }),
         ...(value.nsfw === undefined ? {} : { nsfw: value.nsfw as boolean }),
         // Legacy levels 1 and 2 follow Fluxer's stored-guild normalization to AgeRestricted and Safe
-        // https://github.com/fluxerapp/fluxer/blob/5f3fc0b1c66925ab032aa6bb1ef7ab49c1f71c58/packages/constants/src/GuildConstants.ts
+        // https://github.com/fluxerapp/fluxer/blob/a53b83280dd9b1d233504110477bef3e9e721511/fluxer_common/js/fluxer-constants/src/GuildConstants.ts
         ...(value.nsfw_level === undefined
             ? {}
             : {
@@ -737,7 +737,7 @@ export function memberEditSelf(rawGuildId: string, input: MemberProfileEdit): Gu
         return inputValidationFailure("banner", "format", base64ImageExplanation("Banner", input.banner))
     // Fluxer reads an empty bio or pronouns as null, which clears it (fluxer_api/src/api/Validator.ts:59-63 at 0098958f).
     // Fluxer's schema ceiling is MAX_BIO_LENGTH_CEILING (1,000), while instances default to 320
-    // (packages/schema/src/domains/guild/GuildRequestSchemas.ts:145-147 at 66cede64)
+    // (fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:150-152)
     if (input.bio !== undefined && input.bio !== null && input.bio !== "" && !text(input.bio, 1, 1000))
         return inputValidationFailure(
             "bio",
@@ -1352,7 +1352,7 @@ export function roleDelete(target: RoleReference): GuildValidationResult<void> {
 }
 
 /** Fluxer refuses more than 10,000 entries in a role position or hoist position update
- * (packages/schema/src/domains/guild/GuildRequestSchemas.ts:376, 385 at 0098958f). 10,000 entries stay far below
+ * (fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:384, 393). 10,000 entries stay far below
  * either route's body limit, so these lists need no byte check of their own
  */
 const maxRolePositionEntries = 10_000

@@ -108,6 +108,10 @@ export const hiddenPollBatch: GatewayDispatchPayloads["MESSAGE_POLL_VOTE_ADD_MAN
     ...hiddenPollVote,
     votes: [{}, {}],
 }
+type MediaFavorite = GatewayDispatchPayloads["FAVORITE_ITEMS_UPDATE"]["items"][number]
+export type FavoriteSendMode = Assert<Equal<MediaFavorite["send_as"], "link">>
+export type FavoriteExpiry = Assert<Equal<MediaFavorite["kept_until"], string | null>>
+export type FavoriteCopyExpired = Assert<Equal<MediaFavorite["copy_expired"], boolean>>
 export const deletedMediaFavorite: GatewayDispatchPayloads["FAVORITE_ITEM_DELETE"] = { item_ids: ["20"], version: "21" }
 export const deletedBookmark: GatewayDispatchPayloads["FAVORITE_ITEM_DELETE"] = {
     kind: "message",

@@ -53,7 +53,7 @@ const ids = (name: string, maximum: number): FieldRule => ({
     suffix: "[]",
 })
 // Fluxer checks every search text after removing U+000C and U+202E and trimming it, so blank text fails
-// (packages/schema/src/domains/message/MessageRequestSchemas.ts:235-292 at 0098958f). The text is sent as given
+// (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:224-307). The text is sent as given
 const texts = (name: string, maximum: number, length: number) =>
     listField(
         maximum,

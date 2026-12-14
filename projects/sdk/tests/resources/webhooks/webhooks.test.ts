@@ -846,7 +846,7 @@ test.each(modes)(
 )
 
 // Webhook files always go as multipart, and Fluxer's multipart webhook schema reads waveforms of at most 256 characters
-// (packages/schema/src/domains/webhook/WebhookRequestSchemas.ts:79 at 5f3fc0b1), while it accepts the voice note itself
+// (fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:82), while it accepts the voice note itself
 test.each(modes)("%s sends a voice note whose waveform fits the webhook multipart limit", async (mode) => {
     const payloads: Record<string, any>[] = []
     const hostedFetch = stubFetchWithHostedDiscovery(

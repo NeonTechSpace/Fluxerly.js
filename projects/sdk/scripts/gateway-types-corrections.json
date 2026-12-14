@@ -1,6 +1,22 @@
 {
     "objects": [
         {
+            "object": "/http-api/favorites/#favorite-item-object",
+            "reason": "The field table lists a string, but the schema and response mapper restrict send_as to link",
+            "evidence": [
+                "fluxer_common/js/fluxer-schema/src/domains/favorites/FavoritesSchemas.ts:194",
+                "fluxer_api/src/api/favorites/FavoriteItem.ts:134"
+            ],
+            "replaceFields": [
+                {
+                    "name": "send_as",
+                    "optional": false,
+                    "description": "Always `link`. Provider GIFs use the provider share link and other favorites use `url`",
+                    "shape": { "kind": "stringLiteral", "value": "link" }
+                }
+            ]
+        },
+        {
             "object": "/http-api/users/#user-object",
             "reason": "The document lists only the private fields of the account, but the server sends the partial user fields first and the private ones after them, so id and username are present",
             "evidence": [

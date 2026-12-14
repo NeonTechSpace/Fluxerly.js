@@ -65,8 +65,7 @@ test.each(modes)("%s sends stickers without text, replies and projects frozen st
     }
 })
 
-// Fluxer's send schema takes null stickers as none (packages/schema/src/domains/message/MessageRequestSchemas.ts:354 at
-// 0098958f). Fails on the old code, which refused null stickerIds outside webhook forwards
+// Fluxer's send schema takes null stickers as none (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:361). Fails on the old code, which refused null stickerIds outside webhook forwards
 test.each(modes)("%s sends null stickerIds beside a message body as Fluxer accepts it", async (mode) => {
     const server = await fixture()
     const api = await driver(mode)

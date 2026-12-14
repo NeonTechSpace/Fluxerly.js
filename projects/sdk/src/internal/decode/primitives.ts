@@ -32,7 +32,7 @@ const withinInt64 = (value: string) => value.length < 19 || (value.length === 19
 /**
  * The ID to send for a caller-supplied ID, or undefined when Fluxer refuses it. Fluxer's SnowflakeType trims the string
  * with JavaScript's trim, requires a decimal without leading zeros, "0" included, and refuses values above the signed
- * int64 maximum (packages/schema/src/primitives/SchemaPrimitives.ts:39-52, 110-116 at 0098958f). The trimmed ID is
+ * int64 maximum (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:39-52, 113-119). The trimmed ID is
  * returned so requests, results and cache lookups all use the form Fluxer stores. Every caller-supplied ID passes
  * through this function or inputGatewayId, never identifier, which stays strict for provider data.
  * Deliberate difference: SnowflakeType also accepts a JSON integer (SchemaPrimitives.ts:39-40), but the SDK refuses
@@ -132,7 +132,7 @@ const base64Value = (code: number) =>
 export type Base64ImageProblem = "format" | "padding"
 
 /** The base64 text Fluxer reads from an image value, as its base64 image type does
- * (packages/schema/src/primitives/FileValidators.ts:17-47, 80-108 and SchemaPrimitives.ts:20-22 at 0098958f).
+ * (fluxer_common/js/fluxer-schema/src/primitives/FileValidators.ts:17-47, 80-108 and SchemaPrimitives.ts:20-22).
  * Fluxer removes U+000C and U+202E, trims surrounding whitespace and reads the text after the first comma, or all of it
  * without one, so a data URI header is not checked and bare base64 is accepted. Fluxer detects the image format from
  * the decoded bytes. The text must be nonempty whole groups of four base64 characters with at most two = only at the

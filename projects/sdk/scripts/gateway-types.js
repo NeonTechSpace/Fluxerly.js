@@ -38,7 +38,7 @@ const docsOrigin = "https://docs.fluxer.com"
  * @typedef {{ object?: string, like?: string, without?: string[], fields?: Field[], within?: Record<string, Field[]> }} Overlay
  * What a correction does to the fields of an object or an event. `optional` and `nullable` name existing fields,
  * `replaceFields` swaps a field of the same name for a different one, `addFields` adds new ones and `addFieldsFrom`
- * puts the fields of another object first. Shapes may also be a `union` of shapes, a `struct` of fields, `true`, a
+ * puts the fields of another object first. Shapes may also be a `union` of shapes, a `struct` of fields, `true`, a `stringLiteral` with a value, a
  * `partial` of a shape that still `require`s some fields, or a `rest` or `ref` shape with `with` fields that add to or
  * replace the object's own
  * @typedef {{ reason: string, evidence: string[], optional?: string[], nullable?: string[], replaceFields?: Field[], addFields?: Field[], addFieldsFrom?: string }} FieldCorrection
@@ -286,6 +286,10 @@ export async function renderGatewayTypes(input) {
                 break
             case "true":
                 type = "true"
+                break
+            case "stringLiteral":
+                if (typeof shape.value !== "string") throw new Error("A string literal requires a string value")
+                type = quote(shape.value)
                 break
             case "struct":
                 type = literal(shape.fields)

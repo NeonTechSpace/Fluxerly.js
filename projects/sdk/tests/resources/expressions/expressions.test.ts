@@ -205,7 +205,7 @@ test.each(modes)("%s accepts parameterized image data URIs without weakening bas
 
 // Fluxer resolves emoji_max_size and sticker_max_size per community, and an instance may raise them past the 512 KiB
 // default (fluxer_api/src/api/infrastructure/AvatarService.ts:111-136 and :214-220, ImageUploadValidation.ts:30-55,
-// packages/constants/src/LimitConfigMetadata.ts:348-368 at 0098958f), so larger images go to Fluxer whole
+// fluxer_common/js/fluxer-constants/src/LimitConfigMetadata.ts:417-438), so larger images go to Fluxer whole
 test.each(modes)("%s sends expression images larger than 512 KiB for Fluxer to check", async (mode) => {
     const client = await setup(mode, false)
     const bodies: { path: string; body: string }[] = []

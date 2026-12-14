@@ -276,7 +276,7 @@ test("Pruning preserves SHA-256 hashes from fluxer-contract-sources.json for the
             repository: "fluxerapp/fluxer",
             commit: commitA,
             openapi: { path: "fluxer_api/src/api/openapi/openapi.json", sha256: sha(baseFiles["fluxer_api/src/api/openapi/openapi.json"]!) },
-            files: [{ key: "apiErrorCodes", path: "packages/constants/src/ApiErrorCodes.ts", sha256: contractHash }],
+            files: [{ key: "apiErrorCodes", path: "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts", sha256: contractHash }],
         }),
     )
 

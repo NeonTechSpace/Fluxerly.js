@@ -10,7 +10,7 @@ import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
 import { expectErr, settle } from "../support/settle.js"
 
 // These follow Fluxer at commit 0098958f. URLType also runs validator.isURL with require_tld, disallow_auth and no
-// trailing dot (packages/schema/src/primitives/UrlValidators.ts:8-21, 44-49, 77-80), and hosted Fluxer runs outside
+// trailing dot (fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:8-21, 44-49, 77-80), and hosted Fluxer runs outside
 // development mode, so the host must be an IP address or a domain name with a top-level domain. The accepted and
 // refused lists below were checked against validator 13.15.35, the version in Fluxer's lockfile. Each refused host
 // passed the old SDK check, which left the host to Fluxer

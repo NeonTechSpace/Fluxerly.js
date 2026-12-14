@@ -67,7 +67,7 @@ test.each(modes)("%s creates a forum post with a file in one multipart request",
 })
 
 // Fluxer's forum post schema reads the first message's attachments with the message attachment schema, whose waveform
-// may hold 4,096 characters (packages/schema/src/domains/message/AttachmentSchemas.ts:29 at 5f3fc0b1)
+// may hold 4,096 characters (fluxer_common/js/fluxer-schema/src/domains/message/AttachmentSchemas.ts:30)
 test.each(modes)("%s creates a forum post whose first message is a voice note", async (mode) => {
     const api = await open(mode)
     const { fixtures } = api

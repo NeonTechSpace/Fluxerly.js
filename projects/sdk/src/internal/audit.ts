@@ -27,7 +27,7 @@ export function auditSettings(options?: unknown): AuditSettings | InputValidatio
         )
     // Fluxer reads the header without failing: A reason whose normalized value (U+000C and U+202E removed, then
     // trimmed) is empty or longer than 512 is silently dropped and the entry is recorded without it
-    // (packages/schema/src/primitives/ChannelValidators.ts:119-132 and fluxer_api/src/api/middleware/
+    // (fluxer_common/js/fluxer-schema/src/primitives/ChannelValidators.ts:119-132 and fluxer_api/src/api/middleware/
     // AuditLogMiddleware.ts:32-43 at 0098958f). The trimmed reason is sent, and the SDK refuses what Fluxer would drop.
     // U+202E is a format character rather than a control, so it passes the check above and only Fluxer's view counts it
     const normalized = normalizeText(reason)

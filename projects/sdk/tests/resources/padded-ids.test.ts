@@ -10,7 +10,7 @@ import { expectErr, settle } from "../support/settle.js"
 
 // These follow Fluxer at commit 0098958f. Its SnowflakeType reads every request ID with String(value).trim(), then
 // requires a decimal without leading zeros from 0 through the signed int64 maximum
-// (packages/schema/src/primitives/SchemaPrimitives.ts:39-52, 110-116). So the SDK trims a caller's ID once and uses the
+// (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:39-52, 113-119). So the SDK trims a caller's ID once and uses the
 // trimmed ID for the request, its result and the cache. Each case below failed on the old code, which refused padded IDs
 
 const notDispatched = { reason: "input", outcome: "notDispatched" }

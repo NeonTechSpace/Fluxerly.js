@@ -140,8 +140,8 @@ export function decodeInviteDelete(value: unknown): InviteDeleteEvent | undefine
 
 export function inviteFetch(code: string, inviteBase = hostedInvite): GuildRequest<Invite> | InputValidationFailure {
     // Fluxer reads the code path segment as createStringType(), which removes U+000C and U+202E and trims the code before
-    // its value must hold 1 through 256 UTF-16 code units (packages/schema/src/domains/common/CommonParamSchemas.ts:37-39
-    // and packages/schema/src/primitives/SchemaPrimitives.ts:15-22 and 176-182 at 0098958f, applied by
+    // its value must hold 1 through 256 UTF-16 code units (fluxer_common/js/fluxer-schema/src/domains/common/CommonParamSchemas.ts:42-44
+    // and fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:15-22 and 179-186, applied by
     // fluxer_api/src/api/invite/InviteController.ts:24, 47 and 76). The SDK checks and sends that normalized code, and
     // compares the stored code Fluxer returns with it (fluxer_api/src/api/invite/InviteRequestService.ts:64-65). The
     // check is input-only, since received codes keep their wider decoding

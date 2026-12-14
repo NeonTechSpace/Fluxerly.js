@@ -303,7 +303,7 @@ try {
             const batch = await value(
                 client[kind].createMany(guildId, [
                     // Fluxer reads the text after the first comma, or all of it, so bare base64 works too
-                    // (packages/schema/src/primitives/FileValidators.ts:80-108)
+                    // (fluxer_common/js/fluxer-schema/src/primitives/FileValidators.ts:80-108)
                     { name: good.name, image: solidPngBase64() },
                     { name: bad.name, image: "bm90IGFuIGltYWdl" },
                 ]),

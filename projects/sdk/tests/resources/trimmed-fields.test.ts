@@ -9,7 +9,7 @@ import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
 import { expectErr, settle } from "../support/settle.js"
 
 // These follow Fluxer at commit 0098958f. Its string types measure and test the value after normalizeString, which
-// removes U+000C and U+202E and trims (packages/schema/src/primitives/SchemaPrimitives.ts:20-22 and :176-183), while
+// removes U+000C and U+202E and trims (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:20-22 and :179-186), while
 // the SDK sends the caller's raw string. So a name, code, reason, path segment or URL is accepted or refused on that
 // normalized view
 

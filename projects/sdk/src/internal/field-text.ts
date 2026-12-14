@@ -23,7 +23,7 @@ export function rawText(value: unknown, minimum: number, maximum: number): value
 }
 
 /** A member nickname to send: Fluxer turns an empty or blank nickname into null, which clears it
- * (packages/schema/src/domains/guild/GuildRequestSchemas.ts:45-50, 133-135 at 0098958f)
+ * (fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:51-56, 139-141)
  */
 export function memberNickname(value: unknown): value is string {
     return typeof value === "string" && (value.trim().length === 0 || normalizedText(value, 1, 32))
@@ -33,7 +33,7 @@ export function channelName(value: unknown): value is string {
     if (typeof value !== "string" || value.length > 10_000) return false
     // GeneralChannelNameType removes these invisible ranges, strips stray leading, trailing and whitespace-adjacent
     // zero-width joiners and non-joiners while keeping inner join controls, and retains variation selectors and lone surrogates
-    // (packages/schema/src/primitives/ChannelValidators.ts:64 and packages/schema/src/primitives/SchemaPrimitives.ts:193-237 at 66cede64)
+    // (fluxer_common/js/fluxer-schema/src/primitives/ChannelValidators.ts:64-69, 92-110 and fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:193-237)
     const normalized = normalizeText(value)
         .replace(
             // oxlint-disable-next-line no-control-regex -- removes each provider-listed code point individually
@@ -48,7 +48,7 @@ export function channelName(value: unknown): value is string {
 
 /** Whether Fluxer's URLType accepts a URL, checked after Fluxer's normalization: 1 through 2048 UTF-16 code units,
  * http:// or https:// in lowercase, a parse with that protocol, and the host rules of validator.isURL that Fluxer
- * applies (packages/schema/src/primitives/UrlValidators.ts:8-21, 28-51, 77-80 at 0098958f). Fluxer drops the
+ * applies (fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:8-21, 28-51, 77-80). Fluxer drops the
  * top-level domain rule on a development server (UrlValidators.ts:22-26, 44-49 and fluxer_api/src/api/App.ts:45 at
  * 0098958f), which the SDK cannot see, so it applies the rule only for hosted Fluxer, through RequireTopLevelDomain,
  * and leaves it to a custom instance's server

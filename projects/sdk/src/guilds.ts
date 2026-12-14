@@ -86,7 +86,7 @@ export interface Guild {
     /** Fluxer's older age-restriction level, which Fluxer derives from nsfw, omission means unavailable.
      * The retired levels 1 and 2 decode as AgeRestricted (3) and Safe (0), matching Fluxer's legacy normalization.
      * Other values make the response malformed
-     * @see https://github.com/fluxerapp/fluxer/blob/5f3fc0b1c66925ab032aa6bb1ef7ab49c1f71c58/packages/constants/src/GuildConstants.ts
+     * @see https://github.com/fluxerapp/fluxer/blob/a53b83280dd9b1d233504110477bef3e9e721511/fluxer_common/js/fluxer-constants/src/GuildConstants.ts
      */
     readonly nsfwLevel?: GuildNsfwLevel
     /** Whether Fluxer displays a community-wide content warning, omission means unavailable */
@@ -248,7 +248,7 @@ export type GuildVerificationLevel = (typeof GuildVerificationLevels)[keyof type
 /** Values of Guild.mfaLevel, the community's two-factor requirement for moderation permissions.
  * Only the community owner can change it in Fluxer, and GuildEdit does not change it.
  * The owner is exempt, and a bot follows the two-factor enrolment of the account that owns its application
- * @see https://github.com/fluxerapp/fluxer/blob/597116a0b4bf3a212789bdebe7f284babc33b445/packages/constants/src/GuildConstants.ts
+ * @see https://github.com/fluxerapp/fluxer/blob/a53b83280dd9b1d233504110477bef3e9e721511/fluxer_common/js/fluxer-constants/src/GuildConstants.ts
  *
  * @category Guilds and members
  */
@@ -845,8 +845,8 @@ export type MemberMentionPreference = (typeof MemberMentionPreferences)[keyof ty
  * Change this bot's nickname and community-specific profile in one community
  *
  * Omitted properties are not sent and leave the provider value unchanged. Null clears the corresponding property.
- * Fluxer can silently ignore avatar, banner, bio and accentColor when its per-community-profile customization feature is
- * unavailable, so an HTTP success does not establish those changes. Its response does not expose bio or pronouns,
+ * Clearing avatar, banner, bio or accentColor requires no community-profile entitlement. Without it, Fluxer silently
+ * ignores new values for those fields. Its response does not expose bio or pronouns,
  * leaving those fields write-only through this SDK. Fluxer performs its own image, content, verification and
  * permission checks after this SDK validates the input shape. Images are base64 image data, alone or as a data URI, and
  * base64 with nonzero bits before its = padding fails locally, as Fluxer refuses it. The encoded JSON body, including
@@ -863,12 +863,12 @@ export interface MemberProfileEdit {
      * Fluxer names it nick
      */
     readonly nickname?: string | null
-    /** Base64 image data or data URI, or null or an empty string to clear. Fluxer validates the decoded image and may
-     * silently ignore it
+    /** Base64 image data or data URI, or null or an empty string to clear. Only setting an image requires the
+     * community-profile entitlement
      */
     readonly avatar?: string | null
-    /** Base64 image data or data URI, or null or an empty string to clear. Fluxer validates the decoded image and may
-     * silently ignore it
+    /** Base64 image data or data URI, or null or an empty string to clear. Only setting an image requires the
+     * community-profile entitlement
      */
     readonly banner?: string | null
     /** Community-profile biography, 1–1,000 normalized UTF-16 code units, or null or an empty string to clear it, as
@@ -884,7 +884,7 @@ export interface MemberProfileEdit {
      * them. The original string is sent unchanged
      */
     readonly pronouns?: string | null
-    /** RGB integer from 0 through 16,777,215, or null to clear. Fluxer may silently ignore it */
+    /** RGB integer from 0 through 16,777,215, or null to clear. Setting a color, including zero, requires the entitlement */
     readonly accentColor?: number | null
     /** Nonnegative 32-bit profile bitfield, or null to clear. Known values are GuildMemberProfileFlags */
     readonly profileFlags?: number | null

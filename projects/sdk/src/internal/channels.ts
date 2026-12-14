@@ -98,7 +98,7 @@ const maxWritablePermission = 9_223_372_036_854_775_807n
 // Channel create and edit routes have no limit of their own, so Fluxer applies its default body limit
 const maxRequestBytes = defaultBodyLimit
 /** Fluxer refuses more than 10,000 permission overwrites on channel create and edit, and more than 10,000 entries in a
- * channel position update (packages/schema/src/domains/channel/ChannelRequestSchemas.ts:96-99, 464-476 at 0098958f).
+ * channel position update (fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:97-100, 509-521).
  * 10,000 position entries stay far below the default body limit, so positions need no byte check of their own
  */
 const maxListEntries = 10_000
@@ -129,8 +129,8 @@ const mediaFlagBits = ChannelFlags.RequireTag | ChannelFlags.HideMediaDownloadOp
  * The link channel URL to send. Fluxer reads it as URLType and checks its normalized value: 1 through 2,048 UTF-16 code
  * units, a start of http:// or https:// that parses as a URL with that protocol, then validator.isURL with a required
  * TLD outside development mode, no credentials and no protocol-relative form
- * (packages/schema/src/domains/channel/ChannelRequestSchemas.ts:66 with packages/schema/src/primitives/UrlValidators.ts:28-31,
- * 44-49 and 77-80 at 0098958f). fluxerHttpUrl applies all of these rules, the TLD rule only for hosted Fluxer. Received
+ * (fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:69 with fluxer_common/js/fluxer-schema/src/primitives/UrlValidators.ts:28-31,
+ * 44-49 and 77-80). fluxerHttpUrl applies all of these rules, the TLD rule only for hosted Fluxer. Received
  * channel URLs keep the looser decoding rule
  */
 const linkUrl = fluxerHttpUrl
@@ -169,7 +169,7 @@ const optionalLinkUrl = nullOrEmpty(
  * Rules for the optional fields of a channel edit, in the order Fluxerly checks them. An edit cannot tell the type of
  * the channel, so it accepts the longer forum topic and the flags of either forum type, and Fluxer checks them.
  * Link channels are the only channel type that uses url, and Fluxer's ChannelUpdateLinkRequest rejects null and empty
- * strings (packages/schema/src/domains/channel/ChannelRequestSchemas.ts:251-256 at 66cede64)
+ * strings (fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:292-296)
  */
 const editRules: FieldRules = {
     // Fluxer reads an empty name in an edit as null and then leaves the name unchanged

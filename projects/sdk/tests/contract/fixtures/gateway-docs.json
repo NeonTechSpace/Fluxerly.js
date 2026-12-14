@@ -1,7 +1,7 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "9f5fcfc3a05bc2b39b773121cf6733ae44f26a2f",
+        "commit": "a53b83280dd9b1d233504110477bef3e9e721511",
         "path": "fluxer_docs/src/content/docs/gateway",
         "sha256": "8cc1c860c766f00d6bcc7bd9176ecce76a3e8e03478d41ccab0865eb38a2a53c"
     },
@@ -4126,7 +4126,7 @@
                     "name": "send_as",
                     "optional": false,
                     "type": "string",
-                    "description": "`attachment`: send it with `favorite_item_id` in Create message. `link`: put `url` in the message. Stickers and links are always `link`",
+                    "description": "Always `link`. Put the provider share link in the message for provider GIFs, and `url` for everything else",
                     "shape": { "kind": "string" }
                 },
                 {
@@ -4141,6 +4141,20 @@
                     "optional": false,
                     "type": "boolean",
                     "description": "Whether Fluxer keeps the file, for uploaded files, saved media from before Favorites and restored files",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "kept_until",
+                    "optional": false,
+                    "type": "?ISO8601 timestamp",
+                    "description": "When the kept file expires if the favorite isn't sent. Sending it near that date keeps it longer. Null when there is no kept file or no expiry",
+                    "shape": { "kind": "timestamp", "nullable": true }
+                },
+                {
+                    "name": "copy_expired",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the kept file expired and was removed. An expired item with no other source has `status` `unavailable` until the file is uploaded again",
                     "shape": { "kind": "boolean" }
                 },
                 {

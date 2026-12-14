@@ -182,7 +182,7 @@ export function discoverySearch(
     const offset = search.offset ?? 0
     const parameters = new URLSearchParams({ limit: String(limit), offset: String(offset) })
     // Fluxer turns an empty query value into null and then refuses it (fluxer_api/src/api/Validator.ts:220,
-    // packages/schema/src/domains/guild/GuildDiscoverySchemas.ts:64 and :67 at 0098958f), so empty query and tag values
+    // fluxer_common/js/fluxer-schema/src/domains/guild/GuildDiscoverySchemas.ts:64 and :67), so empty query and tag values
     // are omitted
     if (search.query !== undefined && search.query !== "") parameters.set("query", search.query)
     if (search.categoryId !== undefined) parameters.set("category", String(search.categoryId))

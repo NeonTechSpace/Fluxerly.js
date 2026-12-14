@@ -75,8 +75,8 @@ export function vanityUrlEdit(
     // fluxer_api/src/api/guild/controllers/GuildBaseController.ts:317-322 at 0098958f)
     // Fluxer stores and answers the normalized code: U+000C and U+202E removed, trimmed, lowercased, whitespace runs
     // turned into "-" and repeated "-" collapsed, then 2-32 characters of the vanity pattern. The raw code is sent
-    // (packages/schema/src/primitives/ChannelValidators.ts:54-56, 110-118 and packages/schema/src/domains/guild/
-    // GuildRequestSchemas.ts:355-358 at 0098958f, with fluxer_api/src/api/guild/controllers/GuildBaseController.ts:317-322
+    // (fluxer_common/js/fluxer-schema/src/primitives/ChannelValidators.ts:54-56, 110-118 and
+    // fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:367-370, with fluxer_api/src/api/guild/controllers/GuildBaseController.ts:317-322
     // returning updateVanityURL's code)
     const normalized = code === null || code === "" ? null : typeof code === "string" ? normalizeCode(code) : code
     if (normalized !== null && !codeValue(normalized))

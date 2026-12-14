@@ -51,7 +51,7 @@ export const textField = (minimum: number, maximum: number, explanation: string)
     field((value) => rawText(value, minimum, maximum), "length", explanation)
 
 /** A string of minimum through maximum UTF-16 code units after Fluxer's normalization, which removes U+000C and U+202E
- * and trims surrounding whitespace (packages/schema/src/primitives/SchemaPrimitives.ts:20-22, 176-183 at 0098958f). The
+ * and trims surrounding whitespace (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:20-22, 179-186). The
  * string is kept as given
  */
 export const normalizedTextField = (minimum: number, maximum: number, explanation: string) =>

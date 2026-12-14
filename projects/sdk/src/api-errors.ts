@@ -1109,7 +1109,7 @@ function validationDetails(value: unknown): readonly ApiValidationErrorDetail[] 
                 ? item.path
                 : undefined
         // Fluxer's schema makes the code optional, and some checks name only the field, such as a badge cursor
-        // (packages/schema/src/domains/common/ErrorSchemas.ts:6-10 at 5f3fc0b1)
+        // (fluxer_common/js/fluxer-schema/src/domains/common/ErrorSchemas.ts:6-10)
         if (item.code === undefined && path !== undefined) {
             details.push(Object.freeze({ providerCode: "", explanation: uncodedExplanation, path }))
             continue
@@ -1361,7 +1361,7 @@ const statusHints: Readonly<Record<number, string | undefined>> = /* @__PURE__ *
     415: "Check the request Content-Type and body format",
     422: "Check the request fields against Fluxer's validation rules",
     // Fluxer sends GENERAL_ERROR with HTTP 423 and Retry-After 2 while it holds a lock on the resource, such as a role or
-    // channel reorder or a community settings update (packages/errors/src/domains/core/ResourceLockedError.ts at 5f3fc0b1)
+    // channel reorder or a community settings update (fluxer_common/js/fluxer-errors/src/domains/core/ResourceLockedError.ts)
     423: "Fluxer is applying another change to this resource, such as a role or channel reorder. Wait briefly, then send the change again",
     500: "Fluxer had a temporary server problem. Retry later",
     501: "This Fluxer server does not implement this operation, so retrying does not help",

@@ -46,7 +46,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ChannelController.ts:214",
-                "packages/schema/src/domains/channel/ChannelRequestSchemas.ts:418"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:463"
             ]
         },
         {
@@ -55,7 +55,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ChannelController.ts:214",
-                "packages/schema/src/domains/channel/ChannelRequestSchemas.ts:419"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:464"
             ]
         },
         {
@@ -64,7 +64,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ChannelController.ts:293",
-                "packages/schema/src/domains/channel/ChannelRequestSchemas.ts:418"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:463"
             ]
         },
         {
@@ -73,7 +73,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ChannelController.ts:293",
-                "packages/schema/src/domains/channel/ChannelRequestSchemas.ts:419"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ChannelRequestSchemas.ts:464"
             ]
         },
         {
@@ -82,7 +82,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/MessageController.ts:56",
-                "packages/schema/src/domains/message/MessageRequestSchemas.ts:399"
+                "fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:410"
             ]
         },
         {
@@ -91,7 +91,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:369",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:72"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:72"
             ]
         },
         {
@@ -100,7 +100,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:369",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:74"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:74"
             ]
         },
         {
@@ -109,7 +109,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:454",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:84"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:84"
             ]
         },
         {
@@ -118,7 +118,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:306",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:87-95"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:87-95"
             ]
         },
         {
@@ -127,7 +127,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:275",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:87-95"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:87-95"
             ]
         },
         {
@@ -136,7 +136,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ForumController.ts:45",
-                "packages/schema/src/domains/channel/ForumRequestSchemas.ts:230"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:236"
             ]
         },
         {
@@ -145,8 +145,8 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ForumController.ts:45",
-                "packages/schema/src/domains/channel/ForumRequestSchemas.ts:215",
-                "packages/schema/src/domains/channel/ForumRequestSchemas.ts:235-239"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:221",
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:241-245"
             ]
         },
         {
@@ -155,7 +155,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ForumController.ts:45",
-                "packages/schema/src/domains/channel/ForumRequestSchemas.ts:243"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:249"
             ]
         },
         {
@@ -164,7 +164,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ForumController.ts:45",
-                "packages/schema/src/domains/channel/ForumRequestSchemas.ts:248"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ForumRequestSchemas.ts:254"
             ]
         },
         {
@@ -173,7 +173,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/channel/controllers/ThreadController.ts:337",
-                "packages/schema/src/domains/channel/ThreadRequestSchemas.ts:100-102"
+                "fluxer_common/js/fluxer-schema/src/domains/channel/ThreadRequestSchemas.ts:100-102"
             ]
         },
         {
@@ -182,7 +182,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/guild/controllers/GuildEmojiController.ts:169",
-                "packages/schema/src/domains/common/CommonQuerySchemas.ts:7"
+                "fluxer_common/js/fluxer-schema/src/domains/common/CommonQuerySchemas.ts:7"
             ]
         },
         {
@@ -191,7 +191,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/guild/controllers/GuildStickerController.ts:174",
-                "packages/schema/src/domains/common/CommonQuerySchemas.ts:7"
+                "fluxer_common/js/fluxer-schema/src/domains/common/CommonQuerySchemas.ts:7"
             ]
         },
         {
@@ -200,7 +200,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/guild/controllers/GuildBaseController.ts:93",
-                "packages/schema/src/domains/guild/GuildRequestSchemas.ts:338"
+                "fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:346"
             ]
         },
         {
@@ -209,7 +209,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/guild/controllers/GuildBaseController.ts:121",
-                "packages/schema/src/domains/guild/GuildRequestSchemas.ts:344"
+                "fluxer_common/js/fluxer-schema/src/domains/guild/GuildRequestSchemas.ts:352"
             ]
         },
         {
@@ -218,7 +218,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/user/controllers/UserAccountController.ts:661",
-                "packages/schema/src/domains/user/UserRequestSchemas.ts:516"
+                "fluxer_common/js/fluxer-schema/src/domains/user/UserRequestSchemas.ts:525"
             ]
         },
         {
@@ -227,7 +227,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/user/controllers/UserAccountController.ts:661",
-                "packages/schema/src/domains/user/UserRequestSchemas.ts:517"
+                "fluxer_common/js/fluxer-schema/src/domains/user/UserRequestSchemas.ts:526"
             ]
         },
         {
@@ -236,7 +236,7 @@
             "type": "integer",
             "evidence": [
                 "fluxer_api/src/api/instance/InstanceController.ts:374",
-                "packages/schema/src/domains/instance/InstanceSchemas.ts:463-467"
+                "fluxer_common/js/fluxer-schema/src/domains/instance/InstanceSchemas.ts:504-508"
             ]
         },
         {
@@ -245,7 +245,7 @@
             "type": "boolean",
             "evidence": [
                 "fluxer_api/src/api/stage/StageController.ts:109",
-                "packages/schema/src/domains/stage/StageInstanceSchemas.ts:70"
+                "fluxer_common/js/fluxer-schema/src/domains/stage/StageInstanceSchemas.ts:70"
             ]
         }
     ],
@@ -266,7 +266,7 @@
             "reason": "The document allows every channel type, but only thread channels are serialized as threads",
             "evidence": [
                 "fluxer_api/src/api/channel/services/thread/ThreadMappers.ts:58-63",
-                "packages/constants/src/ThreadConstants.ts:6-10",
+                "fluxer_common/js/fluxer-constants/src/ThreadConstants.ts:6-10",
                 "fluxer_api/src/api/channel/services/thread/ThreadCreationService.ts:292"
             ]
         },

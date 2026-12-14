@@ -1914,7 +1914,7 @@ test.each(modes)("%s sends and collects the Unicode emoji Fluxer keeps after nor
     const api = await setup(mode)
     await api.connect()
     // Fluxer removes U+000C and U+202E from the emoji path segment and trims it, then stores what remains as the emoji
-    // name (packages/schema/src/primitives/SchemaPrimitives.ts:15-22 and 176-182,
+    // name (fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:15-22 and 179-186,
     // fluxer_api/src/api/channel/services/interaction/MessageReactionService.ts:397-431 at 0098958f)
     // Fails on the old code: U+202E stayed in the path, and padding was refused
     await api.add("\u202e👍")

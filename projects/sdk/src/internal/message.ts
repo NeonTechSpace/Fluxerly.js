@@ -691,8 +691,8 @@ export function decodeBulkDeletion(value: unknown): MessageBulkDeletion | undefi
 
 /**
  * Fluxer's message, webhook and forum post schemas take null stickers as none, so the SDK sends null as given
- * (packages/schema/src/domains/message/MessageRequestSchemas.ts:354, WebhookRequestSchemas.ts:104 and
- * ForumRequestSchemas.ts:126 at 0098958f)
+ * (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:361, WebhookRequestSchemas.ts:109 and
+ * ForumRequestSchemas.ts:126)
  */
 function encodeStickerIds(stickerInput: unknown): readonly string[] | null | undefined | InputValidationFailure {
     if (stickerInput === undefined || stickerInput === null) return stickerInput
@@ -748,8 +748,7 @@ function voiceNoteFailure(
     return undefined
 }
 
-/** Code points Fluxer does not count as visible content (packages/schema/src/primitives/MessageValidators.ts:60-80 at
- * 0098958f)
+/** Code points Fluxer does not count as visible content (fluxer_common/js/fluxer-schema/src/primitives/MessageValidators.ts:65-86)
  */
 function invisibleCodePoint(codePoint: number): boolean {
     return (
@@ -776,7 +775,7 @@ function invisibleCodePoint(codePoint: number): boolean {
 
 /** Whether Fluxer counts message content as present: A string with a character that is neither whitespace nor
  * invisible. An empty, blank or invisible string counts as no content, as null does
- * (packages/schema/src/primitives/MessageValidators.ts:82-94 and
+ * (fluxer_common/js/fluxer-schema/src/primitives/MessageValidators.ts:88-100 and
  * fluxer_api/src/api/channel/services/message/MessageValidationService.ts:47 at 0098958f)
  */
 function visibleContent(content: unknown): boolean {
@@ -1047,7 +1046,7 @@ export function encodeForward(
 
 /** Fluxer checks a nonce string after removing U+000C and U+202E and trimming it, so a blank nonce fails and surrounding
  * whitespace does not count toward the 32 units. The string is sent as given
- * (packages/schema/src/domains/message/MessageRequestSchemas.ts:314-324 at 0098958f)
+ * (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:319-329)
  */
 function encodeNonce(value: unknown, defaultNonce: string): string | InputValidationFailure {
     if (value === undefined) return defaultNonce
@@ -1255,7 +1254,7 @@ function encodeBody(field: (key: string) => unknown, uploadedFilenames?: EmbedAt
         return undefined
     // Fluxer accepts null content on sends, edits and webhook messages. A send then has no text and an edit clears it, as
     // with an empty string, and Fluxer still reads the mention settings because content is present
-    // (packages/schema/src/domains/message/MessageRequestSchemas.ts:336, WebhookRequestSchemas.ts:90, 158-160,
+    // (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:341, WebhookRequestSchemas.ts:93, 167-169,
     // fluxer_api/src/api/channel/services/message/MessagePersistenceService.ts:435-449 at 0098958f)
     const content = field("content")
     if (content !== undefined && content !== null && typeof content !== "string")
