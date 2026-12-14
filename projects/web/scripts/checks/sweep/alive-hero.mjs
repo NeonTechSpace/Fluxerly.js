@@ -160,7 +160,7 @@ export function heroConductorTasks(ctx, screen, getSharp) {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     let letThrough = () => {}
                     const held = new Promise((done) => (letThrough = done))
-                    await page.route(/\/art\/mascot-\d+\.webp/, async (route) => {
+                    await page.route(/\/art\/mascot-\d+\.(?:avif|webp)/, async (route) => {
                         await held
                         await route.continue()
                     })
@@ -283,7 +283,7 @@ export function heroConductorTasks(ctx, screen, getSharp) {
                             }
                         }
                     }
-                    await page.route(/\/art\/mascot-\d+\.webp/, async (route) => {
+                    await page.route(/\/art\/mascot-\d+\.(?:avif|webp)/, async (route) => {
                         asked.add(new URL(route.request().url()).pathname)
                         notifyAsked()
                         await held
@@ -374,7 +374,7 @@ export function heroConductorTasks(ctx, screen, getSharp) {
                             .waitForFunction(
                                 (before) => {
                                     const width = Number(
-                                        /mascot-(\d+)\.webp/.exec(
+                                        /mascot-(\d+)\.(?:avif|webp)/.exec(
                                             document.querySelector("[data-mascot]").currentSrc,
                                         )?.[1],
                                     )

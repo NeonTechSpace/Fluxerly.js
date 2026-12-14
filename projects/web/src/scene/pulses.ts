@@ -3,8 +3,9 @@
 // each breath of its waves. Everything follows from the scene time alone, so nothing is stored
 // between frames and scene time zero, the Still frame, shows none.
 
-import type { Vector3 } from "three"
 import { arrivalTime, firstMessageAround, noise } from "./rhythm.ts"
+
+export type PulseVec3 = Float32Array | [number, number, number]
 
 // Seconds on the way, a little longer or shorter per message
 const travel = 4.8
@@ -45,19 +46,24 @@ export function pulseFade(u: number) {
 export function placePulses(
     time: number,
     end: number,
-    along: Vector3,
-    strength: Vector3,
+    along: PulseVec3,
+    strength: PulseVec3,
     minAbsorbSpan = 0,
     maxAbsorbSpan = Number.POSITIVE_INFINITY,
 ) {
-    along.set(-1, -1, -1)
-    strength.set(0, 0, 0)
+    along[0] = -1
+    along[1] = -1
+    along[2] = -1
+    strength[0] = 0
+    strength[1] = 0
+    strength[2] = 0
     const first = firstMessageAround(time)
     for (let n = first; n < first + nearby; n++) {
         const u = 1 - (arrivalTime(n) - time) / lasts(n)
         if (u <= 0 || u >= 1 + absorb) continue
-        along.setComponent(n % 3, pulsePosition(u, end, minAbsorbSpan, maxAbsorbSpan))
-        strength.setComponent(n % 3, pulseFade(u))
+        const slot = n % 3
+        along[slot] = pulsePosition(u, end, minAbsorbSpan, maxAbsorbSpan)
+        strength[slot] = pulseFade(u)
     }
 }
 

@@ -931,14 +931,20 @@ export function registerHomeParts(ctx) {
                                 () => false,
                             )
                         const early = await page.evaluate(() => {
-                            const small = [...document.querySelectorAll("[data-sky-icon]")].map((icon) =>
-                                icon.getAttribute("src"),
-                            )
+                            const fetched = [
+                                ...new Set(
+                                    [...document.querySelectorAll("[data-sky-icon]")].flatMap((icon) =>
+                                        [icon.currentSrc, icon.getAttribute("src")]
+                                            .filter(Boolean)
+                                            .map((src) => new URL(src, location.href).pathname),
+                                    ),
+                                ),
+                            ]
                             return performance
                                 .getEntriesByType("resource")
                                 .filter(
                                     (entry) =>
-                                        small.includes(new URL(entry.name).pathname) &&
+                                        fetched.includes(new URL(entry.name).pathname) &&
                                         !(entry.startTime >= window.iconsLetGo),
                                 ).length
                         })

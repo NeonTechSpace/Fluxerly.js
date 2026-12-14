@@ -1,8 +1,8 @@
-// Runs on every page load in both states. Keep it small: Three.js arrives only through the
+// Runs on every page load in both states. Keep it small: WebGL scene code arrives only through the
 // dynamic imports below. Still loads the frame chunk once to paint its frozen sky and then
-// holds no WebGL.
+// holds no WebGL
 
-import { mascotArt } from "./art"
+import { mascotArt, supportsAvif } from "./art"
 import { getExperience, subscribeExperience, type Experience } from "./experience"
 import { skyIconsKey, specs } from "../scene/companion-specs"
 import { findHeroParts, measureHero } from "../scene/layout"
@@ -27,8 +27,10 @@ export function startHero(hero: HTMLElement) {
         if (!preloadedWaves && typeof Image !== "undefined") {
             const img = new Image()
             img.decoding = "async"
-            img.src = mascotArt.wavesSmall
             preloadedWaves = img
+            void supportsAvif().then((ok) => {
+                if (!img.src) img.src = ok ? mascotArt.wavesAvif : mascotArt.wavesSmall
+            })
         }
         return preloadedWaves
     }
@@ -53,7 +55,7 @@ export function startHero(hero: HTMLElement) {
     }
 
     // Start downloading the scene chunk right after first paint so it overlaps mascot decode and sky icons,
-    // then mount once the conductor is decoded and one frame has painted. Switching mode or scrolling wakes immediately
+    // then mount immediately once both the conductor and scene chunk are ready. Switching mode or scrolling wakes immediately
     let booted = false
     const boot = () => {
         if (booted) return
@@ -80,13 +82,36 @@ export function startHero(hero: HTMLElement) {
         unsubscribeWake()
         window.removeEventListener("scroll", onScrollWake)
     }
-    void afterPaint().then(() => {
+    void nextFrame().then(() => {
         if (booted) return
         const sceneMod = preloadScene(getExperience())
-        void Promise.all([mascotHere, sceneMod.catch(() => {})])
-            .then(nextFrame)
-            .then(boot)
+        void Promise.all([mascotHere, sceneMod.catch(() => {})]).then(boot)
     })
+}
+
+const decodePicture = async (image: HTMLImageElement): Promise<void> => {
+    if (image.complete && image.naturalWidth > 0) return
+    try {
+        await image.decode()
+    } catch {
+        if (image.complete && image.naturalWidth > 0) return
+        await new Promise<void>((done) => {
+            const settled = new AbortController()
+            const { signal } = settled
+            const finish = () => {
+                settled.abort()
+                if (image.naturalWidth > 0) void image.decode().then(() => done(), () => done())
+                else done()
+            }
+            image.addEventListener("load", finish, { signal })
+            image.addEventListener("error", finish, { signal })
+            // Failsafe so a permanently broken image never leaks listeners
+            window.setTimeout(() => {
+                settled.abort()
+                done()
+            }, 10000)
+        })
+    }
 }
 
 // The icons in the sky take the places the scene will draw them in, read from the same numbers, so nothing appears or moves when it takes over
@@ -118,23 +143,21 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
     new ResizeObserver(place).observe(parts.stage)
     void document.fonts?.ready.then(place)
     place()
-    // On a first visit, clear data-icons-held before flipping visible sky icons from lazy to eager so
-    // no sky icon request precedes the hold release
+    // On a first visit, wait for the conductor before releasing the hold and flipping visible sky icons to eager,
+    // so decode() awaits the real loads, localStorage records visit 1 reliably and all icons fade in together
     if (document.documentElement.dataset.iconsHeld !== undefined) {
-        void mascotHere.then(async () => {
-            if (document.documentElement.dataset.iconsHeld !== undefined) {
-                delete document.documentElement.dataset.iconsHeld
-                await Promise.resolve()
-            }
-            for (const icon of icons) if (!icon.hidden) icon.loading = "eager"
-        })
+        await mascotHere
+        delete document.documentElement.dataset.iconsHeld
+        await Promise.resolve()
+        for (const icon of icons) if (!icon.hidden) icon.loading = "eager"
+        await nextFrame()
     }
-    // Not longer than a slow network's patience: the scene doesn't wait for a picture that never comes
+    // Not longer than a slow network's patience: The scene doesn't wait for a picture that never comes
     const mascot = hero.querySelector<HTMLImageElement>("[data-mascot]")
     const pictures = [...icons.filter((icon) => !icon.hidden), ...(mascot ? [mascot] : [])]
     // Already here, as on a return to a phone's page, they are simply there. Only pictures that had to arrive fade in. Where the sky has icons the head decides this, see Hero.astro
     if (pictures.every((picture) => picture.complete && picture.naturalWidth > 0)) document.documentElement.dataset.artHere = ""
-    const decoded = Promise.all(pictures.map((picture) => picture.decode().catch(() => {})))
+    const decoded = Promise.all(pictures.map((picture) => decodePicture(picture)))
     void decoded.then(() => {
         const shown = icons.filter((icon) => !icon.hidden)
         if (!shown.length || !shown.every((icon) => icon.complete && icon.naturalWidth > 0)) return
@@ -148,7 +171,6 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
     lift()
 }
 
-const afterPaint = () => new Promise<void>((done) => requestAnimationFrame(() => window.setTimeout(done, 0)))
 const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 
 function watchControlReflections(hero: HTMLElement) {
@@ -246,14 +268,14 @@ function driveScene(hero: HTMLElement, mascotHere: Promise<void>, preload: Prelo
                 if (ticket !== request) return
                 still = module.freezeHeroScene(hero)
             } catch {
-                // Offline or blocked chunk: stay on the CSS sky and allow a later retry
+                // Offline or blocked chunk: Stay on the CSS sky and allow a later retry
                 preload.setFrameModule(null)
             }
             return
         }
         if (scene) return
         // When resuming Motion while scrolled well past the hero, wait until the hero nears the viewport
-        // so compiling Three.js shaders never freezes CSS resume animations on lower sections. Keep the
+        // so compiling WebGL shaders never freezes CSS resume animations on lower sections. Keep the
         // Still frame listener alive until the live scene actually mounts so resizes off screen stay crisp
         const heroBox = hero.getBoundingClientRect()
         if (heroBox.bottom < -120 && typeof IntersectionObserver !== "undefined") {

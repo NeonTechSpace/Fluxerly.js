@@ -154,8 +154,8 @@ Only [socket.ts](/projects/sdk/src/internal/transport/socket.ts) imports ws, alo
 
 | Area | Selected choice |
 | --- | --- |
-| Framework | Astro 7 with Tailwind CSS 4 |
-| Interactive parts | React 19 islands, with Three.js for the homepage's live scene |
+| Framework | Astro 7 |
+| Interactive parts | React 19 islands, with WebGL 2 for the homepage's live scene |
 | Browser Playground | CodeMirror 6 editor, esbuild and Sucrase for the bundled offline sandbox runtime, and a static TypeScript 6 Language Service Web Worker |
 | Search | Pagefind, one index per served version |
 | Hosting | Cloudflare Workers Static Assets |

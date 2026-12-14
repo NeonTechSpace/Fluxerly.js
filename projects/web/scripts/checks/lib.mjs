@@ -10,16 +10,18 @@ const mime = {
     ".html": "text/html",
     ".js": "text/javascript",
     ".css": "text/css",
+    ".avif": "image/avif",
     ".webp": "image/webp",
     ".png": "image/png",
     ".svg": "image/svg+xml",
     ".woff2": "font/woff2",
     ".json": "application/json",
     ".wasm": "application/wasm",
+    ".bin": "application/octet-stream",
 }
 
 const blankImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64")
-const blankImageExtensions = new Set([".webp", ".png", ".jpg"])
+const blankImageExtensions = new Set([".avif", ".webp", ".png", ".jpg"])
 
 export function serveSite(root = resolve("dist")) {
     return new Promise((done) => {

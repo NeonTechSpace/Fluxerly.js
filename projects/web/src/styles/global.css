@@ -1,15 +1,173 @@
-@import "tailwindcss";
 @import "@fontsource-variable/outfit";
 @import "./immersion.css";
 
-/* A stand-in for Outfit while its file arrives: Arial, drawn at Outfit's measure and vertical metrics, so lines
-   break in the same places and nothing moves when Outfit takes over. Measured in Helium against Outfit's own
-   widths: its regular weights run at 99.4 percent of Arial's, its weights from 600 at 94 percent of Arial
-   Bold's, and its ascent, descent and line gap are 1, 0.26 and 0 of its em */
+/* Compact preflight reset in a low-priority layer so every unlayered component and docs rule overrides it cleanly */
+@layer base {
+    *,
+    ::before,
+    ::after,
+    ::backdrop {
+        box-sizing: border-box;
+        border: 0 solid;
+        margin: 0;
+        padding: 0;
+    }
+
+    html {
+        -webkit-text-size-adjust: 100%;
+        tab-size: 4;
+        line-height: 1.5;
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    hr {
+        height: 0;
+        color: inherit;
+        border-top-width: 1px;
+    }
+
+    abbr:where([title]) {
+        text-decoration: underline dotted;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+        font-size: inherit;
+        font-weight: inherit;
+    }
+
+    a {
+        color: inherit;
+        text-decoration: inherit;
+    }
+
+    b,
+    strong {
+        font-weight: bolder;
+    }
+
+    code,
+    kbd,
+    samp,
+    pre {
+        font-family: var(--font-mono);
+        font-size: 1em;
+    }
+
+    small {
+        font-size: 80%;
+    }
+
+    sub,
+    sup {
+        position: relative;
+        font-size: 75%;
+        line-height: 0;
+        vertical-align: baseline;
+    }
+
+    sub {
+        bottom: -0.25em;
+    }
+
+    sup {
+        top: -0.5em;
+    }
+
+    table {
+        text-indent: 0;
+        border-color: inherit;
+        border-collapse: collapse;
+    }
+
+    summary {
+        display: list-item;
+    }
+
+    ol,
+    ul,
+    menu {
+        list-style: none;
+    }
+
+    img,
+    svg,
+    video,
+    canvas,
+    audio,
+    iframe,
+    embed,
+    object {
+        display: block;
+        vertical-align: middle;
+    }
+
+    img,
+    video {
+        max-width: 100%;
+        height: auto;
+    }
+
+    button,
+    input,
+    select,
+    optgroup,
+    textarea {
+        font: inherit;
+        font-feature-settings: inherit;
+        font-variation-settings: inherit;
+        letter-spacing: inherit;
+        color: inherit;
+        background-color: transparent;
+        border-radius: 0;
+    }
+
+    ::placeholder {
+        opacity: 1;
+    }
+
+    button,
+    input:where([type="button"], [type="reset"], [type="submit"]) {
+        appearance: button;
+    }
+
+    textarea {
+        resize: vertical;
+    }
+
+    ::-webkit-search-decoration {
+        -webkit-appearance: none;
+    }
+
+    [hidden]:where(:not([hidden="until-found"])) {
+        display: none !important;
+    }
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+}
+
+/* A stand-in for Outfit while its file arrives: Arial or Liberation Sans (metrically identical on Linux), drawn at
+   Outfit's measure and vertical metrics so lines break in the same places and nothing shifts when Outfit takes over.
+   Measured against Outfit's own widths: its regular weights run at 99.4 percent of Arial's, its weights from 600 at
+   94 percent of Arial Bold's, and its ascent, descent and line gap are 1, 0.26 and 0 of its em */
 @font-face {
     font-family: "Outfit Fallback";
     font-weight: 100 599;
-    src: local("Arial");
+    src: local("Arial"), local("Liberation Sans"), local("Helvetica Neue"), local("DejaVu Sans");
     size-adjust: 99.4%;
     ascent-override: 100.6%;
     descent-override: 26.2%;
@@ -19,10 +177,27 @@
 @font-face {
     font-family: "Outfit Fallback";
     font-weight: 600 900;
-    src: local("Arial Bold"), local("Arial");
-    size-adjust: 94%;
-    ascent-override: 106.4%;
-    descent-override: 27.7%;
+    src:
+        local("Arial Bold"),
+        local("Liberation Sans Bold"),
+        local("Helvetica Neue Bold"),
+        local("DejaVu Sans Bold"),
+        local("Arial"),
+        local("Liberation Sans");
+    size-adjust: 99%;
+    ascent-override: 101%;
+    descent-override: 26.3%;
+    line-gap-override: 0%;
+}
+
+/* Metric-matched monospace fallback so the hero install chip and code blocks do not shift when JetBrains Mono arrives */
+@font-face {
+    font-family: "JetBrains Mono Fallback";
+    font-weight: 100 800;
+    src: local("Liberation Mono"), local("SF Mono"), local("Consolas"), local("DejaVu Sans Mono"), local("Courier New");
+    size-adjust: 100%;
+    ascent-override: 102%;
+    descent-override: 30%;
     line-gap-override: 0%;
 }
 
@@ -35,7 +210,7 @@
     src: url("/fonts/jetbrains-mono.woff2") format("woff2");
 }
 
-@theme {
+:root {
     --color-night: #04051a;
     --color-night-2: #070a26;
     --color-cyan: #46e3ef;
@@ -56,7 +231,7 @@
     /* The hairlines between a section's parts: quiet, but there on every screen */
     --color-divider: rgb(160 190 255 / 0.3);
     --font-sans: "Outfit Variable", "Outfit Fallback", system-ui, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+    --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
 }
 
 /* The site's small design choices, each named once. Art keeps its own colors, and the sky keeps its
@@ -202,6 +377,11 @@ body {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+.wordmark {
     text-rendering: optimizeLegibility;
 }
 
@@ -595,7 +775,6 @@ section[data-accent="violet"] {
     position: absolute;
     pointer-events: none;
     user-select: none;
-    will-change: transform;
     animation-name: depth-plane;
     animation-duration: auto;
     animation-timing-function: linear;

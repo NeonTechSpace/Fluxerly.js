@@ -18,6 +18,7 @@ const canvas = 2048
 // src/lib/art.ts mirrors these numbers.
 const crop = { left: 450, top: 98, width: 1168, height: 1676 }
 const webp = (quality, alphaQuality = 88) => ({ quality, alphaQuality, effort: 6, smartSubsample: true })
+const avif = (quality) => ({ quality, effort: 6 })
 const rawCanvas = { width: canvas, height: canvas, channels: 4 }
 
 const pixels = async (input) => (await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })).data
@@ -101,13 +102,18 @@ async function withHalo(strokes) {
     return sharp(blurred).composite([{ input: strokes }]).png().toBuffer()
 }
 
-async function writeSizes(source, name, quality, widths = [crop.width, crop.width / 2]) {
+async function writeSizes(source, name, quality, widths = [crop.width, crop.width / 2], avifQuality = null) {
     const trimmed = await sharp(source).extract(crop).png().toBuffer()
     for (const width of widths) {
         const height = Math.round((crop.height * width) / crop.width)
+        const resized = sharp(trimmed).resize(width, height, { kernel: "lanczos3" })
         const file = art(`${name}-${width}.webp`)
-        await sharp(trimmed).resize(width, height, { kernel: "lanczos3" }).webp(webp(quality)).toFile(file)
+        await resized.clone().webp(webp(quality)).toFile(file)
         console.log(`wrote ${name}-${width}.webp (${width}x${height})`)
+        if (avifQuality !== null) {
+            await resized.clone().avif(avif(avifQuality)).toFile(art(`${name}-${width}.avif`))
+            console.log(`wrote ${name}-${width}.avif (${width}x${height})`)
+        }
     }
 }
 
@@ -160,21 +166,22 @@ async function wholeIcon(slug) {
     return `${family}${file}`
 }
 
-async function writeIcons() {
+async function writeIcons(slugs = icons) {
     await mkdir(art("icons"), { recursive: true })
-    for (const slug of icons) {
+    for (const slug of slugs) {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
-        for (const longest of [160, ...(skyIcons.has(slug) ? [320] : []), ...(menuOnlyIcons.has(slug) ? [] : [640])]) {
+        const isSky = skyIcons.has(slug)
+        for (const longest of [160, ...(isSky ? [320] : []), ...(menuOnlyIcons.has(slug) ? [] : [640])]) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)
             const height = Math.round(cutHeight * scale)
-            await sharp(cut)
+            const sized = sharp(cut)
                 .resize(width, height, { kernel: "lanczos3" })
                 .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
-                .webp(webp(84))
-                .toFile(art(`icons/${slug}-${longest}.webp`))
+            await sized.clone().webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
+            if (isSky) await sized.clone().avif(avif(66)).toFile(art(`icons/${slug}-${longest}.avif`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
     }
@@ -332,8 +339,12 @@ const mistParts = ["galaxy-cyan", "galaxy-well", "galaxy-violet"].map(layer)
 // reads every layer through normalized 0..1 UVs from its logical 2048-canvas box in src/lib/art.ts
 const faceScale = 0.6
 
+// Order of packed hero face layers, matching faceArt.parts in src/lib/art.ts
+const facePackOrder = ["far", "mist", "lens", "flow", "violet", "eyes", "brows", "waves", "wavesLight", "crescents", "sheen", "glass"]
+
 async function writeFace() {
     await mkdir(art("face"), { recursive: true })
+    const packed = new Map()
     for (const { name, layers, box } of faceParts) {
         const cut = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
             .composite(layers.map((input) => ({ input: layer(input) })))
@@ -341,7 +352,9 @@ async function writeFace() {
             .toBuffer()
         const width = Math.round(box.width * faceScale)
         const height = Math.round(box.height * faceScale)
-        await sharp(cut).extract(box).resize(width, height, { kernel: "lanczos3" }).webp(webp(84)).toFile(art(`face/${name}.webp`))
+        const resized = sharp(cut).extract(box).resize(width, height, { kernel: "lanczos3" })
+        await resized.clone().webp(webp(84)).toFile(art(`face/${name}.webp`))
+        packed.set(name, { buffer: await resized.clone().avif(avif(70)).toBuffer(), type: "image/avif" })
         console.log(`wrote face/${name}.webp (${width}x${height})`)
     }
     // The soft light of the waves, baked once at a quarter of its box. It stays close to the strokes, a glow on each line, never one
@@ -354,19 +367,18 @@ async function writeFace() {
         glow.fill(255, i * 4, i * 4 + 3)
         glow[i * 4 + 3] = soft[i]
     }
-    await sharp(glow, { raw: rawCanvas }).extract(wavesBox).resize(Math.round(wavesBox.width / 4), Math.round(wavesBox.height / 4)).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(art("face/waves-light.webp"))
+    const wavesLight = sharp(glow, { raw: rawCanvas }).extract(wavesBox).resize(Math.round(wavesBox.width / 4), Math.round(wavesBox.height / 4))
+    await wavesLight.clone().webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(art("face/waves-light.webp"))
+    packed.set("wavesLight", { buffer: await wavesLight.clone().avif(avif(70)).toBuffer(), type: "image/avif" })
     console.log("wrote face/waves-light.webp")
     const light = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
         .composite(mistParts.map((input) => ({ input })))
         .png()
         .toBuffer()
     const mistSize = 384
-    await sharp(light)
-        .extract(mistBox)
-        .blur(3)
-        .resize(mistSize, mistSize, { kernel: "lanczos3" })
-        .webp({ quality: 82, alphaQuality: 85, effort: 6, smartSubsample: true })
-        .toFile(art("face/mist.webp"))
+    const mist = sharp(light).extract(mistBox).blur(3).resize(mistSize, mistSize, { kernel: "lanczos3" })
+    await mist.clone().webp({ quality: 82, alphaQuality: 85, effort: 6, smartSubsample: true }).toFile(art("face/mist.webp"))
+    packed.set("mist", { buffer: await mist.clone().avif(avif(70)).toBuffer(), type: "image/avif" })
     console.log(`wrote face/mist.webp (${mistSize}x${mistSize})`)
     // The glass: what the atmosphere covers and the cap and the bow leave open. The picture ends here.
     // Mitchell + lossless WebP keeps the visor alpha mask free of ringing and strictly zero outside the glass
@@ -382,11 +394,31 @@ async function writeFace() {
     }
     const glassWidth = Math.round(screenBox.width * faceScale)
     const glassHeight = Math.round(screenBox.height * faceScale)
-    await sharp(mask, { raw: { width: screenBox.width, height: screenBox.height, channels: 4 } })
+    const glassBuffer = await sharp(mask, { raw: { width: screenBox.width, height: screenBox.height, channels: 4 } })
         .resize(glassWidth, glassHeight, { kernel: "mitchell" })
         .webp({ lossless: true, effort: 6 })
-        .toFile(art("face/glass.webp"))
+        .toBuffer()
+    await writeFile(art("face/glass.webp"), glassBuffer)
+    packed.set("glass", { buffer: glassBuffer, type: "image/webp" })
     console.log(`wrote face/glass.webp (${glassWidth}x${glassHeight})`)
+
+    // Pack the 11 AVIF color/detail layers and exact lossless WebP glass mask into one binary fetch for the hero face
+    const chunks = []
+    const manifest = {}
+    let offset = 0
+    for (const name of facePackOrder) {
+        const entry = packed.get(name)
+        if (!entry) throw new Error(`Missing face pack layer: ${name}`)
+        manifest[name] = { offset, length: entry.buffer.length, type: entry.type }
+        chunks.push(entry.buffer)
+        offset += entry.buffer.length
+    }
+    await writeFile(art("face/pack.bin"), Buffer.concat(chunks))
+    await writeFile(
+        fileURLToPath(new URL("../src/lib/face-pack.json", import.meta.url)),
+        `${JSON.stringify({ url: "/art/face/pack.bin", parts: manifest })}\n`,
+    )
+    console.log(`wrote face/pack.bin (${offset} bytes, ${facePackOrder.length} parts)`)
 }
 
 // The conductor's inner universe carried into the space below the hero, so the page has depth: the two crescents and
@@ -503,7 +535,7 @@ async function writeEnding() {
     await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 84, [584])
     // Under the moving parts, which come from the face's own pictures: the conductor with those parts taken out
     await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584])
-    for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 84, [584])
+    for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 84, [584], 68)
 }
 
 // The hero conductor's bow tie, which wiggles from its knot: the bow itself, and what lies under it, the frame's rim and nothing
@@ -512,30 +544,36 @@ async function writeEnding() {
 async function writeBow() {
     const bow = await pixels(layer("bow"))
     const under = await stacked(["bow"])
-    for (let i = 3; i < under.length; i += 4) under[i] = Math.round((under[i] * bow[i]) / 255)
-    await writeSizes(await sharp(layer("bow")).png().toBuffer(), "bow", 84, mascotWidths)
-    await writeSizes(await png(under), "bow-under", 84, mascotWidths)
+    for (let i = 0; i < under.length; i += 4) {
+        const alpha = Math.round((under[i + 3] * bow[i + 3]) / 255)
+        under[i + 3] = alpha
+        // Clear hidden RGB under fully transparent pixels so 1:1 encodes (no resize premultiply) don't carry the masked mascot
+        if (alpha === 0) under[i] = under[i + 1] = under[i + 2] = 0
+    }
+    await writeSizes(await sharp(layer("bow")).png().toBuffer(), "bow", 84, mascotWidths, 68)
+    await writeSizes(await png(under), "bow-under", 84, mascotWidths, 68)
 }
 
 // The conductor at a small size, written into the page itself, so it holds the conductor's place from the first frame and the whole
-// picture resolves out of it without a jump. Compact enough to keep the inline HTML before #hero-end light while keeping the frame's
-// rim, glow and edges close enough to resolve invisibly
+// picture resolves out of it without a jump. Resized directly from the lossless master and encoded as AVIF to stay lighter and sharper
 async function writeMascotPreview() {
-    const picture = await sharp(fileURLToPath(new URL("../public/art/mascot-1168.webp", import.meta.url))).resize({ width: 180 }).webp({ quality: 55, alphaQuality: 85, effort: 6, smartSubsample: true }).toBuffer()
-    await writeFile(fileURLToPath(new URL("../src/lib/mascot-preview.json", import.meta.url)), `${JSON.stringify({ src: `data:image/webp;base64,${picture.toString("base64")}` })}\n`)
-    console.log(`wrote the conductor's preview, ${picture.length} bytes`)
+    const width = 280
+    const height = Math.round((crop.height * width) / crop.width)
+    const picture = await sharp(finished).extract(crop).resize(width, height, { fit: "fill", kernel: "lanczos3" }).avif(avif(36)).toBuffer()
+    await writeFile(fileURLToPath(new URL("../src/lib/mascot-preview.json", import.meta.url)), `${JSON.stringify({ src: `data:image/avif;base64,${picture.toString("base64")}` })}\n`)
+    console.log(`wrote the conductor's preview, ${picture.length} bytes (${width}x${height})`)
 }
 
 const steps = {
-    mascot: () => writeSizes(finished, "mascot", 84, mascotWidths),
+    mascot: () => writeSizes(finished, "mascot", 84, mascotWidths, 64),
     preview: writeMascotPreview,
-    glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84),
+    glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84, [584], 68),
     face: writeFace,
     parts: writeParts,
     ending: writeEnding,
     bow: writeBow,
     site: writeSiteIcons,
-    icons: writeIcons,
+    icons: () => writeIcons(),
     depth: writeDepth,
     badge: writeBadgeGlow,
 }
@@ -543,3 +581,4 @@ const only = process.argv.slice(2)
 for (const [name, step] of Object.entries(steps)) {
     if (only.length === 0 || only.includes(name)) await step()
 }
+if (only.includes("sky-icons") && !only.includes("icons")) await writeIcons([...skyIcons])

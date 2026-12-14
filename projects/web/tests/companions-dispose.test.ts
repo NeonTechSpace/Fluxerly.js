@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { PlaneGeometry, Texture, type TextureLoader } from "three"
-import { createCompanions } from "../src/scene/companions.ts"
+import { createCompanions, type CompanionLoader } from "../src/scene/companions.ts"
 
 // Catches: On a phone, choosing Still disposed the companions but kept their wait for a wider window, so widening or
 // rotating later still downloaded the icons and every animation part while the page stayed Still
@@ -24,13 +23,13 @@ test("disposed companions stop waiting for a wider window and load nothing more"
     globals.window = { matchMedia: () => query }
     try {
         let loads = 0
-        const loader = {
-            loadAsync: async () => {
+        const loader: CompanionLoader = {
+            load: async () => {
                 loads++
-                return new Texture()
+                return { width: 320, height: 320, dispose() {} }
             },
-        } as unknown as TextureLoader
-        const companions = createCompanions(new PlaneGeometry(), { far: 1, mid: 1, near: 1 }, { far: 1, mid: 2, near: 3 })
+        }
+        const companions = createCompanions({ far: 1, mid: 1, near: 1 })
         assert.deepEqual(await companions.load(loader, 800, 1), [])
         await companions.loadParts(loader)
         assert.equal(listeners.size, 1)
@@ -60,13 +59,13 @@ async function lateLoadOutcome(failing: "whole icons" | "animation parts"): Prom
     const onUnhandled = (reason: unknown) => unhandled(reason)
     process.on("unhandledRejection", onUnhandled)
     try {
-        const loader = {
-            loadAsync: async (url: string) => {
+        const loader: CompanionLoader = {
+            load: async (url: string) => {
                 if (failing === "whole icons" || url.includes("/parts/")) throw new Error(`fixture failure ${url}`)
-                return new Texture()
+                return { width: 320, height: 320, dispose() {} }
             },
-        } as unknown as TextureLoader
-        const companions = createCompanions(new PlaneGeometry(), { far: 1, mid: 1, near: 1 }, { far: 1, mid: 2, near: 3 })
+        }
+        const companions = createCompanions({ far: 1, mid: 1, near: 1 })
         await companions.load(loader, 800, 1)
         await companions.loadParts(loader)
         // Whichever comes first: The warning, or the rejection nothing handled

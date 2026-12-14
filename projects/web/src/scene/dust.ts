@@ -1,12 +1,11 @@
 // Fine dust in the conductor's sky: a sparse field of tiny specks at two depths, drifting slowly
 // toward the conductor's side the way the story runs, from the first reply to the bot of your
 // dreams. The far specks sit in the haze behind the ribbon and move least with the camera, the
-// near ones just behind the mid companions. Barely visible, never reflected.
+// near ones just behind the mid companions. Barely visible, never reflected
 
-import { AdditiveBlending, BufferAttribute, BufferGeometry, Points, ShaderMaterial, Vector2 } from "three"
 import { seededRandom } from "../lib/stars"
+import { createPointsMesh, setBlendMode, uniform1f, uniform2f, uniformMat4, type GLProgram } from "./gl"
 import type { HeroLayout } from "./layout"
-import { dustShader } from "./shaders"
 
 const farCount = 64
 const nearCount = 48
@@ -16,13 +15,14 @@ const farRatio = 4.4
 const nearRatio = 1.8
 
 export interface Dust {
-    points: Points
+    visible: boolean
     place(layout: HeroLayout, focal: number, restHeight: number, pixelRatio: number): void
     update(time: number): void
+    draw(viewMatrix: Float32Array, projectionMatrix: Float32Array): void
     dispose(): void
 }
 
-export function createDust(size: Vector2, layer: number): Dust {
+export function createDust(gl: WebGL2RenderingContext, program: GLProgram): Dust {
     const random = seededRandom(2203)
     const count = farCount + nearCount
     const data = new Float32Array(count * 4)
@@ -30,52 +30,54 @@ export function createDust(size: Vector2, layer: number): Dust {
         // Sky only: under the header and above the horizon glow, which the shader also fades
         data.set([random(), 0.08 + random() * 0.5, i < farCount ? farRatio : nearRatio, random()], i * 4)
     }
-    const geometry = new BufferGeometry()
-    // Placement happens in the shader, the position only has to exist
-    geometry.setAttribute("position", new BufferAttribute(new Float32Array(count * 3), 3))
-    geometry.setAttribute("aDust", new BufferAttribute(data, 4))
-    const material = new ShaderMaterial({
-        ...dustShader,
-        uniforms: {
-            uSize: { value: size },
-            uHalfWidth: { value: 0 },
-            uHorizon: { value: 0 },
-            uRestHeight: { value: 0 },
-            uFocal: { value: 1 },
-            uTime: { value: 0 },
-            uPixelRatio: { value: 1 },
-        },
-        transparent: true,
-        blending: AdditiveBlending,
-        premultipliedAlpha: true,
-        depthTest: false,
-        depthWrite: false,
-    })
-    const points = new Points(geometry, material)
-    points.layers.set(layer)
-    // After the far companions and the ribbon, before the mid companions
-    points.renderOrder = 3.2
-    points.frustumCulled = false
+    const mesh = createPointsMesh(gl, program, { aDust: { data, size: 4 } }, count)
 
-    return {
-        points,
+    let width = 1
+    let height = 1
+    let halfWidth = 0.5
+    let horizon = 0
+    let restHeight = 0
+    let focal = 1
+    let pixelRatio = 1
+    let time = 0
 
-        place(layout, focal, restHeight, pixelRatio) {
-            const uniforms = material.uniforms
-            uniforms.uHalfWidth.value = layout.width / 2
-            uniforms.uHorizon.value = layout.horizon
-            uniforms.uRestHeight.value = restHeight
-            uniforms.uFocal.value = focal
-            uniforms.uPixelRatio.value = pixelRatio
+    const dust: Dust = {
+        visible: true,
+
+        place(layout, nextFocal, nextRestHeight, nextPixelRatio) {
+            width = layout.width
+            height = layout.height
+            halfWidth = layout.width / 2
+            horizon = layout.horizon
+            restHeight = nextRestHeight
+            focal = nextFocal
+            pixelRatio = nextPixelRatio
         },
 
-        update(time) {
-            material.uniforms.uTime.value = time
+        update(nextTime) {
+            time = nextTime
+        },
+
+        draw(viewMatrix, projectionMatrix) {
+            if (!dust.visible) return
+            gl.useProgram(program.program)
+            setBlendMode(gl, "additive")
+            uniformMat4(gl, program, "projectionMatrix", projectionMatrix)
+            uniformMat4(gl, program, "viewMatrix", viewMatrix)
+            uniform2f(gl, program, "uSize", width, height)
+            uniform1f(gl, program, "uHalfWidth", halfWidth)
+            uniform1f(gl, program, "uHorizon", horizon)
+            uniform1f(gl, program, "uRestHeight", restHeight)
+            uniform1f(gl, program, "uFocal", focal)
+            uniform1f(gl, program, "uTime", time)
+            uniform1f(gl, program, "uPixelRatio", pixelRatio)
+            mesh.draw()
         },
 
         dispose() {
-            geometry.dispose()
-            material.dispose()
+            mesh.dispose()
         },
     }
+
+    return dust
 }

@@ -2,9 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate as turn } from "node:timers/promises"
 import sharp from "sharp"
-import { PlaneGeometry, Texture, type TextureLoader } from "three"
 import { mascotArt } from "../src/lib/art.ts"
-import { createCompanions } from "../src/scene/companions.ts"
+import { createCompanions, type CompanionLoader, type CompanionTexture } from "../src/scene/companions.ts"
 import { computeVeilFrame, veilThreadY, VEIL_ART_CONDUCTOR, type HeroLayout } from "../src/scene/layout.ts"
 import { absorb, pulseFade, pulsePosition } from "../src/scene/pulses.ts"
 
@@ -248,23 +247,21 @@ test("companions defer late unstacked texture loading while hero is off screen a
 
     try {
         const loadedUrls: string[] = []
-        const initedTextures = new Set<Texture>()
+        const initedTextures = new Set<CompanionTexture>()
         const uploaded = Promise.withResolvers<void>()
-        const loader = {
-            loadAsync: async (url: string) => {
+        const loader: CompanionLoader = {
+            load: async (url: string) => {
                 loadedUrls.push(url)
-                const tex = new Texture()
-                tex.image = { width: 320, height: 320 }
-                return tex
+                return { width: 320, height: 320, dispose() {} }
             },
-        } as unknown as TextureLoader
+        }
 
-        const companions = createCompanions(new PlaneGeometry(), { far: 1, mid: 1, near: 1 }, { far: 1, mid: 2, near: 3 })
+        const companions = createCompanions({ far: 1, mid: 1, near: 1 })
         await companions.load(loader, 600, 1)
         companions.setInView(false)
-        await companions.loadParts(loader, undefined, (tex) => {
+        await companions.loadParts(loader, (tex) => {
             initedTextures.add(tex)
-            if (initedTextures.size === companions.meshes.length) uploaded.resolve()
+            if (initedTextures.size === companions.count) uploaded.resolve()
         })
 
         // Unfold while scrolled to footer: must defer all texture downloads and GPU uploads
@@ -292,8 +289,8 @@ test("companions defer late unstacked texture loading while hero is off screen a
             horizon: 1088,
             conductor: { left: 1200, top: 200, width: 360, height: 516 },
             waterLine: 1120,
-            text: { left: 100, top: 300, right: 700, bottom: 700 },
-            title: { left: 100, top: 300, right: 600, bottom: 400 },
+            text: { left: 100, top: 660, right: 700, bottom: 1000 },
+            title: { left: 100, top: 660, right: 600, bottom: 760 },
             stacked: false,
             centeredConductor: false,
         }
@@ -301,7 +298,7 @@ test("companions defer late unstacked texture loading while hero is off screen a
         companions.setInView(true)
         await uploaded.promise
 
-        // Fresh 1600px @ 1.5x layout requests 640px art for large icons (0.15 * 1600 * 1.5 * 1.15 = 414 > 320)
+        // Fresh 1600px @ 1.5x layout requests 640px art for large icons (0.15 * 1600 * 1.5 = 360 > 320)
         assert.ok(loadedUrls.some((url) => url.endsWith("-640.webp")), "late unstacked load should use fresh tall layout metrics")
         assert.ok(initedTextures.size >= 7, "late unstacked load should initialize each companion texture")
         companions.dispose()

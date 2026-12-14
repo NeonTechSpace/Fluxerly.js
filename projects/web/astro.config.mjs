@@ -4,7 +4,6 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { defineConfig } from "astro/config"
 import react from "@astrojs/react"
-import tailwindcss from "@tailwindcss/vite"
 import { unified } from "@astrojs/markdown-remark"
 import remarkGuides from "./scripts/docs/remark-guides.mjs"
 import remarkEntries from "./scripts/docs/remark-entries.mjs"
@@ -14,6 +13,7 @@ import rehypeExternalLinks from "./src/lib/external-links.mjs"
 import { siteOrigin } from "./src/lib/site-address.mjs"
 import remarkExampleAddresses from "./scripts/docs/remark-example-addresses.mjs"
 import sitemap from "./scripts/sitemap.mjs"
+import heroBuildOpt, { minifyGlslPlugin } from "./scripts/hero-build-opt.mjs"
 import playgroundRuntime from "./scripts/playground-runtime.mjs"
 import { buildPeek } from "./src/lib/peek-index.ts"
 import rehypePeek from "./src/lib/rehype-peek.ts"
@@ -70,7 +70,7 @@ const consolidateClientChunks = {
                                 {
                                     name: "site-core",
                                     priority: 20,
-                                    test: /(?:src[\\/]lib[\\/](?:experience|depth|copy-failed|links|art|stars)\.ts|src[\\/]scene[\\/]layout\.ts|scripts[\\/]docs[\\/]code-breaks\.mjs)$/,
+                                    test: /(?:src[\\/]lib[\\/](?:experience|depth|copy-failed|links|art|stars)\.ts|src[\\/]scene[\\/](?:layout|face-turn|companion-specs)\.ts|scripts[\\/]docs[\\/]code-breaks\.mjs)$/,
                                 },
                                 {
                                     name: "react-shared",
@@ -79,9 +79,14 @@ const consolidateClientChunks = {
                                     minShareCount: 2,
                                 },
                                 {
+                                    name: "scene-gl",
+                                    priority: 12,
+                                    test: /src[\\/]scene[\\/]gl\.ts$/,
+                                },
+                                {
                                     name: "face-runtime",
                                     priority: 10,
-                                    test: /src[\\/]scene[\\/](?:face-turn|face-life|face-shader|cap|bow)\.ts$/,
+                                    test: /src[\\/]scene[\\/](?:face-life|face-shader|cap|bow|face)\.ts$/,
                                 },
                             ],
                         },
@@ -98,7 +103,7 @@ export default defineConfig({
     srcDir: process.env.DOCS_SRC_DIR || "./src",
     cacheDir: process.env.ASTRO_CACHE_DIR || "./node_modules/.astro",
     publicDir: process.env.DOCS_PUBLIC_DIR || "./public",
-    integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap()]), playgroundRuntime()],
+    integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap(), heroBuildOpt()]), playgroundRuntime()],
     markdown: {
         // The guides keep their straight quotes, as code and prose in them are written. Tables of sentences become
         // entries, the names, codes and terms in the prose are marked for their peeks, and inline code wraps only at
@@ -120,7 +125,7 @@ export default defineConfig({
         },
     },
     vite: {
-        plugins: [tailwindcss(), consolidateClientChunks],
+        plugins: [minifyGlslPlugin(), consolidateClientChunks],
         resolve: { alias: { "@content": contentRoot } },
         // The dev server keeps its own dependency cache. Builds run in the same project while it is up, and sharing one
         // cache with them left it serving a React runtime that no longer matched, so every island failed to render
@@ -134,7 +139,6 @@ export default defineConfig({
                 "react-dom/client",
                 "react/jsx-runtime",
                 "react/jsx-dev-runtime",
-                "three",
                 "@phosphor-icons/react",
             ],
         },

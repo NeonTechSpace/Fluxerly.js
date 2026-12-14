@@ -3,20 +3,35 @@ import mascotPreview from "../lib/mascot-preview.json"
 import HeroControls from "./HeroControls.astro"
 import NpmWaterline from "./NpmWaterline.astro"
 import { createStars } from "../lib/stars"
-import { faceArt, iconSrc, mascotArt, mascotSizes, mascotSrcset } from "../lib/art"
+import { faceArt, iconAvifSrc, iconSrc, mascotArt, mascotAvifSrcset, mascotSizes, mascotSrcset } from "../lib/art"
 import { looks, skyIconsKey, specs } from "../scene/companion-specs"
 
 const stars = createStars()
 const pct3 = (value: number) => `${(value * 100).toFixed(3)}%`
 const num = (value: number, digits: number) => Number(value.toFixed(digits)).toString().replace(/^0\./, ".")
-const starHalos = stars
-    .filter((star) => star.r > 1.3)
-    .map((star) => `<circle cx="${num(star.x * 100, 1)}%" cy="${num(star.y * 100, 1)}%" r="${num(star.r * 4, 1)}" opacity="${num(star.a * 0.6, 2)}"/>`)
+// Spectral star tints matching starShader (white-blue, cyan, violet, warm gold) so WebGL takeover shifts no star color
+const starTints = ["rgb(237 245 255)", "rgb(148 240 255)", "rgb(201 179 255)", "rgb(255 222 148)"] as const
+const tintIndexOf = (phase: number) => {
+    const sp = (((phase * 13.73) % 1) + 1) % 1
+    return sp < 0.55 ? 0 : sp < 0.77 ? 1 : sp < 0.93 ? 2 : 3
+}
+const haloGroups = starTints.map(() => [] as string[])
+const dotGroups = starTints.map(() => [] as string[])
+for (const star of stars) {
+    const idx = tintIndexOf(star.phase)
+    const cx = `${num(star.x * 100, 1)}%`
+    const cy = `${num(star.y * 100, 1)}%`
+    if (star.r > 1.3) {
+        haloGroups[idx]!.push(`<circle cx="${cx}" cy="${cy}" r="${num(star.r * 4, 1)}" opacity="${num(star.a * 0.6, 2)}"/>`)
+    }
+    dotGroups[idx]!.push(`<circle cx="${cx}" cy="${cy}" r="${num(star.r, 1)}" opacity="${num(star.a, 2)}"/>`)
+}
+const starHaloDefs = starTints
+    .map((tint, idx) => `<radialGradient id="sh${idx}"><stop offset="0" stop-color="${tint}" stop-opacity=".5"/><stop offset="1" stop-color="${tint}" stop-opacity="0"/></radialGradient>`)
     .join("")
-const starDots = stars
-    .map((star) => `<circle cx="${num(star.x * 100, 1)}%" cy="${num(star.y * 100, 1)}%" r="${num(star.r, 1)}" opacity="${num(star.a, 2)}"/>`)
-    .join("")
-const starsMarkup = `<defs><radialGradient id="star-halo"><stop offset="0" stop-color="#eef0ff" stop-opacity=".5"/><stop offset="1" stop-color="#eef0ff" stop-opacity="0"/></radialGradient></defs><g fill="url(#star-halo)">${starHalos}</g><g fill="#eef0ff">${starDots}</g>`
+const starHalosMarkup = haloGroups.map((circles, idx) => (circles.length ? `<g fill="url(#sh${idx})">${circles.join("")}</g>` : "")).join("")
+const starDotsMarkup = dotGroups.map((circles, idx) => (circles.length ? `<g fill="${starTints[idx]}">${circles.join("")}</g>` : "")).join("")
+const starsMarkup = `<defs>${starHaloDefs}</defs>${starHalosMarkup}${starDotsMarkup}`
 
 // Exact intrinsic dimensions of the 320w icon derivatives used in the sky
 const skyIconSize: Partial<Record<(typeof specs)[number]["slug"], readonly [number, number]>> = {
@@ -60,7 +75,10 @@ const place = (b: ArtBox) =>
             <div class="water"></div>
             <div class="horizon-glow"></div>
             <div class="conductor-reflection" data-conductor-reflection>
-                <img src={mascotArt.small} srcset={mascotSrcset} sizes={mascotSizes} width={mascotArt.width} height={mascotArt.height} alt="" decoding="async" />
+                <picture>
+                    <source type="image/avif" srcset={mascotAvifSrcset} sizes={mascotSizes} />
+                    <img src={mascotArt.small} srcset={mascotSrcset} sizes={mascotSizes} width={mascotArt.width} height={mascotArt.height} fetchpriority="low" alt="" decoding="async" />
+                </picture>
             </div>
             <svg class="filters" width="0" height="0" focusable="false">
                 <filter id="still-ripple" x="-4%" y="-4%" width="108%" height="108%">
@@ -76,21 +94,26 @@ const place = (b: ArtBox) =>
             {
                 specs.map((spec) => {
                     const [iconWidth, iconHeight] = skyIconSize[spec.slug] ?? [320, 320]
-                    const farSrc = spec.depth === "far" ? `${iconSrc(spec.slug, 160)} 160w, ` : ""
+                    const farWebp = spec.depth === "far" ? `${iconSrc(spec.slug, 160)} 160w, ` : ""
+                    const farAvif = spec.depth === "far" ? `${iconAvifSrc(spec.slug, 160)} 160w, ` : ""
+                    const iconSizes = `${Math.round(spec.size * (iconWidth / iconHeight) * 100)}vh`
                     return (
-                        <img
-                            data-sky-icon={spec.slug}
-                            hidden
-                            loading="lazy"
-                            src={iconSrc(spec.slug, 320)}
-                            srcset={`${farSrc}${iconSrc(spec.slug, 320)} 320w, ${iconSrc(spec.slug, 640)} 640w`}
-                            sizes={`${Math.round(spec.size * 100)}vh`}
-                            width={iconWidth}
-                            height={iconHeight}
-                            alt=""
-                            decoding="async"
-                            style={`opacity: ${looks[spec.depth].opacity}; filter: brightness(${1 - looks[spec.depth].haze * 0.7})`}
-                        />
+                        <picture>
+                            <source type="image/avif" srcset={`${farAvif}${iconAvifSrc(spec.slug, 320)} 320w, ${iconAvifSrc(spec.slug, 640)} 640w`} sizes={iconSizes} />
+                            <img
+                                data-sky-icon={spec.slug}
+                                hidden
+                                loading="lazy"
+                                src={iconSrc(spec.slug, 320)}
+                                srcset={`${farWebp}${iconSrc(spec.slug, 320)} 320w, ${iconSrc(spec.slug, 640)} 640w`}
+                                sizes={iconSizes}
+                                width={iconWidth}
+                                height={iconHeight}
+                                alt=""
+                                decoding="async"
+                                style={`opacity: ${looks[spec.depth].opacity}; filter: brightness(${1 - looks[spec.depth].haze * 0.7})`}
+                            />
+                        </picture>
                     )
                 })
             }
@@ -102,32 +125,57 @@ const place = (b: ArtBox) =>
         <div class="conductor-slot" data-conductor-slot aria-hidden="true">
             <div class="conductor" data-conductor>
                 <!-- The conductor, asked for from the head at a high priority, see Site.astro -->
-                <img
-                    class="mascot"
-                    src={mascotArt.small}
-                    srcset={mascotSrcset}
-                    sizes={mascotSizes}
-                    width={mascotArt.width}
-                    height={mascotArt.height}
-                    fetchpriority="high"
-                    alt=""
-                    data-mascot
-                />
+                <picture>
+                    <source type="image/avif" srcset={mascotAvifSrcset} sizes={mascotSizes} />
+                    <img
+                        class="mascot"
+                        src={mascotArt.small}
+                        srcset={mascotSrcset}
+                        sizes={mascotSizes}
+                        width={mascotArt.width}
+                        height={mascotArt.height}
+                        fetchpriority="high"
+                        alt=""
+                        data-mascot
+                    />
+                </picture>
                 <!-- The picture shows as soon as it is whole. Until then its preview, part of this page, stands in for it, so the
                      conductor is there in the first frame with the words, and the picture resolves out of it. A picture already
                      here shows in the first frame itself. A picture that never comes leaves the preview standing -->
                 <script is:inline>
                     {
-                        const mascot = document.currentScript.previousElementSibling
-                        const show = () => {
-                            delete document.documentElement.dataset.mascotWait
+                        const prev = document.currentScript.previousElementSibling
+                        const mascot = prev?.matches?.("[data-mascot]") ? prev : prev?.querySelector?.("[data-mascot]")
+                        const stacked = matchMedia("(max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5)").matches
+                        const releaseIcons = () => {
                             delete document.documentElement.dataset.iconsHeld
+                            if (!stacked) {
+                                queueMicrotask(() => {
+                                    const all = [...document.querySelectorAll("[data-sky-icon]")]
+                                    const placed = all.some((icon) => !icon.hidden)
+                                    for (const icon of all) {
+                                        if (!placed || !icon.hidden) icon.loading = "eager"
+                                    }
+                                })
+                            }
+                            setTimeout(() => delete document.documentElement.dataset.iconsWait, 1000)
+                        }
+                        let painted = false
+                        requestAnimationFrame(() => {
+                            painted = true
+                        })
+                        const show = () => {
+                            if (!painted) document.documentElement.dataset.mascotInstant = ""
+                            delete document.documentElement.dataset.mascotWait
+                            releaseIcons()
                         }
                         // A return doesn't wait for the conductor or for the hero's script, so the cached icons are ready as early as they can be
-                        if (document.documentElement.dataset.iconsHeld === undefined) for (const icon of document.querySelectorAll("[data-sky-icon]")) icon.loading = "eager"
+                        if (document.documentElement.dataset.iconsHeld === undefined && !stacked) {
+                            for (const icon of document.querySelectorAll("[data-sky-icon]")) icon.loading = "eager"
+                        }
                         const failed = (reason) => {
                             console.warn("The conductor's picture didn't load, so its preview stands in:", reason)
-                            delete document.documentElement.dataset.iconsHeld
+                            releaseIcons()
                         }
                         // A window that grows or turns while the picture loads can pick a larger file, which turns the decode down. The
                         // picture still comes, so the conductor waits for that file, and only a file that fails leaves the preview
@@ -172,11 +220,10 @@ const place = (b: ArtBox) =>
 </section>
 
 <script is:inline>
-    // The sky's icons show when src/lib/hero-runtime.ts has them, and a slow or failed picture or script never keeps them hidden for
-    // long. The conductor waits for its whole picture however long it takes, since its preview stands in until then, and a picture
-    // shown half arrived would paint top down over nothing
-    setTimeout(() => delete document.documentElement.dataset.iconsWait, 1000)
+    // Generous parse-time failsafes so a stalled or failed picture or script never holds the sky's icons hidden forever.
+    // The 1000ms post-mascot timer runs inside releaseIcons() above so slow networks never pop icons in early
     setTimeout(() => delete document.documentElement.dataset.iconsHeld, 4000)
+    setTimeout(() => delete document.documentElement.dataset.iconsWait, 5000)
 </script>
 
 <script>
@@ -226,7 +273,7 @@ const place = (b: ArtBox) =>
         inset: 0;
         background: var(--preview) center / 100% 100% no-repeat;
         opacity: 0;
-        transition: opacity 0s linear var(--speed-slow);
+        transition: opacity var(--speed-press) ease-out var(--speed-fast);
     }
 
     :global(html[data-mascot-wait]) .conductor::before,
@@ -237,7 +284,7 @@ const place = (b: ArtBox) =>
 
     .mascot,
     .conductor-reflection img {
-        transition: opacity var(--speed-slow) ease-in-out;
+        transition: opacity var(--speed-normal) ease-in-out;
     }
 
     :global(html[data-mascot-wait]) .mascot,
@@ -279,10 +326,9 @@ const place = (b: ArtBox) =>
         pointer-events: none;
     }
 
-    /* When either the live WebGL scene or its captured 2D still frame is painted, the Hero shader
-       blends smoothly into Night's exact dark midnight ocean top edge without a CSS seam band.
-       Removing the pseudo-element from layout keeps Blink from merging Night into an overlap layer */
-    .hero:is([data-scene="live"], [data-scene="frame"]) .stage-pin::after {
+    /* Keep the CSS ocean-seam mask until the live WebGL canvas finishes fading in (data-scene-settled) or
+       Still's frozen 2D frame paints (data-scene="frame"), so the bottom edge never shifts mid-fade */
+    .hero:is([data-scene-settled], [data-scene="frame"]) .stage-pin::after {
         display: none;
     }
 
@@ -369,7 +415,7 @@ const place = (b: ArtBox) =>
         background:
             radial-gradient(36cqw 38cqh at 74% 30%, rgb(150 118 255 / 0.17), rgb(110 105 235 / 0.06) 45%, transparent 76%),
             radial-gradient(22cqw 20cqh at 86% 14%, rgb(132 98 240 / 0.1), transparent 70%),
-            linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a 62%, #04051a 100%);
+            linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a var(--horizon), #04051a 100%);
     }
 
     /* Stacked layouts with a centered conductor keep the same wide glow behind it as the scene, see src/scene/layout.ts */
@@ -378,22 +424,29 @@ const place = (b: ArtBox) =>
             background:
                 radial-gradient(max(36cqw, 64cqh) 38cqh at 50% 30%, rgb(150 118 255 / 0.17), rgb(110 105 235 / 0.06) 45%, transparent 76%),
                 radial-gradient(max(22cqw, 39cqh) 20cqh at calc(50% + max(12cqw, 21cqh)) 14%, rgb(132 98 240 / 0.1), transparent 70%),
-                linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a 62%, #04051a 100%);
+                linear-gradient(to bottom, #02040c 0%, #02040e 34%, #04051a var(--horizon), #04051a 100%);
         }
     }
 
-    /* A soft stand-in for the ribbon that rises from the lower left */
+    /* A soft cyan-violet stand-in matching veilShader's curved ribbon from lower left behind the buttons and paper plane
+       through the visor up to the top right, masked cleanly above the horizon */
     .sky::after {
         content: "";
         position: absolute;
         inset: 0;
-        background: linear-gradient(
-            150deg,
-            transparent 41%,
-            rgb(56 116 218 / 0.1) 49%,
-            rgb(112 88 228 / 0.16) 54%,
-            transparent 63%
-        );
+        background:
+            radial-gradient(
+                164% 156% at -5% -55%,
+                transparent 72.4%,
+                rgb(92 214 238 / 0.11) 73.5%,
+                rgb(70 198 236 / 0.18) 74%,
+                rgb(54 114 218 / 0.15) 76.2%,
+                rgb(112 88 228 / 0.16) 79.5%,
+                rgb(96 68 206 / 0.07) 83.2%,
+                transparent 87%
+            ),
+            radial-gradient(36% 24% at 22% 54%, rgb(58 136 220 / 0.11), transparent 74%);
+        mask-image: linear-gradient(to bottom, #000 0%, #000 calc(var(--horizon) - 1cqh), transparent var(--horizon));
     }
 
     .stars {
@@ -492,9 +545,20 @@ const place = (b: ArtBox) =>
         height: var(--c-h);
         opacity: 0.3;
         transform: scaleY(-1);
-        filter: url(#still-ripple) brightness(0.8);
+        /* Fast GPU blur in Motion before WebGL takes over; Still mode keeps the SVG ripple filter below */
+        filter: blur(1.2px) brightness(0.8);
         /* Soft fade into the water so the reflection dissolves naturally before the ocean floor */
         mask-image: linear-gradient(to top, #000 0%, rgb(0 0 0 / 0.55) 12%, rgb(0 0 0 / 0.18) 24%, transparent 34%);
+    }
+
+    :global(html[data-still]) .conductor-reflection {
+        filter: url(#still-ripple) brightness(0.8);
+    }
+
+    .conductor picture,
+    .conductor-reflection picture,
+    .sky-icons picture {
+        display: contents;
     }
 
     .conductor-reflection img {
@@ -693,7 +757,7 @@ const place = (b: ArtBox) =>
 
     /* What it is, in one quiet line under the promise */
     .subline {
-        max-width: min(46ch, calc(100% - 2 * var(--g)));
+        max-width: min(29.8em, calc(100% - 2 * var(--g)));
         margin: clamp(8px, 1.1cqh, 14px) 0 0;
         font-size: clamp(17px, min(0.94cqw, 1.67cqh), 18px);
         font-weight: var(--weight-regular);
@@ -768,7 +832,9 @@ const place = (b: ArtBox) =>
             margin-top: 18px;
         }
 
-        .conductor-reflection {
+        .conductor-reflection,
+        .horizon-glow,
+        .water {
             display: none;
         }
     }

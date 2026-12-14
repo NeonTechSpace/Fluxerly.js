@@ -67,7 +67,10 @@ const npmMark =
     const root = document.querySelector<HTMLElement>("[data-waterline]")
     if (root) {
         // The hero sits outside the night, so the row carries Still itself for its icon swaps
-        const markStill = (mode: string) => root.toggleAttribute("data-still", mode === "still")
+        const markStill = (mode: string) => {
+            const still = mode === "still"
+            if (root.hasAttribute("data-still") !== still) root.toggleAttribute("data-still", still)
+        }
         markStill(getExperience())
         subscribeExperience(markStill)
 
@@ -246,7 +249,8 @@ const npmMark =
             }, 1800)
         })
 
-        render()
+        // Skip redundant DOM rewrites when saved state already matches the server-rendered npm install command
+        if (pm !== "npm" || mode !== "install") render()
     }
 </script>
 
@@ -545,10 +549,17 @@ const npmMark =
         opacity: 0.3;
         transform: translateZ(0) scaleY(-1);
         will-change: opacity;
-        filter: blur(0.45px) url(#still-ripple);
+        /* Fast GPU blur on initial Motion first paint. Still mode and settled Motion apply the SVG ripple filter below */
+        filter: blur(1.1px);
         mask-image: linear-gradient(to top, #000 10%, transparent 90%);
         pointer-events: none;
         user-select: none;
+    }
+
+    .row[data-still] .reflection,
+    :global(html[data-still]) .reflection,
+    :global(.hero[data-scene-settled]) .reflection {
+        filter: blur(0.45px) url(#still-ripple);
     }
 
     /* The options reach 44 px for a finger, without growing on screen */

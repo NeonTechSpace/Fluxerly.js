@@ -4,7 +4,7 @@ import Header from "../components/Header.astro"
 import PageTransitions from "../components/PageTransitions.astro"
 import Seo from "../components/Seo.astro"
 import SiteFooter from "../components/sections/SiteFooter.astro"
-import { mascotArt, mascotSizes, mascotSrcset } from "../lib/art"
+import { mascotArt, mascotAvifSrcset, mascotSizes } from "../lib/art"
 import { homeDescription, homeTitle } from "../lib/seo"
 // The one Outfit file the pages' Latin text needs, asked for with the page instead of after its stylesheet
 import outfitUrl from "@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2?url"
@@ -36,9 +36,9 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
             }
         </style>
         <!-- The homepage's heaviest picture, wanted at the size the hero draws it, asked for before any stylesheet can hold the parser up -->
-        {Astro.url.pathname === "/" && <link rel="preload" as="image" fetchpriority="high" href={mascotArt.small} imagesrcset={mascotSrcset} imagesizes={mascotSizes} />}
+        {Astro.url.pathname === "/" && <link rel="preload" as="image" type="image/avif" fetchpriority="high" href={mascotArt.smallAvif} imagesrcset={mascotAvifSrcset} imagesizes={mascotSizes} />}
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
-        {Astro.url.pathname === "/playground/" && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
+        {(Astro.url.pathname === "/" || Astro.url.pathname === "/playground/") && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
         <Seo title={title} description={description} noindex={noindex} graph={graph} />
         <PageTransitions />
         <!-- The homepage's first frame waits for the whole hero, so a reload never shows the header alone, with the conductor gone,

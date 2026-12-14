@@ -96,9 +96,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         let cachedHeaderBand = 80
         let cachedDiveLimit = 0
         let cachedWideDive = false
+        let measured = false
 
         // Read header, hero and zoom geometry only on init, resize and experience switches so scroll never forces layout
         const measure = () => {
+            measured = true
             cachedZoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
             lastHeroW = heroEl?.offsetWidth ?? 0
             lastHeroH = heroEl?.offsetHeight ?? 0
@@ -161,6 +163,7 @@ const current = Astro.url.pathname.replace(/\/$/, "")
                 cancelAnimationFrame(frame)
                 frame = 0
             }
+            if (!measured) measure()
             const y = window.scrollY
             // Viewport resizes such as folding or unfolding can clamp scrollY downward without user intent
             if (window.innerWidth !== lastViewportW || window.innerHeight !== lastViewportH) {
@@ -316,6 +319,11 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         stackedMedia.addEventListener("change", onLayoutChange)
         if (heroEl && typeof ResizeObserver !== "undefined") {
             const ro = new ResizeObserver(() => {
+                if (!measured) {
+                    measure()
+                    update()
+                    return
+                }
                 if (
                     window.innerWidth === lastViewportW &&
                     window.innerHeight === lastViewportH &&
@@ -337,11 +345,24 @@ const current = Astro.url.pathname.replace(/\/$/, "")
         }).observe(header, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] })
 
         const applyMotion = () => {
-            header.toggleAttribute("data-instant", getExperience() === "still")
+            const still = getExperience() === "still"
+            // Batch layout reads before attribute writes so experience switches never force synchronous layout
             measure()
+            if (header.hasAttribute("data-instant") !== still) header.toggleAttribute("data-instant", still)
             update()
         }
-        applyMotion()
+        if (getExperience() === "still") header.toggleAttribute("data-instant", true)
+        if (window.scrollY > 0) {
+            measure()
+            update()
+        } else {
+            // Defer initial geometry measurement to the next animation frame so startup never forces synchronous layout
+            frame = requestAnimationFrame(() => {
+                frame = 0
+                if (!measured) measure()
+                update()
+            })
+        }
         subscribeExperience(applyMotion)
     }
 </script>

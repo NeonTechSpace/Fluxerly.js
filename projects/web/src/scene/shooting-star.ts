@@ -1,49 +1,49 @@
 // A shooting star once in each breath of the conductor's waves, while they are at their darkest.
 // It falls at the depth of the stars and the dome, high across the open sky between the words and
 // the conductor, above the observatory, and is gone before it reaches the hat. The sky only: the
-// water does not mirror it.
+// water does not mirror it
 
-import { AdditiveBlending, Mesh, ShaderMaterial, type PlaneGeometry } from "three"
+import { mat4Compose2D, mat4Multiply, setBlendMode, uniform1f, uniformMat4, type GLMesh, type GLProgram } from "./gl"
 import type { HeroLayout } from "./layout"
-import { noise, starSeconds, starStart, breathSeconds } from "./rhythm"
-import { shootingStarShader } from "./shaders"
+import { breathSeconds, noise, starSeconds, starStart } from "./rhythm"
 
 // Room past the head for its glow, and half the quad's width, in pixels
 const pad = 12
 const half = 7
 
 export interface ShootingStar {
-    mesh: Mesh<PlaneGeometry, ShaderMaterial>
+    visible: boolean
     place(layout: HeroLayout, focal: number, restHeight: number, ratio: number): void
     update(time: number): void
+    draw(
+        gl: WebGL2RenderingContext,
+        program: GLProgram,
+        quad: GLMesh,
+        viewMatrix: Float32Array,
+        projectionMatrix: Float32Array,
+        modelMat: Float32Array,
+        mvMat: Float32Array,
+    ): void
     dispose(): void
 }
 
-export function createShootingStar(plane: PlaneGeometry, layer: number): ShootingStar {
-    const material = new ShaderMaterial({
-        ...shootingStarShader,
-        uniforms: { uLength: { value: 1 }, uReach: { value: 1 }, uHalf: { value: half }, uAlpha: { value: 0 } },
-        transparent: true,
-        blending: AdditiveBlending,
-        premultipliedAlpha: true,
-        depthTest: false,
-        depthWrite: false,
-    })
-    const mesh = new Mesh(plane, material)
-    mesh.layers.set(layer)
-    // Over the dome, under the ribbon
-    mesh.renderOrder = 2.2
-    mesh.frustumCulled = false
-    // Starts visible so the shader compiles with the rest of the scene. The first frame hides it
-    mesh.visible = true
-
+export function createShootingStar(): ShootingStar {
     let layout: HeroLayout | null = null
     let restHeight = 0
     let depth = 0
     let ratio = 1
+    let x = 0
+    let y = 0
+    let z = 0
+    let rotZ = 0
+    let scaleX = 1
+    let scaleY = 1
+    let length = 1
+    let reach = 1
+    let alpha = 0
 
-    return {
-        mesh,
+    const star: ShootingStar = {
+        visible: false,
 
         place(next, focal, height, depthRatio) {
             layout = next
@@ -54,7 +54,7 @@ export function createShootingStar(plane: PlaneGeometry, layer: number): Shootin
 
         // Runs every frame and allocates nothing
         update(time) {
-            mesh.visible = false
+            star.visible = false
             if (!layout || layout.stacked) return
             const breath = Math.floor(time / breathSeconds)
             const p = (time - starStart(breath)) / starSeconds
@@ -70,25 +70,40 @@ export function createShootingStar(plane: PlaneGeometry, layer: number): Shootin
             const dy = Math.sin(angle)
             // Quick at first, easing as it burns out
             const reached = travel * (1 - (1 - p) ** 1.5)
-            const length = Math.max(1, Math.min(trail, reached + 2))
+            length = Math.max(1, Math.min(trail, reached + 2))
             const headX = fromX + dx * reached
             const headY = fromY + dy * reached
-            const reach = length + pad
+            reach = length + pad
             // The quad's middle, from the tail to just past the head
             const midX = headX - dx * (length - pad) * 0.5
             const midY = headY - dy * (length - pad) * 0.5
-            mesh.position.set((midX - width / 2) * ratio, restHeight + (layout.horizon - midY) * ratio, -depth)
-            mesh.rotation.z = -angle
-            mesh.scale.set(reach * ratio, half * 2 * ratio, 1)
-            const uniforms = material.uniforms
-            uniforms.uLength.value = length
-            uniforms.uReach.value = reach
-            uniforms.uAlpha.value = Math.min(1, p / 0.12) * Math.min(1, (1 - p) / 0.4) * 0.9
-            mesh.visible = true
+            x = (midX - width / 2) * ratio
+            y = restHeight + (layout.horizon - midY) * ratio
+            z = -depth
+            rotZ = -angle
+            scaleX = reach * ratio
+            scaleY = half * 2 * ratio
+            alpha = Math.min(1, p / 0.12) * Math.min(1, (1 - p) / 0.4) * 0.9
+            star.visible = true
         },
 
-        dispose() {
-            material.dispose()
+        draw(gl, program, quad, viewMatrix, projectionMatrix, modelMat, mvMat) {
+            if (!star.visible) return
+            mat4Compose2D(modelMat, x, y, z, rotZ, scaleX, scaleY)
+            mat4Multiply(mvMat, viewMatrix, modelMat)
+            gl.useProgram(program.program)
+            setBlendMode(gl, "additive")
+            uniformMat4(gl, program, "projectionMatrix", projectionMatrix)
+            uniformMat4(gl, program, "modelViewMatrix", mvMat)
+            uniform1f(gl, program, "uLength", length)
+            uniform1f(gl, program, "uReach", reach)
+            uniform1f(gl, program, "uHalf", half)
+            uniform1f(gl, program, "uAlpha", alpha)
+            quad.draw()
         },
+
+        dispose() {},
     }
+
+    return star
 }

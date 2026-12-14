@@ -421,8 +421,10 @@ const bubbles = columns.map((x, index) => ({
                 spritesReady = true
                 return beamSprites as BeamSprite[]
             }
-            // Warm one beam sprite per idle slice after load so scrolling to the footer never stalls
+            // Warm one beam sprite per idle slice only after the hero settles or the visitor nears the footer,
+            // so initial hero paint and WebGL startup never contend with pixel-by-pixel beam baking
             let nextWarmSprite = 0
+            let warmingStarted = false
             const warmNextSprite = () => {
                 if (spritesReady || nextWarmSprite >= beamDefs.length) return
                 beamSprites[nextWarmSprite] ??= makeBeamSprite(beamDefs[nextWarmSprite]!)
@@ -434,8 +436,33 @@ const bubbles = columns.map((x, index) => ({
                 if (window.requestIdleCallback) window.requestIdleCallback(warmNextSprite, { timeout: 3000 })
                 else window.setTimeout(warmNextSprite, 120)
             }
-            if (window.requestIdleCallback) window.requestIdleCallback(warmNextSprite, { timeout: 2500 })
-            else window.setTimeout(warmNextSprite, 800)
+            const startWarming = () => {
+                if (warmingStarted || spritesReady) return
+                warmingStarted = true
+                if (window.requestIdleCallback) window.requestIdleCallback(warmNextSprite, { timeout: 3000 })
+                else window.setTimeout(warmNextSprite, 400)
+            }
+            const heroEl = document.querySelector<HTMLElement>("[data-hero]")
+            if (heroEl && heroEl.dataset.scene !== "live" && heroEl.dataset.scene !== "frame") {
+                window.addEventListener(
+                    "fluxerly:hero-ready",
+                    () => {
+                        window.setTimeout(startWarming, 1200)
+                    },
+                    { once: true },
+                )
+            }
+            if (typeof IntersectionObserver !== "undefined") {
+                const warmObserver = new IntersectionObserver(
+                    ([entry]) => {
+                        if (!entry?.isIntersecting) return
+                        warmObserver.disconnect()
+                        startWarming()
+                    },
+                    { rootMargin: "1200px 0px" },
+                )
+                warmObserver.observe(beamsEl)
+            }
 
             const maxBeamsWidth = 960
             const maxBeamsHeight = 560

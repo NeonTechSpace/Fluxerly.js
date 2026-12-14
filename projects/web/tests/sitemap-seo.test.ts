@@ -431,15 +431,20 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
     assert.ok(urls.length >= 60, `unexpectedly small sitemap (${urls.length} URLs)`)
 
     const listedSet = new Set(urls.map((address) => new URL(address).pathname))
+    const docsIds = new Map<string, Set<string>>()
+    const docsLinks = new Map<string, string>()
     const shinglesByPath = new Map<string, Set<string>>()
     const mainInLinks = new Map<string, Set<string>>()
     for (const pathname of listedSet) mainInLinks.set(pathname, new Set())
 
     for (const address of urls) {
-        const pathname = new URL(address).pathname
+        const { origin, pathname } = new URL(address)
         const htmlPath = pathname === "/" ? join(distDir, "index.html") : join(distDir, pathname.slice(1), "index.html")
         assert.ok(existsSync(htmlPath), `sitemap page missing on disk: ${pathname}`)
         const html = readFileSync(htmlPath, "utf8")
+        if (pathname.startsWith("/docs/")) {
+            docsIds.set(pathname, new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]!)))
+        }
 
         assert.ok(Buffer.byteLength(html) < 2_000_000, `Split the oversized page at ${pathname} before publishing`)
         assert.equal(hasAlternateTextLink(html), false, `${pathname} must not emit rel="alternate" links to llms.txt or .md/.txt files`)
@@ -474,16 +479,14 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
             const attrs = match[1] ?? ""
             const rawHref = readTagAttr(attrs, "href")
             if (!rawHref || /^(?:#|mailto:|tel:|javascript:)/i.test(rawHref)) continue
-            if (/^https?:\/\//i.test(rawHref) && !/^https?:\/\/fluxerly\.neontechspace\.com(?:\/|$)/i.test(rawHref)) continue
-            let resolvedPath: string
-            try {
-                resolvedPath = new URL(rawHref, address).pathname
-            } catch {
-                continue
-            }
-            if (isExcludedFromSearch(resolvedPath)) {
+            const target = new URL(rawHref, address)
+            if (target.origin !== origin) continue
+            if (isExcludedFromSearch(target.pathname)) {
                 const relTokens = (readTagAttr(attrs, "rel") ?? "").toLowerCase().split(/\s+/)
                 assert.ok(relTokens.includes("nofollow"), `${pathname} links excluded target ${rawHref} without rel="nofollow"`)
+            } else {
+                assert.ok(listedSet.has(target.pathname), `${pathname} links missing or noncanonical page ${rawHref}`)
+                if (target.pathname.startsWith("/docs/") && target.hash) docsLinks.set(target.href, pathname)
             }
         }
 
@@ -505,6 +508,12 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
                 mainInLinks.get(target)!.add(pathname)
             }
         }
+    }
+
+    // Feature pages ship with the current site, but published guides come from the release snapshot.
+    for (const [href, source] of docsLinks) {
+        const { pathname, hash } = new URL(href)
+        assert.ok(docsIds.get(pathname)?.has(decodeURIComponent(hash.slice(1))), `${source} links missing section ${href}`)
     }
 
     // No pair of indexable pages may be near-duplicates or subset copies

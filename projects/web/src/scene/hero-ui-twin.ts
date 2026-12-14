@@ -1,12 +1,12 @@
 // Paints a DPR-crisp, glass-accurate 2D twin of the full Hero UI (wordmark, tagline, subline, CTA pills,
-// GitHub coin and npm install waterline bar) onto a Three.js plane at the Conductor's depth (z = -focal).
-// Visible only to refractionCamera once the rising water crosses the horizon so underwater refraction
-// preserves every gradient, specular rim, shadow, SVG icon and exact DOM text line with zero shift.
+// GitHub coin and npm install waterline bar) onto a WebGL2 quad at the Conductor's depth (z = -focal).
+// Visible only to the underwater refraction pass once the rising water crosses the horizon so underwater
+// refraction preserves every gradient, specular rim, shadow, SVG icon and exact DOM text line with zero shift
 
-import { CanvasTexture, LinearFilter, Mesh, NormalBlending, PlaneGeometry, ShaderMaterial } from "three"
+import { createCanvasTexture, type GLCanvasTexture } from "./gl"
 import { scenePixelRatio } from "./still-frame"
 
-const uiTwinShader = {
+export const uiTwinShader = {
     vertexShader: /* glsl */ `
         varying vec2 vUv;
         void main() {
@@ -24,8 +24,13 @@ const uiTwinShader = {
 }
 
 export interface HeroUiTwin {
-    readonly mesh: Mesh
-    readonly texture: CanvasTexture
+    readonly texture: GLCanvasTexture
+    visible: boolean
+    x: number
+    y: number
+    z: number
+    scaleX: number
+    scaleY: number
     paint(stage: HTMLElement, width: number, height: number): void
     dispose(): void
 }
@@ -169,32 +174,31 @@ function drawInsetRimHighlight(ctx: CanvasRenderingContext2D, x: number, y: numb
     ctx.restore()
 }
 
-export function createHeroUiTwin(plane: PlaneGeometry, layer: number): HeroUiTwin {
+export function createHeroUiTwin(gl: WebGL2RenderingContext): HeroUiTwin {
     const canvas = document.createElement("canvas")
     canvas.width = 2
     canvas.height = 2
     const ctx = canvas.getContext("2d")
-    const texture = new CanvasTexture(canvas)
-    texture.minFilter = LinearFilter
-    texture.magFilter = LinearFilter
-    texture.generateMipmaps = false
-    texture.premultiplyAlpha = true
-    const material = new ShaderMaterial({
-        ...uiTwinShader,
-        uniforms: { uMap: { value: texture } },
-        transparent: true,
-        premultipliedAlpha: true,
-        blending: NormalBlending,
-        depthTest: false,
-        depthWrite: false,
-    })
-    const mesh = new Mesh(plane, material)
-    mesh.layers.set(layer)
-    mesh.renderOrder = 4
-    mesh.frustumCulled = false
-    mesh.visible = false
+    const texture = createCanvasTexture(gl, canvas, { flipY: true, premultiplyAlpha: true })
+    const twin: HeroUiTwin = {
+        texture,
+        visible: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        scaleX: 1,
+        scaleY: 1,
+        paint(stage: HTMLElement, width: number, height: number) {
+            paintCanvas(stage, width, height)
+        },
+        dispose() {
+            texture.dispose()
+            canvas.width = 0
+            canvas.height = 0
+        },
+    }
 
-    const paint = (stage: HTMLElement, width: number, height: number) => {
+    const paintCanvas = (stage: HTMLElement, width: number, height: number) => {
         if (!ctx || width < 1 || height < 1) return
         const dpr = typeof window !== "undefined" ? scenePixelRatio() : 1
         const maxW = 2560
@@ -622,14 +626,9 @@ export function createHeroUiTwin(plane: PlaneGeometry, layer: number): HeroUiTwi
         }
 
         ctx.restore()
-        mesh.visible = true
-        texture.needsUpdate = true
+        twin.visible = true
+        texture.update(canvas)
     }
 
-    const dispose = () => {
-        material.dispose()
-        texture.dispose()
-    }
-
-    return { mesh, texture, paint, dispose }
+    return twin
 }

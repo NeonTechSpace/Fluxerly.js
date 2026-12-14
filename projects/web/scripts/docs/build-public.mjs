@@ -497,10 +497,13 @@ async function main() {
             // Addresses that lead to the newest version, and those that must stay out of search results
             await writeFile(join(out, "_redirects"), `${redirects.join("\n")}\n`)
             const hidden = buildVersionHeaders(builds)
-            const homeIndex = await readFile(join(out, "index.html"), "utf8").catch(() => null)
+            const headersPath = join(out, "_headers")
+            const currentHeaders = await readFile(headersPath, "utf8").catch(() => "")
+            const hasHomeBlock = /(?:^|\n)\/\r?\n/.test(currentHeaders)
+            const homeIndex = hasHomeBlock ? null : await readFile(join(out, "index.html"), "utf8").catch(() => null)
             const homeHints = homeIndex ? buildHomeEarlyHints(homeIndex) : ""
             const extraHeaders = [homeHints, hidden].filter(Boolean).join("\n")
-            if (extraHeaders) await appendFile(join(out, "_headers"), `\n${extraHeaders}`)
+            if (extraHeaders) await appendFile(headersPath, `\n${extraHeaders}`)
         },
     })
 

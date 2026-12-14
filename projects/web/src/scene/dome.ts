@@ -4,7 +4,6 @@
 // the struts, hubs, crystalline facet clusters and 360-degree star-cut vertex nodes, so the
 // whole dome is one mesh and one draw call.
 
-import { BufferAttribute, BufferGeometry } from "three"
 import { seededRandom } from "../lib/stars"
 
 type Vec3 = [number, number, number]
@@ -49,9 +48,23 @@ export interface DomeView {
     fadeBottom: number
 }
 
+export interface DomeAttributes {
+    readonly position: Float32Array
+    readonly aBary: Float32Array
+    readonly aHeights: Float32Array
+    readonly aCornersAB: Float32Array
+    readonly aCornerC: Float32Array
+    readonly aPrimary: Float32Array
+    readonly aMajor: Float32Array
+    readonly aSheen: Float32Array
+    readonly aCluster: Float32Array
+    readonly aHubGlow: Float32Array
+}
+
 export interface Dome {
-    geometry: BufferGeometry
-    clusterCount: number
+    readonly attributes: DomeAttributes
+    readonly vertexCount: number
+    readonly clusterCount: number
 }
 
 const frequency = 9
@@ -391,16 +404,20 @@ export function buildDome(view: DomeView): Dome {
         }
     })
 
-    const geometry = new BufferGeometry()
-    geometry.setAttribute("position", new BufferAttribute(position, 3))
-    geometry.setAttribute("aBary", new BufferAttribute(bary, 3))
-    geometry.setAttribute("aHeights", new BufferAttribute(heights, 3))
-    geometry.setAttribute("aCornersAB", new BufferAttribute(cornersAB, 4))
-    geometry.setAttribute("aCornerC", new BufferAttribute(cornerC, 4))
-    geometry.setAttribute("aPrimary", new BufferAttribute(primary, 3))
-    geometry.setAttribute("aMajor", new BufferAttribute(major, 3))
-    geometry.setAttribute("aSheen", new BufferAttribute(sheen, 4))
-    geometry.setAttribute("aCluster", new BufferAttribute(clusterAttr, 4))
-    geometry.setAttribute("aHubGlow", new BufferAttribute(hubGlowAttr, 4))
-    return { geometry, clusterCount }
+    return {
+        attributes: {
+            position,
+            aBary: bary,
+            aHeights: heights,
+            aCornersAB: cornersAB,
+            aCornerC: cornerC,
+            aPrimary: primary,
+            aMajor: major,
+            aSheen: sheen,
+            aCluster: clusterAttr,
+            aHubGlow: hubGlowAttr,
+        },
+        vertexCount: count,
+        clusterCount,
+    }
 }

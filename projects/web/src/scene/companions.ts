@@ -9,13 +9,22 @@
 // own, and every path starts at its rest pose, so scene time zero is the Still frame.
 //
 // In Immersive they notice the pointer: one close by leans a little toward it and brightens, and
-// as the hero scrolls away they rise a little faster than the page, left behind on the surface.
+// as the hero scrolls away they rise a little faster than the page, left behind on the surface
 
-import { LinearFilter, LinearMipmapLinearFilter, Mesh, NormalBlending, ShaderMaterial, Texture, Vector3, type Camera, type PlaneGeometry, type TextureLoader } from "three"
-import { iconSrc, type IconName } from "../lib/art.ts"
+import { iconAvifSrc, iconSrc, supportsAvif, type IconName } from "../lib/art.ts"
 import { looks, specs, type CompanionDepth, type Spec } from "./companion-specs.ts"
+import {
+    bindTextureUnit,
+    mat4Compose2D,
+    mat4Multiply,
+    projectPoint,
+    setBlendMode,
+    uniform1f,
+    uniformMat4,
+    type GLMesh,
+    type GLProgram,
+} from "./gl.ts"
 import { stackedQuery, type HeroLayout } from "./layout.ts"
-import { companionShader } from "./shaders.ts"
 
 const tau = Math.PI * 2
 const degrees = Math.PI / 180
@@ -32,16 +41,68 @@ const noticeIn = 0.35
 const noticeOut = 0.7
 // The pointer rests on a companion inside this share of its height from its middle
 const onShare = 0.45
+// How long a multi-part icon takes to start moving once its parts have taken over from the whole picture
+const partsWake = 2
+
+export interface CompanionTexture {
+    readonly width: number
+    readonly height: number
+    readonly glTexture?: WebGLTexture | null
+    upload?(): void
+    dispose(): void
+}
+
+export interface CompanionLoader {
+    load(url: string): Promise<CompanionTexture>
+    fromElement?(img: HTMLImageElement): Promise<CompanionTexture>
+}
+
+interface PartSpec {
+    src: string
+    left: number
+    top: number
+    width: number
+    height: number
+    move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number }
+}
+
+interface CompanionPart {
+    spec: PartSpec
+    texture: CompanionTexture
+    visible: boolean
+    x: number
+    y: number
+    z: number
+    rotZ: number
+    scaleX: number
+    scaleY: number
+    opacity: number
+    lift: number
+}
 
 interface Companion {
     spec: Spec
-    mesh: Mesh<PlaneGeometry, ShaderMaterial>
     ratio: number
+    haze: number
+    baseOpacity: number
+    texture: CompanionTexture | null
+    loadState: "unloaded" | "loading" | "loaded"
+    partsState: "unloaded" | "loading" | "loaded"
+    visible: boolean
+    wholeVisible: boolean
     // Rest position in world units, and pixel travel converted to world units
     x: number
     y: number
     z: number
     unit: number
+    // Live transform updated each frame
+    posX: number
+    posY: number
+    posZ: number
+    rotZ: number
+    scaleX: number
+    scaleY: number
+    lift: number
     // Its size on screen in hero pixels
     height: number
     // Sine of each phase, so every motion starts from zero
@@ -65,66 +126,79 @@ export interface Under {
     y: number
 }
 
-interface PartSpec {
-    src: string
-    left: number
-    top: number
-    width: number
-    height: number
-    move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number }
-}
-
-// How long a multi-part icon takes to start moving once its parts have taken over from the whole picture
-const partsWake = 2
-const partMaterial = (look: { haze: number; opacity: number }) =>
-    new ShaderMaterial({
-        ...companionShader,
-        uniforms: { uMap: { value: null }, uHaze: { value: look.haze }, uOpacity: { value: look.opacity }, uLift: { value: 1 } },
-        transparent: true,
-        blending: NormalBlending,
-        premultipliedAlpha: true,
-        depthTest: false,
-        depthWrite: false,
-    })
-
 export interface Companions {
-    // Brings the multi-part icons' parts so the page keeps moving while they land. Only the live scene does
-    loadParts(loader: TextureLoader, onAddMesh?: (mesh: Mesh) => void, onInitTexture?: (texture: Texture) => void): Promise<void>
+    readonly count: number
     readonly under: Readonly<Under>
-    load(loader: TextureLoader, heroHeight: number, pixelRatio: number, heroIcons?: ReadonlyMap<string, HTMLImageElement>): Promise<Texture[]>
+    // Brings the multi-part icons' parts so the page keeps moving while they land. Only the live scene does
+    loadParts(loader: CompanionLoader, onInitTexture?: (texture: CompanionTexture) => void): Promise<void>
+    load(
+        loader: CompanionLoader,
+        heroHeight: number,
+        pixelRatio: number,
+        heroIcons?: ReadonlyMap<string, HTMLImageElement>,
+        initialLayout?: HeroLayout | null,
+    ): Promise<CompanionTexture[]>
     place(layout: HeroLayout, focal: number, restHeight: number, pixelRatio?: number): void
     // Gates deferred stacked -> wide companion loads so unfolding at the footer waits until the hero returns to view
     setInView(visible: boolean): void
-    update(time: number, drift: number, dip: number, pointer: Readonly<PointerView>, camera: Camera): void
+    update(time: number, drift: number, dip: number, pointer: Readonly<PointerView>, viewProjMatrix: Float32Array): void
+    drawDepth(
+        gl: WebGL2RenderingContext,
+        program: GLProgram,
+        quad: GLMesh,
+        depth: CompanionDepth,
+        viewMatrix: Float32Array,
+        projectionMatrix: Float32Array,
+        modelMat: Float32Array,
+        mvMat: Float32Array,
+    ): void
     dispose(): void
 }
 
-export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionDepth, number>, layers: Record<CompanionDepth, number>): Companions & { meshes: Mesh[] } {
+export function createCompanions(ratios: Record<CompanionDepth, number>): Companions {
     const items: Companion[] = specs.map((spec) => {
         const look = looks[spec.depth]
-        const material = new ShaderMaterial({
-            ...companionShader,
-            uniforms: { uMap: { value: null }, uHaze: { value: look.haze }, uOpacity: { value: look.opacity }, uLift: { value: 1 } },
-            transparent: true,
-            blending: NormalBlending,
-            premultipliedAlpha: true,
-            depthTest: false,
-            depthWrite: false,
-        })
-        const mesh = new Mesh(plane, material)
-        mesh.layers.set(layers[spec.depth])
-        mesh.renderOrder = look.renderOrder
-        // Starts visible so the shader compiles with the rest of the scene. Placing hides any without art or room
-        mesh.frustumCulled = false
-        return { spec, mesh, ratio: ratios[spec.depth], x: 0, y: 0, z: 0, unit: 1, height: 0, rest: spec.phase.map(Math.sin) as Companion["rest"], attention: 0, lean: 0 }
+        return {
+            spec,
+            ratio: ratios[spec.depth],
+            haze: look.haze,
+            baseOpacity: look.opacity,
+            texture: null,
+            loadState: "unloaded",
+            partsState: "unloaded",
+            visible: false,
+            wholeVisible: true,
+            x: 0,
+            y: 0,
+            z: 0,
+            unit: 1,
+            posX: 0,
+            posY: 0,
+            posZ: 0,
+            rotZ: 0,
+            scaleX: 1,
+            scaleY: 1,
+            lift: 1,
+            height: 0,
+            rest: spec.phase.map(Math.sin) as Companion["rest"],
+            attention: 0,
+            lean: 0,
+        }
     })
     // Multi-part icon pieces are lazy-loaded after hero-ready so icon-parts.json stays off the initial critical bundle
-    const partsOf: { spec: PartSpec; mesh: Mesh<PlaneGeometry, ShaderMaterial> }[][] = items.map(() => [])
+    const partsOf: CompanionPart[][] = items.map(() => [])
     const partsFrom = items.map(() => Infinity)
+    let cachedIconParts: Partial<Record<IconName, { pieces: PartSpec[] }>> | null = null
     let partsRequested = false
+    let activeLoader: CompanionLoader | null = null
+    let activeHeroIcons: ReadonlyMap<string, HTMLImageElement> | undefined
+    let activeOnInitTexture: ((texture: CompanionTexture) => void) | undefined
     // The icons' load held back on a stacked layout, and the last placing to repeat once they arrive
-    let waiting: ((onInitTexture?: (texture: Texture) => void) => Promise<unknown>) | null = null
-    let lastPlace: (() => void) | null = null
+    let waiting: ((onInitTexture?: (texture: CompanionTexture) => void) => Promise<unknown>) | null = null
+    let lastLayout: HeroLayout | null = null
+    let lastFocal = 1
+    let lastRestHeight = 0
+    let pendingFitLoad = false
     let tryPendingUnstack: (() => void) | null = null
     let inView = true
     let latestHeight = 0
@@ -133,7 +207,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
     let disposed = false
     let stopWaiting: (() => void) | null = null
     const under: Under = { index: -1, x: 0, y: 0 }
-    const screen = new Vector3()
+    const ndcScratch: [number, number] = [0, 0]
     let heroWidth = 1
     let heroHeight = 1
     let lastTime = 0
@@ -152,12 +226,16 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
         for (let count = 0; count < 2 && uploadQueue.length > 0; count++) {
             uploadQueue.shift()!()
         }
-        if (uploadQueue.length > 0) uploadRaf = requestAnimationFrame(flushUploads)
+        if (uploadQueue.length > 0) {
+            if (typeof requestAnimationFrame === "function") uploadRaf = requestAnimationFrame(flushUploads)
+            else queueMicrotask(flushUploads)
+        }
     }
 
     const scheduleUploads = () => {
         if (!uploadRaf && !disposed && uploadQueue.length > 0 && canUpload()) {
-            uploadRaf = requestAnimationFrame(flushUploads)
+            if (typeof requestAnimationFrame === "function") uploadRaf = requestAnimationFrame(flushUploads)
+            else queueMicrotask(flushUploads)
         }
     }
 
@@ -179,67 +257,235 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             scheduleUploads()
         })
 
+    const placeItem = (item: Companion, layout: HeroLayout, focal: number, restHeight: number) => {
+        const { ratio, spec, texture } = item
+        item.visible = !layout.stacked && Boolean(texture) && (spec.fits?.(layout) ?? true)
+        if (!texture || texture.height < 1) return
+        // Rest pixels map onto the companion's own depth, like the stars onto theirs
+        const [cx, cy] = spec.place(layout)
+        const height = spec.size * layout.height
+        item.x = (cx - layout.width / 2) * ratio
+        item.y = restHeight + (layout.horizon - cy) * ratio
+        item.z = -focal * ratio
+        item.unit = (layout.height / 1080) * ratio
+        item.height = height
+        item.scaleX = ((height * texture.width) / texture.height) * ratio
+        item.scaleY = height * ratio
+    }
+
+    const reuseDomImage = async (
+        loader: CompanionLoader,
+        heroIcons: ReadonlyMap<string, HTMLImageElement> | undefined,
+        slug: string,
+        needed: number,
+    ): Promise<CompanionTexture | null> => {
+        if (!loader.fromElement) return null
+        const img = heroIcons?.get(slug)
+        if (!img || img.hidden) return null
+        try {
+            if (!(img.complete && img.naturalWidth > 0)) await img.decode()
+        } catch {
+            return null
+        }
+        if (img.naturalWidth < 1 || img.naturalHeight < 1) return null
+        // Trimmed art is narrower than its 320/640 box, so check the loaded variant by filename.
+        // Keep a decoded 320w DOM image when it covers the rendered height cleanly instead of re-fetching 640w
+        if (needed > smallArt * 1.15 && !/-640\.(avif|webp)(?:$|\?)/i.test(img.currentSrc)) return null
+        try {
+            return await loader.fromElement(img)
+        } catch {
+            return null
+        }
+    }
+
+    const loadWholeItem = async (
+        item: Companion,
+        loader: CompanionLoader,
+        stageHeight: number,
+        pixelRatio: number,
+        heroIcons: ReadonlyMap<string, HTMLImageElement> | undefined,
+        useAvif: boolean,
+    ): Promise<CompanionTexture | null> => {
+        if (disposed || item.loadState !== "unloaded") return null
+        item.loadState = "loading"
+        const needed = item.spec.size * stageHeight * pixelRatio
+        const targetWidth: 320 | 640 = needed > smallArt ? 640 : 320
+        const primaryUrl = useAvif ? iconAvifSrc(item.spec.slug, targetWidth) : iconSrc(item.spec.slug, targetWidth)
+        let texture: CompanionTexture
+        try {
+            const reused = await reuseDomImage(loader, heroIcons, item.spec.slug, needed)
+            if (reused) {
+                texture = reused
+            } else if (useAvif) {
+                texture = await loader.load(primaryUrl).catch(() => loader.load(iconSrc(item.spec.slug, targetWidth)))
+            } else {
+                texture = await loader.load(primaryUrl)
+            }
+        } catch (error) {
+            item.loadState = "unloaded"
+            throw error
+        }
+        if (disposed) {
+            texture.dispose()
+            item.loadState = "unloaded"
+            return null
+        }
+        item.texture = texture
+        item.loadState = "loaded"
+        return texture
+    }
+
+    const loadPartsForItem = async (
+        item: Companion,
+        index: number,
+        loader: CompanionLoader,
+        onInitTexture?: (texture: CompanionTexture) => void,
+    ) => {
+        if (disposed || item.partsState !== "unloaded" || !cachedIconParts) return
+        const partSpecs = (cachedIconParts[item.spec.slug]?.pieces ?? []) as PartSpec[]
+        if (!partSpecs.length) {
+            item.partsState = "loaded"
+            return
+        }
+        item.partsState = "loading"
+        let textures: CompanionTexture[]
+        try {
+            // Multi-part sprites in /art/icons/parts/ remain WebP
+            textures = await Promise.all(partSpecs.map((spec) => loader.load(spec.src)))
+        } catch (error) {
+            item.partsState = "unloaded"
+            throw error
+        }
+        if (disposed) {
+            for (const texture of textures) texture.dispose()
+            item.partsState = "unloaded"
+            return
+        }
+        const look = looks[item.spec.depth]
+        const created: CompanionPart[] = partSpecs.map((spec, order) => ({
+            spec,
+            texture: textures[order]!,
+            visible: false,
+            x: 0,
+            y: 0,
+            z: 0,
+            rotZ: 0,
+            scaleX: 1,
+            scaleY: 1,
+            opacity: look.opacity,
+            lift: 1,
+        }))
+        const toUpload = onInitTexture ? textures : textures.filter((texture) => typeof texture.upload === "function")
+        if (toUpload.length > 0) {
+            await Promise.all(
+                toUpload.map((texture) =>
+                    enqueueUpload(() => {
+                        texture.upload?.()
+                        onInitTexture?.(texture)
+                    }),
+                ),
+            )
+        }
+        if (disposed) {
+            for (const part of created) part.texture.dispose()
+            item.partsState = "unloaded"
+            return
+        }
+        partsOf[index] = created
+        partsFrom[index] = lastTime
+        item.partsState = "loaded"
+    }
+
+    const loadNewlyFitting = async () => {
+        if (disposed || waiting || !activeLoader || !lastLayout || lastLayout.stacked || !inView) return
+        const loader = activeLoader
+        const layout = lastLayout
+        const stageHeight = latestHeight || layout.height
+        const pixelRatio = latestPixelRatio
+        const toLoadWhole = items.filter((item) => item.loadState === "unloaded" && (item.spec.fits?.(layout) ?? true))
+        if (toLoadWhole.length > 0) {
+            const useAvif = await supportsAvif()
+            if (disposed) return
+            await Promise.all(
+                toLoadWhole.map(async (item) => {
+                    try {
+                        const texture = await loadWholeItem(item, loader, stageHeight, pixelRatio, activeHeroIcons, useAvif)
+                        if (!texture || disposed) return
+                        await enqueueUpload(() => {
+                            texture.upload?.()
+                            activeOnInitTexture?.(texture)
+                        })
+                        if (!disposed && lastLayout) placeItem(item, lastLayout, lastFocal, lastRestHeight)
+                    } catch (reason) {
+                        if (!disposed) console.warn("A sky icon could not load and stays hidden:", reason)
+                    }
+                }),
+            )
+        }
+        if (disposed || !partsRequested || !cachedIconParts || !lastLayout || lastLayout.stacked) return
+        await Promise.all(
+            items.map(async (item, index) => {
+                if (item.partsState !== "unloaded" || !(item.spec.fits?.(lastLayout!) ?? true)) return
+                try {
+                    await loadPartsForItem(item, index, loader, activeOnInitTexture)
+                } catch (reason) {
+                    if (!disposed) console.warn("The sky's icons stay whole:", reason)
+                }
+            }),
+        )
+    }
+
     return {
-        meshes: items.map((item) => item.mesh),
+        count: items.length,
         under,
 
-        async load(loader, stageHeight, pixelRatio, heroIcons) {
+        async load(loader, stageHeight, pixelRatio, heroIcons, initialLayout) {
             if (disposed) return []
+            activeLoader = loader
+            activeHeroIcons = heroIcons
             if (!latestHeight) latestHeight = stageHeight
             latestPixelRatio = pixelRatio
+            if (initialLayout) lastLayout = initialLayout
             // A stacked layout shows none of them, so it doesn't pay for them
             if (window.matchMedia(stackedQuery).matches) {
                 waiting = async (onInitTexture) => {
-                    const loaded = await this.load(loader, latestHeight || stageHeight, latestPixelRatio || pixelRatio, heroIcons)
+                    activeOnInitTexture = onInitTexture
+                    const loaded = await this.load(loader, latestHeight || stageHeight, latestPixelRatio || pixelRatio, heroIcons, lastLayout)
                     if (disposed) return
-                    if (onInitTexture) {
-                        await Promise.all(loaded.map((texture) => enqueueUpload(() => onInitTexture(texture))))
+                    const toUpload = onInitTexture ? loaded : loaded.filter((texture) => typeof texture.upload === "function")
+                    if (toUpload.length > 0) {
+                        await Promise.all(
+                            toUpload.map((texture) =>
+                                enqueueUpload(() => {
+                                    texture.upload?.()
+                                    onInitTexture?.(texture)
+                                }),
+                            ),
+                        )
                     }
-                    if (!disposed) lastPlace?.()
+                    if (!disposed && lastLayout) {
+                        for (const item of items) placeItem(item, lastLayout, lastFocal, lastRestHeight)
+                    }
                 }
                 return []
             }
-            const reuseDomImage = async (slug: string, needed: number): Promise<Texture | null> => {
-                const img = heroIcons?.get(slug)
-                if (!img || img.hidden) return null
-                try {
-                    await img.decode()
-                } catch {
-                    return null
-                }
-                if (img.naturalWidth < 1 || img.naturalHeight < 1) return null
-                // Trimmed art is narrower than its 320/640 box, so check the loaded variant by filename.
-                // Keep a decoded 320w DOM image when it covers the rendered height cleanly instead of re-fetching 640w
-                if (needed > smallArt * 1.15 && !img.currentSrc.endsWith("-640.webp")) return null
-                const held = document.createElement("canvas")
-                held.width = img.naturalWidth
-                held.height = img.naturalHeight
-                held.getContext("2d")?.drawImage(img, 0, 0)
-                const texture = new Texture(held)
-                texture.needsUpdate = true
-                return texture
-            }
-            return Promise.all(
+            const useAvif = await supportsAvif()
+            if (disposed) return []
+            const layoutForFit = initialLayout ?? lastLayout
+            const results = await Promise.all(
                 items.map(async (item) => {
-                    const needed = item.spec.size * stageHeight * pixelRatio
-                    const targetWidth = needed > smallArt ? 640 : 320
-                    const texture = (await reuseDomImage(item.spec.slug, needed)) ?? (await loader.loadAsync(iconSrc(item.spec.slug, targetWidth)))
-                    if (disposed) {
-                        texture.dispose()
-                        return texture
-                    }
-                    texture.premultiplyAlpha = true
-                    texture.minFilter = LinearMipmapLinearFilter
-                    texture.magFilter = LinearFilter
-                    texture.generateMipmaps = true
-                    item.mesh.material.uniforms.uMap.value = texture
-                    return texture
+                    // Skip fetching companions that do not fit the current viewport; place() loads them lazily if a resize opens room
+                    if (layoutForFit && !(item.spec.fits?.(layoutForFit) ?? true)) return null
+                    return loadWholeItem(item, loader, stageHeight, pixelRatio, heroIcons, useAvif)
                 }),
             )
+            return results.filter((texture): texture is CompanionTexture => texture !== null)
         },
 
-        async loadParts(loader, onAddMesh, onInitTexture) {
+        async loadParts(loader, onInitTexture) {
             if (disposed || partsRequested) return
+            activeLoader = loader
+            activeOnInitTexture = onInitTexture
             // On a screen with no room for them now (or if whole icons are still pending from a stacked load),
             // load the whole icons and their parts once there is room and the hero is in view
             const query = window.matchMedia(stackedQuery)
@@ -254,7 +500,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                     if (whole) {
                         void whole(onInitTexture).then(
                             () =>
-                                this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
+                                this.loadParts(loader, onInitTexture).catch((reason: unknown) => {
                                     if (!disposed) console.warn("The sky's icons stay whole:", reason)
                                 }),
                             (reason: unknown) => {
@@ -262,7 +508,7 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                             },
                         )
                     } else {
-                        void this.loadParts(loader, onAddMesh, onInitTexture).catch((reason: unknown) => {
+                        void this.loadParts(loader, onInitTexture).catch((reason: unknown) => {
                             if (!disposed) console.warn("The sky's icons stay whole:", reason)
                         })
                     }
@@ -284,69 +530,39 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             partsRequested = true
             const { default: iconParts } = await import("../lib/icon-parts.json", { with: { type: "json" } })
             if (disposed) return
+            cachedIconParts = iconParts as Partial<Record<IconName, { pieces: PartSpec[] }>>
             await Promise.all(
                 items.map(async (item, index) => {
-                    const partSpecs = ((iconParts as Partial<Record<IconName, { pieces: PartSpec[] }>>)[item.spec.slug]?.pieces ?? []) as PartSpec[]
-                    if (!partSpecs.length) return
-                    const textures = await Promise.all(partSpecs.map((spec) => loader.loadAsync(spec.src)))
-                    if (disposed) {
-                        for (const texture of textures) texture.dispose()
-                        return
-                    }
-                    const look = looks[item.spec.depth]
-                    const created = partSpecs.map((spec, order) => {
-                        const texture = textures[order]!
-                        texture.premultiplyAlpha = true
-                        texture.minFilter = LinearMipmapLinearFilter
-                        texture.magFilter = LinearFilter
-                        texture.generateMipmaps = true
-                        const mesh = new Mesh(plane, partMaterial(look))
-                        mesh.layers.set(layers[item.spec.depth])
-                        mesh.renderOrder = look.renderOrder + (order + 1) * 0.001
-                        mesh.frustumCulled = false
-                        mesh.visible = false
-                        mesh.material.uniforms.uMap!.value = texture
-                        return { spec, mesh }
-                    })
-                    if (onInitTexture) {
-                        await Promise.all(textures.map((texture) => enqueueUpload(() => onInitTexture(texture))))
-                    }
-                    if (disposed) {
-                        for (const { mesh } of created) {
-                            const texture = mesh.material.uniforms.uMap!.value as Texture | null
-                            texture?.dispose()
-                            mesh.material.dispose()
-                        }
-                        return
-                    }
-                    for (const { mesh } of created) onAddMesh?.(mesh)
-                    partsOf[index] = created
-                    partsFrom[index] = lastTime
+                    if (lastLayout && !(item.spec.fits?.(lastLayout) ?? true)) return
+                    await loadPartsForItem(item, index, loader, onInitTexture)
                 }),
             )
         },
 
         place(layout, focal, restHeight, pixelRatio) {
-            lastPlace = () => this.place(layout, focal, restHeight, pixelRatio)
+            lastLayout = layout
+            lastFocal = focal
+            lastRestHeight = restHeight
             heroWidth = layout.width
             heroHeight = layout.height
             latestHeight = layout.height
             if (pixelRatio !== undefined) latestPixelRatio = pixelRatio
+            let needsLazyLoad = false
             for (const item of items) {
-                const { mesh, ratio, spec } = item
-                const texture = mesh.material.uniforms.uMap.value as Texture | null
-                const image = texture?.image as { width: number, height: number } | undefined
-                mesh.visible = !layout.stacked && Boolean(image) && (spec.fits?.(layout) ?? true)
-                if (!image) continue
-                // Rest pixels map onto the companion's own depth, like the stars onto theirs
-                const [cx, cy] = spec.place(layout)
-                const height = spec.size * layout.height
-                item.x = (cx - layout.width / 2) * ratio
-                item.y = restHeight + (layout.horizon - cy) * ratio
-                item.z = -focal * ratio
-                item.unit = (layout.height / 1080) * ratio
-                item.height = height
-                mesh.scale.set(((height * image.width) / image.height) * ratio, height * ratio, 1)
+                placeItem(item, layout, focal, restHeight)
+                if (
+                    !layout.stacked &&
+                    !waiting &&
+                    activeLoader &&
+                    (item.spec.fits?.(layout) ?? true) &&
+                    (item.loadState === "unloaded" || (partsRequested && item.partsState === "unloaded"))
+                ) {
+                    needsLazyLoad = true
+                }
+            }
+            if (needsLazyLoad && !disposed) {
+                if (inView) void loadNewlyFitting()
+                else pendingFitLoad = true
             }
         },
 
@@ -354,36 +570,41 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             inView = visible
             if (visible && !disposed) {
                 tryPendingUnstack?.()
+                if (pendingFitLoad) {
+                    pendingFitLoad = false
+                    void loadNewlyFitting()
+                }
                 scheduleUploads()
             }
         },
 
         // Runs every frame, so it reads the numbers by index and allocates nothing
-        update(time, drift, dip, pointer, camera) {
+        update(time, drift, dip, pointer, viewProjMatrix) {
             const turns = tau * time
             // Seconds since the last frame. A jump, such as the rest frame drawn for Still, counts as none
             const step = time - lastTime
             const dt = step > 0 && step < 0.25 ? step : 0
             lastTime = time
-            camera.updateMatrixWorld()
             under.index = -1
             let closest = Infinity
             for (let i = 0; i < items.length; i++) {
-                const item = items[i]
+                const item = items[i]!
                 const { path, bob, tilt, phase } = item.spec
                 const rest = item.rest
                 const dx = path[0] * (Math.sin(turns / path[2] + phase[0]) - rest[0])
                 const dy = path[1] * (Math.sin(turns / path[3] + phase[1]) - rest[1]) + bob[0] * (Math.sin(turns / bob[1] + phase[2]) - rest[2])
                 const swing = tilt[1] * (Math.sin(turns / tilt[2] + phase[3]) - rest[3])
                 const rise = looks[item.spec.depth].rise * dip * heroHeight * item.ratio
-                item.mesh.position.set(item.x + dx * item.unit * drift, item.y - dy * item.unit * drift + rise, item.z)
+                item.posX = item.x + dx * item.unit * drift
+                item.posY = item.y - dy * item.unit * drift + rise
+                item.posZ = item.z
 
                 // Where it is on screen, and how near the pointer is to its edge
                 let target = 0
-                if (item.mesh.visible && pointer.notice > 0) {
-                    screen.copy(item.mesh.position).project(camera)
-                    const sx = (screen.x + 1) * 0.5 * heroWidth
-                    const sy = (1 - screen.y) * 0.5 * heroHeight
+                if (item.visible && pointer.notice > 0) {
+                    projectPoint(ndcScratch, item.posX, item.posY, item.posZ, viewProjMatrix)
+                    const sx = (ndcScratch[0] + 1) * 0.5 * heroWidth
+                    const sy = (1 - ndcScratch[1]) * 0.5 * heroHeight
                     const px = pointer.x - sx
                     const py = pointer.y - sy
                     const distance = Math.hypot(px, py)
@@ -403,31 +624,31 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                 item.attention += (target - item.attention) * ease
                 const attention = item.attention * pointer.notice
                 // Toward the pointer: the top leans the way it is
-                item.mesh.rotation.z = (tilt[0] + swing * drift - item.lean * noticeLean * attention) * degrees
-                item.mesh.material.uniforms.uLift.value = 1 + noticeLift * attention
+                item.rotZ = (tilt[0] + swing * drift - item.lean * noticeLean * attention) * degrees
+                item.lift = 1 + noticeLift * attention
 
                 // Its parts, around the place the whole picture has this frame. The whole picture stands aside once they are here
                 const parts = partsOf[i]!
-                const live = time >= partsFrom[i]! && item.mesh.visible
-                item.mesh.material.visible = !live || parts.length === 0
+                const live = time >= partsFrom[i]! && item.visible
+                item.wholeVisible = !live || parts.length === 0
                 if (parts.length) {
                     if (!live) {
-                        if (parts[0]!.mesh.visible) {
-                            for (const part of parts) part.mesh.visible = false
+                        if (parts[0]!.visible) {
+                            for (const part of parts) part.visible = false
                         }
                     } else {
                         const age = Math.min(1, Math.max(0, (time - partsFrom[i]!) / partsWake))
                         const wake = age * age * (3 - 2 * age) * drift
-                        const angle = item.mesh.rotation.z
+                        const angle = item.rotZ
                         const cos = Math.cos(angle)
                         const sin = Math.sin(angle)
                         // The picture's long side is the square the parts were placed in
-                        const side = Math.max(item.mesh.scale.x, item.mesh.scale.y)
+                        const side = Math.max(item.scaleX, item.scaleY)
+                        const baseOpacity = item.baseOpacity
                         for (const part of parts) {
-                            part.mesh.visible = true
+                            part.visible = true
                             const { spec } = part
-                            const uniforms = part.mesh.material.uniforms
-                            uniforms.uLift!.value = item.mesh.material.uniforms.uLift.value
+                            part.lift = item.lift
                             const centerX = spec.left + spec.width / 2 - 0.5
                             const centerY = 0.5 - spec.top - spec.height / 2
                             let localX = centerX * side
@@ -447,12 +668,64 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
                                 localY = aroundY + fromX * s + fromY * c - move.y * side * wave
                             } else if (move && move.kind === "pulse") {
                                 const wave = 0.5 - 0.5 * Math.cos((turns / move.seconds) % tau)
-                                uniforms.uOpacity!.value = looks[item.spec.depth].opacity * (1 - 0.7 * wave * wake)
+                                part.opacity = baseOpacity * (1 - 0.7 * wave * wake)
                             }
-                            part.mesh.position.set(item.mesh.position.x + localX * cos - localY * sin, item.mesh.position.y + localX * sin + localY * cos, item.mesh.position.z)
-                            part.mesh.rotation.z = angle + turn
-                            part.mesh.scale.set(spec.width * side, spec.height * side, 1)
+                            part.x = item.posX + localX * cos - localY * sin
+                            part.y = item.posY + localX * sin + localY * cos
+                            part.z = item.posZ
+                            part.rotZ = angle + turn
+                            part.scaleX = spec.width * side
+                            part.scaleY = spec.height * side
                         }
+                    }
+                }
+            }
+        },
+
+        drawDepth(gl, program, quad, depth, viewMatrix, projectionMatrix, modelMat, mvMat) {
+            let bound = false
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i]!
+                if (!item.visible || item.spec.depth !== depth) continue
+                if (item.wholeVisible) {
+                    const glTex = item.texture?.glTexture
+                    if (!glTex) continue
+                    if (!bound) {
+                        bound = true
+                        gl.useProgram(program.program)
+                        setBlendMode(gl, "premultiplied")
+                        uniformMat4(gl, program, "projectionMatrix", projectionMatrix)
+                        gl.bindVertexArray(quad.vao)
+                    }
+                    mat4Compose2D(modelMat, item.posX, item.posY, item.posZ, item.rotZ, item.scaleX, item.scaleY)
+                    mat4Multiply(mvMat, viewMatrix, modelMat)
+                    uniformMat4(gl, program, "modelViewMatrix", mvMat)
+                    uniform1f(gl, program, "uHaze", item.haze)
+                    uniform1f(gl, program, "uOpacity", item.baseOpacity)
+                    uniform1f(gl, program, "uLift", item.lift)
+                    bindTextureUnit(gl, program, "uMap", 0, glTex)
+                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+                } else {
+                    const parts = partsOf[i]!
+                    for (let p = 0; p < parts.length; p++) {
+                        const part = parts[p]!
+                        const glTex = part.texture.glTexture
+                        if (!part.visible || !glTex) continue
+                        if (!bound) {
+                            bound = true
+                            gl.useProgram(program.program)
+                            setBlendMode(gl, "premultiplied")
+                            uniformMat4(gl, program, "projectionMatrix", projectionMatrix)
+                            gl.bindVertexArray(quad.vao)
+                        }
+                        mat4Compose2D(modelMat, part.x, part.y, part.z, part.rotZ, part.scaleX, part.scaleY)
+                        mat4Multiply(mvMat, viewMatrix, modelMat)
+                        uniformMat4(gl, program, "modelViewMatrix", mvMat)
+                        uniform1f(gl, program, "uHaze", item.haze)
+                        uniform1f(gl, program, "uOpacity", part.opacity)
+                        uniform1f(gl, program, "uLift", part.lift)
+                        bindTextureUnit(gl, program, "uMap", 0, glTex)
+                        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
                     }
                 }
             }
@@ -463,23 +736,23 @@ export function createCompanions(plane: PlaneGeometry, ratios: Record<CompanionD
             if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
                 window.removeEventListener("fluxerly:hero-glide", onHeroGlide)
             }
-            if (uploadRaf) {
+            if (uploadRaf && typeof cancelAnimationFrame === "function") {
                 cancelAnimationFrame(uploadRaf)
                 uploadRaf = 0
             }
             while (uploadQueue.length > 0) uploadQueue.shift()!()
             stopWaiting?.()
             waiting = null
-            lastPlace = null
-            for (const { mesh } of partsOf.flat()) {
-                const texture = mesh.material.uniforms.uMap!.value as Texture | null
-                texture?.dispose()
-                mesh.material.dispose()
+            lastLayout = null
+            activeLoader = null
+            activeHeroIcons = undefined
+            activeOnInitTexture = undefined
+            for (const part of partsOf.flat()) {
+                part.texture.dispose()
             }
-            for (const { mesh } of items) {
-                const texture = mesh.material.uniforms.uMap.value as Texture | null
-                texture?.dispose()
-                mesh.material.dispose()
+            for (const item of items) {
+                item.texture?.dispose()
+                item.texture = null
             }
         },
     }

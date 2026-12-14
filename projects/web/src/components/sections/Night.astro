@@ -229,6 +229,8 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
         window.addEventListener("scroll", revealFirstReply, { passive: true })
         window.addEventListener("fluxerly:hero-glide", revealFirstReply)
 
+        const heroEl = document.querySelector<HTMLElement>("[data-hero]")
+        const atHeroTop = Boolean(heroEl) && window.scrollY === 0 && location.hash.length <= 1
         const update = () => {
             const still = isStill()
             if (!still && night.hasAttribute("data-still")) revealPassedRise()
@@ -237,7 +239,8 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
         update()
         subscribeExperience(update)
         night.classList.add("js")
-        revealPassedRise()
+        // At scrollY = 0 with a hero above, IntersectionObserver handles any visible rise items without forcing layout on load
+        if (!atHeroTop) revealPassedRise()
 
         // Pause the underwater plankton and margin bubbles while Night is off screen or during a Hero glide
         const oceanWater = night.querySelector<HTMLElement>("[data-ocean-water]")
@@ -1556,59 +1559,71 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
             wakeSignal()
         }
         subscribeExperience(onTimeChange)
-        // Below-the-fold layout and SVG bead setup cost ~100 ms on load. Defer it until after the hero's live
-        // ocean fade-in settles, the visitor scrolls, or a fallback timer fires so the hero starts unblocked
-        const heroEl = document.querySelector<HTMLElement>("[data-hero]")
-        const nearFold = isStill() || window.scrollY > 0 || location.hash.length > 1 || !heroEl || heroEl.dataset.scene === "live" || night.getBoundingClientRect().top < window.innerHeight - 2
-        if (nearFold) {
+        // Below-the-fold layout and SVG bead setup cost ~100 ms on load. When resting at the top of the hero,
+        // avoid synchronous measurement and defer until hero-ready / first scroll / idle (or after first paint in Still)
+        if (!atHeroTop) {
             build()
+        } else if (isStill()) {
+            const onFirstScroll = () => {
+                window.removeEventListener("scroll", onFirstScroll)
+                ensureBuilt()
+            }
+            window.addEventListener("scroll", onFirstScroll, { passive: true })
+            requestAnimationFrame(() => {
+                deferredTimer = window.setTimeout(() => {
+                    deferredTimer = 0
+                    window.removeEventListener("scroll", onFirstScroll)
+                    ensureBuilt()
+                }, 0)
+            })
         } else {
+            const scheduleIdleBuild = () => {
+                if (built) return
+                // Wait past the ocean canvas's fade-in so UpdateLayoutTree never lands mid-reveal
+                if (deferredTimer) window.clearTimeout(deferredTimer)
+                deferredTimer = window.setTimeout(() => {
+                    deferredTimer = 0
+                    if (built) return
+                    if (isHeroGliding()) {
+                        pendingRebuild = true
+                        return
+                    }
+                    if (window.requestIdleCallback) {
+                        deferredIdle = window.requestIdleCallback(
+                            () => {
+                                deferredIdle = 0
+                                if (isHeroGliding()) {
+                                    pendingRebuild = true
+                                    return
+                                }
+                                ensureBuilt()
+                            },
+                            { timeout: 1200 },
+                        )
+                    } else {
+                        ensureBuilt()
+                    }
+                }, 650)
+            }
             const onFirstScroll = () => {
                 if (isHeroGliding()) return
                 window.removeEventListener("scroll", onFirstScroll)
                 ensureBuilt()
             }
             window.addEventListener("scroll", onFirstScroll, { passive: true })
-            window.addEventListener(
-                "fluxerly:hero-ready",
-                () => {
-                    if (built) return
-                    // Wait past the ocean canvas's 450 ms fade-in so UpdateLayoutTree never lands mid-reveal
-                    if (deferredTimer) window.clearTimeout(deferredTimer)
-                    deferredTimer = window.setTimeout(() => {
-                        deferredTimer = 0
-                        if (built) return
-                        if (isHeroGliding()) {
-                            pendingRebuild = true
-                            return
-                        }
-                        if (window.requestIdleCallback) {
-                            deferredIdle = window.requestIdleCallback(
-                                () => {
-                                    deferredIdle = 0
-                                    if (isHeroGliding()) {
-                                        pendingRebuild = true
-                                        return
-                                    }
-                                    ensureBuilt()
-                                },
-                                { timeout: 1200 },
-                            )
-                        } else {
-                            ensureBuilt()
-                        }
-                    }, 650)
-                },
-                { once: true },
-            )
-            deferredTimer = window.setTimeout(() => {
-                deferredTimer = 0
-                if (isHeroGliding()) {
-                    pendingRebuild = true
-                    return
-                }
-                ensureBuilt()
-            }, 4000)
+            if (heroEl?.dataset.scene === "live") {
+                scheduleIdleBuild()
+            } else {
+                window.addEventListener("fluxerly:hero-ready", scheduleIdleBuild, { once: true })
+                deferredTimer = window.setTimeout(() => {
+                    deferredTimer = 0
+                    if (isHeroGliding()) {
+                        pendingRebuild = true
+                        return
+                    }
+                    ensureBuilt()
+                }, 4000)
+            }
         }
     }
 </script>

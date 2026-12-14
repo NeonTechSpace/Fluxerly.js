@@ -125,6 +125,8 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     if (!slot || !conductor) return null
 
     const supportsScrollTimeline = typeof CSS !== "undefined" && CSS.supports("animation-timeline", "scroll()")
+    // Read layout visibility BEFORE mutating DOM (slot.append / conductor.style) to avoid forced synchronous layout
+    let inView = hero.getBoundingClientRect().bottom > -64
     const world = createWorld(hero, { wavesImage: wavesImage ?? preloadWavesGlow() })
     if (!world) return null
     const canvas = world.canvas
@@ -184,6 +186,9 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     let softwareTimer = 0
     let warmIdleId = 0
     let warmTimeoutId = 0
+    let underwaterWarmed = false
+    let settleTimer = 0
+    let settleDone = false
     let partsIdleId = 0
     let partsTimeoutId = 0
     let resizeRaf = 0
@@ -421,6 +426,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             cancelGlide()
         }
         if (trackPointer && immersive && inView && world.layout && pointer.inside) watchPointer()
+        if (loaded && !disposed && !released && !world.underwaterReady && pageY > heroTop + 12) warmUnderwaterNow(true)
     }
     const onScroll = () => {
         if (glideWriting) return
@@ -430,7 +436,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     const measurePage = () => {
         const heroBox = hero.getBoundingClientRect()
-        const stageBox = stagePin.getBoundingClientRect()
+        const stageBox = world.layout ?? (stagePin === hero ? heroBox : stagePin.getBoundingClientRect())
         syncScroll(false)
         heroLeft = heroBox.left + pageX
         heroTop = heroBox.top + pageY
@@ -500,14 +506,25 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
     }
 
+    const warmUnderwaterNow = (force = false) => {
+        if ((!force && world.software) || disposed || released || !world.layout || world.layout.stacked) return
+        if (underwaterWarmed && world.underwaterReady) return
+        underwaterWarmed = true
+        cancelDeferredWarm()
+        world.warmUnderwater()
+    }
+
     const scheduleWarmUnderwater = () => {
         // Software WebGL compiles submerge shaders lazily only when the visitor dives, avoiding load-time stalls
-        if (world.software || disposed || released) return
+        if (world.software || disposed || released || underwaterWarmed || !world.layout || world.layout.stacked) return
         cancelDeferredWarm()
         const run = () => {
             warmIdleId = 0
             warmTimeoutId = 0
-            if (!disposed && !released) world.warmUnderwater()
+            if (!disposed && !released && !underwaterWarmed && world.layout && !world.layout.stacked) {
+                underwaterWarmed = true
+                world.warmUnderwater()
+            }
         }
         if (window.requestIdleCallback) warmIdleId = window.requestIdleCallback(run, { timeout: 2000 })
         else warmTimeoutId = window.setTimeout(run, 400)
@@ -515,7 +532,8 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     const scheduleFrame = () => {
         if (released || (!running && activeTweens === 0)) return
-        if (world.software && !glideActive && activeTweens === 0) {
+        // Keep the 80ms software throttle active during immerse/glow tweens so software WebGL never pegs CPU while face loads
+        if (world.software && !glideActive) {
             if (rafId || softwareTimer) return
             softwareTimer = window.setTimeout(() => {
                 softwareTimer = 0
@@ -644,13 +662,16 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
         const motion = state.motion
         const immerse = state.immerse
+        // Gate pointer parallax by immerse so moving the pointer during the WebGL fade-in never ghosts against static DOM layers
+        const px = state.px * immerse
+        const py = state.py * immerse
         const restHeight = layout.waterLine - layout.horizon
         const swayX = swayWide * Math.sin((tau * t) / swayWideSeconds) + swayShort * Math.sin((tau * t) / swayShortSeconds)
         const rise = swayRise * Math.sin((tau * t) / swayRiseSeconds)
         const figureX = figureWidth * Math.sin((tau * t) / figureSeconds) * immerse * motion
         const figureY = figureWidth * 0.5 * Math.sin((2 * tau * t) / figureSeconds) * immerse * motion
         const approach = state.dip
-        const rawHeight = restHeight * (1 - state.py * parallaxY + rise * motion) * (1 - dipDrop * approach) - figureY * layout.width
+        const rawHeight = restHeight * (1 - py * parallaxY + rise * motion) * (1 - dipDrop * approach) - figureY * layout.width
         // Keep the camera strictly above the water surface (y = 0) at every pointer position and viewport width
         const height = Math.max(Math.max(8, restHeight * 0.14), rawHeight)
         const stageTop = stageViewportTop()
@@ -678,7 +699,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         pose.time = t
         pose.bob = -bobPixels * 0.5 * (1 - Math.cos((tau * t) / bobSeconds)) * motion
         pose.breath = 1 + breathAmount * 0.5 * (1 - Math.cos((tau * t) / breathSeconds)) * motion
-        pose.shiftX = (state.px * parallaxX + swayX * motion + figureX) * layout.width
+        pose.shiftX = (px * parallaxX + swayX * motion + figureX) * layout.width
         pose.shiftY = restHeight - height
         pose.lift = nextLift
         pose.dip = state.dip
@@ -705,15 +726,18 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
         const faceGlow = Math.max(state.glow, lean * 0.6 * motion, copied * 0.9 * motion)
         pose.glow = Math.max(faceGlow, mouthCharge * 0.95 * motion)
-        const tilt = (swayDegrees * Math.sin((tau * t) / swayDegreesSeconds) + leanDegrees * state.px) * motion
+        const tilt = (swayDegrees * Math.sin((tau * t) / swayDegreesSeconds) + leanDegrees * px) * motion
         pose.tilt = (tilt * Math.PI) / 180
         pose.notice = immerse * motion
         pose.pointerX = pointer.inside ? pointer.x - heroLeft + pageX : -1e5
         pose.pointerY = pointer.inside ? pointer.y - stageTop : -1e5
 
+        if (!disposed && !layout.stacked && pose.dive > 0.001 && !world.underwaterReady) {
+            warmUnderwaterNow(true)
+        }
         // Keep real DOM copy, npm bar and Conductor live across Phase 1 dry air (dive < 0.195) with zero shift
         // or flattening, then hand off 1:1 (snellT = 0) right as the rising water surface reaches the horizon
-        const submerged = !disposed && !layout.stacked && pose.dive >= 0.195
+        const submerged = !disposed && !layout.stacked && world.underwaterReady && pose.dive >= 0.195
         const faceOffscreen = submerged && pose.horizonScreenY < -8
         const settledUnderwater = submerged && pose.dive >= 0.999 && !pose.gliding
 
@@ -761,8 +785,8 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                     faceFrame.glow = faceGlow
                     faceFrame.charge = charge
                     faceFrame.chargeLevel = mouthCharge * wake
-                    faceFrame.viewX = state.px
-                    faceFrame.viewY = state.py
+                    faceFrame.viewX = px
+                    faceFrame.viewY = py
                     face.render(faceFrame)
                     if (!submerged) {
                         cap?.render(faceState.cap)
@@ -819,7 +843,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         // Fade CSS .reflection via opacity alone (keeping visibility visible) so crossing dive = 0.185 never
         // re-rasterizes the #still-ripple SVG filter mid-motion
         if (waterlineReflection) {
-            if (!disposed && !layout.stacked && pose.dive > 0.001) {
+            if (!disposed && !layout.stacked && world.underwaterReady && pose.dive > 0.001) {
                 const reflFade = 1 - smooth(0.06, 0.185, pose.dive)
                 setWaterlineReflection(reflFade > 0.005 ? (0.3 * reflFade).toFixed(4) : "0")
             } else {
@@ -846,9 +870,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         scheduleFrame()
     }
 
-    // The sky renders only while some of the hero is on screen. Below it, a frame nobody sees would
-    // still cost the GPU a full redraw of the scene on every frame of the reader's scroll
-    let inView = hero.getBoundingClientRect().bottom > -64
+    // Visibility was read before DOM mutation so createHeroScene triggers no forced synchronous layout
 
     const syncFaceMoving = (active: boolean) => {
         const next = active && running && face !== null
@@ -867,12 +889,13 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         if (!resized) return
         const nowStacked = world.layout?.stacked ?? false
         if (nowStacked) {
+            underwaterWarmed = false
             resetSubmergedDom()
             pose.lift = 0
             pose.dive = 0
             pose.dip = 0
             state.dip = 0
-        } else if (prevStacked) {
+        } else if (prevStacked && faceDone) {
             scheduleWarmUnderwater()
         }
         syncWheelListener()
@@ -882,7 +905,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         if (running || !loaded || released || document.hidden || !inView) return
         running = true
         lastTickTime = -1
-        const faceHidden = !disposed && !world.layout?.stacked && pose.dive >= 0.195 && pose.horizonScreenY < -8
+        const faceHidden = !disposed && !world.layout?.stacked && world.underwaterReady && pose.dive >= 0.195 && pose.horizonScreenY < -8
         syncFaceMoving(!faceHidden)
         scheduleFrame()
     }
@@ -1006,7 +1029,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     }
 
     const conductorBoxScale = (layout: NonNullable<typeof world.layout>) => {
-        if (layout.stacked || pose.dive < 0.195) return { invScaleX: 1, totalInvY: 1 }
+        if (layout.stacked || !world.underwaterReady || pose.dive < 0.195) return { invScaleX: 1, totalInvY: 1 }
         const snellT = snellProgress(pose.dive)
         const frame = getUnderwaterFrame(layout)
         const midAbove = Math.max(0, layout.horizon - (layout.conductor.top + layout.conductor.height * 0.5))
@@ -1022,7 +1045,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     const conductorPoint = (u: number, v: number) => {
         const layout = world.layout!
         const box = layout.conductor
-        if (!layout.stacked && pose.dive >= 0.195) {
+        if (!layout.stacked && world.underwaterReady && pose.dive >= 0.195) {
             // Exact closed-form forward projection matching submergeShader's single-act Snell mapping
             const snellT = snellProgress(pose.dive)
             const frame = getUnderwaterFrame(layout)
@@ -1151,6 +1174,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
 
         if (deltaY > 0 && y >= heroTop - 2 && y < land - 8) {
+            warmUnderwaterNow(true)
             startGlideTo(land, now, true, undefined, deltaY)
             event.preventDefault()
         } else if (deltaY < 0 && y > heroTop + 4) {
@@ -1245,10 +1269,38 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
     }
 
+    const clearSettle = () => {
+        if (settleTimer) {
+            window.clearTimeout(settleTimer)
+            settleTimer = 0
+        }
+        canvas.removeEventListener("transitionend", onSettleEnd)
+    }
+
+    const finishSettle = () => {
+        if (settleDone) return
+        settleDone = true
+        clearSettle()
+        canvas.style.transition = ""
+        if (disposed || released) return
+        state.opacity = 1
+        canvas.style.opacity = "1"
+        if (conductorOwner === owner) hero.dataset.sceneSettled = ""
+        const frame = slot.querySelector<HTMLCanvasElement>("canvas[data-scene-frame]")
+        if (frame) hideFrame(frame)
+    }
+
+    const onSettleEnd = (event: TransitionEvent) => {
+        if (event.target === canvas && event.propertyName === "opacity") finishSettle()
+    }
+
     const release = () => {
         if (released) return
         released = true
         disposed = true
+        clearSettle()
+        settleDone = true
+        canvas.style.transition = ""
         killAllTweens()
         stop()
         clearSoftwareTimer()
@@ -1273,6 +1325,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         canvas.removeEventListener("webglcontextlost", onContextLost)
         listening.abort()
         if (conductorOwner === owner) {
+            delete hero.dataset.sceneSettled
             conductor.style.transform = ""
             conductor.style.opacity = ""
             conductor.style.willChange = ""
@@ -1309,6 +1362,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     const onContextLost = () => {
         if (hero.dataset.scene === "live" && conductorOwner === owner) {
             delete hero.dataset.scene
+            delete hero.dataset.sceneSettled
             const frame = stillFrame(hero)
             if (frame) hideFrame(frame)
         }
@@ -1317,8 +1371,15 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     canvas.addEventListener("webglcontextlost", onContextLost)
 
     let faceStarted = false
+    let faceDone = false
     let partsStarted = false
     let partsDeferred = false
+
+    const finishStage2 = () => {
+        faceDone = true
+        scheduleWarmUnderwater()
+        scheduleParts()
+    }
 
     const startParts = () => {
         if (partsStarted || disposed || released || conductorOwner !== owner) return
@@ -1343,32 +1404,56 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     type FaceModules = [typeof import("./face"), typeof import("./face-life"), typeof import("./cap"), typeof import("./bow")]
 
-    // Stage 2: download face, cap and bow after world.load() finishes uncontested, mount the living face
-    // immediately once its textures upload, and let cap and bow attach independently without blocking it
+    const mascotEl = conductor.querySelector<HTMLImageElement>("[data-mascot]")
+
+    // Stage 2: Mount the living face immediately once its textures upload (after Sky Frame 1 renders),
+    // and let cap and bow attach independently without blocking it
     const startFace = (prefetched?: Promise<FaceModules> | null) => {
         if (faceStarted || released) return
         faceStarted = true
         if (!faceSlot) {
-            scheduleParts()
+            finishStage2()
             return
         }
         const modules = prefetched ?? Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
         void modules
             .then(([{ createFace }, { createFaceLife }, { createCap }, { createBow }]) => {
                 if (disposed || released || conductorOwner !== owner) return
-                const made = createFace(faceSlot, world.software)
+                let boundFace: Face | null = null
+                let boundCap: Cap | null = null
+                let boundBow: Bow | null = null
+                let faceFailed = false
+                const handleFaceLost = () => {
+                    faceFailed = true
+                    if (pendingFace === boundFace) pendingFace = null
+                    if (face === boundFace) {
+                        face = null
+                        life = null
+                        faceFrame = null
+                        world.setFace(null)
+                        syncFaceMoving(false)
+                    }
+                    if (pendingCap === boundCap) pendingCap = null
+                    if (pendingBow === boundBow) pendingBow = null
+                    if (cap === boundCap) cap = null
+                    if (bow === boundBow) bow = null
+                    boundCap?.release()
+                    boundBow?.release()
+                }
+                const made = createFace(faceSlot, world.software, handleFaceLost)
                 if (!made) {
-                    scheduleParts()
+                    finishStage2()
                     return
                 }
                 const madeLife = createFaceLife(seededRandom(4817), quietAt)
                 const madeCap = createCap(conductor)
-                const mascot = conductor.querySelector<HTMLImageElement>("[data-mascot]")
-                const madeBow = mascot ? createBow(conductor, mascot) : null
+                const madeBow = mascotEl ? createBow(conductor, mascotEl) : null
+                boundFace = made
+                boundCap = madeCap
+                boundBow = madeBow
                 pendingFace = made
                 pendingCap = madeCap
                 pendingBow = madeBow
-                let faceFailed = false
 
                 void madeCap.load(skyReady).then(
                     () => {
@@ -1410,7 +1495,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
                 return made.load(skyReady).then(
                     () => {
-                        if (disposed || released || conductorOwner !== owner) {
+                        if (disposed || released || conductorOwner !== owner || faceFailed) {
                             if (pendingFace === made) pendingFace = null
                             made.release()
                             return
@@ -1421,15 +1506,14 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                         faceFrame = { time: 0, wake: 0, state: madeLife.update(faceMood), glow: 0, charge: 0, chargeLevel: 0, viewX: 0, viewY: 0 }
                         face = made
                         world.setFace(made.canvas)
-                        syncFaceMoving(!(!disposed && !world.layout?.stacked && pose.dive >= 0.195 && pose.horizonScreenY < -8))
+                        syncFaceMoving(!(!disposed && !world.layout?.stacked && world.underwaterReady && pose.dive >= 0.195 && pose.horizonScreenY < -8))
                         faceFrom = sceneTime
-                        // Its first frame at rest, then it fades in over the painted glass, whose sharpness differs a little
+                        // Render Frame 1 at rest (painted glass) synchronously before revealing so there is zero blank flash
                         if (inView && !document.hidden) tick(nowSeconds())
-                        requestAnimationFrame(() => {
-                            if (!disposed && !released && face === made) made.canvas.dataset.on = ""
-                        })
-                        // Stage 3: load multi-part companion sprites only after the living face has mounted
-                        scheduleParts()
+                        else made.render(faceFrame)
+                        made.canvas.dataset.on = ""
+                        // Stage 3: Warm underwater shaders and load multi-part companion sprites only after the living face has mounted
+                        finishStage2()
                     },
                     (reason) => {
                         faceFailed = true
@@ -1442,14 +1526,30 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                         made.release()
                         madeCap.release()
                         madeBow?.release()
-                        scheduleParts()
+                        finishStage2()
                     },
                 )
             })
             .catch((reason) => {
                 if (!disposed && !released) console.warn("The conductor's face stays as painted:", reason)
-                scheduleParts()
+                finishStage2()
             })
+    }
+
+    // Parallel Stage-2 network prefetch while world.load() runs (mascotHere has already resolved in Motion mode):
+    // downloads the face runtime chunk, pack.bin, cap and bow assets in parallel while keeping WebGL2 context creation,
+    // shader compilation and DOM mounting strictly gated after Sky Frame 1 renders
+    let prefetchedFaceModules: Promise<FaceModules> | null = null
+    if (faceSlot) {
+        prefetchedFaceModules = Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
+        void prefetchedFaceModules.then(
+            ([{ prefetchFacePack }, , , { prefetchCapAndBow }]) => {
+                if (disposed || released || conductorOwner !== owner) return
+                void prefetchFacePack()
+                prefetchCapAndBow(mascotEl)
+            },
+            () => {},
+        )
     }
 
     world
@@ -1468,25 +1568,19 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             start()
             hero.dataset.scene = "live"
             window.dispatchEvent(new Event("fluxerly:hero-ready"))
-            scheduleWarmUnderwater()
-            let faceModules: Promise<FaceModules> | null = null
-            if (!world.software && faceSlot) {
-                faceModules = Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
-                void faceModules.catch(() => {})
-            }
-            // Let the first live sky frame paint before compiling face shaders and mounting live face layers
-            requestAnimationFrame(() => {
-                if (!disposed && !released && conductorOwner === owner) {
-                    signalSkyReady()
-                    if (world.software) window.setTimeout(() => startFace(), 0)
-                    else startFace(faceModules)
-                }
-            })
-            // Once the live sky covers the Still frame, the frame stops costing a layer. Leaving repaints it
-            const frame = slot.querySelector<HTMLCanvasElement>("canvas[data-scene-frame]")
-            tweenTo("opacity", 1, 0.45, power2Out, () => {
-                if (frame) hideFrame(frame)
-            })
+            // Warm underwater immediately if the page loaded already scrolled past the top of the Hero
+            if (pageY > heroTop + 12) warmUnderwaterNow(true)
+            // Sky Frame 1 has already rendered: release Stage-2 GPU compile and mount without an extra rAF delay on hardware GPUs
+            signalSkyReady()
+            if (world.software) window.setTimeout(() => startFace(prefetchedFaceModules), 0)
+            else startFace(prefetchedFaceModules)
+            // Compositor-driven 260ms fade-in so software WebGL throttling never stutters the reveal,
+            // marking data-scene-settled once opacity reaches 1 so .stage-pin::after never disappears early
+            canvas.style.transition = "opacity 260ms ease-out"
+            canvas.addEventListener("transitionend", onSettleEnd)
+            canvas.style.opacity = "1"
+            state.opacity = 1
+            settleTimer = window.setTimeout(finishSettle, 280)
         })
         .catch(() => {
             release()
@@ -1503,6 +1597,14 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             cancelDeferredWarm()
             cancelDeferredParts()
             world.cancelWarm()
+            if (!settleDone) {
+                const currentOpacity = Number.parseFloat(getComputedStyle(canvas).opacity)
+                clearSettle()
+                settleDone = true
+                canvas.style.transition = ""
+                state.opacity = Number.isFinite(currentOpacity) ? currentOpacity : 1
+                canvas.style.opacity = state.opacity.toFixed(4)
+            }
             if (pendingFace && pendingFace !== face) {
                 pendingFace.release()
                 pendingFace = null
@@ -1519,7 +1621,10 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             world.setFace(null)
             cancelGlide()
             setImmersive(false)
-            if (conductorOwner === owner) delete hero.dataset.scene
+            if (conductorOwner === owner) {
+                delete hero.dataset.scene
+                delete hero.dataset.sceneSettled
+            }
             if (!loaded) {
                 // Still loading. The load handler releases everything
                 if (immediate) release()
@@ -1552,7 +1657,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                     lastConductorOpacity = ""
                 }
                 const holdY = pose.bob - pose.shiftY - pose.lift + state.sinkHold
-                const tilt = (swayDegrees * Math.sin((tau * sceneTime) / swayDegreesSeconds) + leanDegrees * state.px) * state.motion
+                const tilt = (swayDegrees * Math.sin((tau * sceneTime) / swayDegreesSeconds) + leanDegrees * state.px * state.immerse) * state.motion
                 conductor.style.transform = `translate3d(${(-pose.shiftX / zoom).toFixed(2)}px, ${(holdY / zoom).toFixed(2)}px, 0) rotate(${tilt.toFixed(3)}deg) scale(${pose.breath.toFixed(5)})`
             }
             // Settle the conductor and the companions back to rest while the canvas fades out over the frame

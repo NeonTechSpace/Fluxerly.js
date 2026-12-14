@@ -1,13 +1,29 @@
-// Draws the conductor's face glass as a small WebGL picture of its own over the painted conductor: every part of the PSD at its
+// Draws the conductor's face glass as a small raw WebGL2 picture over the painted conductor: Every part of the PSD at its
 // own depth with its own motion, and the black hole's parts around a void that swallows light. With nothing moving it gives the
 // painted glass again to within a few levels, see faceArt in src/lib/art.ts, so it can take over without being seen
 
-import { LinearFilter, LinearMipmapLinearFilter, Mesh, NoBlending, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Texture, TextureLoader, Vector2, Vector4, WebGLRenderer } from "three"
-import { faceArt, type FacePartName } from "../lib/art"
+import { faceArt, facePack, supportsAvif, type FacePartName } from "../lib/art"
 import type { FaceState } from "./face-life"
 import { faceDustCount, faceShader, fillFaceDust } from "./face-shader"
+import {
+    bindTextureUnit,
+    createGLContext,
+    createProgramBatch,
+    createQuadMesh,
+    decodeBitmap,
+    detectSoftwareRenderer,
+    uniform1f,
+    uniform2f,
+    uniform2fv,
+    uniform4fv,
+    uploadBitmapTexture,
+    type DecodedBitmap,
+    type GLMesh,
+    type GLProgram,
+    type GLTexture,
+} from "./gl"
 
-// The picture's sharpest size: past this a phone's screen spends its memory on detail nobody can see
+// The picture's sharpest size: Past this a phone's screen spends its memory on detail nobody can see
 const maxPixelRatio = 1.5
 const mistSpeed = (Math.PI * 2) / 90
 
@@ -15,7 +31,7 @@ export interface FaceFrame {
     time: number
     wake: number
     state: FaceState
-    // The waves' light, 0 to 1, and their charge: how far it has filled them, and how strongly it shows, each 0 to 1
+    // The waves' light, 0 to 1, and their charge: How far it has filled them, and how strongly it shows, each 0 to 1
     glow: number
     charge: number
     chargeLevel: number
@@ -48,139 +64,253 @@ const uniformOf: Record<FacePartName, string> = {
     glass: "uGlass",
 }
 
-export function createFace(slot: HTMLElement, software = false): Face | null {
-    const canvas = document.createElement("canvas")
-    let renderer: WebGLRenderer
-    try {
-        renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" })
-    } catch {
-        return null
-    }
-    renderer.setClearColor(0x000000, 0)
+const partEntries = Object.entries(faceArt.parts) as [FacePartName, { readonly src: string }][]
+const decodeOptions = { flipY: false, premultiplyAlpha: true } as const
 
-    const scene = new Scene()
-    const camera = new OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1)
-    const eyeUniforms = [new Vector4(0, 0, 1, 1), new Vector4(0, 0, 1, 1)]
-    const browUniforms = [new Vector4(0, 0, 1, 0), new Vector4(0, 0, 1, 0)]
-    const cheekUniforms = [new Vector4(0, 0, 1, 0), new Vector4(0, 0, 1, 0)]
-    const gazeUniform = new Vector2()
-    const chargeUniform = new Vector2()
-    const viewUniform = new Vector2()
-    const mistTurnUniform = new Vector2(1, 0)
+let facePackPromise: Promise<ArrayBuffer | null> | null = null
+
+// Idempotently prefetches the packed AVIF + WebP face bundle once AVIF support is confirmed
+export function prefetchFacePack(): Promise<ArrayBuffer | null> {
+    if (facePackPromise) return facePackPromise
+    if (typeof fetch !== "function" || typeof createImageBitmap !== "function") {
+        facePackPromise = Promise.resolve(null)
+        return facePackPromise
+    }
+    const pending = supportsAvif()
+        .then(async (avif) => {
+            if (!avif) return null
+            const res = await fetch(facePack.url)
+            if (!res.ok) throw new Error(`HTTP ${res.status} for ${facePack.url}`)
+            return res.arrayBuffer()
+        })
+        .catch(() => {
+            if (facePackPromise === pending) facePackPromise = null
+            return null
+        })
+    facePackPromise = pending
+    return pending
+}
+
+async function decodeFacePart(packBuf: ArrayBuffer | null, name: FacePartName, fallbackSrc: string): Promise<DecodedBitmap> {
+    if (packBuf && typeof createImageBitmap === "function") {
+        const entry = facePack.parts[name]
+        try {
+            const blob = new Blob([packBuf.slice(entry.offset, entry.offset + entry.length)], { type: entry.type })
+            return await decodeBitmap(blob, decodeOptions)
+        } catch {
+            // Fall back to the standalone WebP asset if packed decode fails
+        }
+    }
+    return decodeBitmap(fallbackSrc, decodeOptions)
+}
+
+export function createFace(slot: HTMLElement, software?: boolean, onLost?: () => void): Face | null {
+    const canvas = document.createElement("canvas")
+    const gl = createGLContext(canvas, { alpha: true, premultipliedAlpha: true })
+    if (!gl) return null
+
+    const isSoftware = software ?? detectSoftwareRenderer(gl)
+
+    const eyeData = new Float32Array(8)
+    const browData = new Float32Array(8)
+    const cheekData = new Float32Array(8)
     const dustPos = new Float32Array(faceDustCount * 2)
     const dustMeta = new Float32Array(faceDustCount * 4)
     fillFaceDust(0, dustPos, dustMeta)
 
-    const timeUniform = { value: 0 }
-    const wakeUniform = { value: 0 }
-    const glowUniform = { value: 0 }
-    const blinkUniform = { value: 0 }
-    const uniforms: Record<string, { value: unknown }> = {
-        uTime: timeUniform,
-        uWake: wakeUniform,
-        uBlink: blinkUniform,
-        uEye: { value: eyeUniforms },
-        uBrow: { value: browUniforms },
-        uCheek: { value: cheekUniforms },
-        uGaze: { value: gazeUniform },
-        uCharge: { value: chargeUniform },
-        uGlow: glowUniform,
-        uView: { value: viewUniform },
-        uMistTurn: { value: mistTurnUniform },
-        uDustPos: { value: dustPos },
-        uDustMeta: { value: dustMeta },
-    }
-    for (const name of Object.values(uniformOf)) uniforms[name] = { value: null }
-    const material = new ShaderMaterial({ ...faceShader, uniforms, blending: NoBlending, depthTest: false, depthWrite: false })
-    const quad = new Mesh(new PlaneGeometry(1, 1), material)
-    quad.frustumCulled = false
-    scene.add(quad)
-
-    const textures: Texture[] = []
+    let program: GLProgram | null = null
+    let quad: GLMesh | null = null
+    const textures: GLTexture[] = []
     let released = false
+    let sized = false
 
     const resize = () => {
+        if (released) return
         const width = slot.clientWidth
         const height = slot.clientHeight
         if (!width || !height) return
         // Its own pixels at the conductor's size on screen, which a page zoom makes larger than its layout says
         const zoom = slot.offsetWidth > 0 ? slot.getBoundingClientRect().width / slot.offsetWidth : 1
-        renderer.setPixelRatio(Math.min(maxPixelRatio, window.devicePixelRatio * zoom))
-        renderer.setSize(width, height, false)
+        const ratio = Math.min(maxPixelRatio, (window.devicePixelRatio || 1) * zoom)
+        const nextWidth = Math.max(1, Math.round(width * ratio))
+        const nextHeight = Math.max(1, Math.round(height * ratio))
+        if (sized && canvas.width === nextWidth && canvas.height === nextHeight) return
+        sized = true
+        canvas.width = nextWidth
+        canvas.height = nextHeight
+    }
+
+    const onContextLost = (event: Event) => {
+        event.preventDefault()
+        if (released) return
+        release()
+        onLost?.()
+    }
+    canvas.addEventListener("webglcontextlost", onContextLost)
+
+    const release = () => {
+        if (released) return
+        released = true
+        canvas.removeEventListener("webglcontextlost", onContextLost)
+        for (const texture of textures) texture.dispose()
+        textures.length = 0
+        quad?.dispose()
+        quad = null
+        program?.dispose()
+        program = null
+        gl.getExtension("WEBGL_lose_context")?.loseContext()
+        canvas.remove()
     }
 
     return {
         canvas,
         resize,
         async load(readyToUpload) {
-            const loader = new TextureLoader()
-            const parts = Object.entries(faceArt.parts) as [FacePartName, { src: string }][]
-            const loaded = await Promise.all(parts.map(([, part]) => loader.loadAsync(part.src)))
-            if (readyToUpload) await readyToUpload
-            if (released) {
-                for (const texture of loaded) texture.dispose()
-                throw new Error("released")
-            }
-            parts.forEach(([name], index) => {
-                const texture = loaded[index]!
-                // The canvas's top row first, as the shader reads it, and color already multiplied by its alpha
-                texture.flipY = false
-                texture.premultiplyAlpha = true
-                texture.minFilter = LinearMipmapLinearFilter
-                texture.magFilter = LinearFilter
-                texture.generateMipmaps = true
-                uniforms[uniformOf[name]]!.value = texture
-                textures.push(texture)
-            })
-            resize()
-            if (renderer.getContext().getExtension("KHR_parallel_shader_compile")) await renderer.compileAsync(scene, camera)
-            else renderer.compile(scene, camera)
-            if (released) throw new Error("released")
-            // Upload 4 textures a frame on hardware GPUs (3 frames for all 12 parts), keeping 1 a frame on software GPUs
-            const uploadsPerFrame = software ? 1 : 4
-            for (let i = 0; i < textures.length; i += uploadsPerFrame) {
-                const end = Math.min(textures.length, i + uploadsPerFrame)
-                for (let j = i; j < end; j++) renderer.initTexture(textures[j]!)
-                await new Promise((done) => requestAnimationFrame(done))
+            const trackedBitmaps: DecodedBitmap[] = []
+            const decodeAll = async () => {
+                const packBuf = await prefetchFacePack()
                 if (released) throw new Error("released")
+                return Promise.all(
+                    partEntries.map(async ([name, part]) => {
+                        const bmp = await decodeFacePart(packBuf, name, part.src)
+                        if (released) {
+                            bmp.close()
+                            throw new Error("released")
+                        }
+                        trackedBitmaps.push(bmp)
+                        return bmp
+                    }),
+                )
+            }
+            const decodedPromise = decodeAll()
+            // Prevent unhandled rejections if readyToUpload settles after release
+            void decodedPromise.catch(() => {})
+
+            try {
+                if (readyToUpload) await readyToUpload
+                if (released) throw new Error("released")
+
+                // Raw GLSL ES 1.00 headers match ending-face.ts verbatim so the shared fragment body check passes
+                const [batch, bitmaps] = await Promise.all([
+                    createProgramBatch(
+                        gl,
+                        [
+                            {
+                                name: "face",
+                                raw: true,
+                                vertexShader: `precision highp float;\nattribute vec3 position;\nattribute vec2 uv;\n${faceShader.vertexShader}`,
+                                fragmentShader: `precision highp float;\n${faceShader.fragmentShader}`,
+                            },
+                        ] as const,
+                        {
+                            software: isSoftware,
+                            isCancelled: () => released,
+                        },
+                    ),
+                    decodedPromise,
+                ])
+
+                if (released) {
+                    batch.face.dispose()
+                    throw new Error("released")
+                }
+
+                program = batch.face
+                quad = createQuadMesh(gl)
+                gl.useProgram(program.program)
+                gl.disable(gl.BLEND)
+                gl.clearColor(0, 0, 0, 0)
+                uniform2f(gl, program, "uMistTurn", 1, 0)
+                uniform2fv(gl, program, "uDustPos", dustPos)
+                uniform4fv(gl, program, "uDustMeta", dustMeta)
+                resize()
+
+                // Off-thread decoding is already done, so hardware GPUs upload in one pass while software WebGL staggers 3 per frame
+                const uploadsPerFrame = isSoftware ? 3 : bitmaps.length
+                for (let i = 0; i < bitmaps.length; i += uploadsPerFrame) {
+                    const end = Math.min(bitmaps.length, i + uploadsPerFrame)
+                    for (let j = i; j < end; j++) {
+                        const [name] = partEntries[j]!
+                        // Activate the target unit before uploading so bindTexture inside uploadBitmapTexture never clobbers an earlier unit
+                        gl.activeTexture(gl.TEXTURE0 + j)
+                        const texture = uploadBitmapTexture(gl, bitmaps[j]!, {
+                            flipY: false,
+                            premultiplyAlpha: true,
+                            mipmaps: true,
+                            wrapS: gl.CLAMP_TO_EDGE,
+                            wrapT: gl.CLAMP_TO_EDGE,
+                            minFilter: gl.LINEAR_MIPMAP_LINEAR,
+                            magFilter: gl.LINEAR,
+                        })
+                        textures.push(texture)
+                        bindTextureUnit(gl, program, uniformOf[name], j, texture)
+                    }
+                    if (end < bitmaps.length) {
+                        await new Promise<void>((done) => requestAnimationFrame(() => done()))
+                        if (released) throw new Error("released")
+                    }
+                }
+                trackedBitmaps.length = 0
+            } catch (error) {
+                for (const bmp of trackedBitmaps) bmp.close()
+                trackedBitmaps.length = 0
+                throw error
             }
         },
         render(frame) {
+            if (released || !program || !quad || canvas.width < 1 || canvas.height < 1 || gl.isContextLost()) return
             const { time, wake, state, glow, charge, chargeLevel, viewX, viewY } = frame
-            timeUniform.value = time
-            wakeUniform.value = wake
-            blinkUniform.value = state.blink
+            gl.viewport(0, 0, canvas.width, canvas.height)
+            gl.useProgram(program.program)
+            uniform1f(gl, program, "uTime", time)
+            uniform1f(gl, program, "uWake", wake)
+            uniform1f(gl, program, "uBlink", state.blink)
             const eye0 = state.eyes[0]
             const eye1 = state.eyes[1]
-            eyeUniforms[0]!.set(eye0.x, eye0.y, eye0.scaleX, eye0.scaleY)
-            eyeUniforms[1]!.set(eye1.x, eye1.y, eye1.scaleX, eye1.scaleY)
+            eyeData[0] = eye0.x
+            eyeData[1] = eye0.y
+            eyeData[2] = eye0.scaleX
+            eyeData[3] = eye0.scaleY
+            eyeData[4] = eye1.x
+            eyeData[5] = eye1.y
+            eyeData[6] = eye1.scaleX
+            eyeData[7] = eye1.scaleY
+            uniform4fv(gl, program, "uEye", eyeData)
             const brow0 = state.brows[0]
             const brow1 = state.brows[1]
-            browUniforms[0]!.set(brow0.x, brow0.y, Math.cos(-brow0.turn), Math.sin(-brow0.turn))
-            browUniforms[1]!.set(brow1.x, brow1.y, Math.cos(-brow1.turn), Math.sin(-brow1.turn))
+            browData[0] = brow0.x
+            browData[1] = brow0.y
+            browData[2] = Math.cos(-brow0.turn)
+            browData[3] = Math.sin(-brow0.turn)
+            browData[4] = brow1.x
+            browData[5] = brow1.y
+            browData[6] = Math.cos(-brow1.turn)
+            browData[7] = Math.sin(-brow1.turn)
+            uniform4fv(gl, program, "uBrow", browData)
             const cheek0 = state.cheeks[0]
             const cheek1 = state.cheeks[1]
-            cheekUniforms[0]!.set(cheek0.x, cheek0.y, Math.cos(-cheek0.turn), Math.sin(-cheek0.turn))
-            cheekUniforms[1]!.set(cheek1.x, cheek1.y, Math.cos(-cheek1.turn), Math.sin(-cheek1.turn))
-            gazeUniform.set(state.gaze.x, state.gaze.y)
-            chargeUniform.set(charge, chargeLevel)
-            glowUniform.value = glow
-            viewUniform.set(viewX, viewY)
+            cheekData[0] = cheek0.x
+            cheekData[1] = cheek0.y
+            cheekData[2] = Math.cos(-cheek0.turn)
+            cheekData[3] = Math.sin(-cheek0.turn)
+            cheekData[4] = cheek1.x
+            cheekData[5] = cheek1.y
+            cheekData[6] = Math.cos(-cheek1.turn)
+            cheekData[7] = Math.sin(-cheek1.turn)
+            uniform4fv(gl, program, "uCheek", cheekData)
+            uniform2f(gl, program, "uGaze", state.gaze.x, state.gaze.y)
+            uniform2f(gl, program, "uCharge", charge, chargeLevel)
+            uniform1f(gl, program, "uGlow", glow)
+            uniform2f(gl, program, "uView", viewX, viewY)
             if (wake > 0) {
                 const mistAngle = time * mistSpeed
-                mistTurnUniform.set(Math.cos(mistAngle), Math.sin(mistAngle))
+                uniform2f(gl, program, "uMistTurn", Math.cos(mistAngle), Math.sin(mistAngle))
                 fillFaceDust(time, dustPos, dustMeta)
+                uniform2fv(gl, program, "uDustPos", dustPos)
+                uniform4fv(gl, program, "uDustMeta", dustMeta)
             }
-            renderer.render(scene, camera)
+            quad.draw()
         },
-        release() {
-            released = true
-            for (const texture of textures) texture.dispose()
-            material.dispose()
-            quad.geometry.dispose()
-            renderer.dispose()
-            renderer.forceContextLoss()
-            canvas.remove()
-        },
+        release,
     }
 }

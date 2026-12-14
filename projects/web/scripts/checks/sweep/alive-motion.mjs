@@ -323,7 +323,7 @@ function pageInteractionTasks(ctx, screen) {
             run: async () => {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
-                    await context.route(/\.(webp|png|jpg)(\?|$)/, () => {})
+                    await context.route(/\.(?:avif|webp|png|jpg)(\?|$)/, () => {})
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "domcontentloaded" })
                     const hero = await page.evaluate(() => {
                         const seen = (selector) => {
