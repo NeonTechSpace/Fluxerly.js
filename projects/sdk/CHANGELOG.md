@@ -4,7 +4,7 @@
 
 ### Major Changes
 
-- be08ab9: ### Bot workflows
+- be08ab9: ### Bot Workflows
 
     - Ask a question with `messages.ask` or the command context’s `ask`. Only a direct reply from the intended person answers it, even when two questions overlap. Use `commands.parseList` to check several arguments at once
     - Preview additions, changes and removals with `guilds.previewSelfAssignableRoles`. After review, `guilds.applySelfAssignableRoles` checks the current menu again before replacing it
@@ -12,7 +12,7 @@
     - The SDK rejects anonymous one-to-one polls before opening a conversation. Message previews can use the instance's poll limits
     - Draining immediately stops readiness and keeps refused events out of the saved resume position. Final HTTP operation outcomes and recovery times are available to observers and metrics consumers
 
-    ### Testing and development
+    ### Testing and Development
     - Simulate votes with `world.vote` and inspect public choices with `world.pollVotes`. Test role menu changes without a live community
     - Simulate starter bots without setup IDs. Use `simulate --strict --json` to check scripted runs and distinguish rejected attempts from delivered messages
     - Generate invites that account for polls and channel permission overrides. The Playground can share a recorded conversation for manual replay and export tests against the actual bot
