@@ -801,11 +801,11 @@ test("unvouched PRs disallow None while issues allow None, including automatic r
     assert.equal(closedIssue.state.issues.get(50).state, "open")
 })
 
-test("repository contribution policy enforces the four allowed models and disallows None on PRs", async () => {
+test("repository contribution policy enforces the five allowed models and disallows None on PRs", async () => {
     const policy = JSON.parse(readFileSync(new URL("../contribution-policy.json", import.meta.url), "utf8"))
     assert.deepEqual(
         policy.allowedModels.map((entry) => entry.id),
-        ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-neon"],
+        ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-neon", "gpt-6.3-astra"],
     )
 
     for (const allowed of [
@@ -822,6 +822,10 @@ test("repository contribution policy enforces the four allowed models and disall
         "Gemini 4 Neon",
         "Gemini Neon",
         "Neon 4",
+        "gpt-6.3-astra",
+        "GPT-6.3 Astra",
+        "GPT 6.3 Astra",
+        "Astra 6.3",
     ]) {
         const f = fixture()
         f.state.policy = clone(policy)
