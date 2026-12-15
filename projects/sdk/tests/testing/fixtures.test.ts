@@ -40,7 +40,9 @@ test("every fixture builder produces a wire payload the SDK's real decoders acce
         id: ids.guild,
         ownerId: ids.user,
         systemChannelId: ids.channel,
+        maxStageVideoChannelUsers: 300,
     })
+    expect(set.guild().max_stage_video_channel_users).toBe(300)
     expect(decodeGuildLifecycleEvent("GUILD_UPDATE", wire(set.guild({ name: "Renamed" })))).toMatchObject({
         name: "Renamed",
     })
@@ -174,6 +176,7 @@ test("createModelFixtures and fixtures.decoded return typed frozen SDK models wi
     expect(user.username).toBe("alice")
     expect(bot.isBot).toBe(true)
     expect(guild.name).toBe("Neon")
+    expect(guild.maxStageVideoChannelUsers).toBe(300)
     expect(channel.name).toBe("mod-log")
     expect(thread.type).toBe(11)
     expect(privateThread.type).toBe(12)

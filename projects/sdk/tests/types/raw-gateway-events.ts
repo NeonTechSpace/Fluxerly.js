@@ -58,6 +58,9 @@ function readDispatch(dispatch: RawDispatchEvent): string | undefined {
 
 // The payload map is keyed by Fluxer's dispatch names, and objects by the address of their documentation
 type MessageCreate = GatewayDispatchPayloads["MESSAGE_CREATE"]
+type Ready = GatewayDispatchPayloads["READY"]
+export type StageSupportIsAlwaysAdvertised = Assert<Equal<Ready["stage_channels"], true>>
+export type StageAccessIsOnByDefault = Assert<Equal<Ready["stage_channels_everyone"], true>>
 export type MessageCreateIsAMessage = Assert<
     MessageCreate extends GatewayPayloadObjects["/http-api/messages/#message-object"] ? true : false
 >

@@ -444,6 +444,8 @@ export class TestGatewayTransport implements TestGateway {
                     session_id: session.sessionId,
                     version: 1,
                     user: this.settings.user,
+                    stage_channels: true,
+                    stage_channels_everyone: true,
                     // No guilds list: Tests add communities later, so the connected record reports no count and no invite warning
                     private_channels: [],
                     presences: [],

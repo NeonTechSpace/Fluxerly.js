@@ -1,9 +1,9 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "a53b83280dd9b1d233504110477bef3e9e721511",
+    "commit": "1149a6de1a083317fc9a45c18a326a823ba9b25c",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "8375337dd4d7ac016096414e12f994deee77d45f4c539194b4ba7388cf7e8d12"
+        "sha256": "b8f7be0838d6e4ec68e07dea70dccdb14ffc35cc63a1e1f60b4e2dc0d447ed75"
     },
     "files": [
         {
@@ -14,7 +14,7 @@
         {
             "key": "validationErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts",
-            "sha256": "56299ef0f1d6a6ab636111a1ea1856e607fe8adb8581e157289941a5539a6b1a"
+            "sha256": "e9633ec97927e444d095ce1c65cc6f99b15bc98c3b66ac70d761f05b32f12592"
         },
         {
             "key": "channelConstants",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "f725519f26818d0f7e919e1d1a018a6553367ace4d2e8609072658d348bf524c"
+            "sha256": "ffe323453fa0ce1cce36f623b74c63c0f9d20815094cb07db64303319a0df8f3"
         },
         {
             "key": "gatewayOpcode",
@@ -777,6 +777,7 @@
             "TICKET_ALREADY_COMPLETED",
             "TIMEOUT_CANNOT_EXCEED_365_DAYS",
             "TOO_LARGE",
+            "TOO_MANY_ALLOWED_DOMAINS",
             "TOO_MANY_EMBEDS",
             "TOO_MANY_FILES",
             "TOO_MANY_POLL_ANSWERS",

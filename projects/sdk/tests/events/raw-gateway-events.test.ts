@@ -62,6 +62,14 @@ async function open(mode: Mode): Promise<Driver> {
 const refusal = { code: "VOICE_CHANNEL_FULL", message: "Voice channel is full" }
 
 describeBothApis("raw gateway events", (mode) => {
+    test("projects the negotiated version and stage flags from READY into shardReady", async () => {
+        const driver = await open(mode)
+        const events = await driver.collect("shardReady")
+        await driver.ready()
+        await vi.waitFor(() => expect(events).toHaveLength(1))
+        expect(events[0]).toMatchObject({ version: 1, stageChannels: true, stageChannelsEveryone: true })
+    })
+
     test("marks documented dispatch types and still delivers an unknown type with its body", async () => {
         const driver = await open(mode)
         const raw = await driver.collect("raw")
@@ -76,7 +84,8 @@ describeBothApis("raw gateway events", (mode) => {
             { t: "FIXTURE_ONLY_FUTURE_EVENT", s: 3, documented: false },
         ])
         expect(raw.every((dispatch) => Object.isFrozen(dispatch))).toBe(true)
-        const [, created, future] = raw
+        const [ready, created, future] = raw
+        expect(ready?.d).toMatchObject({ stage_channels: true, stage_channels_everyone: true })
         // The body is Fluxer's wire data under its own field names, not a decoded SDK object
         if (!created?.documented || created.t !== "MESSAGE_CREATE")
             return expect.fail("MESSAGE_CREATE was not documented")

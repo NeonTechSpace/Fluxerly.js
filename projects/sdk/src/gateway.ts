@@ -220,7 +220,7 @@ export interface GatewayReadyInfo {
     readonly shardId: number
     /** Client-wide ShardState.sessionEpoch assigned to this session */
     readonly sessionEpoch: number
-    /** Gateway API version negotiated by the connection, when supplied by Fluxer */
+    /** Negotiated gateway API version from READY.version, falling back to READY.v when absent */
     readonly version?: number
     /** Authenticated bot account decoded from READY.user, omitted when incomplete or absent */
     readonly user?: User
@@ -236,9 +236,11 @@ export interface GatewayReadyInfo {
     readonly latitude?: string
     /** Longitude of the connecting address as a decimal string, when supplied */
     readonly longitude?: string
-    /** Whether Fluxer advertised stage channel support on the instance in READY.stage_channels. Defaults to false when omitted */
+    /** The gateway always sends true in READY.stage_channels. Older gateways that omit it report false here */
     readonly stageChannels: boolean
-    /** Whether Fluxer advertised instance-wide stage channels in READY.stage_channels_everyone for communities without STAGE_CHANNELS_DISABLED rather than only communities with STAGE_CHANNELS. Always false when stageChannels is false or when omitted */
+    /** The gateway always sends true in READY.stage_channels_everyone. A community can still have
+     * GuildFeatures.StageChannelsDisabled. Older gateways report false here if either stage flag is missing or false
+     */
     readonly stageChannelsEveryone: boolean
     /** Accepted [shardId, totalShards] tuple when Identify sent a shard tuple */
     readonly shard?: readonly [shardId: number, totalShards: number]

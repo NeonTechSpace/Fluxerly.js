@@ -309,6 +309,23 @@ test("retains reviewed validation meanings with plain field paths, bounded to 32
     expect(Object.isFrozen(errors)).toBe(true)
 })
 
+test("recognizes the allowed domain limit without exposing a submitted domain", () => {
+    const detail = apiErrorDetail({
+        code: "INVALID_FORM_BODY",
+        errors: [
+            { path: "registration.allowed_email_domains", code: "TOO_MANY_ALLOWED_DOMAINS", message: "private.test" },
+            { path: "sso.allowed_domains", code: "UNREVIEWED_NEW_CODE" },
+        ],
+    })
+    const [limit, unknown] = detail && "validationErrors" in detail ? detail.validationErrors : []
+    expect(limit).toMatchObject({
+        path: "registration.allowed_email_domains",
+        providerCode: "TOO_MANY_ALLOWED_DOMAINS",
+    })
+    expect(limit?.explanation).not.toBe(unknown?.explanation)
+    expect(JSON.stringify(detail)).not.toContain("private.test")
+})
+
 test("describes Fluxer's invalid URL validation code instead of treating it as unreviewed", () => {
     const detail = apiErrorDetail({
         code: "INVALID_FORM_BODY",

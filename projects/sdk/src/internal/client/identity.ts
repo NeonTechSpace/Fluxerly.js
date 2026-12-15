@@ -95,9 +95,10 @@ export class BotIdentity {
         else this.#readyCommunities.delete(shardId)
         const regions = payload && payload.rtc_regions !== undefined ? decodeRtcRegions(payload.rtc_regions) : undefined
         if (regions !== undefined) this.#rtcRegions = regions
+        const wireVersion = payload?.version ?? payload?.v
         const version =
-            payload && typeof payload.v === "number" && Number.isSafeInteger(payload.v) && payload.v >= 0
-                ? payload.v
+            typeof wireVersion === "number" && Number.isSafeInteger(wireVersion) && wireVersion >= 0
+                ? wireVersion
                 : undefined
         const countryCode =
             payload && typeof payload.country_code === "string" && payload.country_code.length > 0

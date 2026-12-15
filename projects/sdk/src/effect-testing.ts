@@ -425,6 +425,7 @@ export interface TestClient<M extends MessageCore = Message> {
     readonly world: TestWorld | undefined
     /**
      * Connect the client to the test gateway and complete once every shard it owns is READY, like client.connect.
+     * The test gateway sets both stage flags to true on every READY.
      * Repeating while connected completes without opening another socket. With gateway.ignoredEvents set to "auto",
      * register handlers first, because Identify chooses the session's filtering from those registrations
      *

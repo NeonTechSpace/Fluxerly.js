@@ -48,22 +48,16 @@ function runProject({ name, buildInfo }) {
     })
 }
 
+const diagnosticCode = /(?:\): | - |^)(?:error|warning) TS(\d+):/gm
+
 // After a partial rebuild effect-tsgo can replay TS377000 for directives whose diagnostics it
 // skipped. Confirm that specific failure once without cached state. A real unused directive
 // still fails the clean run, and all other failures are reported without a retry
 async function lintProject(project) {
     const cached = existsSync(project.buildInfo)
     const result = await runProject(project)
-    if (
-        !cached ||
-        result.code !== 1 ||
-        !result.output.trim() ||
-        !result.output
-            .trim()
-            .split(/\r?\n/)
-            .every((line) => /\): warning TS377000:/.test(line))
-    )
-        return result
+    const codes = [...result.output.matchAll(diagnosticCode)].map((match) => match[1])
+    if (!cached || result.code !== 1 || codes.length === 0 || !codes.every((code) => code === "377000")) return result
     rmSync(project.buildInfo, { force: true })
     return runProject(project)
 }

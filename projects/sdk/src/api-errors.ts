@@ -313,7 +313,7 @@ export const apiErrorMappings = {
     },
     STAGE_CHANNELS_UNAVAILABLE: {
         code: "stageChannelsUnavailable",
-        explanation: "Stage channels are not enabled for this community or Fluxer instance",
+        explanation: "Instance staff disabled stage channels for this community",
     },
     STAGE_CLIENT_UNSUPPORTED: {
         code: "stageClientUnsupported",
@@ -587,6 +587,7 @@ export const validationErrorMappings = {
     SYSTEM_CHANNEL_MUST_BE_TEXT: "The system channel must be a text channel",
     TIMEOUT_CANNOT_EXCEED_365_DAYS: "The requested timeout exceeds Fluxer's limit",
     TOO_LARGE: "Submitted data exceeds Fluxer's limit",
+    TOO_MANY_ALLOWED_DOMAINS: "The list of allowed domains exceeds Fluxer's limit",
     TOO_MANY_EMBEDS: "Too many embeds were submitted",
     TOO_MANY_FILES: "Too many files were submitted",
     UPLOADED_PARTS_MISSING: "One or more multipart attachment upload parts are missing",
@@ -1006,6 +1007,7 @@ export type ApiValidationCode =
     | "SYSTEM_CHANNEL_MUST_BE_TEXT"
     | "TIMEOUT_CANNOT_EXCEED_365_DAYS"
     | "TOO_LARGE"
+    | "TOO_MANY_ALLOWED_DOMAINS"
     | "TOO_MANY_EMBEDS"
     | "TOO_MANY_FILES"
     | "UPLOADED_PARTS_MISSING"
@@ -1257,7 +1259,7 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
         "Use an ISO 8601 timestamp with timezone offset that is not more than 7 days in the future, or null to clear the request",
     cannotChangeChannelType: "Create a new channel of the desired type instead of converting this channel",
     stageChannelsUnavailable:
-        "Stage channels are unavailable here, so retrying does not help until the community or instance enables them",
+        "Stage channels remain unavailable until instance staff remove STAGE_CHANNELS_DISABLED from the community",
     stageClientUnsupported: "Connect a session with stage channel support before joining a stage channel",
     stageUnavailable: "Fluxer's stage service had a temporary problem. Retry later",
     nsfwContentAgeRestricted:

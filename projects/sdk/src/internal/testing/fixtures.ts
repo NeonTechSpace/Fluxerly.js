@@ -91,6 +91,8 @@ export interface WireGuild {
     readonly afk_channel_id: string | null
     /** AFK timeout in seconds */
     readonly afk_timeout: number
+    /** Participant limit for stage video, default 300 even in communities with stages disabled */
+    readonly max_stage_video_channel_users: number
     /** Enabled community feature names */
     readonly features: readonly string[]
     /** Verification level */
@@ -930,6 +932,7 @@ export function createFixtures(): Fixtures {
                 rules_channel_id: null,
                 afk_channel_id: null,
                 afk_timeout: 300,
+                max_stage_video_channel_users: 300,
                 features: [],
                 verification_level: 0,
                 mfa_level: 0,

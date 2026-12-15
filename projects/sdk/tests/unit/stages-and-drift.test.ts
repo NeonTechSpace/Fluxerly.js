@@ -201,17 +201,11 @@ describe("Stage channels, guild/audit/message/count/instance drift", () => {
         expect(MessageType.StageTopic).toBe(31)
         expect(MessageFlags.StageEndedAutomatically).toBe(1 << 24)
 
-        const guild = decodeGuild({
-            id: "100",
-            owner_id: "1",
-            name: "Guild",
-            features: [],
-            max_stage_video_channel_users: 50,
-        })
-        expect(guild?.maxStageVideoChannelUsers).toBe(50)
-        expect(
-            decodeGuild({ id: "100", owner_id: "1", name: "Guild", features: [], max_stage_video_channel_users: -1 }),
-        ).toBeUndefined()
+        const guild = { id: "100", owner_id: "1", name: "Guild", features: ["STAGE_CHANNELS_DISABLED"] }
+        expect(decodeGuild({ ...guild, max_stage_video_channel_users: 50 })?.maxStageVideoChannelUsers).toBe(50)
+        expect(decodeGuild({ ...guild, max_stage_video_channel_users: 0 })?.maxStageVideoChannelUsers).toBe(0)
+        expect(decodeGuild(guild)?.maxStageVideoChannelUsers).toBeUndefined()
+        expect(decodeGuild({ ...guild, max_stage_video_channel_users: -1 })).toBeUndefined()
 
         const vs = decodeVoiceState(wireVoiceState()) as VoiceState & { requestToSpeakTimestamp: string | null }
         expect(vs.requestToSpeakTimestamp).toBe("2026-10-01T12:00:00.000Z")

@@ -61,8 +61,8 @@ export interface Guild {
      * Fluxer names it afk_timeout
      */
     readonly afkTimeoutSeconds?: number
-    /** Maximum participants in a stage channel while speakers can share video, omission means unavailable.
-     * Fluxer names it max_stage_video_channel_users
+    /** Maximum participants in a stage channel while speakers can share video, even if stages are currently disabled.
+     * Fluxer sends max_stage_video_channel_users on every full community, omission means unavailable
      */
     readonly maxStageVideoChannelUsers?: number
     /** Default notification level for new members, omission means unavailable */
@@ -494,9 +494,11 @@ export const GuildFeatures: Readonly<{
     MemberDmsDisabled: "MEMBER_DMS_DISABLED"
     /** Community expects planned join waves */
     PlannedJoinWaves: "PLANNED_JOIN_WAVES"
-    /** Community has stage channels enabled */
+    /** Stage channels are available unless StageChannelsDisabled is present
+     * @deprecated This community flag has no effect
+     */
     StageChannels: "STAGE_CHANNELS"
-    /** Community has stage channels disabled */
+    /** Instance staff disabled stage channels for this community. Stage operations fail with stageChannelsUnavailable */
     StageChannelsDisabled: "STAGE_CHANNELS_DISABLED"
 }> = /* @__PURE__ */ Object.freeze({
     AnimatedIcon: "ANIMATED_ICON",

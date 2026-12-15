@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "a53b83280dd9b1d233504110477bef3e9e721511",
+        "commit": "1149a6de1a083317fc9a45c18a326a823ba9b25c",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "8cc1c860c766f00d6bcc7bd9176ecce76a3e8e03478d41ccab0865eb38a2a53c"
+        "sha256": "20c393ca6df4bab44c7561609e4e30dd809640648f06870e1092919614fa4213"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1853,16 +1853,16 @@
                 },
                 {
                     "name": "stage_channels",
-                    "optional": true,
+                    "optional": false,
                     "type": "boolean",
-                    "description": "`true` when the Gateway supports stage channels",
+                    "description": "Always `true`, the Gateway supports stage channels",
                     "shape": { "kind": "boolean" }
                 },
                 {
                     "name": "stage_channels_everyone",
-                    "optional": true,
+                    "optional": false,
                     "type": "boolean",
-                    "description": "`true` when stage channels are on for every guild without `STAGE_CHANNELS_DISABLED`, not only guilds with `STAGE_CHANNELS`",
+                    "description": "Always `true`, every guild without `STAGE_CHANNELS_DISABLED` has stage channels",
                     "shape": { "kind": "boolean" }
                 },
                 {

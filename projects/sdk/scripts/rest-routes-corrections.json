@@ -260,6 +260,16 @@
     ],
     "schemas": [
         {
+            "schema": "GuildResponse",
+            "required": ["max_stage_video_channel_users"],
+            "reason": "OpenAPI marks the stage video limit optional, but every full guild response includes the configured limit or Fluxer's default, even with stage channels disabled",
+            "evidence": [
+                "fluxer_api/src/api/guild/GuildModel.ts:63-78",
+                "fluxer_common/js/fluxer-schema/src/domains/guild/GuildResponseSchemas.ts:227",
+                "fluxer_common/js/fluxer-constants/src/StageConstants.ts:21"
+            ]
+        },
+        {
             "schema": ["ThreadChannelResponse", "StartForumThreadResponse"],
             "property": "type",
             "values": [10, 11, 12],

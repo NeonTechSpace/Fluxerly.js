@@ -244,9 +244,25 @@
     "events": [
         {
             "event": "READY",
-            "reason": "The server sends a placeholder with only the id and unavailable true for every guild on a bot session and for a guild that has no state yet on any session, and the document types every entry as a full guild",
-            "evidence": ["fluxer_gateway/src/fluxer_gateway/session/ready.gleam:64-93"],
+            "reason": "The gateway sends unavailable placeholders for every bot guild and any guild without state. Both stage flags are always true even though the field table types them as booleans",
+            "evidence": [
+                "fluxer_gateway/src/fluxer_gateway/session/ready.gleam:64-93",
+                "fluxer_gateway/src/fluxer_gateway/session/ready.gleam:129",
+                "fluxer_gateway/src/fluxer_gateway/session/ready.gleam:198-203"
+            ],
             "replaceFields": [
+                {
+                    "name": "stage_channels",
+                    "optional": false,
+                    "description": "Always `true`. The gateway supports stage channels",
+                    "shape": { "kind": "true" }
+                },
+                {
+                    "name": "stage_channels_everyone",
+                    "optional": false,
+                    "description": "Always `true`. Every guild without `STAGE_CHANNELS_DISABLED` has stage channels",
+                    "shape": { "kind": "true" }
+                },
                 {
                     "name": "guilds",
                     "optional": false,

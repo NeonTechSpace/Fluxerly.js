@@ -6,7 +6,8 @@ import type { AuditedRequestOptions, RequestOptions, StageInstanceDeleteOptions 
 
 /**
  * Start, inspect, update and end live stage instances in community stage channels over HTTP.
- * No gateway connection is needed for these REST calls.
+ * No gateway connection is needed for these REST calls. Fluxer rejects them with `stageChannelsUnavailable`
+ * in communities with GuildFeatures.StageChannelsDisabled.
  * Stage channels are created and configured through `client.channels`, and participant speaker or hand-raise state
  * changes use `client.voice.updateSelfState` and `client.voice.updateUserState`
  *
@@ -30,8 +31,7 @@ export interface Stages {
      * Topic must contain 1 through 120 UTF-16 code units after Fluxer's normalization and is sent unchanged.
      * Fluxer currently accepts only StagePrivacyLevel.GuildOnly (2) and rejects Public (1) with
      * `stagePrivacyLevelUnsupported`.
-     * Fails with `stageChannelRequired` for non-stage channels, `stageAlreadyOpen` when a stage is already live, or
-     * `stageChannelsUnavailable` when the community or instance has stage channels disabled.
+     * Fails with `stageChannelRequired` for non-stage channels or `stageAlreadyOpen` when a stage is already live.
      * Supports `auditReason` through AuditedRequestOptions.
      * A lost or malformed response after dispatch can leave the stage started and is never resent automatically
      */

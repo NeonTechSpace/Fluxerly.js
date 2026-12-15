@@ -144,6 +144,7 @@ export function buildModelFixtures(source: {
                 vanityUrlCode: null,
                 afkChannelId: null,
                 afkTimeoutSeconds: 300,
+                maxStageVideoChannelUsers: 300,
                 defaultMessageNotifications: 0,
                 verificationLevel: 0,
                 mfaLevel: 0,

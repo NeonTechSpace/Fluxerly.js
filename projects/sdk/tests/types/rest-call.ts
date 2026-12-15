@@ -71,6 +71,9 @@ export async function defaultCalls(client: DefaultClient, channelId: string, sig
     void client.rest.call("GET /oauth2/applications/{id}/public", { params: { id: "1" } })
 
     // Reviewed corrections follow what Fluxer's server sends and accepts
+    const guild = {} as RestRouteResponse<"GET /guilds/{guild_id}">
+    const stageVideoLimit: number = guild.max_stage_video_channel_users
+    void stageVideoLimit
     // Thread member user_id is required, so reading it needs no undefined check
     const threadMember = {} as RestRouteResponse<"GET /channels/{channel_id}/thread-members/{user_id}">
     const memberUserId: string = threadMember.user_id

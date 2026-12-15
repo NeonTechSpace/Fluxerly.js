@@ -93,6 +93,7 @@ function toDecodedGuild(guild: WireGuild): Guild {
         name: guild.name,
         ownerId: guild.owner_id,
         features: guild.features,
+        maxStageVideoChannelUsers: guild.max_stage_video_channel_users,
     }
 }
 

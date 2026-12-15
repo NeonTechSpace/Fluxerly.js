@@ -379,7 +379,9 @@ Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAudi
 
 ## Manage stage channels
 
-Stage channels (`ChannelType.Stage`) host moderated community talks with speakers and an audience:
+Stage channels (`ChannelType.Stage`) host moderated community talks with speakers and an audience. Every community supports stages unless its `features` include `GuildFeatures.StageChannelsDisabled`. In that case, stage requests fail with `stageChannelsUnavailable`. The deprecated `GuildFeatures.StageChannels` flag has no effect
+
+The gateway always advertises stage support in `READY`. Before raising a hand, check `Permissions.RequestToSpeak` in the channel. Older self-hosted communities may lack that permission on the everyone role
 
 - **Stage instances:** Use `client.stages` (`create`, `fetch`, `edit` and `delete`, which accepts `disconnectAll`) with `StagePrivacyLevel.GuildOnly` to manage live stages. Subscribe to `stageInstanceCreate`, `stageInstanceUpdate`, `stageInstanceDelete`, `stageCountsUpdate`, `stageVoiceStatesSync` and `voiceJoinQueued` to follow stage changes. Starting, editing or ending a stage requires a stage moderator (`Permissions.ModerateStage`, or `ManageChannels`, `MuteMembers` and `MoveMembers` together, or `Administrator`), while raising a hand to speak requires `Permissions.RequestToSpeak`. Both `RequestToSpeak` and `ModerateStage` apply only in stage channels (and categories) and are masked out on other channel types by `permissions.calculate`
 - **Guild voice-state REST:** Read or update stage speaker and hand-raise state over HTTP with `client.voice.fetchSelfState`, `client.voice.updateSelfState`, `client.voice.fetchUserState` and `client.voice.updateUserState`. Inviting, promoting or moving speakers requires `Permissions.ModerateStage` or `Permissions.MuteMembers` in the stage channel
