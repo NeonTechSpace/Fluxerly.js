@@ -28,15 +28,15 @@ const items: Item[] = [
         commands: nightlyInstallCommands,
     },
     {
-        title: "Security Reviewed with Frontier AI",
-        text: "Frontier models from different AI labs review the code for security flaws, each on its own, so no single model's blind spots decide the outcome. A finding counts only with proof, such as a failing test or a traced path. Code scanning runs on every push, the GitHub workflows are checked for unsafe patterns, and Dependabot flags vulnerable dependencies. Maintainers decide how each finding is handled",
+        title: "Security Checked on Every Push",
+        text: "Code scanning runs on every push, the GitHub workflows are checked for unsafe patterns, and Dependabot flags vulnerable dependencies. Security reviews require concrete proof, such as a failing test or a traced code path",
         href: links.securityPolicy,
         link: "Security Policy",
     },
 ]
 
 // The three parts in short, under the lead
-const facts = ["A way to every route a bot can use", "Tracked against Fluxer's server, nightlies twice a day", "Security reviews with frontier AI"]
+const facts = ["A way to every route a bot can use", "Tracked against Fluxer's server, nightlies twice a day", "Code, workflow and dependency security checks"]
 ---
 
 <section class="checked" id="quality" aria-labelledby="quality-title" data-accent="cyan">

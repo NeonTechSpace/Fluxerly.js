@@ -17,24 +17,24 @@ interface Question {
 
 // Ten high-intent evaluation and design questions grouped into two short lists
 const groups = [
-    { title: "Evaluating Fluxerly", ids: ["slash-commands", "stable", "self-hosted", "effect", "voice"] },
-    { title: "Design and Verification", ids: ["results", "message-methods", "missing-method", "testing", "ai-workflow"] },
+    { title: "Evaluating Fluxerly", ids: ["why-fluxerly", "slash-commands", "self-hosted", "effect", "voice"] },
+    { title: "Design and Verification", ids: ["results", "message-methods", "missing-method", "testing", "rate-limits"] },
 ]
 
 const questions: Question[] = [
+    {
+        id: "why-fluxerly",
+        question: "Why Choose Fluxerly?",
+        answer: 'Built natively for Fluxer and tracked against its server source, Fluxerly pairs typed coverage of every bot route with explicit <code class="inline-code">Result</code> errors and actionable hints. Start in one file and scale to sharded production with session resume, graceful drain and Epoch Semantic Versioning for predictable upgrades. Test offline against an in-memory Fluxer or run bots in the browser playground without a live token',
+        href: "/playground/",
+        link: "Try Fluxerly in the Browser",
+    },
     {
         id: "slash-commands",
         question: "Where Are Slash Commands?",
         answer: 'Fluxer does not let bots register slash commands yet, and Fluxerly will add them as soon as Fluxer supports them. Until then, the built-in prefix router handles commands such as <code class="inline-code">!ping</code> with typed arguments, permission guards, cooldowns, command groups and generated help',
         href: "/commands/",
         link: "Commands with the Plumbing Done",
-    },
-    {
-        id: "stable",
-        question: "Is Fluxerly Ready for Production?",
-        answer: "Yes. Stable releases follow Epoch Semantic Versioning so breaking changes land only on major or epoch bumps while minor and patch updates stay safe to take, alongside automatic sharding, session resume, graceful drain and a built-in process supervisor. Twice-daily nightlies track main separately",
-        href: "/production/",
-        link: "A Bot That Stays Up",
     },
     {
         id: "self-hosted",
@@ -86,11 +86,11 @@ const questions: Question[] = [
         link: "Tests Without a Token",
     },
     {
-        id: "ai-workflow",
-        question: "How Is Fluxerly Built and Verified?",
-        answer: "Maintainers pair AI-assisted automation with strict type checks, contract verification against Fluxer's pinned server source, offline simulation, multi-pass security reviews and live sandbox runs before every stable release. Building a bot with Fluxerly requires no AI tools, though optional agent rules and triage commands ship in the CLI",
-        href: "#quality",
-        link: "Quality, Speed and Security",
+        id: "rate-limits",
+        question: "Does My Bot Need to Handle Rate Limits?",
+        answer: 'Usually not. Fluxerly queues requests per bucket and retries safe HTTP 429 responses when the retry delay fits within the request deadline. Non-replayable uploads and waits past the deadline come back as a failed <code class="inline-code">Result</code>',
+        href: guide("faq", "does-the-bot-need-to-handle-rate-limits"),
+        link: "Rate-Limit Handling in the FAQ",
     },
 ]
 
