@@ -22,6 +22,7 @@
         { "date": "2026-12-13", "note": "Playground feature footer, conversation replay and poll controls at 390 and 1440 pixels", "scores": { "reviewer-p": 8, "reviewer-q": 8 } },
         { "date": "2026-12-14", "note": "Hero full-load overhaul with raw WebGL 2 scene and packed AVIF face layers, critical CSS split with tall-viewport crawler framing, sharper Frame-0 mascot preview and curved aurora continuity, watertight Still horizon lip and rippled waterline parity across 390 and 1440 pixels", "scores": { "reviewer-r": 9.6, "reviewer-s": 9.6 } },
         { "date": "2026-12-18", "note": "Fluxerly.js and FluxerlyJS in the homepage and docs introductions at 360, 390 and 1440 pixels", "scores": { "reviewer-t": 9, "reviewer-u": 9.5 } },
-        { "date": "2026-12-18", "note": "Feature examples for command guards, retries, Effect, CLI and first reply, plus the compact homepage at 320 and 568 pixels", "scores": { "reviewer-v": 9.1, "reviewer-w": 8.8 } }
+        { "date": "2026-12-18", "note": "Feature examples for command guards, retries, Effect, CLI and first reply, plus the compact homepage at 320 and 568 pixels", "scores": { "reviewer-v": 9.1, "reviewer-w": 8.8 } },
+        { "date": "2026-12-18", "note": "API headings, breadcrumbs and navigation for bulk, core, health, metrics, panels and preflight at 320, 390 and 1440 pixels", "scores": { "reviewer-x": 9.5, "reviewer-y": 9.5 } }
     ]
 }

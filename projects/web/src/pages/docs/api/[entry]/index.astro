@@ -23,12 +23,6 @@ const current = entry.url
 const isTesting = entry.key === "testing"
 const isEffectTesting = entry.key === "effect-testing"
 const entryDoc = isEffectTesting ? { ...entry.doc, remarks: undefined } : entry.doc
-const categoryLabel = (slug: string, title: string) =>
-    isTesting && slug === "testing"
-        ? "Testing Helpers and Test Bot"
-        : isEffectTesting && slug === "testing"
-          ? "Scoped Testing Helpers"
-          : title
 const toc: TocItem[] = [
     ...(isTesting ? [{ depth: 2 as const, text: "Default Harness Workflow", id: "default-harness-workflow" }] : []),
     ...(isEffectTesting
@@ -154,7 +148,7 @@ const toc: TocItem[] = [
                 {
                     entry.categories.map((category) => (
                         <li class="ref-category">
-                            <a href={category.url}>{categoryLabel(category.slug, category.title)}</a>
+                            <a href={category.url}>{category.title}</a>
                             <p class="ref-count">{category.items.length} {category.items.length === 1 ? "symbol" : "symbols"}</p>
                             <p class="ref-top">
                                 {category.top.map((name, index) => (

@@ -146,10 +146,25 @@ export interface Codes {
     logs: { code: string; levels: string[]; meaning: string; action?: string }[]
 }
 
+// The SDK shares categories across entry points. Name the specific tools on each page
+// so the heading, navigation, breadcrumbs and search results all use the same label.
+const categoryTitles = new Map([
+    ["bulk/roles-and-permissions", "Deny and Restore Channel Permissions"],
+    ["core/builders-and-formatting", "Core Builders and Formatting"],
+    ["effect-testing/testing", "Scoped Testing Helpers"],
+    ["health/logging-and-diagnostics", "Health Probes and Readiness"],
+    ["otel/logging-and-diagnostics", "OpenTelemetry Metrics"],
+    ["panels/messages", "Reaction Panel Messages"],
+    ["preflight/roles-and-permissions", "Role and Permission Checks"],
+    ["testing/testing", "Testing Helpers and Test Bot"],
+])
+
 export const model: { entries: Entry[] } = JSON.parse(modelSource)
 for (const entry of model.entries) {
     entry.title = titleCase(entry.title)
-    for (const category of entry.categories) category.title = titleCase(category.title)
+    for (const category of entry.categories) {
+        category.title = titleCase(categoryTitles.get(`${entry.key}/${category.slug}`) ?? category.title)
+    }
 }
 export const codes: Codes = JSON.parse(codesSource)
 /** Previous docs paths, after /docs/{{version}}/ and without a trailing slash, mapped to their URLs here */

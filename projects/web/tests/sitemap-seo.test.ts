@@ -536,6 +536,7 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
     const listedSet = new Set(urls.map((address) => new URL(address).pathname))
     const docsIds = new Map<string, Set<string>>()
     const docsLinks = new Map<string, string>()
+    const headingOwners = new Map<string, string>()
     const shinglesByPath = new Map<string, Set<string>>()
     const mainInLinks = new Map<string, Set<string>>()
     for (const pathname of listedSet) mainInLinks.set(pathname, new Set())
@@ -583,6 +584,14 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
         }
 
         const mainHtml = extractMainHtml(html)
+        const headings = [...mainHtml.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
+        assert.equal(headings.length, 1, `${pathname} needs one main heading`)
+        const heading = headings[0]![1]!.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().toLowerCase()
+        assert.ok(heading, `${pathname} has an empty main heading`)
+        const owner = headingOwners.get(heading)
+        assert.equal(owner, undefined, `${pathname} shares its main heading "${heading}" with ${owner}`)
+        headingOwners.set(heading, pathname)
+
         const proseMainHtml = stripMainNav(mainHtml)
         const words = visibleWords(proseMainHtml)
         assert.ok(words.length >= 250, `${pathname} is too thin for sitemap.xml (${words.length} main words)`)
