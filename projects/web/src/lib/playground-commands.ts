@@ -84,6 +84,7 @@ interface PlaygroundCommand extends PlaygroundQuickPrompt {
 const examples = new Map([
     ["name", "Ada Lovelace"],
     ["delay", "10m"],
+    ["seconds", "10"],
     ["note", "stretch"],
     ["count", "5"],
     ["text", "Hello Fluxer"],

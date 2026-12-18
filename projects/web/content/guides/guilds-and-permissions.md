@@ -2,6 +2,9 @@
 title: Read communities and plan permission-aware work
 navTitle: Communities & permissions
 description: Read communities, members and channels, calculate permissions, grant roles and moderate members deliberately
+search:
+    - slowmode
+    - NeonFlux
 ---
 
 A [community](/docs/glossary/#guild), called a guild in the API, has its own [members](/docs/glossary/#member), [roles](/docs/glossary/#role) and channels. Each kind of community data comes from its own request: Fetching a community does not load its members or roles. Fetch the data a decision needs, then let Fluxer check the final request, because a permission calculated locally does not authorize anything by itself
@@ -138,6 +141,66 @@ export function reorderChannelsWithEffect(client: Client, guildId: string, posit
 The community's `verificationLevel` describes its member verification policy. The `GuildVerificationLevels` constants range from `None` through `High`. Fluxer retired its phone-verification level, so there is no `VeryHigh` constant. This policy is separate from the [two-factor requirement for moderation](/docs/guilds-and-permissions/#communities-that-require-two-factor-authentication)
 
 ## Check permissions using available data
+
+### Set slowmode with NeonFlux
+
+Send `!slowmode 10` to set a ten-second wait between messages in the current text channel. Send `!slowmode 0` to turn it off. This smaller version of [NeonFlux's `!mod slowmode` command](https://github.com/NeonTechSpace/NeonFlux/blob/6a42bce3e5c71c6b568f0d6bca524559450dad9a/projects/bot/src/moderation-command.ts#L529-L541) edits only the channel where the [guards](/docs/commands/#guard-limit-and-wrap-commands) checked both accounts
+
+Choose **Open in Playground**, then **Run**. No token is needed
+
+1. As **Member**, send `!slowmode 10`. The reply names the missing permission and the bot sends no channel edit
+2. Switch to **Owner** and send the same command. The REST inspector shows one `PATCH` request with `rate_limit_per_user` set to `10`
+3. Choose **Share**, then **Download Tests** (under **More** on small screens). The ZIP includes the bot and an [offline test](/docs/testing/) that checks both replies
+
+```ts playground
+import { ChannelType, defineBot, errors, guards, orThrow, runBot } from "@neontechspace/fluxerly"
+
+export const bot = defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            slowmode: {
+                description: "Set the wait between messages in this text channel",
+                guard: [
+                    guards.requirePermissions(["ManageChannels"], { preferCache: false }),
+                    guards.requireBotPermissions(["ManageChannels"], { preferCache: false }),
+                    async ({ client, message, signal }) => {
+                        const channel = orThrow(await client.channels.fetch(message.channelId, { signal }))
+                        return channel.type === ChannelType.Text || { deny: "Use a community text channel" }
+                    },
+                ],
+                arguments: { seconds: { type: "integer", min: 0, max: 21_600 } },
+                execute: async ({ client, message, values, reply, signal }) => {
+                    const options = { signal, timeoutMs: 5_000 }
+                    const edited = await client.channels.edit(
+                        message.channelId,
+                        { rateLimitPerUser: values.seconds },
+                        options,
+                    )
+                    if (edited.isErr()) {
+                        if (errors.outcome(edited.error) !== "unknown") return edited
+                        const current = await client.channels.fetch(message.channelId, options)
+                        if (current.isErr()) return current
+                        const channel = current.value
+                        if (channel.type !== ChannelType.Text || channel.rateLimitPerUser !== values.seconds) {
+                            return edited
+                        }
+                    }
+                    return reply(`Slowmode is ${values.seconds}s`)
+                },
+            },
+        },
+    },
+})
+
+if (import.meta.main) await runBot({ token: process.env.FLUXER_BOT_TOKEN, ...bot })
+```
+
+An edit can take effect even if its response never arrives. Like [NeonFlux](https://github.com/NeonTechSpace/NeonFlux/blob/6a42bce3e5c71c6b568f0d6bca524559450dad9a/projects/bot/src/action-executor.ts#L322-L335), the bot reads the channel once after an [uncertain write](/docs/reliability/#send-once-when-the-outcome-is-uncertain). It confirms the setting only if the read matches and returns any unresolved failure to the command router for logging
+
+On a real server the bot needs `ManageChannels` plus `ViewChannel`, `SendMessages` and `ReadMessageHistory` for replies. Check the community's [two-factor requirement](/docs/guilds-and-permissions/#communities-that-require-two-factor-authentication) before turning on moderation
+
+### Calculate permissions from roles
 
 Check whether a member has the `ManageRoles` permission from data the application already holds. Supply a [`PermissionInput`](/docs/api/js-ts/roles-and-permissions/#permissioninput) with the community, the member, every role in `member.roleIds`, the implicit everyone role whose ID equals `guild.id` and, optionally, the target channel
 

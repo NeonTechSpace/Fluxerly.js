@@ -319,6 +319,60 @@ test("guide ZIPs run the authored tests or exercise the exported bot in JavaScri
     runDownloads(changed, changed.size)
 })
 
+test("the slowmode example checks both accounts and reads back an uncertain edit without repeating it", () => {
+    const snippet = collectAllTaggedGuideSnippets().find(
+        ({ guide, code }) =>
+            guide === "guilds-and-permissions" &&
+            playgroundPrompts(code, getPreset("commands")).quickMessages.includes("!slowmode 10"),
+    )
+    assert.ok(snippet)
+    const files = createStarterProjectFiles({ ...snippet, filename: "bot.ts" })
+    files["slowmode.test.ts"] = `import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+import { bot } from "./bot.ts"
+
+test("the sender and the bot both need ManageChannels", async () => {
+    for (const [persona, world] of [["member", true], ["owner", createTestWorld({ botPermissions: 0n })]] as const) {
+        await using client = createTestBot({ ...bot, world })
+        await client.ready()
+        const denied = await client.say("!slowmode 10", { persona })
+        assert.deepEqual(client.failures(), [])
+        assert.equal(denied.length, 1)
+        assert.ok(!client.requests().some((request) => request.method === "PATCH"))
+    }
+})
+
+test("the owner sets and clears slowmode on the current channel", async () => {
+    await using client = createTestBot({ ...bot, world: true })
+    await client.ready()
+    for (const seconds of [10, 0]) {
+        const turn = await client.turn("!slowmode " + seconds, { persona: "owner" })
+        assert.deepEqual(client.failures(), [])
+        assert.deepEqual(turn.channelEdits, [
+            { action: "edit", channelId: turn.message.channel_id, body: { rate_limit_per_user: seconds } },
+        ])
+    }
+})
+
+test("a lost response confirms the change only when the channel matches", async () => {
+    for (const seconds of [10, 0]) {
+        await using client = createTestBot({ ...bot, world: true })
+        await client.ready()
+        const edits = client.rest.respond("PATCH /channels/:id", () => {
+            client.rest.respond("GET /channels/:id", { body: client.fixtures.channel({ rate_limit_per_user: seconds }) })
+            throw new Error("Lost response")
+        })
+        const replies = await client.say("!slowmode 10", { persona: "owner" })
+        assert.equal(client.failures().length, seconds === 10 ? 0 : 1)
+        assert.equal(edits.requests().length, 1)
+        assert.equal(replies.length, seconds === 10 ? 1 : 0)
+    }
+})
+`
+    runDownloads(new Map([["slowmode", files]]))
+})
+
 test("downloaded conversations use each persona and check every reply in order on one bot", () => {
     const downloads = new Map<string, Record<string, string>>()
     const changed = new Map<string, Record<string, string>>()
