@@ -615,6 +615,7 @@ export function runAttempt<A, M extends MessageCore>(
                                             rateAttempt.sequence,
                                         ),
                                     notFound: () => {
+                                        if (state.guard) runtime.cache!.missing(state.guard)
                                         if (request.resourceGuard) runtime.resources!.missing(request.resourceGuard)
                                         if (request.channelGuard) runtime.channels!.missing(request.channelGuard)
                                         if (request.userGuard) runtime.users?.missing(request.userGuard)

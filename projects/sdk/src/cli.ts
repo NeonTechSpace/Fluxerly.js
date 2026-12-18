@@ -139,7 +139,7 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--script <file>", description: "Replays lines and simulator commands from a script file" },
             { flag: "--strict", description: "Exits non-zero for invalid steps and unexpected bot failures" },
             { flag: "--json", description: "Prints a JSON report for a script or piped commands" },
-            { flag: "--export <file>", description: "Writes the recorded session as a runnable node:test file" },
+            { flag: "--export <file>", description: "Saves the recorded session to a new node:test file" },
             {
                 flag: "--debug",
                 description: "Lowers the simulated client's log level to debug so :logs captures Debug records",

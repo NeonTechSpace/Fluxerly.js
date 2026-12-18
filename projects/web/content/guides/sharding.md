@@ -165,7 +165,11 @@ await runBot({
 })
 ```
 
-Newer live gateway events and fresh REST reads always win over older snapshot entries, unless `overwriteExisting: true` is passed to `client.cache.importSnapshot`. The file store writes atomically through mode `0600` temporary files inside a `0700` directory and preserves `BigInt` permission fields with `serializeCacheSnapshot` and `deserializeCacheSnapshot`
+The file store writes atomically through mode `0600` temporary files inside a `0700` directory and preserves `BigInt` permission fields with `serializeCacheSnapshot` and `deserializeCacheSnapshot`
+
+By default, imports skip entries that conflict with gateway events or REST observations. When a community is removed or becomes unavailable, imports also skip its messages and any messages without a community ID
+
+The client keeps a bounded history of message changes. When the history fills, imports can skip whole channels or all messages to avoid restoring stale copies. Clearing the message cache resets that history. Passing `overwriteExisting: true` to `client.cache.importSnapshot` can restore deleted messages
 
 For manual transfers, call `client.cache.exportSnapshot()` and `client.cache.importSnapshot(snapshot, { overwriteExisting?, maxAgeMs? })`. Pair warm caches with `getOrFetch` (on `messages`, `guilds`, `channels`, `members`, `users` and `directMessages`) and `roles.getAllOrFetch` so concurrent cache misses for the same key share one REST request
 

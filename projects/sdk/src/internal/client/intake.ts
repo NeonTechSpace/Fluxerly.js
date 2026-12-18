@@ -319,8 +319,10 @@ function guildIntake<M extends MessageCore>(
                     fields: { dispatch: event, guildId: (value as { id: string }).id, field },
                 })
         if (event === "GUILD_DELETE" || (event === "GUILD_SYNC" && record(value) && value.unavailable === true)) {
-            cache?.gap((guildId) => guildId === undefined || (record(value) && value.id === guildId))
-            if (record(value) && identifier(value.id)) voiceStates?.clearGuild(value.id)
+            if (record(value) && identifier(value.id)) {
+                cache?.deleteGuild(value.id)
+                voiceStates?.clearGuild(value.id)
+            } else cache?.gap((guildId) => guildId === undefined)
         } else if (
             (event === "GUILD_CREATE" || event === "GUILD_SYNC") &&
             record(value) &&

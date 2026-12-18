@@ -23,7 +23,6 @@ import {
     BoundedExpiryStore,
     emptyCacheDiagnostic,
     jsonByteLength,
-    markBoundedKey,
     resolveHydratedExpiry,
 } from "./bounded-expiry-store.js"
 
@@ -51,6 +50,8 @@ function sameObservation<M extends MessageCore>(retained: M, incoming: M) {
 /** A message's cache change key: Its channel and message IDs */
 const changeKey = (message: MessageReference) => `${message.channelId}:${message.id}`
 
+const maxConflictKeys = 16_384
+
 /** One client's retained observations and bounded in-flight guards, never a server-state replica */
 export class MessageCache<M extends MessageCore = Message> {
     readonly #store: BoundedExpiryStore<string, M> | undefined
@@ -62,6 +63,7 @@ export class MessageCache<M extends MessageCore = Message> {
     readonly #liveTouchedChannels = new Set<string>()
     readonly #liveTouchedAuthors = new Set<string>()
     readonly #liveTouchedGuilds = new Set<string>()
+    #liveTouchedAll = false
     #generation = 0
     #closed = false
     #disabledMisses = 0
@@ -148,7 +150,19 @@ export class MessageCache<M extends MessageCore = Message> {
         )
     }
 
-    /** Hydrate messages from a snapshot, letting live dispatches and REST writes win unless overwriteExisting is true */
+    /**
+     * Never forget an earlier deletion to make room for a new ID. Once exact message IDs fill up, track additional
+     * conflicts by channel. If a broader set fills up or the channel is unknown, skip all default message imports
+     * until clear. Live reads and events can still populate the cache
+     */
+    #markTouched(keys: Set<string>, key: string, channelId?: string) {
+        if (!this.trackLiveTouched || !this.#store || this.#liveTouchedAll || keys.has(key)) return
+        if (keys.size < maxConflictKeys) keys.add(key)
+        else if (channelId !== undefined) this.#markTouched(this.#liveTouchedChannels, channelId)
+        else this.#liveTouchedAll = true
+    }
+
+    /** Hydrate messages from a snapshot, letting live dispatches and REST observations win unless overwriteExisting is true */
     importEntries(
         entries: readonly CacheSnapshotEntry<M>[],
         options: { readonly overwriteExisting?: boolean; readonly wallNow?: number } = {},
@@ -163,10 +177,13 @@ export class MessageCache<M extends MessageCore = Message> {
             const message = entry.value
             if (!overwriteExisting) {
                 if (
+                    this.#liveTouchedAll ||
                     this.#liveTouched.has(message.id) ||
                     this.#liveTouchedChannels.has(message.channelId) ||
                     this.#liveTouchedAuthors.has(message.author.id) ||
-                    (message.guildId !== undefined && this.#liveTouchedGuilds.has(message.guildId))
+                    (message.guildId === undefined
+                        ? this.#liveTouchedGuilds.size > 0
+                        : this.#liveTouchedGuilds.has(message.guildId))
                 ) {
                     skipped++
                     continue
@@ -210,6 +227,7 @@ export class MessageCache<M extends MessageCore = Message> {
         this.#liveTouchedChannels.clear()
         this.#liveTouchedAuthors.clear()
         this.#liveTouchedGuilds.clear()
+        this.#liveTouchedAll = false
         this.gap()
     }
 
@@ -251,6 +269,12 @@ export class MessageCache<M extends MessageCore = Message> {
         this.#requests.delete(request)
     }
 
+    /** A targeted GET returned HTTP 404. Leave any message observed since this attempt began in place */
+    missing(request: CacheRequest) {
+        if (request.id === undefined || request.invalid || request.generation !== this.#generation) return
+        this.delete({ channelId: request.channel, id: request.id }, request)
+    }
+
     complete(request: CacheRequest, messages: readonly M[]) {
         if (this.#closed || request.generation !== this.#generation) return
         // Admit a history page oldest first so its newest members survive tight capacity limits
@@ -268,7 +292,7 @@ export class MessageCache<M extends MessageCore = Message> {
 
     observe(message: M, request?: CacheRequest) {
         if (this.#closed || !this.settings || !this.#store) return
-        if (this.trackLiveTouched) markBoundedKey(this.#liveTouched, message.id)
+        this.#markTouched(this.#liveTouched, message.id, message.channelId)
         this.#invalidate(message, request)
         const resolved = retentionAge(this.settings.maxAgeMs ?? null, message, "message cache", "message")
         if ("error" in resolved) {
@@ -282,7 +306,7 @@ export class MessageCache<M extends MessageCore = Message> {
 
     delete(target: MessageReference, except?: CacheRequest) {
         if (this.#closed) return
-        if (this.trackLiveTouched && this.#store) markBoundedKey(this.#liveTouched, target.id)
+        this.#markTouched(this.#liveTouched, target.id, target.channelId)
         this.#invalidate(target, except)
         this.#store?.delete(target.id, (entry) => entry.channelId === target.channelId)
     }
@@ -290,7 +314,7 @@ export class MessageCache<M extends MessageCore = Message> {
     /** Remove one message by ID when its channel is unknown, and block reads already in flight from restoring it */
     deleteId(id: string) {
         if (this.#closed) return
-        if (this.trackLiveTouched && this.#store) markBoundedKey(this.#liveTouched, id)
+        this.#markTouched(this.#liveTouched, id)
         this.#generation++
         for (const request of this.#requests) if (request.id === undefined || request.id === id) request.invalid = true
         this.#store?.delete(id)
@@ -305,14 +329,14 @@ export class MessageCache<M extends MessageCore = Message> {
 
     deleteAuthor(userId: string) {
         if (this.#closed || !this.#store) return
-        if (this.trackLiveTouched) markBoundedKey(this.#liveTouchedAuthors, userId)
+        this.#markTouched(this.#liveTouchedAuthors, userId)
         this.#generation++
         for (const message of this.#store.values()) if (message.author.id === userId) this.delete(message)
     }
 
     deleteChannel(channelId: string) {
         if (this.#closed) return
-        if (this.trackLiveTouched && this.#store) markBoundedKey(this.#liveTouchedChannels, channelId)
+        this.#markTouched(this.#liveTouchedChannels, channelId)
         // Queued REST calls have captured this generation but may not have registered a per-request guard yet
         // Preserve other channel snapshots while conservatively blocking admission of pre-deletion responses
         this.#generation++
@@ -325,13 +349,20 @@ export class MessageCache<M extends MessageCore = Message> {
         store.deleteKeys(ids, (message) => message.channelId === channelId)
     }
 
+    /** A removed or unavailable guild invalidates both known and unplaced messages, including later snapshot imports */
+    deleteGuild(guildId: string) {
+        if (this.#closed) return
+        this.#markTouched(this.#liveTouchedGuilds, guildId)
+        this.gap((candidate) => candidate === undefined || candidate === guildId)
+    }
+
     /**
      * Remove the messages a deleted thread parent can have taken with its threads: Those in this guild, or without guild
      * context, whose channel held does not place. Reads of such channels already in flight cannot restore them
      */
     deleteUnplaced(guildId: string, held: (channelId: string) => boolean) {
         if (this.#closed) return
-        if (this.trackLiveTouched && this.#store) markBoundedKey(this.#liveTouchedGuilds, guildId)
+        this.#markTouched(this.#liveTouchedGuilds, guildId)
         // Queued REST calls have captured this generation but may not have registered a per-request guard yet
         this.#generation++
         for (const request of this.#requests) if (!held(request.channel)) request.invalid = true

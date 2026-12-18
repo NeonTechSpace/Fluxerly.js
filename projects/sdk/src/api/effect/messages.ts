@@ -909,7 +909,8 @@ export interface Messages<M extends MessageCore = Message> {
      * Fetch one message from Fluxer, rather than reading the cache.
      * Pass a reference with id and channelId, or an existing Message.
      * The result is a frozen snapshot after response decoding and target-ID checks.
-     * A missing target fails with MessageOperationError reason notFound, not an empty value.
+     * A missing target fails with MessageOperationError reason notFound.
+     * HTTP 404 removes the cached target unless a newer observation or overlapping operation invalidated the read.
      * An enabled cache can retain eligible results, but a full cache does not prevent the read from succeeding.
      * The namespace's bounded read retries apply, so no caller retry loop is needed for eligible transient failures.
      * Cancellation stops this request only and waits for cleanup
@@ -928,6 +929,7 @@ export interface Messages<M extends MessageCore = Message> {
     /**
      * Return a message from the enabled message cache when present, or fetch it remotely while coalescing concurrent
      * misses for the same channelId and id onto one in-flight request.
+     * A remote miss follows the same HTTP 404 and cache rules as fetch.
      * Each caller keeps its own deadline and cancellation boundary. Cancelling one caller detaches only that caller,
      * while cancelling the last waiter cancels the underlying fetch.
      * Invalid input or options fail before joining any in-flight request

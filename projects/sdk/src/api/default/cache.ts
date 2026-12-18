@@ -53,6 +53,7 @@ export interface ClientCache<M extends MessageCore = Message> {
      * Objects already returned to the caller, requests and remote resources stay unchanged.
      * Older in-flight reads cannot refill the cleared entries and may skip caching their results, while later reads can cache normally.
      * Existing write-related invalidation remains in effect.
+     * Clearing messages also resets the history used to skip conflicting message snapshot imports.
      * Each category that held entries reports one clear change to cache.onChange listeners, and a disabled category is left as is.
      * This runs immediately, takes no signal and can be repeated, including after closure.
      * An invalid kind is misuse: Both APIs throw ConfigurationError without exposing the rejected value
@@ -66,7 +67,8 @@ export interface ClientCache<M extends MessageCore = Message> {
      * Objects already returned to the caller stay unchanged.
      * Reads of this category already in flight cannot restore the removed entry and some may skip caching their other results,
      * while later reads and events can cache it again.
-     * A removed entry reports one delete change to cache.onChange listeners, and a missing entry or disabled category is left as is.
+     * A removed entry reports one delete change to cache.onChange listeners. A missing entry or disabled category reports no change.
+     * With message caching enabled, deleting a message also blocks default snapshot imports of that message even when absent.
      * This runs immediately, takes no signal and can be repeated, including after closure.
      * An invalid kind or key is misuse: Both APIs throw ConfigurationError without exposing the rejected value
      *
@@ -127,8 +129,10 @@ export interface ClientCache<M extends MessageCore = Message> {
      * Incompatible envelopes, such as a mismatched version, shard count or message field selection, a missing or
      * mismatched instance-and-token fingerprint (including after bot token rotation), or a snapshot older than
      * options.maxAgeMs, are rejected without modifying any cache.
-     * By default, entries that already exist or were touched by live gateway events or REST writes are skipped so live
-     * state always wins. Pass overwriteExisting true to replace them. Channel entries that collide with a live entry
+     * By default, existing entries and conflicts with gateway events or REST observations are skipped.
+     * A community removal or loss of availability also blocks messages from that community and messages without a community ID.
+     * When the bounded message history fills, imports can skip entire channels or all messages until the message cache is cleared.
+     * Pass overwriteExisting true to allow replacement, including recovery of deleted messages. Channel entries that collide with a live entry
      * from another community or between a thread and a non-thread channel are still skipped.
      * A closed client rejects the import without modifying any cache.
      * This runs immediately, takes no signal and can be repeated, including after closure.

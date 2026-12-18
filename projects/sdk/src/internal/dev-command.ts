@@ -15,6 +15,7 @@ import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme
 import { maskDetails, maskPayload, maskText } from "./masking.js"
 import {
     bootSessionBot,
+    createBotReloader,
     detectMode,
     formatDurationMs,
     formatLogDetails,
@@ -1373,12 +1374,12 @@ export async function runDevCommand(
         }
     }
 
+    using reloader = createBotReloader(resolvedEntry)
     const performReload = (fresh = false): Promise<{ readonly ok: boolean; readonly error?: string }> =>
         serialize(async () => {
             if (shutdownController.signal.aborted) return { ok: false, error: "Dev server is shutting down" }
             const secrets = configuredSecrets(state.botOptions)
-            const tag = `${state.reloadCount + 1}-${Date.now()}`
-            const reloaded = await loadBotModule(resolvedEntry, tag)
+            const reloaded = await reloader.reload()
             if (shutdownController.signal.aborted) return { ok: false, error: "Dev server is shutting down" }
             if ("error" in reloaded) {
                 const maskedError = maskText(reloaded.error, secrets)
@@ -1393,7 +1394,7 @@ export async function runDevCommand(
             try {
                 nextBot = await bootSessionBot(nextMode, reloaded.options, parsed.debug, {
                     loadedModule: reloaded.module,
-                    ...(fresh ? {} : { existingWorld: state.bot.world }),
+                    ...(fresh ? {} : { preserved: state.bot }),
                 })
             } catch (error) {
                 if (shutdownController.signal.aborted) return { ok: false, error: "Dev server is shutting down" }
@@ -1946,7 +1947,8 @@ export async function runDevCommand(
             const source = generateSimulateTest({
                 mode: state.mode,
                 botImportPath,
-                botExportKind: state.bot.configuredBot ? "configured" : state.botExportKind,
+                botExportKind: state.botExportKind,
+                fixtures: state.bot.fixtures,
                 steps: state.steps,
                 failureCodes: state.failureCodes,
                 testingImportSpecifier: environment.testingImportSpecifier,
@@ -2189,7 +2191,9 @@ export async function runDevCommand(
     output.write(
         `Fluxerly dev server listening at ${plain ? serverUrl : theme.cyan(serverUrl)} (${state.mode} mode, guild: ${state.bot.world.guild.name})\n`,
     )
-    output.write(`Watching ${watchDir} for changes to ${basename(resolvedEntry)}. Press Ctrl+C to stop\n`)
+    output.write(
+        `Watching ${watchDir} for changes to ${basename(resolvedEntry)} and local helpers. Press Ctrl+C to stop\n`,
+    )
 
     if (!parsed.noOpen) {
         if (environment.openBrowser !== undefined) environment.openBrowser(serverUrl)

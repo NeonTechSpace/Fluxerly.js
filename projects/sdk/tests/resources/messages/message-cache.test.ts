@@ -20,12 +20,13 @@ import {
 } from "../../../src/effect.js"
 import type { CacheChange } from "../../../src/cache.js"
 import { BoundedExpiryStore } from "../../../src/internal/bounded-expiry-store.js"
-import { defaultApi, modes, nativeApi } from "../../support/both-apis.js"
+import { defaultApi, modes, nativeApi, setup } from "../../support/both-apis.js"
 import { waitUntil } from "../../support/clock.js"
 import { sdkClock, type SdkClock } from "../../support/client-clock.js"
 import { startGatewayServer } from "../../support/gateway-server.js"
 import { stubFetchWithHostedDiscovery } from "../../support/hosted-discovery.js"
 import { sendJson, startRestServer } from "../../support/rest-server.js"
+import { expectErr, settle } from "../../support/settle.js"
 import { expectDefect, expectThrown } from "../defects.js"
 
 const transport = vi.hoisted(() => ({ url: "" }))
@@ -321,6 +322,108 @@ test("successful REST operations and history populate cache without changing the
     expect(server.requests.map((request) => request.method)).toEqual(["GET", "POST", "POST", "PATCH", "GET"])
     expect(cached(client, { id: "999", channelId: "20" })).toBeUndefined()
     expect(server.requests).toHaveLength(5)
+})
+
+test.each(modes)("%s a fetch 404 removes only the target and blocks stale imports", async (mode) => {
+    const server = await fixture()
+    const client = await setup(mode, { token, cache: { messages: true } })
+    const other = { ...target, id: "11" }
+    await settle(client.messages.fetch(target))
+    await settle(client.messages.fetch(other))
+    const snapshot = client.cache.exportSnapshot()
+    client.cache.clear("messages")
+    expect(client.cache.importSnapshot(snapshot).imported).toBe(2)
+
+    const success = server.control.respond
+    server.control.respond = ({ response }) => response.writeHead(403).end()
+    expect(await expectErr(client.messages.fetch(target))).toMatchObject({ status: 403 })
+    expect(await settle(client.messages.get(target))).toMatchObject(target)
+
+    server.control.respond = ({ response }) => response.writeHead(404).end()
+    expect(await expectErr(client.messages.fetchHistory(target.channelId))).toMatchObject({ status: 404 })
+    expect(await settle(client.messages.get(target))).toMatchObject(target)
+    expect(await expectErr(client.messages.fetch(target))).toMatchObject({ reason: "notFound", status: 404 })
+    expect(await settle(client.messages.get(target))).toBeUndefined()
+    expect(await settle(client.messages.get(other))).toMatchObject(other)
+    expect(client.cache.importSnapshot(snapshot).imported).toBe(0)
+    expect(await expectErr(client.messages.getOrFetch(target))).toMatchObject({ reason: "notFound", status: 404 })
+
+    server.control.respond = success
+    expect(await settle(client.messages.getOrFetch(target))).toMatchObject(target)
+    expect(await settle(client.messages.get(target))).toMatchObject(target)
+})
+
+test.each(modes)("%s a delayed message fetch 404 preserves a newer gateway message", async (mode) => {
+    const server = await fixture()
+    const client = await setup(mode, { token, cache: { messages: true } })
+    await settle(client.connect())
+    server.control.respond = () => {}
+    const pending = expectErr(client.messages.fetch(target))
+    await vi.waitFor(() => expect(server.requests).toHaveLength(1))
+    server.dispatch("MESSAGE_CREATE", wire(target.id, target.channelId, "newer"))
+    await vi.waitFor(async () => expect(await settle(client.messages.get(target))).toMatchObject({ content: "newer" }))
+    server.requests[0]!.response.writeHead(404).end()
+    expect(await pending).toMatchObject({ reason: "notFound", status: 404 })
+    expect(await settle(client.messages.get(target))).toMatchObject({ content: "newer" })
+})
+
+test.each(modes)("%s removed and unavailable guild messages stay out of default snapshot imports", async (mode) => {
+    const server = await fixture()
+    const client = await setup(mode, { token, cache: { messages: true } })
+    await settle(client.connect())
+    const unknown = { id: "11", channelId: "21" }
+    const healthy = { id: "12", channelId: "22" }
+    const additional = { id: "13", channelId: "22" }
+    await settle(client.messages.fetch(unknown))
+    server.dispatch("MESSAGE_CREATE", { ...wire(target.id, target.channelId), guild_id: "40" })
+    server.dispatch("MESSAGE_CREATE", { ...wire(healthy.id, healthy.channelId), guild_id: "41" })
+    await vi.waitFor(async () => expect(await settle(client.messages.get(healthy))).toBeDefined())
+    const initial = client.cache.exportSnapshot()
+    server.dispatch("MESSAGE_CREATE", { ...wire(additional.id, additional.channelId), guild_id: "41" })
+    await vi.waitFor(async () => expect(await settle(client.messages.get(additional))).toBeDefined())
+    const snapshot = client.cache.exportSnapshot()
+    for (const [type, body] of [
+        ["GUILD_DELETE", { id: "40" }],
+        ["GUILD_SYNC", { id: "40", unavailable: true }],
+    ] as const) {
+        // Imported entries have no live conflict until the guild removal arrives
+        client.cache.clear("messages")
+        expect(client.cache.importSnapshot(initial).imported).toBe(3)
+        server.dispatch(type, body)
+        await vi.waitFor(async () => expect(await settle(client.messages.get(target))).toBeUndefined())
+        expect(await settle(client.messages.get(healthy))).toMatchObject(healthy)
+        expect(client.cache.importSnapshot(snapshot)).toMatchObject({ imported: 1, skipped: 3 })
+        expect(await settle(client.messages.get(target))).toBeUndefined()
+        expect(await settle(client.messages.get(unknown))).toBeUndefined()
+        expect(await settle(client.messages.get(additional))).toMatchObject(additional)
+        expect(client.cache.importSnapshot(snapshot, { overwriteExisting: true }).imported).toBe(4)
+        expect(await settle(client.messages.get(target))).toMatchObject(target)
+    }
+})
+
+test.each(modes)("%s old message deletions survive more than 16,384 distinct conflicts", async (mode) => {
+    await fixture()
+    const client = await setup(mode, { token, cache: { messages: true } })
+    const recent = { id: "20000", channelId: "22" }
+    const healthy = { id: "30000", channelId: "21" }
+    for (const reference of [target, recent, healthy]) await settle(client.messages.fetch(reference))
+    const snapshot = client.cache.exportSnapshot()
+    await settle(client.messages.fetch({ id: "30001", channelId: "23" }))
+    const extended = client.cache.exportSnapshot()
+    client.cache.clear("messages")
+    client.cache.delete("messages", "20:10")
+    for (let id = 11; id <= 20_000; id++) client.cache.delete("messages", `22:${id}`)
+    expect(client.cache.importSnapshot(snapshot)).toMatchObject({ imported: 1, skipped: 2 })
+    expect(await settle(client.messages.get(target))).toBeUndefined()
+    expect(await settle(client.messages.get(recent))).toBeUndefined()
+    expect(await settle(client.messages.get(healthy))).toMatchObject(healthy)
+    // Broader history also stays bounded, without evicting any retained messages
+    for (let id = 40_000; id < 60_000; id++) client.cache.delete("messages", `${id}:${id}`)
+    expect(client.cache.importSnapshot(extended).imported).toBe(0)
+    expect(await settle(client.messages.get(healthy))).toMatchObject(healthy)
+    expect(client.cache.importSnapshot(snapshot, { overwriteExisting: true }).imported).toBe(3)
+    client.cache.clear("messages")
+    expect(client.cache.importSnapshot(snapshot).imported).toBe(3)
 })
 
 test("gateway cache intake precedes callbacks and remains independent of subscription overflow", async () => {

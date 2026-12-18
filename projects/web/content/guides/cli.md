@@ -94,6 +94,8 @@ Save one message or command per line in `session.sim`. Empty lines and lines sta
 
 An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
 
+Both `--export` and `:export` refuse to overwrite existing files. The exported test imports the bot module and repeats the session's `simulateWorld` and `configureSimulate` setup, including REST fixtures
+
 In strict mode, a one-shot HTTP fault can explain one matching failure in the step where it fired. The check still fails for a separate handler error or when multiple requests return the same failure status and the cause is ambiguous
 
 ### Simulator Commands
@@ -103,10 +105,10 @@ In strict mode, a one-shot HTTP fault can explain one matching failure in the st
 - `:emit <TYPE> [json]`: Emits a custom gateway dispatch into the bot
 - `:fault <status> [METHOD /path]` and `:fault <disconnect|clear>`: Injects a one-shot HTTP fault (default `POST /channels/:id/messages`) or gateway disconnect, or clears active faults
 - `:clock [+<duration>]`: Shows or advances the simulated manual clock (for example `:clock +30s`, `:clock +5m` or `:clock +1h30m`)
-- `:reload [fresh]`: Reloads the bot file from disk while preserving the current `TestWorld` state, or resets the world when `fresh` is passed
+- `:reload [fresh]` reads the bot and its relative ES module imports from disk while keeping the current `TestWorld`. The `fresh` option resets the world
 - `:rest [n]` and `:logs [n]`: Prints the most recent recorded REST requests or SDK log records
 - `:world` and `:reset`: Inspects seeded IDs or resets the simulated community
-- `:export [file]`: Prints or writes a standalone `node:test` file that checks delivered replies and replays the generated example's fixtures
+- `:export [file]` prints a standalone `node:test` file that checks delivered replies. Supplying a filename saves it to disk instead
 - `:help` and `:quit` (or `:exit`): Lists REPL commands or exits cleanly
 
 Available options:
@@ -118,12 +120,12 @@ Available options:
 - `--script <file>`: Replays lines from a script file non-interactively instead of opening a prompt
 - `--strict`: Exits with code 1 on invalid steps or unexpected bot failures, including failures reported to the bot's `onError` hook
 - `--json`: Prints one JSON report for a script or piped commands. It includes `schemaVersion`, `ok`, `mode`, `summary`, `steps`, `failures` and `errors`. Each step separates send `attempts` from `delivered` messages and records the HTTP requests. Each failure marks whether it was `expected`
-- `--export <file>`: Exports the session as a `node:test` file on exit
+- `--export <file>` saves the session as a new `node:test` file on exit
 - `--debug`: Lowers the simulated client's log level to debug so `:logs` captures Debug records as well
 
 ## Develop interactively with dev
 
-Start a zero-dependency local visual playground and REST cost profiler bound to `127.0.0.1` against a seeded in-memory `TestWorld`, with automatic hot reload whenever bot files change:
+The local playground and REST cost profiler run on `127.0.0.1` with a seeded in-memory `TestWorld`. Edits to the bot or its helpers in the entry folder reload the bot and its relative ES module imports. Installed packages stay loaded
 
 ```command
 {"kind":"exec","command":"fluxerly dev"}

@@ -126,6 +126,8 @@ async function executeExportedTest(dir: string, testFile: string): Promise<void>
         const botSource = readFileSync(join(dir, botName), "utf8")
             .replaceAll(defaultEntryHref, defaultDistEntryHref)
             .replaceAll(effectEntryHref, effectDistEntryHref)
+            .replaceAll(defaultTestingHref, defaultDistTestingHref)
+            .replaceAll(effectTestingHref, effectDistTestingHref)
         writeFileSync(distBotFile, botSource, "utf8")
         const distSource = source
             .replaceAll(defaultTestingHref, defaultDistTestingHref)
@@ -1593,6 +1595,122 @@ export const bot = defineBot({
         expect(out).toContain("v1")
         expect(out).toContain("v2")
         expect(out).toContain("Guild: Custom Sandbox Guild")
+    })
+
+    test.each(["default", "effect"] as const)(
+        "%s replays the world factory, replacement world and async REST fixtures before setup",
+        async (mode) => {
+            const dir = temporaryDir()
+            const effect = mode === "effect"
+            if (effect) linkEffectNodeModules(dir)
+            const testingImportSpecifier = effect ? effectTestingHref : defaultTestingHref
+            const entry = join(dir, "bot.ts")
+            writeFileSync(
+                entry,
+                `import { defineBot${effect ? "" : ", orThrow"} } from ${JSON.stringify(effect ? effectEntryHref : defaultEntryHref)}
+import type { createTestWorld as seed, TestWorld, TestRest } from ${JSON.stringify(testingImportSpecifier)}
+
+export async function simulateWorld({ createTestWorld }: { createTestWorld: typeof seed }) {
+    return createTestWorld({ guild: { name: "seed" } })
+}
+
+export async function configureSimulate({ world }: { world: TestWorld }) {
+    return {
+        world: { guild: { name: world.guild.name + "-configured", id: "98765" } },
+        async rest(rest: TestRest, active: TestWorld) {
+            await Promise.resolve()
+            rest.respond("GET /users/@me", { body: { ...active.botUser, username: "mock-" + active.guild.name } })
+        },
+    }
+}
+
+export default defineBot({
+    setup: ${effect ? "(client) => client.users.fetchSelf()" : "async (client) => orThrow(await client.users.fetchSelf())"},
+    commands: { prefix: "!", commands: {
+        who: { execute: ({ state, message, reply }) => reply(state.username + "@" + message.guildId) },
+    } },
+})
+`,
+            )
+            const streams = captureCliStreams()
+            streams.input.end("!who\n")
+            const code = await runSimulateCommand(["--mode", mode, "--strict", "--export", "session.test.ts"], {
+                ...streams,
+                project: dir,
+                testingImportSpecifier,
+            })
+            expect(code, streams.stderr()).toBe(0)
+            expect(streams.stdout()).toContain("mock-seed-configured@98765")
+            const output = join(dir, "session.test.ts")
+            await executeExportedTest(dir, output)
+            typecheckExportedPair(dir, entry, output)
+        },
+    )
+
+    test("replays an already constructed TestWorld under strict TypeScript", async () => {
+        const dir = temporaryDir()
+        const entry = join(dir, "bot.ts")
+        writeFileSync(
+            entry,
+            `import { defineBot } from ${JSON.stringify(defaultEntryHref)}
+import { createTestWorld } from ${JSON.stringify(defaultTestingHref)}
+export const simulateWorld = createTestWorld({ guild: { id: "98765" } })
+export const bot = defineBot({ commands: { prefix: "!", commands: {
+    who: { execute: ({ message, reply }) => reply(String(message.guildId)) },
+} } })`,
+        )
+        const streams = captureCliStreams()
+        streams.input.end("!who\n")
+        const code = await runSimulateCommand(["--strict", "--export", "session.test.ts"], {
+            ...streams,
+            project: dir,
+            testingImportSpecifier: defaultTestingHref,
+        })
+        expect(code, streams.stderr()).toBe(0)
+        expect(streams.stdout()).toContain("98765")
+        const output = join(dir, "session.test.ts")
+        await executeExportedTest(dir, output)
+        typecheckExportedPair(dir, entry, output)
+    })
+
+    test.each([
+        ["effect", "export const simulateWorld = seed", ":reload\n"],
+        ["effect", "export function configureSimulate() { return seed }", ""],
+        ["default", "export function configureSimulate({createTestWorld}) { return createTestWorld(seed) }", ""],
+        [
+            "default",
+            "bot.world = seed\nexport function configureSimulate({world}) { return { bot: makeBot(world.guild.id) } }",
+            "",
+        ],
+        [
+            "effect",
+            "export function configureSimulate({createTestWorld}) { return { bot: makeBot('configured'), world: createTestWorld(seed) } }",
+            "",
+        ],
+    ])("%s replays JavaScript fixtures from %s", async (mode, setup, reload) => {
+        const dir = temporaryDir()
+        if (mode === "effect") linkEffectNodeModules(dir)
+        writeFileSync(
+            join(dir, "bot.mjs"),
+            `const seed = { guild: { id: "98765" } }
+function makeBot(label) {
+    return { commands: { prefix: "!", commands: {
+        who: { execute: ({ message, reply }) => reply(label + "@" + message.guildId) },
+    } } }
+}
+export const bot = makeBot("entry")
+${setup}`,
+        )
+        const streams = captureCliStreams()
+        streams.input.end(reload + "!who\n:export session.test.mjs\n")
+        const code = await runSimulateCommand(["--mode", mode, "--strict"], {
+            ...streams,
+            project: dir,
+            testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+        })
+        expect(code, streams.stderr()).toBe(0)
+        expect(streams.stdout()).toContain("@98765")
+        await executeExportedTest(dir, join(dir, "session.test.mjs"))
     })
 
     test("executes +1h and +24h clock jumps quickly and rejects jumps over 24h in default and effect modes", async () => {

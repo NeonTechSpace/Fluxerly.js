@@ -9,7 +9,22 @@ import type { TestPersonaName, TestRequest } from "./testing/types.js"
 export type SimulateMode = "default" | "effect"
 
 /** How the simulated bot entry module exports its bot definition */
-export type SimulateBotExportKind = "named" | "default" | "configured"
+export type SimulateBotExportKind = "named" | "default"
+
+/** Record how the entry supplied its fixtures, never the values or functions themselves */
+export interface SimulateFixtures {
+    readonly seed?: {
+        readonly source: "bot" | "simulateWorld" | "factory"
+        readonly kind: "world" | "options" | "default"
+    }
+    readonly configure: boolean
+    readonly replacement?: {
+        readonly source: "direct" | "nested"
+        readonly kind: "world" | "options"
+    }
+    readonly bot: boolean
+    readonly rest: boolean
+}
 
 /** Target syntax for a generated `node:test` file */
 export type SimulateExportSyntax = "ts" | "js"
@@ -92,6 +107,7 @@ export interface SimulateExportInput {
     readonly mode: SimulateMode
     readonly botImportPath: string
     readonly botExportKind: SimulateBotExportKind
+    readonly fixtures?: SimulateFixtures
     readonly steps: readonly SimulateRecordedStep[]
     readonly failureCodes: readonly string[]
     readonly failureStatuses?: readonly (number | null)[]
@@ -367,8 +383,59 @@ function pushBackoffHelperLines(options: {
     )
 }
 
+function fixtureCall(mode: SimulateMode, fn: string, ...args: string[]): string {
+    const call = `fixture(${fn}, ${args.join(", ")})`
+    return mode === "effect" ? `yield* Effect.promise(async () => ${call})` : `await ${call}`
+}
+
+function pushFixtureLines(
+    lines: string[],
+    indent: string,
+    syntax: SimulateExportSyntax,
+    { fixtures, mode }: SimulateExportInput,
+): void {
+    const { seed, configure, replacement, bot, rest } = fixtures ?? {}
+    if (configure || seed?.source === "factory") {
+        // A hook can declare fewer parameters than the simulator supplies, even no parameters at all.
+        lines.push(
+            syntax === "js"
+                ? `${indent}const fixture = (fn, ...args) => fn(...args)`
+                : `${indent}const fixture = <Args extends unknown[], A>(fn: (...args: NoInfer<Args>) => A, ...args: Args) => fn(...args)`,
+        )
+    }
+    let initial = "createTestWorld()"
+    if (seed) {
+        const source =
+            seed.source === "bot"
+                ? bot
+                    ? "entryBot.world"
+                    : "bot.world"
+                : seed.source === "factory"
+                  ? fixtureCall(mode, "simulateWorld", "{ createTestWorld }")
+                  : "simulateWorld"
+        if (seed.kind === "default") lines.push(`${indent}${source}`)
+        else initial = seed.kind === "options" ? `createTestWorld(${source})` : source
+    }
+    if (!configure) {
+        lines.push(`${indent}const world = ${initial}`)
+        return
+    }
+    lines.push(
+        `${indent}const simulate = { world: ${initial}, createTestWorld, preserved: false }`,
+        `${indent}${bot || rest || replacement ? "const configured = " : ""}${fixtureCall(mode, "configureSimulate", "simulate")}`,
+    )
+    if (bot) lines.push(`${indent}const bot = configured.bot`)
+    if (replacement) {
+        const source = replacement.source === "direct" ? "configured" : "configured.world"
+        lines.push(`${indent}const world = ${replacement.kind === "options" ? `createTestWorld(${source})` : source}`)
+    } else {
+        lines.push(`${indent}const world = simulate.world`)
+    }
+}
+
 function pushOfflineBotSetupLines(options: {
     readonly observeSends: boolean
+    readonly installRest: boolean
     readonly hasHttpFaults: boolean
     readonly lines: string[]
     readonly indent: string
@@ -489,6 +556,7 @@ function pushOfflineBotSetupLines(options: {
             ? `${indent}    world: Object.create(world, { install: { value: install } }),`
             : `${indent}    world: true,`,
         `${indent}})`,
+        ...(options.installRest ? [`${indent}${fixtureCall(mode, "configured.rest", "testBot.rest", "world")}`] : []),
         `${indent}${readyPrefix}testBot.ready()`,
     )
     if (options.hasHttpFaults) {
@@ -508,21 +576,46 @@ function pushOfflineBotSetupLines(options: {
     if (hasClockSteps) pushBackoffHelperLines({ lines, indent, mode, syntax, steps })
 }
 
+function botImportLine({ fixtures, botExportKind, botImportPath }: SimulateExportInput): string {
+    const imports: string[] = []
+    const named: string[] = []
+    if (!fixtures?.bot || fixtures.seed?.source === "bot") {
+        if (botExportKind === "default") imports.push(fixtures?.bot ? "entryBot" : "bot")
+        else named.push(fixtures?.bot ? "bot as entryBot" : "bot")
+    }
+    if (fixtures?.seed && fixtures.seed.source !== "bot") named.push("simulateWorld")
+    if (fixtures?.configure) named.push("configureSimulate")
+    if (named.length) imports.push(`{ ${named.join(", ")} }`)
+    return `import ${imports.join(", ")} from ${JSON.stringify(botImportPath)}`
+}
+
+function needsWorld({ fixtures, steps }: SimulateExportInput): boolean {
+    return (
+        fixtures?.configure ||
+        fixtures?.seed !== undefined ||
+        steps.some((step) => step.kind !== "say" && step.kind !== "fault")
+    )
+}
+
+function testingImportLine(input: SimulateExportInput, syntax: SimulateExportSyntax, observeSends: boolean): string {
+    const specifier =
+        input.testingImportSpecifier ??
+        (input.mode === "effect" ? "@neontechspace/fluxerly/effect/testing" : "@neontechspace/fluxerly/testing")
+    const named = ["createTestBot"]
+    if (observeSends) {
+        const { seed, configure } = input.fixtures ?? {}
+        if (configure || seed?.kind !== "world" || seed.source === "factory") named.push("createTestWorld")
+        if (syntax === "ts") named.push("type WireMessage")
+    }
+    return `import { ${named.join(", ")} } from ${JSON.stringify(specifier)}`
+}
+
 /** Generate a standalone, runnable `node:test` file replaying the recorded simulation session */
 export function generateSimulateTest(input: SimulateExportInput): string {
     const testName = input.testName ?? "simulated bot session"
     const syntax: SimulateExportSyntax = input.syntax ?? inferSimulateExportSyntax(input.botImportPath)
-    const testingImport =
-        input.testingImportSpecifier ??
-        (input.mode === "effect" ? "@neontechspace/fluxerly/effect/testing" : "@neontechspace/fluxerly/testing")
-    const configured = input.botExportKind === "configured"
-    const botImport = configured
-        ? `import { configureSimulate } from ${JSON.stringify(input.botImportPath)}`
-        : input.botExportKind === "default"
-          ? `import bot from ${JSON.stringify(input.botImportPath)}`
-          : `import { bot } from ${JSON.stringify(input.botImportPath)}`
     const hasClockSteps = input.steps.some((step) => step.kind === "clock")
-    const observeSends = configured || input.steps.some((step) => step.kind !== "say" && step.kind !== "fault")
+    const observeSends = needsWorld(input)
     const hasHttpFaults = input.steps.some(
         (step) => step.kind === "fault" && step.fault !== "clear" && step.fault !== "disconnect",
     )
@@ -540,8 +633,8 @@ export function generateSimulateTest(input: SimulateExportInput): string {
             ? [hasClockSteps ? 'import { Effect, Fiber } from "effect"' : 'import { Effect } from "effect"']
             : []),
         ...(input.mode === "effect" && hasClockSteps ? ['import { TestClock } from "effect/testing"'] : []),
-        `import { createTestBot${observeSends ? ", createTestWorld" : ""}${observeSends && syntax === "ts" ? ", type WireMessage" : ""} } from ${JSON.stringify(testingImport)}`,
-        botImport,
+        testingImportLine(input, syntax, observeSends),
+        botImportLine(input),
         "",
         `test(${JSON.stringify(testName)}, async () => {`,
     ]
@@ -550,14 +643,10 @@ export function generateSimulateTest(input: SimulateExportInput): string {
     if (input.mode === "effect") {
         lines.push("    await Effect.runPromise(", "        Effect.scoped(", "            Effect.gen(function* () {")
     }
-    if (observeSends) lines.push(`${indent}const world = createTestWorld()`)
-    if (configured)
-        lines.push(
-            `${indent}const simulate = {world, createTestWorld, preserved: false}`,
-            `${indent}const { bot } = ${input.mode === "effect" ? "yield* Effect.promise(async () => configureSimulate(simulate))" : "await configureSimulate(simulate)"}`,
-        )
+    if (observeSends) pushFixtureLines(lines, indent, syntax, input)
     pushOfflineBotSetupLines({
         observeSends,
+        installRest: input.fixtures?.rest === true,
         hasHttpFaults,
         lines,
         indent,

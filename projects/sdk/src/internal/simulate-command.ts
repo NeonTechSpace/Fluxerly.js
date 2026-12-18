@@ -3,7 +3,9 @@
  * interactive or scripted REPL for talking as personas, reacting, emitting dispatches and injecting faults, and
  * exports recorded sessions as standalone runnable node:test files
  */
+import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import * as nodeModule from "node:module"
 import { dirname, resolve } from "node:path"
 import { Writable } from "node:stream"
 import { createInterface } from "node:readline/promises"
@@ -32,6 +34,7 @@ import {
     relativeBotImportPath,
     recordedRequests,
     type SimulateBotExportKind,
+    type SimulateFixtures,
     type SimulateMode,
     type SimulateReactionTargetRecord,
     type SimulateRecordedStep,
@@ -115,7 +118,7 @@ export interface SimulateBotAdapter {
     readonly clockMode: "manual" | "offset"
     readonly world: TestWorld
     readonly rest: SimulateRestControls
-    readonly configuredBot: boolean
+    readonly fixtures: SimulateFixtures
     say(content: string, persona: TestPersonaName): Promise<readonly WireMessage[]>
     react(
         target: string,
@@ -169,7 +172,6 @@ interface SessionState {
     persona: TestPersonaName
     stepSeq: number
     faultSeq: number
-    reloadSeq: number
     seenFailures: number
     lastReplyId: string | undefined
     activeFault: ActiveFault | undefined
@@ -182,6 +184,7 @@ interface SessionState {
 interface SessionContext {
     readonly report: SimulationReport
     readonly entryPath: string
+    readonly reload: () => ReturnType<typeof loadBotModule>
     readonly targetDir: string
     readonly requestedMode: SimulateModeOption
     loadedModule: Record<string, unknown>
@@ -368,7 +371,39 @@ function extractBotDefinition(
     return undefined
 }
 
-/** Dynamically import a bot entry file (with an optional cache-busting reload tag) and extract its bot export */
+/** Keep each reload's local ESM imports together, including lazy imports made later by command handlers */
+export function createBotReloader(entryPath: string) {
+    const session = `${randomUUID()}-`
+    let generation = 0
+    let hooks: nodeModule.ModuleHooks | undefined
+    const resolveHelper: nodeModule.ResolveHookSync = (specifier, context, next) => {
+        const result = next(specifier, context)
+        // Only propagate the tag from this session's modules to local files. Packages retain their identity.
+        if (
+            !context.parentURL?.includes(session) ||
+            !/^(?:\.\.?\/|#)/.test(specifier) ||
+            !result.url.startsWith("file:")
+        )
+            return result
+        const tag = new URL(context.parentURL).searchParams.get("fluxerlyReload")
+        if (!tag?.startsWith(session)) return result
+        const url = new URL(result.url)
+        if (url.pathname.includes("/node_modules/")) return result
+        url.searchParams.set("fluxerlyReload", tag)
+        return { ...result, url: url.href }
+    }
+    return {
+        reload: () => {
+            hooks ??= nodeModule.registerHooks({ resolve: resolveHelper })
+            return loadBotModule(entryPath, `${session}${++generation}`)
+        },
+        [Symbol.dispose]() {
+            hooks?.deregister()
+        },
+    }
+}
+
+/** Dynamically import a bot entry file and extract its bot export */
 export async function loadBotModule(
     entryPath: string,
     reloadTag?: string,
@@ -942,74 +977,62 @@ export function formatLogDetails(record: LogRecord): readonly string[] {
 }
 
 interface ResolvedSimulationSetup {
+    readonly fixtures: SimulateFixtures
     readonly configuredBot?: Readonly<Record<string, unknown>>
     readonly world: TestWorld
     readonly afterBoot?: (context: { readonly rest: SimulateRestControls; readonly world: TestWorld }) => Promise<void>
 }
 
-function resolveWorldValue(
-    candidate: unknown,
+async function simulationSeed(
+    { loadedModule, botOptions }: SessionBootOptions,
     createTestWorld: (options?: TestWorldOptions) => TestWorld,
-): TestWorld | undefined {
-    if (candidate === undefined || candidate === null || typeof candidate === "boolean") return undefined
-    if (isTestWorld(candidate)) return candidate
-    if (isPlainRecord(candidate)) return createTestWorld(candidate as TestWorldOptions)
-    return undefined
+) {
+    const simulateWorld = loadedModule?.simulateWorld
+    if (typeof simulateWorld === "function") {
+        const candidate: unknown = await simulateWorld({ createTestWorld })
+        return { source: "factory", candidate } as const
+    }
+    if (simulateWorld !== undefined) return { source: "simulateWorld", candidate: simulateWorld } as const
+    return { source: "bot", candidate: botOptions.world } as const
 }
 
-async function resolveSimulationSetup(options: {
-    readonly loadedModule: Record<string, unknown> | undefined
-    readonly botOptions: Readonly<Record<string, unknown>>
-    readonly existingWorld: TestWorld | undefined
-    readonly createTestWorld: (options?: TestWorldOptions) => TestWorld
-}): Promise<ResolvedSimulationSetup> {
-    const { loadedModule, botOptions, existingWorld, createTestWorld } = options
-    const hasCustomHelper =
-        loadedModule !== undefined &&
-        (loadedModule.simulateWorld !== undefined || typeof loadedModule.configureSimulate === "function")
+async function resolveSimulationSetup(
+    options: SessionBootOptions,
+    createTestWorld: (options?: TestWorldOptions) => TestWorld,
+): Promise<ResolvedSimulationSetup> {
+    const { loadedModule, preserved } = options
+    const configure = loadedModule?.configureSimulate
+    const hasConfigure = typeof configure === "function"
+    const resolveWorld = (candidate: unknown, explicit: boolean) => {
+        if (isTestWorld(candidate)) return { world: candidate, kind: "world" } as const
+        if (!isPlainRecord(candidate)) return undefined
+        if (!explicit && !Object.keys(candidate).some((key) => testWorldOptionKeys.includes(key))) return undefined
+        return { world: createTestWorld(candidate as TestWorldOptions), kind: "options" } as const
+    }
 
-    let world: TestWorld
-    if (existingWorld !== undefined) {
-        world = existingWorld
-    } else if (loadedModule?.simulateWorld !== undefined) {
-        const rawSimulateWorld = loadedModule.simulateWorld
-        const resolved =
-            typeof rawSimulateWorld === "function"
-                ? await (rawSimulateWorld as (ctx: { readonly createTestWorld: typeof createTestWorld }) => unknown)({
-                      createTestWorld,
-                  })
-                : rawSimulateWorld
-        world = resolveWorldValue(resolved, createTestWorld) ?? createTestWorld()
-    } else if (
-        hasCustomHelper ||
-        isTestWorld(botOptions.world) ||
-        (isPlainRecord(botOptions.world) &&
-            Object.keys(botOptions.world).some((key) => testWorldOptionKeys.includes(key)))
-    ) {
-        world = resolveWorldValue(botOptions.world, createTestWorld) ?? createTestWorld()
-    } else {
-        world = createTestWorld()
+    // A preserved world still needs its original seed when a standalone test starts from scratch.
+    let seed = preserved?.fixtures.seed
+    let replacement = preserved?.fixtures.replacement
+    let world = preserved?.world
+    if (world === undefined) {
+        const { source, candidate } = await simulationSeed(options, createTestWorld)
+        const initial = resolveWorld(candidate, hasConfigure || source !== "bot")
+        if (initial || source === "factory") {
+            seed = { source, kind: initial?.kind ?? "default" }
+        }
+        world = initial?.world ?? createTestWorld()
     }
 
     let configuredBot: ResolvedSimulationSetup["configuredBot"]
     let afterBoot: ResolvedSimulationSetup["afterBoot"]
-    if (typeof loadedModule?.configureSimulate === "function") {
-        const configure = loadedModule.configureSimulate as (context: {
-            readonly world: TestWorld
-            readonly createTestWorld: typeof createTestWorld
-            readonly preserved: boolean
-        }) => unknown
-        const configured = await configure({ world, createTestWorld, preserved: existingWorld !== undefined })
-        if (existingWorld === undefined) {
-            if (isTestWorld(configured)) {
-                world = configured
-            } else if (isPlainRecord(configured)) {
-                if (configured.world !== undefined) {
-                    const nextWorld = resolveWorldValue(configured.world, createTestWorld)
-                    if (nextWorld !== undefined) world = nextWorld
-                } else if (Object.keys(configured).some((key) => testWorldOptionKeys.includes(key))) {
-                    world = createTestWorld(configured as TestWorldOptions)
-                }
+    if (hasConfigure) {
+        const configured: unknown = await configure({ world, createTestWorld, preserved: preserved !== undefined })
+        if (!preserved && isPlainRecord(configured)) {
+            const nested = !isTestWorld(configured) && configured.world !== undefined
+            const next = resolveWorld(nested ? configured.world : configured, nested)
+            if (next) {
+                replacement = { source: nested ? "nested" : "direct", kind: next.kind }
+                world = next.world
             }
         }
         if (isPlainRecord(configured) && isPlainRecord(configured.bot)) configuredBot = configured.bot
@@ -1021,7 +1044,14 @@ async function resolveSimulationSetup(options: {
         }
     }
 
-    return { world, ...(configuredBot && { configuredBot }), ...(afterBoot && { afterBoot }) }
+    const fixtures = {
+        ...(seed && { seed }),
+        configure: hasConfigure,
+        ...(replacement && { replacement }),
+        bot: configuredBot !== undefined,
+        rest: afterBoot !== undefined,
+    }
+    return { world, fixtures, ...(configuredBot && { configuredBot }), ...(afterBoot && { afterBoot }) }
 }
 
 function sanitizeBotOptions(options: {
@@ -1086,18 +1116,13 @@ interface SessionBootOptions {
     readonly report?: SimulationReport
     readonly botOptions: Readonly<Record<string, unknown>>
     readonly loadedModule?: Record<string, unknown>
-    readonly existingWorld?: TestWorld
+    readonly preserved?: Pick<SimulateBotAdapter, "world" | "fixtures">
     readonly debug: boolean
 }
 
 async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotAdapter> {
     const { createTestBot, createTestWorld } = await import("../testing.js")
-    const setup = await resolveSimulationSetup({
-        loadedModule: options.loadedModule,
-        botOptions: options.botOptions,
-        existingWorld: options.existingWorld,
-        createTestWorld,
-    })
+    const setup = await resolveSimulationSetup(options, createTestWorld)
     const { world } = setup
     const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
@@ -1141,7 +1166,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
         clockMode: "manual",
         world,
         rest: bot.rest,
-        configuredBot: setup.configuredBot !== undefined,
+        fixtures: setup.fixtures,
         say: async (content, persona) => {
             const before = bot.counters()
             const { replies } = await bot.turn(content, { persona })
@@ -1338,12 +1363,7 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
         if (Exit.isSuccess(exit)) return exit.value
         throw Cause.squash(exit.cause)
     }
-    const setup = await resolveSimulationSetup({
-        loadedModule: options.loadedModule,
-        botOptions: options.botOptions,
-        existingWorld: options.existingWorld,
-        createTestWorld,
-    })
+    const setup = await resolveSimulationSetup(options, createTestWorld)
     const { world } = setup
     const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
@@ -1368,7 +1388,7 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
             clockMode: "offset",
             world,
             rest: bot.rest,
-            configuredBot: setup.configuredBot !== undefined,
+            fixtures: setup.fixtures,
             say: async (content, persona) => (await runEffect(bot.turn(content, { persona }))).replies,
             react: (target, emoji, reactOptions) =>
                 deliveries.collect(() => runEffect(bot.react(target, emoji, reactOptions))),
@@ -1486,12 +1506,12 @@ function helpLines(): readonly string[] {
         "  :fault <status> [METHOD /path]              Inject a one-shot HTTP fault (default POST /channels/:id/messages)",
         "  :fault <disconnect|clear>                   Simulate a gateway disconnect or clear the active fault",
         "  :clock [+<duration>]                        Show or advance the simulated clock (for example :clock +30s)",
-        "  :reload [fresh]                             Reload the bot file from disk while preserving world state",
+        "  :reload [fresh]                             Reload the bot and local helpers. Use fresh to reset the world",
         "  :rest [n]                                   Show the last n recorded HTTP requests (default 10)",
         "  :logs [n]                                   Show the last n captured log records with errors and hints",
         "  :world                                      Show the seeded guild, channels, roles and personas",
         "  :reset                                      Restart the bot with a fresh world and clear session history",
-        "  :export [file]                              Print or write a standalone node:test file for this session",
+        "  :export [file]                              Print the session test or save it to a new file",
         "  :quit                                       Exit the simulator (alias: :exit)",
     ]
 }
@@ -1801,8 +1821,7 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
         return
     }
     const fresh = arg === "fresh" || arg === "--reset"
-    const reloadTag = `${++state.reloadSeq}-${Date.now()}`
-    const loaded = await loadBotModule(context.entryPath, reloadTag)
+    const loaded = await context.reload()
     if ("error" in loaded) {
         context.writeError(loaded.error, loaded.hint)
         return
@@ -1813,7 +1832,7 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
         nextBot = await bootSessionBot(nextMode, loaded.options, context.debug, {
             loadedModule: loaded.module,
             report: context.report,
-            ...(fresh ? {} : { existingWorld: state.bot.world }),
+            ...(fresh ? {} : { preserved: state.bot }),
         })
     } catch (error) {
         if (context.signal.aborted) return
@@ -1915,7 +1934,8 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
     const source = generateSimulateTest({
         mode: context.mode,
         botImportPath,
-        botExportKind: state.bot.configuredBot ? "configured" : context.botExportKind,
+        botExportKind: context.botExportKind,
+        fixtures: state.bot.fixtures,
         steps: state.steps,
         failureCodes: state.failureCodes,
         failureStatuses: state.failureStatuses,
@@ -1928,9 +1948,16 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
     }
     try {
         mkdirSync(dirname(resolvedOutput), { recursive: true })
-        writeFileSync(resolvedOutput, source, "utf8")
+        writeFileSync(resolvedOutput, source, { flag: "wx" })
     } catch (error) {
-        context.writeError(`Failed to write export file ${resolvedOutput}: ${formatErrorLine(error)}`)
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            context.writeError(
+                `Failed to write export file because ${resolvedOutput} already exists`,
+                "Choose a new filename",
+            )
+        } else {
+            context.writeError(`Failed to write export file ${resolvedOutput}: ${formatErrorLine(error)}`)
+        }
         return false
     }
     context.output.write(`Exported test file to ${resolvedOutput}\n`)
@@ -2261,8 +2288,10 @@ async function runSession(
     }
     process.on("SIGINT", onSigint)
 
+    using reloader = createBotReloader(resolvedEntry)
     const context: SessionContext = {
         entryPath: resolvedEntry,
+        reload: reloader.reload,
         targetDir,
         requestedMode: parsed.mode,
         loadedModule: loaded.module,
@@ -2283,7 +2312,6 @@ async function runSession(
         persona: parsed.persona,
         stepSeq: 0,
         faultSeq: 0,
-        reloadSeq: 0,
         seenFailures: 0,
         lastReplyId: undefined,
         activeFault: undefined,

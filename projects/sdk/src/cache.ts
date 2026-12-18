@@ -158,8 +158,11 @@ export interface ResourceCacheSettings<T = unknown> {
  *
  * Connection gaps prevent older responses from refilling affected snapshots, even after resume.
  * If a newer read or change overlaps a pending response, that response cannot add or renew a snapshot.
- * It can remove a different saved copy but may leave an identical copy in place
+ * It can remove a different saved copy but may leave an identical copy in place.
+ * A message fetch that returns HTTP 404 evicts its target unless the read was invalidated in the meantime
  *
+ * A community removal or loss of availability removes its messages and those without a community ID.
+ * Default snapshot imports skip these messages until the message cache is cleared.
  * Channel deletion or visibility loss removes that channel's snapshots, and a thread deletion its thread's snapshots.
  * Fluxer deletes a text, announcement, forum or media channel's threads with it and sends no thread deletion events,
  * so that deletion also removes the snapshots of every channel in its community, or without community context, that
