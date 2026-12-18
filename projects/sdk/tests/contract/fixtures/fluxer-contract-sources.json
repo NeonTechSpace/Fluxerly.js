@@ -1,15 +1,15 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "1149a6de1a083317fc9a45c18a326a823ba9b25c",
+    "commit": "795013fc349dfdad1fb08f0f4c1edb35fd464823",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "b8f7be0838d6e4ec68e07dea70dccdb14ffc35cc63a1e1f60b4e2dc0d447ed75"
+        "sha256": "d8faa1dd29995eecfc0d8db1e5500857d5a06572115cab9cb4d4d7e25358415b"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
-            "sha256": "78a9a42d45c6d11a4f5c6e49035eadcd76d1eebd64185788f87e860422275154"
+            "sha256": "eaf6a04eb97a5db8abec3976b676c9c80c4c02327059a928bb18a47927d907ce"
         },
         {
             "key": "validationErrorCodes",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "ffe323453fa0ce1cce36f623b74c63c0f9d20815094cb07db64303319a0df8f3"
+            "sha256": "44b7d6b44c063478d631b10f4ef4e505535b28f45d7c92c7e9a4db6e34230329"
         },
         {
             "key": "gatewayOpcode",
@@ -205,7 +205,6 @@
             "ENFORCEMENT_DECISION_REPLACED",
             "ENFORCEMENT_DELETION_STARTED",
             "EXPLICIT_CONTENT_CANNOT_BE_SENT",
-            "FAVORITES_UNAVAILABLE",
             "FAVORITE_FILE_MISMATCH",
             "FAVORITE_ITEM_UNAVAILABLE",
             "FEATURE_NOT_AVAILABLE_SELF_HOSTED",
@@ -292,10 +291,8 @@
             "MAX_ACTIVE_THREADS",
             "MAX_APPLICATIONS",
             "MAX_BADGES",
-            "MAX_BOOKMARKS",
             "MAX_CATEGORY_CHANNELS",
             "MAX_EMOJIS",
-            "MAX_FAVORITE_MEMES",
             "MAX_FORUM_TAGS",
             "MAX_FRIENDS",
             "MAX_GROUP_DMS",
@@ -369,7 +366,6 @@
             "PAYMENT_DISPUTE_WARNING_TOO_LATE",
             "PERSONAL_NOTES_DISABLED",
             "PLAY_INTEGRITY_APP_NOT_RECOGNIZED",
-            "POLLS_UNAVAILABLE",
             "POLL_EXPIRED",
             "POLL_VOTE_EMAIL_VERIFICATION_REQUIRED",
             "PREMIUM_PURCHASE_BLOCKED",
@@ -1299,6 +1295,10 @@
             "transformParams": ["animated", "download", "effort", "format", "height", "width"]
         },
         "openapi": {
+            "groupDmRecipients": {
+                "minItems": 0,
+                "maxItems": 99
+            },
             "botRoutes": {
                 "DELETE /channels/{}": {
                     "method": "DELETE",

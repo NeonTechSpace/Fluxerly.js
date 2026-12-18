@@ -484,7 +484,7 @@ export const GuildFeatures: Readonly<{
     AnnouncementChannelsDisabled: "ANNOUNCEMENT_CHANNELS_DISABLED"
     /** Community allows visiting without joining */
     VisitsEnabled: "VISITS_ENABLED"
-    /** Polls are available */
+    /** @deprecated This feature flag has no effect. Creating polls still requires SendPolls */
     Polls: "POLLS"
     /** Self-assignable roles are available */
     SelfAssignableRoles: "SELF_ASSIGNABLE_ROLES"

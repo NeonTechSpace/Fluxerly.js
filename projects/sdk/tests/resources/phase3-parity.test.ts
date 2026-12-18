@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { Effect, Exit, Scope } from "effect"
 import { expect, onTestFinished, test } from "vitest"
 import {
@@ -9,9 +10,15 @@ import {
     type SelfUser,
 } from "../../src/index.js"
 import { permissionRequirements } from "../../src/internal/permission-requirements.js"
-import { createTestClient as createDefaultTestClient, type TestClientOptions } from "../../src/testing.js"
+import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "../../src/internal/testing/discovery.js"
+import {
+    createDryRunTransport,
+    createFixtures,
+    createTestClient as createDefaultTestClient,
+    type TestClientOptions,
+} from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
-import { modes, type Mode } from "../support/both-apis.js"
+import { modes, setup, type Mode } from "../support/both-apis.js"
 import { expectErr, settle } from "../support/settle.js"
 
 async function open(mode: Mode, options: Pick<TestClientOptions, "cache"> = {}) {
@@ -154,6 +161,77 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
     expect(route.requests()).toHaveLength(2)
 })
 
+test.each(modes)("%s validates group DM recipients and dry-runs creation with the requested users", async (mode) => {
+    const contract = JSON.parse(
+        readFileSync(new URL("../contract/fixtures/fluxer-contract-sources.json", import.meta.url), "utf8"),
+    ) as { extracted: { openapi: { groupDmRecipients: { minItems: number; maxItems: number } } } }
+    const { minItems, maxItems } = contract.extracted.openapi.groupDmRecipients
+    const fixtures = createFixtures()
+    const author = fixtures.botUser({ id: "700" })
+    const transport = createDryRunTransport(
+        {
+            fetch: async (url) => {
+                if (url === hostedDiscoveryUrl) return Response.json(hostedDiscoveryDocument)
+                throw new Error(`Unexpected request to ${url}`)
+            },
+        },
+        { fixtures, author },
+    )
+    const { directMessages } = await setup(mode, { transport })
+    const ids = Array.from({ length: maxItems + 1 }, (_, index) => String(index + 1))
+    for (const count of [minItems, 49, 50, maxItems]) {
+        const recipients = ids.slice(0, count)
+        const group = await settle(directMessages.openGroup(recipients))
+        expect(group).toMatchObject({ type: "group", ownerId: author.id })
+        expect(group.recipients.map((user) => user.id)).toEqual(recipients)
+        expect(transport.writes().at(-1)?.body).toEqual({ recipients })
+    }
+
+    transport.clearWrites()
+    for (const [invalid, constraint] of [
+        [ids, "length"],
+        [["30", "30"], "unique"],
+        [["30", " 30 "], "unique"],
+        [["bad"], "format"],
+    ] as const) {
+        expect(await expectErr(directMessages.openGroup(invalid))).toMatchObject({
+            _tag: "UserOperationError",
+            operation: "directMessages.openGroup",
+            reason: "input",
+            outcome: "notDispatched",
+            inputValidation: { constraint },
+        })
+    }
+    expect(transport.writes()).toEqual([])
+})
+
+test.each(modes)(
+    "%s keeps cached conversations after a group size rejection but clears them on an unknown outcome",
+    async (mode) => {
+        const api = await open(mode, { cache: { directMessages: true } })
+        const { directMessages } = api.client
+        const dm = api.fixtures.dmChannel()
+        api.rest.respond(`GET /channels/${dm.id}`, { body: dm })
+        const existing = await settle(directMessages.fetch(dm.id))
+        const route = api.rest.respond("POST /users/@me/channels", {
+            status: 400,
+            body: { code: "MAX_GROUP_DM_RECIPIENTS" },
+        })
+        expect(await expectErr(directMessages.openGroup(["30", "31"]))).toMatchObject({
+            status: 400,
+            outcome: "rejected",
+            apiError: { code: "resourceLimit", providerCode: "MAX_GROUP_DM_RECIPIENTS" },
+        })
+        expect(route.requests()).toHaveLength(1)
+        expect(await settle(directMessages.get(dm.id))).toEqual(existing)
+
+        route.remove()
+        api.rest.respond("POST /users/@me/channels", { body: dm })
+        expect(await expectErr(directMessages.openGroup([]))).toMatchObject({ reason: "response", outcome: "unknown" })
+        expect(await settle(directMessages.get(dm.id))).toBeUndefined()
+    },
+)
+
 test.each(modes)(
     "%s opens, edits and closes group direct messages with nsfw, silent and deleteMessages",
     async (mode) => {
@@ -204,20 +282,6 @@ test.each(modes)(
         expect(await settle(api.client.messages.get({ channelId: "700", id: "900" }))).toBeUndefined()
         expect(msgRoute.requests()).toHaveLength(2)
 
-        for (const badRecipients of [
-            [],
-            ["30", "30"],
-            ["bad"],
-            Array.from({ length: 50 }, (_, index) => String(index + 1)),
-        ]) {
-            const error = await expectErr(api.client.directMessages.openGroup(badRecipients))
-            expect(error).toMatchObject({
-                _tag: "UserOperationError",
-                operation: "directMessages.openGroup",
-                reason: "input",
-                outcome: "notDispatched",
-            })
-        }
         expect(await expectErr(api.client.directMessages.editGroup("700", { nsfw: "yes" as never }))).toMatchObject({
             reason: "input",
             outcome: "notDispatched",

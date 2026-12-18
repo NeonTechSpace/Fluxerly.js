@@ -29,6 +29,7 @@ interface ParityModule {
     }) => Promise<{ readonly mode: string }>
     readonly verifyFluxerParity: (options?: {
         readonly cacheDir?: string
+        readonly sourcesPath?: string
         readonly exclusions?: unknown
         readonly requireCache?: boolean
     }) => Promise<ParityResult>
@@ -84,15 +85,26 @@ describe("unified offline Fluxer contract verifier", () => {
 
     test("runs offline from the pinned snapshot when cache is absent and fails closed on requireCache or corruption", async () => {
         const { loadPinnedContract, verifyFluxerParity } = await loadVerifier()
-        const sources = readJson<{ readonly files: readonly { readonly sha256: string }[] }>(
-            "./fixtures/fluxer-contract-sources.json",
-        )
+        const sources = readJson<{
+            readonly files: readonly { readonly sha256: string }[]
+            extracted: { openapi: { groupDmRecipients: { maxItems: number } } }
+        }>("./fixtures/fluxer-contract-sources.json")
         const tempRoot = mkdtempSync(join(tmpdir(), "fluxer-parity-cache-"))
         try {
             // Empty cache falls back cleanly to the SHA-256-stamped snapshot in default offline mode
             const snapshotResult = await verifyFluxerParity({ cacheDir: tempRoot })
             expect(snapshotResult.sourceMode).toBe("pinned-snapshot")
             expect(snapshotResult.passed).toBe(true)
+
+            // A pin update must flag changed group limits even on a checkout without the upstream cache
+            sources.extracted.openapi.groupDmRecipients.maxItems++
+            const sourcesPath = join(tempRoot, "changed-contract.json")
+            writeFileSync(sourcesPath, JSON.stringify(sources))
+            const drift = await verifyFluxerParity({ cacheDir: tempRoot, sourcesPath })
+            expect(drift.passed).toBe(false)
+            expect(drift.matrices.flatMap((matrix) => matrix.errors)).toContainEqual(
+                expect.stringContaining("CreatePrivateChannelRequest.recipients"),
+            )
 
             // Strict --require-cache fails clearly with a --sync hint when cache files are missing
             await expect(loadPinnedContract({ cacheDir: tempRoot, requireCache: true })).rejects.toThrow(/--sync/)

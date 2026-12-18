@@ -694,18 +694,18 @@ export interface ExperimentAssignments {
     readonly voiceP2p?: VoiceP2pExperimentAssignment
     /** Guild visits assignment when active */
     readonly guildVisits?: GuildVisitsExperimentAssignment
-    /** Favorites availability and experiment rollout when supplied */
+    /** Legacy favorites assignment. Current servers report both flags as true */
     readonly favorites?: {
-        /** Whether this account can use the feature */
+        /** Account eligibility reported by the server */
         readonly enabled: boolean
-        /** Whether the experiment is enabled */
+        /** Instance availability reported by the server */
         readonly experimentEnabled: boolean
     }
-    /** Polls availability and experiment rollout when supplied */
+    /** Legacy poll assignment. Current servers report both flags as true regardless of channel permissions */
     readonly polls?: {
-        /** Whether this account can use the feature */
+        /** Account eligibility reported by the server */
         readonly enabled: boolean
-        /** Whether the experiment is enabled */
+        /** Instance availability reported by the server */
         readonly experimentEnabled: boolean
     }
     /** Self-assignable roles availability and experiment rollout when supplied */

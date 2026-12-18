@@ -11,7 +11,7 @@ import { normalizeText } from "../text-normalize.js"
 import { platformHttpTransport } from "../transport/index.js"
 import { createFixtures, fixtureTimestamp, type Fixtures, type WireUser } from "./fixtures.js"
 import type { DryRunTransport, DryRunTransportOptions, TestRequest, TestRequestFile, TestResponse } from "./types.js"
-import { echoedEmbed } from "./world.js"
+import { echoedEmbed, groupDmResponse } from "./world.js"
 
 const readMethods = new Set(["GET", "HEAD"])
 const nullBodyStatuses = new Set([204, 205, 304])
@@ -360,6 +360,10 @@ function synthesizeChannelAndThreadResponse(
     const editChannel = method === "PATCH" ? /^\/channels\/([^/]+)$/.exec(path) : null
     if (editChannel) return synthesizeChannelEditResponse(editChannel[1]!, payload, ctx)
     if (method === "POST" && path === "/users/@me/channels") {
+        if (payload.recipients !== undefined) {
+            const group = groupDmResponse(payload, fixtures, author.id, (id) => fixtures.user({ id }))
+            return Response.json(group, { status: "code" in group ? 400 : 200 })
+        }
         const recipientId = typeof payload.recipient_id === "string" ? payload.recipient_id : fixtures.ids.user
         return Response.json(
             fixtures.dmChannel({ id: fixtures.nextId(), recipients: [fixtures.user({ id: recipientId })] }),
@@ -642,7 +646,9 @@ function validateDryRunArguments(
 /**
  * Wrap a TransportOptions object (or platform fetch) so GET and HEAD requests pass through to the underlying transport
  * while every POST, PUT, PATCH and DELETE request is intercepted, recorded into writes() without credentials and
- * answered with a synthetic Fluxer-shaped response. Zero write requests reach Fluxer
+ * answered with a synthetic Fluxer-shaped response. Zero write requests reach Fluxer.
+ * Group DM creation returns the configured author as owner and fixture users for the other recipients.
+ * Later reads still use the underlying transport
  *
  * @category Testing
  */

@@ -466,7 +466,22 @@ function extractOpenApiContract(/** @type {any} */ spec, /** @type {any} */ corr
             schemas[name] = sorted(Object.keys(schema.properties))
         }
     }
+    // A changed array limit leaves the route and every field name unchanged. Keep both
+    // boundaries in the offline fixture so the public clients can exercise them too.
+    const recipients = spec.components?.schemas?.CreatePrivateChannelRequest?.properties?.recipients
+    const minItems = recipients?.minItems ?? 0
+    const maxItems = recipients?.maxItems
+    if (
+        recipients?.type !== "array" ||
+        !Number.isSafeInteger(minItems) ||
+        minItems < 0 ||
+        !Number.isSafeInteger(maxItems) ||
+        maxItems < minItems
+    ) {
+        throw new Error("Cannot verify the pinned CreatePrivateChannelRequest.recipients limits")
+    }
     return {
+        groupDmRecipients: { minItems, maxItems },
         botRoutes: Object.fromEntries(Object.entries(botRoutes).sort(([a], [b]) => compare(a, b))),
         oauthRoutes: Object.fromEntries(Object.entries(oauthRoutes).sort(([a], [b]) => compare(a, b))),
         schemas: Object.fromEntries(Object.entries(schemas).sort(([a], [b]) => compare(a, b))),
@@ -1943,6 +1958,19 @@ function verifyOpenApiMatrix(/** @type {any} */ contract, /** @type {any} */ exc
     }
 
     const typed = verifyTypedRestRoutes(contract, parsedRest, corrections, errors)
+
+    const limits = contract.openapi.groupDmRecipients
+    const groupDm = readFileSync(resolve(sdkRoot, "src/internal/group-dm.ts"), "utf8")
+    const { maxGroupRecipients } = parseTsConstants(groupDm).values
+    if (
+        limits?.minItems !== 0 ||
+        !Number.isSafeInteger(maxGroupRecipients) ||
+        limits?.maxItems !== maxGroupRecipients
+    ) {
+        errors.push(
+            `CreatePrivateChannelRequest.recipients allows ${limits?.minItems} through ${limits?.maxItems} recipients, directMessages.openGroup allows 0 through ${maxGroupRecipients}`,
+        )
+    }
 
     const usedRouteExcl = new Set()
     let coveredByInternal = 0

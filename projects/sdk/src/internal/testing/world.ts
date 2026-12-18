@@ -7,6 +7,7 @@
 import type { RestRoutes } from "#sdk/rest-routes"
 import { AuditLogActions } from "../../audit-logs.js"
 import { Permissions } from "../../guilds.js"
+import { groupRecipientIds } from "../group-dm.js"
 import { normalizeText } from "../text-normalize.js"
 import {
     createFixtures,
@@ -15,6 +16,7 @@ import {
     type WireAuditLogChange,
     type WireAuditLogEntry,
     type WireChannel,
+    type WireDmChannel,
     type WireGuild,
     type WireGuildCreate,
     type WireMember,
@@ -252,7 +254,7 @@ interface WorldState {
     readonly guilds: Map<string, WireGuild>
     readonly guildStates: Map<string, InternalGuildState>
     readonly primaryGuild: InternalGuildState
-    readonly dmChannels: Map<string, TestWorldDmChannel>
+    readonly dmChannels: Map<string, WireDmChannel>
     readonly users: Map<string, WireUser>
     readonly messages: Map<string, WireMessage>
     readonly pinsStore: Map<string, Map<string, string>>
@@ -513,7 +515,7 @@ function findChannelLocation(
       }
     | {
           readonly kind: "dm"
-          readonly dm: TestWorldDmChannel
+          readonly dm: WireDmChannel
       }
     | undefined {
     for (const guildState of state.guildStates.values()) {
@@ -885,6 +887,21 @@ interface RouteContext {
     readonly add: (matcher: string, handler: (request: TestRequest) => TestResponse) => void
 }
 
+/** Both offline transports create a fresh group each time, even for an empty list */
+export function groupDmResponse(
+    body: Record<string, unknown>,
+    fixtures: Fixtures,
+    ownerId: string,
+    resolveUser: (id: string) => WireUser | undefined,
+): WireDmChannel | { code: string } {
+    const ids = groupRecipientIds(body.recipients)
+    if (body.recipient_id !== undefined || !Array.isArray(ids) || ids.includes(ownerId))
+        return { code: "INVALID_FORM_BODY" }
+    const recipients = ids.map(resolveUser)
+    if (!recipients.every((user) => user !== undefined)) return { code: "GROUP_DM_RECIPIENTS_NOT_ADDABLE" }
+    return Object.freeze(fixtures.dmChannel({ type: 3, owner_id: ownerId, recipients: Object.freeze(recipients) }))
+}
+
 function installReadAndDmRoutes(ctx: RouteContext): void {
     const { state, answer, notFound, guardRead, add } = ctx
 
@@ -977,10 +994,22 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
     add("GET /users/@me/channels", (request) => answer(request, 200, [...state.dmChannels.values()]))
     add("POST /users/@me/channels", (request) => {
         const body = isPlainObject(request.body) ? request.body : {}
+        if (body.recipients !== undefined) {
+            const group = groupDmResponse(body, state.fixtures, state.botUser.id, (id) => {
+                for (const guild of state.guildStates.values()) {
+                    if (guild.members.has(id) && guild.members.has(state.botUser.id)) return state.users.get(id)
+                }
+                return undefined
+            })
+            if ("code" in group) return answer(request, 400, group)
+            state.dmChannels.set(group.id, group)
+            ctx.dispatch("CHANNEL_CREATE", group)
+            return answer(request, 200, group)
+        }
         const recipientId = typeof body.recipient_id === "string" ? body.recipient_id : undefined
         if (!recipientId) return notFound(request, "UNKNOWN_USER", "Unknown User")
         for (const existing of state.dmChannels.values())
-            if (existing.recipients.some((recipient) => recipient.id === recipientId))
+            if (existing.type === 1 && existing.recipients.some((recipient) => recipient.id === recipientId))
                 return answer(request, 200, existing)
         const recipient = state.users.get(recipientId)
         if (!recipient) return notFound(request, "UNKNOWN_USER", "Unknown User")
@@ -2854,7 +2883,9 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
  * built-in and custom personas (owner, moderator, member and dm), channels, threads, direct messages, bans, pins,
  * synthetic audit logs, stateful messages, persona voting, reaction tracking and opt-in permission, capability and gateway
  * synchronization. Pass it to createTestClient({ world }) or createTestBot({ world }), or install its REST routes
- * manually with world.install(test.rest)
+ * manually with world.install(test.rest).
+ * Opening a group DM creates a new channel owned by the bot. Each listed user must share a community with the bot.
+ * Register custom responses to simulate privacy settings, lower recipient limits or CAPTCHA challenges
  *
  * @example
  * ```ts
@@ -2927,7 +2958,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         owner_id: null,
         last_message_id: null,
     })
-    const dmChannels = new Map<string, TestWorldDmChannel>([[dmChannel.id, dmChannel]])
+    const dmChannels = new Map<string, WireDmChannel>([[dmChannel.id, dmChannel]])
     const application: TestWorldApplication = Object.freeze({
         id: botUser.id,
         name: botUser.username,

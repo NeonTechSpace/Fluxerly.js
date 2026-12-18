@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "1149a6de1a083317fc9a45c18a326a823ba9b25c",
+        "commit": "795013fc349dfdad1fb08f0f4c1edb35fd464823",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "20c393ca6df4bab44c7561609e4e30dd809640648f06870e1092919614fa4213"
+        "sha256": "88a6afb569bcba6456309af12120f8bec19650b63178303fa59b123759062858"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1778,7 +1778,7 @@
                     "name": "favorite_memes",
                     "optional": false,
                     "type": "array[meme object]",
-                    "description": "Saved memes, the newest 1000 once Favorites is on, and empty for sessions with the `FAVORITES` session flag",
+                    "description": "Saved memes, the newest 1000, and empty for sessions with the `FAVORITES` session flag",
                     "shape": {
                         "kind": "array",
                         "item": { "kind": "rest", "name": "meme", "link": "/http-api/memes/#meme-object" }
@@ -1788,7 +1788,7 @@
                     "name": "favorites",
                     "optional": true,
                     "type": "favorites state object",
-                    "description": "Only for sessions with the `FAVORITES` session flag once Favorites is on",
+                    "description": "Only for sessions with the `FAVORITES` session flag",
                     "shape": {
                         "kind": "rest",
                         "name": "favorites state",

@@ -27,6 +27,7 @@ import type { MessageDecoder } from "./message-fields.js"
 import { decodeMessage } from "./message.js"
 import { decodeSelfUser } from "./decode/self-user.js"
 import { decodeUser, publicUserFromSelf } from "./decode/user.js"
+import { groupRecipientIds } from "./group-dm.js"
 import { decodeMember } from "./guilds.js"
 import {
     base64Image,
@@ -39,7 +40,6 @@ import {
     optionalNullableText,
     record,
     safeInteger as integer,
-    snapshotArray,
 } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
 import { timestamp } from "./decode/timestamp.js"
@@ -78,7 +78,6 @@ export interface UserRequest<A> {
 type UserValidationResult<A> = UserRequest<A> | InputValidationFailure
 
 const maxInt32 = 2_147_483_647
-const maxGroupRecipients = 49
 const tagUsernamePattern = /^[A-Za-z0-9_]{1,32}$/u
 const tagDiscriminatorPattern = /^[0-9]{1,4}$/u
 
@@ -535,27 +534,10 @@ export function directMessageOpen(rawId: string): UserValidationResult<DirectMes
     }
 }
 
-/** Open a new group direct message conversation with 1 through 49 distinct decimal recipient IDs */
 export function directMessageOpenGroup(rawRecipientIds: readonly string[]): UserValidationResult<DirectMessageChannel> {
-    if (!Array.isArray(rawRecipientIds))
-        return inputValidationFailure("recipientIds", "type", "Group DM recipient IDs must be an array")
-    const items = snapshotArray(rawRecipientIds, maxGroupRecipients)
-    if (items === undefined || items.length === 0)
-        return inputValidationFailure(
-            "recipientIds",
-            "length",
-            `Group DM creation requires 1 through ${maxGroupRecipients} recipient IDs`,
-        )
-    const trimmed = items.map(inputId)
-    if (!trimmed.every((id) => id !== undefined))
-        return inputValidationFailure(
-            "recipientIds[]",
-            "format",
-            "Recipient IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
-        )
-    if (new Set(trimmed).size !== trimmed.length)
-        return inputValidationFailure("recipientIds", "unique", "Recipient IDs must be unique")
-    const json = JSON.stringify({ recipients: trimmed })
+    const recipients = groupRecipientIds(rawRecipientIds)
+    if (recipients instanceof InputValidationFailure) return recipients
+    const json = JSON.stringify({ recipients })
     return {
         majorId: "@me",
         path: "/users/@me/channels",

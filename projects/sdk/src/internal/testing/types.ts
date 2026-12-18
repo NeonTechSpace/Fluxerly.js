@@ -10,6 +10,7 @@ import type {
     Fixtures,
     WireAuditLogEntry,
     WireChannel,
+    WireDmChannel,
     WireGuild,
     WireGuildCreate,
     WireMember,
@@ -644,7 +645,7 @@ export interface TestTurnResult {
 }
 
 /**
- * A private direct-message channel in the wire shape returned by Fluxer's channel and direct-message endpoints
+ * The seeded one-to-one conversation in a test world
  *
  * @category Testing
  */
@@ -888,8 +889,8 @@ export interface TestWorldSnapshot {
     readonly roles: Readonly<Record<string, WireRole>>
     /** All channels merged across communities, keyed by channel ID, with the primary community winning on collisions */
     readonly channels: Readonly<Record<string, WireChannel>>
-    /** Direct-message channels, keyed by channel ID */
-    readonly dmChannels: Readonly<Record<string, TestWorldDmChannel>>
+    /** One-to-one and group direct messages at snapshot time, keyed by channel ID */
+    readonly dmChannels: Readonly<Record<string, WireDmChannel>>
     /** All threads merged across communities, keyed by thread ID, with the primary community winning on collisions */
     readonly threads: Readonly<Record<string, WireThread>>
     /** All members merged across communities, keyed by user ID, with the primary community winning on shared user IDs */
@@ -1019,8 +1020,8 @@ export interface TestWorld {
     readonly roles: Map<string, WireRole>
     /** Seeded primary community channels, keyed by channel ID */
     readonly channels: Map<string, WireChannel>
-    /** Seeded direct-message channels, keyed by channel ID */
-    readonly dmChannels: Map<string, TestWorldDmChannel>
+    /** Seeded and newly opened one-to-one and group direct messages, keyed by channel ID */
+    readonly dmChannels: Map<string, WireDmChannel>
     /** Seeded primary community threads, keyed by thread ID */
     readonly threads: Map<string, WireThread>
     /** Seeded primary community members, keyed by user ID */
@@ -1085,7 +1086,7 @@ export interface TestWorld {
 export interface DryRunTransportOptions {
     /** Fixture set used to synthesize IDs and wire responses for intercepted writes */
     readonly fixtures?: Fixtures
-    /** Bot account placed as author on synthesized message writes */
+    /** Bot account used as message author and group DM owner. Defaults to the fixture bot */
     readonly author?: WireUser
     /** Optional custom responder returning a TestResponse for an intercepted write, or undefined to use the default synthetic response */
     readonly respond?: (request: TestRequest) => TestResponse | undefined | Promise<TestResponse | undefined>

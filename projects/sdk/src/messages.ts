@@ -782,7 +782,7 @@ export type MessageBody = (
      * In a direct message Fluxer first requires its global expressions feature for any custom sticker, so a sender without it gets a validation refusal instead
      */
     readonly stickerIds?: readonly string[] | null
-    /** Create a poll where enabled. Requires SendPolls in a guild. Poll messages cannot be edited or forwarded */
+    /** Create a poll in a supported channel. Requires SendPolls in a guild. Poll messages cannot be edited or forwarded */
     readonly poll?: PollInput | null
 }
 

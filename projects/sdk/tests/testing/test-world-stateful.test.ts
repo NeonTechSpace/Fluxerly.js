@@ -11,8 +11,57 @@ import {
     createTestBot as createNativeTestBot,
     createTestClient as createNativeTestClient,
 } from "../../src/effect-testing.js"
+import { expectErr, settle } from "../support/settle.js"
 
 describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
+    test("creates fresh group DMs and keeps one-to-one conversations separate", async () => {
+        const world = createTestWorld({ syncGateway: true })
+        await using api = createDefaultTestClient({ world })
+        const { directMessages } = api.client
+        const created: string[] = []
+        api.client.on("directMessageCreate", (channel) => {
+            if (channel.type === "group") created.push(channel.id)
+        })
+        await api.ready()
+        const member = world.personas.member.user
+        const solo = await settle(directMessages.openGroup([]))
+        expect(solo).toMatchObject({ type: "group", ownerId: world.botUser.id, recipients: [] })
+        const group = await settle(directMessages.openGroup([member.id]))
+        const another = await settle(directMessages.openGroup([member.id]))
+        expect(another.id).not.toBe(group.id)
+        expect(world.snapshot().dmChannels[group.id]).toMatchObject({
+            type: ChannelType.GroupDM,
+            owner_id: world.botUser.id,
+            recipients: [member],
+        })
+        expect(await settle(directMessages.fetch(group.id))).toEqual(group)
+        const dm = await settle(directMessages.open(member.id))
+        expect(dm.type).toBe("dm")
+        expect(await settle(directMessages.open(member.id))).toEqual(dm)
+        expect(await settle(directMessages.fetchAll())).toEqual(expect.arrayContaining([solo, group, another, dm]))
+        await api.idle()
+        expect(created).toEqual([solo.id, group.id, another.id])
+    })
+
+    test("rejects ineligible group recipients without creating a partial group", async () => {
+        const world = createTestWorld({ personas: { outsider: { dm: true } } })
+        await using api = createDefaultTestClient({ world })
+        const { directMessages } = api.client
+        const before = world.snapshot().dmChannels
+        const member = world.personas.member.user.id
+        for (const id of [world.personas.outsider!.user.id, world.fixtures.nextId()]) {
+            expect(await expectErr(directMessages.openGroup([member, id]))).toMatchObject({
+                status: 400,
+                apiError: { code: "groupDmRecipientsNotAddable" },
+            })
+        }
+        expect(await expectErr(directMessages.openGroup([world.botUser.id]))).toMatchObject({
+            status: 400,
+            apiError: { code: "invalidFormBody" },
+        })
+        expect(world.snapshot().dmChannels).toEqual(before)
+    })
+
     test("supports role CRUD, member role assignment, edit, timeout, kick, ban and unban with audit logs", async () => {
         const world = createTestWorld()
         await using test = createDefaultTestClient({ world })

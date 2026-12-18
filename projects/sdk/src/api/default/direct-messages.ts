@@ -71,19 +71,20 @@ export interface DirectMessages<M extends MessageCore = Message> {
      * With the direct-message cache enabled, the channel ID is unknown until the response arrives, so some concurrent direct-message cache changes keep the result out of the cache.
      * Examples are a directMessages.fetch call and a direct-message update event.
      * A successful opening replaces only the returned channel's cached snapshot and keeps other cached private channels.
-     * A failed opening that was started clears the direct-message cache, because its outcome may be unknown and no channel is known to evict.
-     * Invalid input fails before the cache is touched and leaves it intact
+     * Invalid input and confirmed rejections leave the cache intact. An unknown outcome clears the direct-message
+     * cache because the affected channel is unknown
      */
     open(
         userId: string,
         options?: RequestOptions,
     ): ResultAsync<DirectMessageChannel, UserOperationFailure | CancelledError | ConfigurationError>
     /**
-     * Open a new group direct message conversation with 1 through 49 distinct decimal recipient IDs via
-     * POST /users/@me/channels.
-     * Validates recipient IDs locally before sending and requires Fluxer's response to be a group conversation.
-     * Cache handling matches open: A successful creation stores only the returned channel, while a dispatched failure
-     * clears the direct-message cache
+     * Create a group direct message with up to 99 other users. An empty array starts a group with only the bot.
+     * Pass distinct decimal IDs, excluding the bot. Invalid IDs, duplicates and longer lists fail locally.
+     * Fluxer checks that recipients share a community with the bot and allow group invitations.
+     * An instance can enforce a lower member limit that counts the bot.
+     * The response must be a group conversation. Cache handling follows open, including preserving cached
+     * conversations on confirmed rejection and clearing the direct-message cache on an unknown outcome
      */
     openGroup(
         recipientIds: readonly string[],

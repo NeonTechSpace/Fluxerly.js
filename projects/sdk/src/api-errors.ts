@@ -27,7 +27,6 @@ export const apiErrorMappings = {
         explanation: "Self-assignable roles are unavailable here",
     },
     POLL_EXPIRED: { code: "pollExpired", explanation: "The poll has already closed" },
-    POLLS_UNAVAILABLE: { code: "pollsUnavailable", explanation: "Polls are unavailable here" },
     NOT_A_POLL_MESSAGE: { code: "notAPollMessage", explanation: "The selected message has no poll" },
     MAX_SELF_ASSIGNED_ROLES: {
         code: "maxSelfAssignedRoles",
@@ -626,7 +625,6 @@ export type ApiErrorCode =
     | "unknownPollAnswer"
     | "selfAssignableRolesUnavailable"
     | "pollExpired"
-    | "pollsUnavailable"
     | "notAPollMessage"
     | "maxSelfAssignedRoles"
     | "discoveryApplicationsPaused"
@@ -767,7 +765,6 @@ export type ApiProviderCode =
     | "UNKNOWN_POLL_ANSWER"
     | "SELF_ASSIGNABLE_ROLES_UNAVAILABLE"
     | "POLL_EXPIRED"
-    | "POLLS_UNAVAILABLE"
     | "NOT_A_POLL_MESSAGE"
     | "MAX_SELF_ASSIGNED_ROLES"
     | "DISCOVERY_APPLICATIONS_PAUSED"
@@ -1163,7 +1160,6 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     unknownPollAnswer: "Use an answer ID from the selected poll",
     selfAssignableRolesUnavailable: "Check the self-assignable roles rollout and guild settings",
     pollExpired: "Fetch the latest message to check the results",
-    pollsUnavailable: "Check the poll rollout and guild settings",
     notAPollMessage: "Choose a message with a poll",
     maxSelfAssignedRoles: "Remove a selected role from this section before adding another",
     discoveryApplicationsPaused: "Wait for the instance to resume discovery applications",

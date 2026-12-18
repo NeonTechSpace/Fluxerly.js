@@ -119,7 +119,7 @@ The [reliability guide](/docs/reliability/) explains these uncertain writes and 
 
 ## Run a poll
 
-A poll can be the whole message. The channel must support polls and the bot needs **Create polls** in a community. If Fluxer returns `POLLS_UNAVAILABLE`, check the rollout for the bot and community before retrying
+A poll can be the whole message. The channel must support polls and the bot needs **Create polls** in a community. The old `POLLS` community feature has no effect. Bots can publish polls but cannot vote
 
 ```ts playground
 import { defineBot } from "@neontechspace/fluxerly"
@@ -327,7 +327,11 @@ export async function sendRequestedDm(client: Client, recipientId: string) {
 }
 ```
 
-A send can still fail when the recipient's privacy settings block it. To reuse a one-to-one conversation, `directMessages.open(userId)` returns its channel. To start a group direct message with 1 through 49 distinct recipients, call `directMessages.openGroup(recipientIds)`, then use normal message methods with that channel ID. Where the instance turns on CAPTCHA, Fluxer can still require a solved challenge, which the SDK cannot send, so opening a group DM fails with `apiError.code` `captchaRequired`
+A send can still fail when the recipient's privacy settings block it. To reuse a one-to-one conversation, `directMessages.open(userId)` returns its channel
+
+To start a group DM, call `directMessages.openGroup(recipientIds)` with up to 99 distinct user IDs, excluding the bot. Pass `[]` to start with only the bot. Use the returned channel ID with the usual message methods
+
+Fluxer checks whether each recipient can join. An instance can set a lower member limit that counts the bot. If Fluxer requires a CAPTCHA, the SDK cannot submit a solution and opening the group fails with `apiError.code` set to `captchaRequired`
 
 To manage an existing group conversation, `directMessages.editGroup` updates its name, icon, nicknames, owner or `nsfw` flag, and `directMessages.close(id, options)` and `directMessages.removeRecipient(id, userId, options)` accept `{ silent: true }` to skip the leave notice and `{ deleteMessages: true }` to also delete the bot's own messages in that channel. See [private conversations](/docs/api/js-ts/users-and-dms/#directmessages) for every method
 

@@ -406,24 +406,15 @@ async function verifySelfRole() {
 
 async function verifyPoll(channelId) {
     stage = "poll_create"
-    let sent
-    try {
-        sent = await value(
-            client.messages.send(channelId, {
-                poll: {
-                    question: "SDK sandbox check",
-                    answers: [{ text: "First" }, { text: "Second" }],
-                    durationHours: 1,
-                },
-            }),
-        )
-    } catch (error) {
-        // The instance can gate bot polls separately from human users
-        if (error?.apiError?.providerCode !== "POLLS_UNAVAILABLE") throw error
-        assert.equal(error.apiError.code, "pollsUnavailable")
-        report("poll_unavailable_on_instance")
-        return
-    }
+    const sent = await value(
+        client.messages.send(channelId, {
+            poll: {
+                question: "SDK sandbox check",
+                answers: [{ text: "First" }, { text: "Second" }],
+                durationHours: 1,
+            },
+        }),
+    )
     assert.equal(sent.poll?.question, "SDK sandbox check")
     assert.equal(sent.poll.answers.length, 2)
     assert.equal(sent.poll.resultsVisibility, 0)

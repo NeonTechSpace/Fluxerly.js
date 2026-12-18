@@ -587,7 +587,7 @@ export interface EdgeWebhookMessageInput {
     readonly nonce?: MessageNonce
     /** Optional sticker IDs */
     readonly stickerIds?: readonly string[] | null
-    /** Optional poll for webhook sends where enabled */
+    /** Optional poll for webhook sends in a supported channel */
     readonly poll?: PollInput | null
     /** Optional sender display name override */
     readonly username?: string | null
