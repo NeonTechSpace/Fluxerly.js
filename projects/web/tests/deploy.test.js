@@ -10,6 +10,18 @@ import {
 } from "../scripts/deploy.js"
 
 const siteOrigin = "https://fluxerly.neontechspace.com"
+const pages = ["/", "/docs/", "/playground/", "/docs/glossary/", "/docs/history-and-cache/", "/docs/starter-lifetime/", "/commands/", "/docs/commands/"]
+const sitemap = `<urlset>${pages.map((path) => {
+    const date = path === "/docs/commands/" ? "<lastmod>2026-11-30</lastmod>" : ""
+    return `<url><loc>${siteOrigin}${path}</loc>${date}</url>`
+}).join("")}</urlset>`
+const robots = `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${siteOrigin}/sitemap.xml`
+const canonical = (path) => `<link rel="canonical" href="${siteOrigin}${path}">`
+const article = (dateModified, datePublished) =>
+    `<script type="application/ld+json">${JSON.stringify({ "@graph": [{ "@type": "TechArticle", dateModified, datePublished }] })}</script>`
+const html = (head, headers = {}, status = 200) =>
+    new Response(`<html><head>${head}</head><body></body></html>`, { status, headers: { "content-type": "text/html", ...headers } })
+const xml = (body) => new Response(body, { headers: { "content-type": "application/xml; charset=utf-8" } })
 const source = "a".repeat(40)
 const id = "11111111-1111-1111-1111-111111111111"
 const subdomain = "test-account"
@@ -47,6 +59,8 @@ function fixture(options = {}) {
         readFile: async (path) => {
             calls.push(["file", path])
             if (path.endsWith("deployment.json")) return JSON.stringify(options.localMarker ?? { sourceCommit: source })
+            if (path.endsWith("sitemap.xml")) return options.sitemap ?? sitemap
+            if (path.endsWith("robots.txt")) return options.robots ?? robots
             if (path.endsWith("404.html")) {
                 if (options.missing404) throw new Error("ENOENT")
                 return "<html>404</html>"
@@ -104,15 +118,20 @@ function fixture(options = {}) {
                     status: options.latestStatus ?? 302,
                     headers: { location: options.latestLocation ?? "/docs/", ...challenge },
                 })
-            if (url.endsWith("/docs/"))
-                return new Response("Docs", {
-                    status: (custom ? options.customRouteStatus : options.routeStatus) ?? 200,
-                    headers: {
-                        ...((custom ? options.routeHeader : options.deploymentRouteHeader) ? { "x-robots-tag": custom ? options.routeHeader : options.deploymentRouteHeader } : {}),
-                        "content-type": options.routeContentType ?? "text/html; charset=utf-8",
-                        ...challenge,
-                    },
-                })
+            const path = new URL(url).pathname
+            const override = custom && options.publicResponse?.(path, reads)
+            if (override) return override
+            if (path === "/sitemap.xml") return xml(sitemap)
+            if (path === "/robots.txt") return new Response(robots)
+            if (pages.includes(path)) {
+                const header = custom ? options.routeHeader : options.deploymentRouteHeader
+                const dates = path === "/docs/commands/" ? article("2026-11-30", "2026-10-12") : article()
+                return html(canonical(path) + (path.startsWith("/docs/") && path !== "/docs/" ? dates : ""), {
+                    ...(header ? { "x-robots-tag": header } : {}),
+                    "content-type": options.routeContentType ?? "text/html; charset=utf-8",
+                    ...challenge,
+                }, custom ? options.customRouteStatus : options.routeStatus)
+            }
             if (url.endsWith("/api/npm-downloads"))
                 return json({ package: "@neontechspace/fluxerly", days: [] },
                     (custom ? options.customDownloadsStatus : options.downloadsStatus) ?? 200,
@@ -188,6 +207,20 @@ test("Upload rejects a generated latest copy and empty output before provider re
     }
 })
 
+test("A missing guide, invalid sitemap or blocked crawl stops the upload before provider reads", async () => {
+    for (const options of [
+        { sitemap: sitemap.replace("/docs/glossary/", "/docs/nightly/glossary/") },
+        { sitemap: sitemap.replace("</urlset>", "<url><loc>https://other.invalid/</loc></url></urlset>") },
+        { sitemap: sitemap.replace("/commands/", "/commands/?query=x") },
+        { sitemap: `<html>${sitemap}</html>` },
+        { robots: robots.replace("/api/", "/") },
+    ]) {
+        const { io, calls } = fixture(options)
+        await assert.rejects(deploySite(env, io), /sitemap|robots\.txt/)
+        assert.ok(calls.every(([kind]) => kind !== "upload" && kind !== "fetch"))
+    }
+})
+
 test("Workers subdomain and custom-domain ownership mismatches fail before upload", async () => {
     const cases = [
         [{ subdomainResult: { subdomain: "" } }, /Workers subdomain/],
@@ -225,6 +258,9 @@ test("Orchestration uploads once to Workers Static Assets and verifies the exact
         calls.filter(([kind]) => kind === "upload"),
         [["upload", "test-docs", env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_KV_NPM_DOWNLOADS_ID, source]],
     )
+    for (const path of [...pages, "/sitemap.xml", "/robots.txt"]) {
+        assert.equal(calls.filter(([kind, url]) => kind === "fetch" && url === siteOrigin + path).length, 1)
+    }
     for (const [, url, init] of calls.filter(([kind]) => kind === "fetch")) {
         // Only the latest entrance is read as a redirect. Its target and every other read refuse redirects
         assert.equal(init.redirect, url.endsWith("/docs/latest/") ? "manual" : "error")
@@ -442,6 +478,8 @@ test("A positively identified custom-domain challenge does not invalidate verifi
     for (const options of [
         { customRouteStatus: 403, customChallenge: true },
         { customMarkerStatus: 403, customMarkerChallenge: true },
+        { publicResponse: (path) => path === "/sitemap.xml" && html("", { "cf-mitigated": "challenge" }) },
+        { publicResponse: (path) => path === "/playground/" && html("", { "cf-mitigated": "challenge" }, 403) },
     ]) {
         const { io, calls } = fixture(options)
         const result = await deploySite(env, io)
@@ -458,6 +496,91 @@ test("A positively identified custom-domain challenge does not invalidate verifi
     const stale = fixture({ customChallenge: true, servedMarker: () => ({ sourceCommit: "b".repeat(40) }) })
     await assert.rejects(deploySite(env, stale.io), /did not converge/)
     assert.ok(stale.calls.every(([kind, url]) => kind !== "fetch" || !url.startsWith(siteOrigin)))
+})
+
+test("A challenged counter or page cannot hide a public indexing failure on another route", async () => {
+    for (const blockedPath of ["/api/npm-downloads", "/docs/"]) {
+        const { io, calls } = fixture({
+            publicResponse(path) {
+                if (path === blockedPath) return html("", { "cf-mitigated": "challenge" }, 403)
+                if (path === "/playground/") return html(canonical(path), { "x-robots-tag": "noindex" })
+            },
+        })
+        await assert.rejects(deploySite(env, io), /did not converge/)
+        assert.ok(calls.some(([kind, url]) => kind === "fetch" && url === siteOrigin + "/playground/"))
+        assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
+    }
+})
+
+test("Public route checks reject access errors, challenge HTML, wrong canonicals and search restrictions", async () => {
+    for (const [path, respond] of [
+        ["/", () => html(canonical("/"), {}, 404)],
+        ["/playground/", (path) => html(canonical(path), {}, 503)],
+        ["/docs/history-and-cache/", (path) => html(canonical(path), { location: "/" }, 302)],
+        ["/docs/", () => html("<title>Just a moment</title>")],
+        ["/docs/", () => html(`<!-- ${canonical("/docs/")} -->`)],
+        ["/playground/", () => html(canonical("/"))],
+        ["/playground/", (path) => html(canonical(path) + canonical(path))],
+        ["/commands/", (path) => html(canonical(path), { "x-robots-tag": "noindex" })],
+        ["/docs/commands/", (path) => html(canonical(path))],
+        ["/docs/commands/", (path) => html(canonical(path) + article("2026-12-15", "2026-12-15"))],
+        ["/docs/commands/", (path) => html(canonical(path) + article("2026-11-30", "2026-12-15"))],
+        ["/docs/glossary/", (path) => html(canonical(path) + article("2026-11-30", "2026-11-30"))],
+        ["/docs/history-and-cache/", (path) => html(canonical(path), { link: '</>; rel="canonical"' })],
+        ["/docs/glossary/", (path) => html(canonical(path) + "<meta content='follow, NOINDEX' name='robots'>")],
+        ["/docs/glossary/", (path) => html(canonical(path) + "<meta name=googlebot content=none>")],
+        ["/docs/starter-lifetime/", (path) => html(canonical(path), { "x-robots-tag": "bingbot: nofollow" })],
+        ["/docs/starter-lifetime/", (path) => html(canonical(path), { "content-type": "text/plain" })],
+        ["/sitemap.xml", () => html(canonical("/"))],
+        ["/sitemap.xml", () => xml("<html>challenge</html>")],
+        ["/sitemap.xml", () => xml(sitemap.replace("/docs/history-and-cache/", "/docs/"))],
+        ["/robots.txt", () => new Response(robots.replace("/api/", "/"))],
+        ["/robots.txt", () => new Response(`${robots}\nUser-agent: Googlebot\nDisallow: /docs/`)],
+        ["/robots.txt", () => new Response(robots.replace("/sitemap.xml", "/other.xml"))],
+    ]) {
+        const { io, calls } = recordProgress(fixture({
+            readbackMs: 55_000,
+            publicResponse: (requested) => path === requested && respond(path),
+        }))
+        await assert.rejects(deploySite(env, io), /did not converge/, path)
+        assert.ok(calls.some(([kind, message]) => kind === "progress" && message.includes(path)), path)
+        assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
+    }
+})
+
+test("Search checks recover after a partial rollout and tolerate unrelated edge rules and preloads", async () => {
+    const { io, calls, reads } = fixture({
+        publicResponse: (path, attempt) => {
+            if (path === "/playground/") {
+                if (attempt === 1) return html(canonical("/"))
+                return html(`<LINK href='${siteOrigin}${path}' REL='canonical'>`, { link: "</font>; rel=preload" })
+            }
+            if (path === "/robots.txt") return new Response(
+                `# Managed rules\nUser-agent: *\nAllow: /\nUser-agent: OtherBot\nDisallow: /\n${robots}\n`,
+            )
+        },
+    })
+    const result = await deploySite(env, io)
+    assert.equal(result.customDomainStatus, "verified")
+    assert.equal(reads(), 2)
+    assert.equal(calls.filter(([kind, url]) => kind === "fetch" && url === siteOrigin + "/").length, 1)
+    assert.equal(calls.filter(([kind]) => kind === "upload").length, 1)
+})
+
+test("The public check stops reading HTML at a head ending across network chunks", async () => {
+    let cancelled = false
+    const { io } = fixture({
+        publicResponse: (path) => path === "/" && new Response(new ReadableStream({
+            start(controller) {
+                for (const text of [`<head>${canonical(path)}</he`, "ad>", "<body>"])
+                    controller.enqueue(new TextEncoder().encode(text))
+                controller.close()
+            },
+            cancel() { cancelled = true },
+        }), { headers: { "content-type": "text/html" } }),
+    })
+    assert.equal((await deploySite(env, io)).customDomainStatus, "verified")
+    assert.ok(cancelled)
 })
 
 test("A noindex header on the Worker version preview URL does not fail the release", async () => {

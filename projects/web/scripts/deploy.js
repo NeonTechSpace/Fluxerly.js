@@ -4,9 +4,11 @@ import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
+import { checkedSearchFiles, publicReadbackIssue } from "./public-readback.js"
+import { siteOrigin } from "../src/lib/site-address.mjs"
 
 // The website's one public address, served by the Cloudflare Worker with Static Assets
-export const siteOrigin = "https://fluxerly.neontechspace.com"
+export { siteOrigin }
 const workerNamePattern = /^[a-z0-9][a-z0-9-]*$/
 const hex32 = /^[a-f0-9]{32}$/
 
@@ -228,13 +230,18 @@ export async function deploySite(env = process.env, io = {}) {
     // /docs/latest/ is a redirect, so the build holds no page there. The build also has its sitemap, redirects and 404 page
     if (!Array.isArray(docsEntries) || docsEntries.length === 0 || docsEntries.includes("latest"))
         throw new Error("The upload requires published documentation")
+    let sitemap, robots
     try {
-        await read(join(webRoot, "dist/sitemap.xml"), "utf8")
+        sitemap = await read(join(webRoot, "dist/sitemap.xml"), "utf8")
+        robots = await read(join(webRoot, "dist/robots.txt"), "utf8")
         await read(join(webRoot, "dist/_redirects"), "utf8")
         await read(join(webRoot, "dist/404.html"), "utf8")
     } catch {
-        throw new Error("The upload requires the public build's sitemap, redirects and 404 page")
+        throw new Error("The upload requires the public build's sitemap, robots.txt, redirects and 404 page")
     }
+    const expected = checkedSearchFiles(settings.origin, sitemap, robots)
+    // Retry an incomplete rollout without fetching the same successful pages on every attempt
+    const pending = new Set(["/sitemap.xml", "/robots.txt", ...expected.pages.keys()])
     const artifact = await measureLocalArtifact(join(webRoot, "dist"), { readdir: list, lstat: inspect })
     progress(`Local site artifact: ${artifact.fileCount} files, ${artifact.totalBytes} bytes ` +
         `(largest file ${artifact.largestFileBytes} bytes). Local preflight took ${elapsed(now() - localStarted)}`)
@@ -289,51 +296,74 @@ export async function deploySite(env = process.env, io = {}) {
             throw new Error("Cloudflare rejected the readback")
         return data.result
     }
-    async function verifyContent(origin, timeout, allowChallenge) {
+    async function verifyContent(origin, timeout) {
+        const customDomain = origin === settings.origin
+        let result = "verified"
+        // A challenge on one resource (for example the download counter) says nothing about the others
+        function challenged(response, path) {
+            if (response.headers.get("cf-mitigated") !== "challenge") return false
+            if (!customDomain) throw new Error(`The readback for ${path} is not publicly accessible`)
+            progress(`Cloudflare challenged the public check for ${path}`)
+            result = "challenged"
+            return true
+        }
         // /docs/latest/ is a redirect to /docs/, which must be open to search engines
         const entrance = await get(`${origin}/docs/latest/`, false, timeout(), "manual")
-        if (entrance.headers.get("cf-mitigated") === "challenge") {
-            await discard(entrance)
-            if (allowChallenge) return "challenged"
-            throw new Error("The documentation readback is not publicly accessible")
-        }
-        const location = entrance.headers.get("location")
         await discard(entrance)
-        if ([401, 403].includes(entrance.status)) throw new Error("The documentation readback is not publicly accessible")
-        if (entrance.status !== 302 || location !== "/docs/") return null
-
-        const route = await get(`${origin}/docs/`, false, timeout())
-        const challenged = route.headers.get("cf-mitigated") === "challenge"
-        await discard(route)
-        if (challenged && allowChallenge) return "challenged"
-        if ([401, 403].includes(route.status) || challenged)
-            throw new Error("The documentation readback is not publicly accessible")
-        // Cloudflare marks a Worker version's preview URL noindex, so only the public custom domain is held to indexability
-        if (route.status !== 200 || (allowChallenge && noindex(route.headers.get("x-robots-tag"))) ||
-            !/^text\/html(?:;|$)/i.test(route.headers.get("content-type") ?? "")) return null
+        if (!challenged(entrance, "/docs/latest/")) {
+            if ([401, 403].includes(entrance.status)) throw new Error("The documentation readback is not publicly accessible")
+            if (entrance.status !== 302 || entrance.headers.get("location") !== "/docs/") return null
+        }
 
         const downloads = await get(`${origin}/api/npm-downloads`, false, timeout())
-        const downloadsChallenged = downloads.headers.get("cf-mitigated") === "challenge"
         await discard(downloads)
-        if (downloadsChallenged && allowChallenge) return "challenged"
-        if ([401, 403].includes(downloads.status) || downloadsChallenged)
-            throw new Error("The download counter endpoint is not publicly accessible")
-        if (downloads.status !== 200 || !noindex(downloads.headers.get("x-robots-tag")) ||
-            !/^application\/json(?:;|$)/i.test(downloads.headers.get("content-type") ?? "")) return null
+        if (!challenged(downloads, "/api/npm-downloads")) {
+            if ([401, 403].includes(downloads.status)) throw new Error("The download counter endpoint is not publicly accessible")
+            if (downloads.status !== 200 || !noindex(downloads.headers.get("x-robots-tag")) ||
+                !/^application\/json(?:;|$)/i.test(downloads.headers.get("content-type") ?? "")) return null
+        }
 
         const response = await get(`${origin}/deployment.json`, false, timeout())
-        if (response.headers.get("cf-mitigated") === "challenge" && allowChallenge) {
+        if (response.headers.get("cf-mitigated") === "challenge") {
             await discard(response)
-            return "challenged"
-        }
-        if ([401, 403].includes(response.status) || response.headers.get("cf-mitigated") === "challenge") {
+            challenged(response, "/deployment.json")
+        } else if ([401, 403].includes(response.status)) {
             await discard(response)
             throw new Error("The site's source marker is not publicly accessible")
+        } else {
+            if (!response.ok) { await discard(response); return null }
+            let served
+            try { served = await response.json() } catch { return null }
+            if (served?.sourceCommit !== source) return null
         }
-        if (!response.ok) { await discard(response); return null }
-        let served
-        try { served = await response.json() } catch { return null }
-        return served?.sourceCommit === source ? "verified" : null
+
+        // Check search eligibility only on the custom domain. Cloudflare marks the preview noindex
+        for (const path of customDomain ? pending : ["/docs/"]) {
+            if (now() >= deadline) return null
+            let route
+            try {
+                route = await get(origin + path, false, timeout())
+                if (challenged(route, path)) continue
+                if ([401, 403].includes(route.status))
+                    throw new Error(`The readback for ${path} is not publicly accessible`)
+                if (customDomain) {
+                    const issue = await publicReadbackIssue(path, route, expected)
+                    if (issue) {
+                        progress(`Public check failed for ${path}. ${issue}`)
+                        return null
+                    }
+                    pending.delete(path)
+                } else if (route.status !== 200 || !/^text\/html(?:;|$)/i.test(route.headers.get("content-type") ?? "")) {
+                    return null
+                }
+            } catch (error) {
+                if (customDomain && error instanceof ReadUnavailable) progress(`Public check failed for ${path}. ${error.message}`)
+                throw error
+            } finally {
+                if (route && !route.bodyUsed) await discard(route)
+            }
+        }
+        return result
     }
     const targetStarted = now()
     progress("Verifying the Cloudflare Workers target")
@@ -377,8 +407,8 @@ export async function deploySite(env = process.env, io = {}) {
                 const domains = await api("/workers/domains", timeout())
                 const attached = Array.isArray(domains) &&
                     domains.some((domain) => domain?.hostname === siteHostname && domain?.service === settings.worker)
-                if (attached && await verifyContent(deploymentUrl, timeout, false) === "verified") {
-                    const customDomainStatus = await verifyContent(settings.origin, timeout, true)
+                if (attached && await verifyContent(deploymentUrl, timeout) === "verified") {
+                    const customDomainStatus = await verifyContent(settings.origin, timeout)
                     if (customDomainStatus && now() < deadline) {
                         progress(`Site readback verified in ${elapsed(now() - readbackStarted)}`)
                         return { origin: settings.origin, deploymentId: id, sourceCommit: source, deploymentUrl, customDomainStatus }

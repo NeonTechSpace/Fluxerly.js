@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { pageDigest } from "../scripts/indexnow-state.mjs"
+import { homeDescription } from "../src/lib/seo.ts"
 import {
     buildIndexNowPayload,
     filterChangedSitemapUrls,
@@ -148,6 +150,38 @@ test("changed-only mode submits only recently modified URLs and skips when nothi
     } finally {
         rmSync(distDir, { recursive: true, force: true })
     }
+})
+
+test("A code-copy attribute cannot leak styles into the content digest or hide a real link", () => {
+    const page = (copy: string, scope: string) =>
+        `<main><button data-copy="${copy}" data-astro-cid-${scope}>Copy</button><a title="x > y" href="/docs/">Help</a><img alt="Bot"><pre>ping</pre></main>`
+    const html = page("() => reply()", "old")
+    assert.equal(pageDigest(html), pageDigest(page("() => send()", "new")))
+    for (const [before, after] of [["/docs/", "/testing/"], ["Bot", "SDK"], ["ping", "pong"]] as const)
+        assert.notEqual(pageDigest(html), pageDigest(html.replace(before, after)))
+})
+
+test("A homepage description edit and new bundles only notify the homepage in the built site", () => {
+    const sitemap = new URL("../dist/sitemap.xml", import.meta.url)
+    if (!existsSync(sitemap)) {
+        assert.equal(Boolean(process.env.CI), false, "CI must build the website before checking IndexNow")
+        return
+    }
+
+    const changed: string[] = []
+    for (const address of parseSitemapUrls(readFileSync(sitemap, "utf8"))) {
+        const { pathname } = new URL(address)
+        const html = readFileSync(new URL(`../dist${pathname}index.html`, import.meta.url), "utf8")
+        // The description also appears in the homepage's JSON-LD. It must not leak into other pages' graphs.
+        const rebuilt = html
+            .replaceAll("/_astro/", "/_astro/rebuilt-")
+            .replaceAll(/data-astro-cid-[a-z0-9]+/g, "data-astro-cid-rebuilt")
+            .replace("</main>", "<!-- deployed --></main>")
+        const before = pageDigest(html)
+        assert.equal(pageDigest(rebuilt), before, `${pathname} changed because of its assets or build comments`)
+        if (pageDigest(rebuilt.replaceAll(homeDescription, "Updated homepage description")) !== before) changed.push(pathname)
+    }
+    assert.deepEqual(changed, ["/"])
 })
 
 test("Deployment notifications compare actual content, skip unchanged builds and retry unacknowledged changes", async () => {

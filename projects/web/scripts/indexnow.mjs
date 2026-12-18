@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFile, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { siteOrigin } from "./deploy.js"
+import { siteOrigin } from "../src/lib/site-address.mjs"
 
 export const indexNowEndpoint = "https://api.indexnow.org/indexnow"
 export const indexNowKey = "4889a7c8908f587d9229d40b7b5b75e0"

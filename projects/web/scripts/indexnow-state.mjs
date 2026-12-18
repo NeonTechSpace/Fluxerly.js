@@ -2,6 +2,17 @@ import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
+// A copy button can contain an entire program, including => and HTML, inside a quoted attribute.
+// Consume the whole tag so a generated scope ID after that program cannot become visible text.
+const tagPattern = /<(?:[^<>"']|"[^"]*"|'[^']*')+>/g
+function searchAttributes(tag) {
+    const values = []
+    for (const [, name, double, single, bare] of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+        if (name === "href" || name === "alt") values.push(`${name}="${double ?? single ?? bare}"`)
+    }
+    return values.join(" ") || " "
+}
+
 // Hash the search result, structured data and main content. Rebuilt bundles, deployment
 // comments and navigation shared across pages should not notify the whole site.
 export function pageDigest(html) {
@@ -11,7 +22,7 @@ export function pageDigest(html) {
     const metadata = head.match(/<title>[\s\S]*?<\/title>|<meta name="description"[^>]*>|<script type="application\/ld\+json"[^>]*>[\s\S]*?<\/script>/gi)
     const content = main
         .replace(/<!--[\s\S]*?-->|<(script|style|nav|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-        .replace(/<[^>]+>/g, (tag) => tag.match(/\b(?:href|alt)="[^"]*"/gi)?.join(" ") ?? " ")
+        .replace(tagPattern, searchAttributes)
         .replace(/\s+/g, " ")
         .trim()
     return createHash("sha256").update(JSON.stringify([metadata, content])).digest("hex")

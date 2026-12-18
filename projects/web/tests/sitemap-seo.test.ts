@@ -130,6 +130,15 @@ test("sitemap focuses on rich unique pages and uses accurate per-route lastmod w
     // Editing messages.ts must not bump commands API reference page
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/docs\/api\/js-ts\/messages\/<\/loc><lastmod>2026-12-03<\/lastmod>/)
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/docs\/api\/js-ts\/commands\/<\/loc><lastmod>2026-11-12<\/lastmod>/)
+
+    // Missing source history must not borrow a date from another SDK module or a newer website template.
+    siteDates.set("projects/web/src/pages/docs/codes.astro", "2026-12-10")
+    const missing = buildSitemap(
+        "https://fluxerly.neontechspace.com",
+        ["docs/codes/", "docs/api/js-ts/client/", "docs/faq/"],
+        routeLastmodResolver(siteDates, undefined, snapshotDates),
+    )
+    assert.doesNotMatch(missing, /<lastmod>/)
 })
 
 test("search exclusion policy is fail-closed for API subpaths and keeps vetted unique pages indexable", () => {
@@ -427,7 +436,8 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
     }
 
     const sitemap = readFileSync(sitemapPath, "utf8")
-    const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]!)
+    const sitemapEntries = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>(?:\s*<lastmod>([^<]+)<\/lastmod>)?/g)]
+    const urls = sitemapEntries.map((match) => match[1]!)
     assert.ok(urls.length >= 60, `unexpectedly small sitemap (${urls.length} URLs)`)
 
     const listedSet = new Set(urls.map((address) => new URL(address).pathname))
@@ -437,7 +447,9 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
     const mainInLinks = new Map<string, Set<string>>()
     for (const pathname of listedSet) mainInLinks.set(pathname, new Set())
 
-    for (const address of urls) {
+    for (const entry of sitemapEntries) {
+        const address = entry[1]!
+        const lastmod = entry[2]
         const { origin, pathname } = new URL(address)
         const htmlPath = pathname === "/" ? join(distDir, "index.html") : join(distDir, pathname.slice(1), "index.html")
         assert.ok(existsSync(htmlPath), `sitemap page missing on disk: ${pathname}`)
@@ -451,11 +463,13 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
         assert.doesNotMatch(html, /<meta\b[^>]*\bname="robots"[^>]*\bnoindex/i, `${pathname} is in sitemap.xml and must not be noindex`)
         assert.ok(html.includes(`<link rel="canonical" href="${address}"`), `${pathname} canonical does not match sitemap URL`)
 
-        // JSON-LD BreadcrumbList must never advertise excluded noindex URLs
+        let article: Record<string, unknown> | undefined
         for (const ldMatch of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)) {
             const parsed = JSON.parse(ldMatch[1]!) as { "@graph"?: Array<Record<string, unknown>> } & Record<string, unknown>
             const nodes = parsed["@graph"] ?? [parsed]
             for (const node of nodes) {
+                if (node["@type"] === "TechArticle") article = node
+                // JSON-LD BreadcrumbList must never advertise excluded noindex URLs
                 if (node["@type"] !== "BreadcrumbList" || !Array.isArray(node.itemListElement)) continue
                 for (const step of node.itemListElement as Array<{ item?: string }>) {
                     if (typeof step.item === "string") {
@@ -466,6 +480,18 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
                         )
                     }
                 }
+            }
+        }
+        // Astro prerenders the article in a different module from the sitemap integration.
+        if (pathname.startsWith("/docs/") && pathname !== "/docs/") {
+            assert.ok(article, `${pathname} is missing TechArticle data`)
+            assert.equal(article.dateModified, lastmod, `${pathname} dateModified disagrees with sitemap.xml`)
+            if (lastmod) {
+                assert.ok(typeof article.datePublished === "string", `${pathname} is missing datePublished`)
+                assert.match(article.datePublished, /^\d{4}-\d{2}-\d{2}$/)
+                assert.ok(article.datePublished <= lastmod, `${pathname} was published after its last modification`)
+            } else {
+                assert.equal(article.datePublished, undefined, `${pathname} has no known publication date`)
             }
         }
 

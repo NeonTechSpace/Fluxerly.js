@@ -324,17 +324,18 @@ export function buildSitemap(site, pathnames, lastmod) {
 // the given paths at `ref` in one fast git pass. Returns null on shallow checkouts or missing commits
 export function readGitDateRanges(ref, paths, warn = console.warn) {
     try {
-        const isShallow = execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
-            cwd: repoRoot,
+        // Astro prerenders from a generated chunk, so import.meta.url no longer points at this script.
+        // Git paths below are relative to the checkout, even for an isolated version build.
+        const [isShallow, checkout] = execFileSync("git", ["rev-parse", "--is-shallow-repository", "--show-toplevel"], {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
-        }).trim()
+        }).trimEnd().split(/\r?\n/)
         if (isShallow === "true") {
-            warn(`Sitemap lastmod: shallow git checkout at ${ref}, falling back to build date`)
+            warn(`Page dates omitted for ${ref} because the Git checkout is shallow`)
             return null
         }
         const log = execFileSync("git", ["log", ref, "--format=DATE:%cs", "--name-only", "--", ...paths], {
-            cwd: repoRoot,
+            cwd: checkout,
             encoding: "utf8",
             maxBuffer: 16 * 1024 * 1024,
             stdio: ["ignore", "pipe", "pipe"],
@@ -356,13 +357,13 @@ export function readGitDateRanges(ref, paths, warn = console.warn) {
             }
         }
         if (!dates.size) {
-            warn(`Sitemap lastmod: git log at ${ref} returned no matching file dates, falling back to build date`)
+            warn(`Page dates omitted because Git found no matching files at ${ref}`)
             return null
         }
         return dates
     } catch (error) {
         const reason = (error && typeof error === "object" && "stderr" in error && String(error.stderr).trim()) || (error instanceof Error ? error.message : String(error))
-        warn(`Sitemap lastmod: unable to read git dates for ${ref} (${reason}), falling back to build date`)
+        warn(`Page dates omitted because Git history for ${ref} could not be read (${reason})`)
         return null
     }
 }
@@ -382,9 +383,8 @@ function dateRangeFor(dates, prefixes) {
 }
 
 export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDates) {
-    const fallbackRange = { published: fallback, modified: fallback }
+    const fallbackRange = fallback ? { published: fallback, modified: fallback } : undefined
     if (!siteDates && !docsDates) return () => fallbackRange
-    const apiFallback = dateRangeFor(docsDates, ["projects/sdk/src/"]) ?? fallbackRange
     return (pathname) => {
         const clean = pathname.replace(/^\/|\/$/g, "")
         if (!clean) {
@@ -413,14 +413,10 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
         }
         if (clean === "docs/changelog") return dateRangeFor(docsDates, ["projects/sdk/CHANGELOG.md"]) ?? fallbackRange
         if (clean === "docs/codes") {
-            return (
-                dateRangeFor(docsDates, ["projects/sdk/src/internal/code-catalogue.ts"]) ??
-                dateRangeFor(siteDates, ["projects/web/src/pages/docs/codes.astro"]) ??
-                apiFallback
-            )
+            return dateRangeFor(docsDates, ["projects/sdk/src/internal/code-catalogue.ts"]) ?? fallbackRange
         }
         if (clean === "docs/api" || clean.startsWith("docs/api/")) {
-            return dateRangeFor(docsDates, apiRoutePrefixes(clean)) ?? apiFallback
+            return dateRangeFor(docsDates, apiRoutePrefixes(clean)) ?? fallbackRange
         }
         if (clean.startsWith("docs/")) {
             const slug = clean.slice("docs/".length)
@@ -432,26 +428,26 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
 
 export function routeLastmodResolver(siteDates, fallback, docsDates = siteDates) {
     const resolveRange = routeDateRangeResolver(siteDates, fallback, docsDates)
-    return (pathname) => resolveRange(pathname).modified
+    return (pathname) => resolveRange(pathname)?.modified
 }
 
-let cachedDocsResolverKey
-let cachedDocsResolver
-
-// Cached per-build datePublished/dateModified lookup for Docs.astro structured data, anchored to the same
-// snapshot commit and route-to-source mapping that sitemap.xml uses
-export function resolveDocsPageDates(pathname) {
-    const forcedDate = isoDate.test(process.env.DOCS_BUILD_DATE ?? "") ? process.env.DOCS_BUILD_DATE : undefined
-    const fallback = forcedDate ?? new Date().toISOString().slice(0, 10)
-    const snapshotRef = commitHash.test(process.env.DOCS_SNAPSHOT_COMMIT ?? "") ? process.env.DOCS_SNAPSHOT_COMMIT : undefined
-    const key = `${forcedDate ?? ""}|${snapshotRef ?? "HEAD"}`
-    if (cachedDocsResolverKey !== key || !cachedDocsResolver) {
-        const docsDates = forcedDate ? null : readGitDateRanges(snapshotRef ?? "HEAD", docsPaths, () => {})
-        cachedDocsResolver = routeDateRangeResolver(null, fallback, docsDates)
-        cachedDocsResolverKey = key
+// Both the prerendered articles and the sitemap use the release's history, even on a later website build.
+let cachedSnapshot
+function snapshotDates() {
+    const { DOCS_BUILD_DATE: override, DOCS_SNAPSHOT_COMMIT: snapshot } = process.env
+    if (override && isoDate.test(override)) return { dates: null, override }
+    if (!cachedSnapshot || cachedSnapshot.ref !== snapshot) {
+        const valid = snapshot === undefined || commitHash.test(snapshot)
+        if (!valid) console.warn("Documentation dates omitted because the snapshot commit is invalid")
+        cachedSnapshot = { ref: snapshot, dates: valid ? readGitDateRanges(snapshot ?? "HEAD", docsPaths) : null }
     }
-    const range = cachedDocsResolver(pathname)
-    return { datePublished: range.published, dateModified: range.modified }
+    return cachedSnapshot
+}
+
+export function resolveDocsPageDates(pathname) {
+    const { dates, override } = snapshotDates()
+    const range = routeDateRangeResolver(null, override, dates)(pathname)
+    return range && { datePublished: range.published, dateModified: range.modified }
 }
 
 // Writes sitemap.xml after every build from the pages that were actually built, so no page is ever listed by hand
@@ -466,16 +462,12 @@ export default function sitemap() {
             },
             "astro:build:done": async ({ dir, pages }) => {
                 if (!site) throw new Error("The sitemap needs `site` in astro.config.mjs")
-                const forcedDate = isoDate.test(process.env.DOCS_BUILD_DATE ?? "") ? process.env.DOCS_BUILD_DATE : undefined
-                const fallback = forcedDate ?? new Date().toISOString().slice(0, 10)
-                const snapshotRef = commitHash.test(process.env.DOCS_SNAPSHOT_COMMIT ?? "") ? process.env.DOCS_SNAPSHOT_COMMIT : undefined
-                const siteDates = forcedDate ? null : readGitDateRanges("HEAD", sitePaths)
-                const docsDates = forcedDate ? null : readGitDateRanges(snapshotRef ?? "HEAD", docsPaths)
-                const resolveLastmod = routeLastmodResolver(siteDates, fallback, docsDates)
+                const { dates, override } = snapshotDates()
+                const siteDates = override ? null : readGitDateRanges("HEAD", sitePaths)
                 const xml = buildSitemap(
                     site,
                     pages.map((page) => page.pathname),
-                    resolveLastmod,
+                    routeLastmodResolver(siteDates, override, dates),
                 )
                 await writeFile(new URL("sitemap.xml", dir), xml)
             },

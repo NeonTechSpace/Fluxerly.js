@@ -667,19 +667,24 @@ test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and ho
     }
 })
 
-test("sitemap defers git lookups until astro:build:done instead of running during config construction", async () => {
+test("sitemap defers Git lookups and shares the release history with articles across build days", async (t) => {
     const gitCalls = []
+    const snapshot = "b".repeat(40)
+    const checkout = resolve("fixture-checkout")
     const prevBuildDate = process.env.DOCS_BUILD_DATE
     const prevSnapshotCommit = process.env.DOCS_SNAPSHOT_COMMIT
     delete process.env.DOCS_BUILD_DATE
-    delete process.env.DOCS_SNAPSHOT_COMMIT
+    process.env.DOCS_SNAPSHOT_COMMIT = snapshot
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T12:00:00Z") })
 
     const stubUrl = "virtual:test-child-process"
-    globalThis.__testSitemapExecFileSync = (command, args) => {
+    globalThis.__testSitemapExecFileSync = (command, args, options) => {
         gitCalls.push([command, ...args])
-        if (args.includes("--is-shallow-repository")) return "false\n"
-        if (args.includes("projects/web/src")) return "DATE:2026-11-26\nprojects/web/src/pages/index.astro\n"
-        return "DATE:2026-11-22\nprojects/web/content/guides/quick-start.md\n"
+        if (args.includes("--is-shallow-repository")) return `false\n${checkout}\n`
+        if (options.cwd !== checkout) return ""
+        if (args.includes("HEAD") && args.includes("projects/web/src")) return "DATE:2026-11-26\nprojects/web/src/pages/index.astro\n"
+        if (!args.includes(snapshot)) return ""
+        return "DATE:2026-11-22\nprojects/web/content/guides/quick-start.md\nDATE:2026-09-10\nprojects/web/content/guides/quick-start.md\n"
     }
     const hooks = registerHooks({
         resolve(specifier, context, nextResolve) {
@@ -702,7 +707,7 @@ test("sitemap defers git lookups until astro:build:done instead of running durin
 
     const outDir = await mkdtemp(join(tmpdir(), "sitemap-lazy-"))
     try {
-        const { default: lazySitemap } = await import("../scripts/sitemap.mjs?lazy-git")
+        const { default: lazySitemap, resolveDocsPageDates } = await import("../scripts/sitemap.mjs?lazy-git")
         const integration = lazySitemap()
         assert.deepEqual(gitCalls, [])
         integration.hooks["astro:config:done"]({ config: { site: "https://fluxerly.neontechspace.com" } })
@@ -720,6 +725,12 @@ test("sitemap defers git lookups until astro:build:done instead of running durin
             xml,
             /<loc>https:\/\/fluxerly\.neontechspace\.com\/docs\/quick-start\/<\/loc><lastmod>2026-11-22<\/lastmod>/,
         )
+        const expected = { datePublished: "2026-09-10", dateModified: "2026-11-22" }
+        assert.deepEqual(resolveDocsPageDates("/docs/quick-start/"), expected)
+        t.mock.timers.setTime(Date.parse("2026-12-02T12:00:00Z"))
+        assert.deepEqual(resolveDocsPageDates("/docs/quick-start/"), expected)
+        assert.equal(resolveDocsPageDates("/docs/faq/"), undefined)
+        assert.equal(gitCalls.filter((call) => call.includes(snapshot)).length, 1)
     } finally {
         hooks.deregister()
         delete globalThis.__testSitemapExecFileSync

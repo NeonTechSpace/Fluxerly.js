@@ -334,6 +334,7 @@ async function main() {
             ],
             {
                 ...process.env,
+                DOCS_BUILD_DATE: "",
                 DOCS_SKIP_PLAYGROUND: "1",
                 FLUXERLY_PUBLIC_BUILD_CONCURRENCY: String(buildPlan.nightly),
             },
@@ -353,6 +354,7 @@ async function main() {
 
         await runNode(["scripts/docs/build-public.mjs", "--released", released, "--out", out, "--registry", registry], {
             ...process.env,
+            DOCS_BUILD_DATE: "2026-11-01",
             DOCS_SKIP_PLAYGROUND: "1",
             FLUXERLY_PUBLIC_BUILD_CONCURRENCY: String(buildPlan.primary),
         })
@@ -383,9 +385,10 @@ async function main() {
         )
         const sitemap = await read("sitemap.xml")
         expect(
-            /docs\/commands\/<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(sitemap) &&
-                /neontechspace\.com\/commands\/<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(sitemap),
-            "the sitemap must record a lastmod date for docs and feature pages",
+            sitemap.includes("docs/commands/</loc><lastmod>2026-11-01</lastmod>") &&
+                sitemap.includes("neontechspace.com/commands/</loc><lastmod>2026-11-01</lastmod>") &&
+                newest.includes('"dateModified":"2026-11-01"') && newest.includes('"datePublished":"2026-11-01"'),
+            "The explicit fixture date must apply to the sitemap and article dates",
         )
         expect(
             sitemap.includes("/docs/api/effect/</loc>") &&
@@ -1128,6 +1131,11 @@ async function main() {
             "with no Stable yet, the homepage must install the nightly",
         )
         const nightlyOnlyDocs = await readFile(join(nightlyOut, "docs/commands/index.html"), "utf8")
+        const nightlySitemap = await readFile(join(nightlyOut, "sitemap.xml"), "utf8")
+        expect(
+            nightlySitemap.includes("docs/commands/</loc></url>") && !/"date(?:Published|Modified)":/.test(nightlyOnlyDocs),
+            "Unknown snapshot history must omit the dates from both the sitemap and the article",
+        )
         expect(
             nightlyOnlyDocs.includes("version-single") &&
                 nightlyOnlyDocs.includes("Nightly") &&
