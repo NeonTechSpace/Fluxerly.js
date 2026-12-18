@@ -28,6 +28,14 @@ test("a bare example address reads as code instead of a link", async () => {
     assert.equal(await render("Visit www.example.com today"), "<p>Visit <code>www.example.com</code> today</p>")
 })
 
+test("bare and code-formatted loopback addresses in reference comments both render as code", async () => {
+    for (const address of ["http://127.0.0.1:41234", "http://127.1.2.3/ready"]) {
+        assert.equal(await render(`URL such as ${address} while listening`), `<p>URL such as <code>${address}</code> while listening</p>`)
+        assert.equal(await render(`\`${address}\``), `<p><code>${address}</code></p>`)
+    }
+    assert.equal(exampleAddress("https://127.host.com"), false)
+})
+
 test("a real address stays a link, and so does a link the author wrote", async () => {
     assert.equal(await render("Built on https://effect.website"), '<p>Built on <a href="https://effect.website">https://effect.website</a></p>')
     assert.equal(await render("See [the example](https://example.test/docs)"), '<p>See <a href="https://example.test/docs">the example</a></p>')

@@ -80,7 +80,8 @@ function articleIssue(head, lastmod) {
         if (!article) continue
         if (article.dateModified !== lastmod) return "The article modification date differs from the sitemap"
         const published = article.datePublished
-        if (lastmod ? !/^\d{4}-\d{2}-\d{2}$/.test(published) || published > lastmod : published !== undefined)
+        if (published === undefined) return
+        if (!lastmod || typeof published !== "string" || new Date(published).toJSON()?.slice(0, 10) !== published || published > lastmod)
             return "The publication date is inconsistent with the sitemap"
         return
     }

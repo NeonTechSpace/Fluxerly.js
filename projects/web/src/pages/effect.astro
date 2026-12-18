@@ -23,7 +23,7 @@ const accent = "violet"
     rich
     nextLead={["results", "testing"]}
 >
-    <Fragment slot="title"><span class="hi">Effect</span>, When You Want It</Fragment>
+    <Fragment slot="title">Run a Bot with <span class="hi">Effect</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#effect`}>
             Try Effect in the Playground
@@ -42,8 +42,8 @@ const accent = "violet"
     <Scene id="one-request" step={1} side="left" {accent} guide={guide("effect-first-bot", "start-with-one-request")} guideLabel="One Request in the First Effect Bot Guide">
         <Fragment slot="title">Start with One Request</Fragment>
         <Fragment slot="text">
-            <p>Effect is a TypeScript library that tracks failures, dependencies and resource cleanup in the type system, and Fluxerly ships a native Effect 4 entry point rather than a thin Promise wrapper. It stays strictly optional: The default API exposes the same capabilities with plain async functions and Results</p>
-            <p>Because an Effect value describes work without executing it immediately, retries, timeouts and cancellation compose cleanly. Wrapping the client in <code class="inline-code">Effect.scoped</code> ties sockets and timers to one lexical lifetime instead of manual <code class="inline-code">try</code> and <code class="inline-code">finally</code> blocks, and <code class="inline-code">Effect.runPromise</code> runs the program at the application edge</p>
+            <p>The optional Effect API describes work in TypeScript. Each Effect’s type says what it can return, how it can fail and which services it needs</p>
+            <p>To send one message, create a client inside <code class="inline-code">Effect.scoped</code>. The scope closes the client after the send, even on failure or interruption</p>
         </Fragment>
         <Fragment slot="point">The message is sent only when Effect.runPromise runs the program</Fragment>
         <CodePanel file="TypeScript" label="Send one message with Effect" code={oneRequest} />
@@ -52,50 +52,45 @@ const accent = "violet"
     <Scene id="bot" step={2} side="right" {accent} guide={guide("effect-first-bot", "run-the-complete-bot")} guideLabel="The Complete Bot in the First Effect Bot Guide">
         <Fragment slot="title">Run the Complete Bot</Fragment>
         <Fragment slot="text">
-            <p>The Effect <code class="inline-code">runBot</code> accepts the same declarative options shape as the default entry point, except every handler returns an Effect. Handing that Effect back to the runtime gives the SDK cooperative interruption over in-flight work during deploys and crashes</p>
-            <p>With <code class="inline-code">processSignals</code> enabled, Ctrl+C gives running fibers up to five seconds to finish, interrupts remaining work and awaits every registered finalizer before exiting. Fatal startup errors log once with a non-zero exit code</p>
+            <p>For a bot that stays connected, give <code class="inline-code">runBot</code> a handler that returns an Effect. This bot replies to <code class="inline-code">!ping</code> and logs a failed reply while continuing to listen</p>
+            <p>With <code class="inline-code">processSignals</code> enabled, Ctrl+C gives running handlers and scheduled tasks up to five seconds by default to finish. The bot then interrupts remaining work and waits for cleanup</p>
         </Fragment>
-        <Fragment slot="point">Stopping the bot lets work finish, then interrupts the rest and waits for cleanup</Fragment>
         <CodePanel file="bot.ts" label="The complete Effect bot" code={botEffect} />
     </Scene>
 
     <Scene id="match" step={3} side="left" {accent} guide={guide("effect-workflows", "handle-success-and-expected-failure")} guideLabel="Expected Failure in the Effect Workflows Guide">
         <Fragment slot="title">Handle Success and Expected Failure</Fragment>
         <Fragment slot="text">
-            <p>In ordinary Promise code, any call can reject with an untyped error that only surfaces at runtime. Placing expected Fluxer failures such as refused sends or missing permissions in the Effect error channel lets TypeScript verify recovery paths at compile time, and <code class="inline-code">Effect.match</code> folds either branch into a plain status value</p>
-            <p>Unexpected bugs (defects) and fiber interruption stay out of the expected error channel, so ordinary recovery blocks never swallow real crashes or cancellation signals</p>
+            <p>A notice can reach its channel or fail because the bot lacks permission. Use <code class="inline-code">Effect.match</code> to return a status with the message ID on success or the error on failure</p>
+            <p>The failure branch handles expected errors. Unexpected bugs and interruption still reach the caller</p>
         </Fragment>
-        <Fragment slot="point">Failures are in the type</Fragment>
         <CodePanel file="TypeScript" label="Turn success or failure into a value" code={effectMatch} />
     </Scene>
 
     <Scene id="collect" step={4} side="right" {accent} guide={guide("effect-workflows", "collect-replies-and-clean-up")} guideLabel="Collectors in the Effect Workflows Guide">
         <Fragment slot="title">Collect Replies and Clean Up</Fragment>
         <Fragment slot="text">
-            <p>Multi-step chat prompts leak memory whenever a user ignores the bot or a handler exits early. Opening a collector inside a nested scope registers its listener before the question is sent so fast replies are never missed</p>
-            <p>When that inner scope closes, whether through a reply, a timeout, a downstream failure or bot shutdown, Effect releases the collector automatically while leaving the outer bot client connected</p>
+            <p>With the bot connected, open a collector before asking for a name. The listener is ready for a fast reply. If time runs out first, this helper can return <code class="inline-code">undefined</code></p>
+            <p>The inner scope releases the listener when the conversation ends, even if sending the question fails. The bot can stay connected for the next conversation</p>
         </Fragment>
-        <Fragment slot="point">Cleanup is owned by the scope</Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect the answer" code={effectCollect} />
     </Scene>
 
     <Scene id="together" step={5} side="left" {accent} guide={guide("effect-workflows", "run-independent-reads-together")} guideLabel="Independent Reads in the Effect Workflows Guide">
         <Fragment slot="title">Run Independent Reads Together</Fragment>
         <Fragment slot="text">
-            <p>Unbounded <code class="inline-code">Promise.all</code> bursts leave orphaned HTTP requests running after the first branch fails and can spike Fluxer rate limits. Running <code class="inline-code">Effect.all</code> with an explicit concurrency bound fetches a community and its channels in parallel while respecting SDK pacing</p>
-            <p>If one request fails, structured concurrency interrupts sibling reads immediately and waits for their cleanup before surfacing the failure</p>
+            <p>Fetch a community and its channels together with <code class="inline-code">Effect.all</code>. Setting <code class="inline-code">concurrency: 2</code> lets both reads run at once within the client’s request limits</p>
+            <p>By default, a failure interrupts the other read if it is still running. To keep a partial result, add <code class="inline-code">mode: "result"</code> to the options and check each read separately</p>
         </Fragment>
-        <Fragment slot="point">If one read fails, the other stops and cleans up</Fragment>
         <CodePanel file="TypeScript" label="Fetch a community and its channels together" code={effectAll} />
     </Scene>
 
     <Scene id="services" step={6} side="right" {accent} guide={guide("effect-application-testing", "define-application-services-and-handlers")} guideLabel="The Effect Application Testing Guide">
         <Fragment slot="title">Services That a Test Can Replace</Fragment>
         <Fragment slot="text">
-            <p>Large bots stay maintainable when command logic depends on narrow domain interfaces instead of global singletons. The <code class="inline-code">FluxerClient</code> service wraps the SDK client inside a Layer built from the environment token, letting tests swap in lightweight fake Layers without monkey-patching modules</p>
-            <p>Here the handler requests only a greeting store and reply service, never the raw client. Tests supply deterministic fakes and step a virtual test clock forward with no gateway connection needed</p>
+            <p>This handler needs two services, one to look up a greeting and one to send the reply. A Layer supplies those services when the Effect runs</p>
+            <p>In the bot, the reply service uses <code class="inline-code">FluxerClient</code>. In the test, it records replies in an array. A test clock advances through the delay without waiting or connecting to Fluxer</p>
         </Fragment>
-        <Fragment slot="point">A test supplies fake services through a Layer</Fragment>
         <CodePanel file="services.ts" label="Application services and the client Layer" code={effectServices} />
         <CodePanel file="TypeScript" label="A test helper that runs the handler with fakes" code={effectTestPing} />
     </Scene>

@@ -49,6 +49,18 @@ test("a description long enough stays as it is, and an overly long base trims cl
     )
 })
 
+test("an overlong summary keeps its first sentence and uses a shorter complete import instruction", () => {
+    const lead = "Test an Effect bot offline with the same event handlers and service layers used in production"
+    const instruction = "Import from @neontechspace/fluxerly/effect/testing"
+    const second = `${instruction} in application tests`
+    assert.equal(completeDescription(`${lead}. ${second}`, [lead, second, instruction], []), `${lead}. ${instruction}`)
+})
+
+test("a long list of capabilities ends at a complete item when there is room", () => {
+    const items = "Bot capability manifests, permission checks, least-privilege invites, community settings, channel access checks"
+    assert.equal(completeDescription(`${items} and detailed descriptions of missing permissions for each command`, [], []), items)
+})
+
 test("a short description goes on with the page's lead and opening paragraphs, whole sentences only", () => {
     const text = completeDescription(
         "Send !ping and receive Pong! from a bot",

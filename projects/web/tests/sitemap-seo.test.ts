@@ -4,6 +4,7 @@ import { join, relative } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { apiRoutePrefixes, buildSitemap, isExcludedFromSearch, routeLastmodResolver, sitemapPaths } from "../scripts/sitemap.mjs"
+import { featureFile, metadataDates, seoFile } from "../scripts/sitemap-metadata.mjs"
 import { featurePages } from "../src/lib/links.ts"
 import {
     completeGraph,
@@ -120,7 +121,8 @@ test("sitemap focuses on rich unique pages and uses accurate per-route lastmod w
         ],
         resolveDate,
     )
-    assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+    // The rolling download counter doesn't change the homepage's editorial content
+    assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-20<\/lastmod>/)
     // Editing links.ts must not bump untouched feature pages
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/commands\/<\/loc><lastmod>2026-11-24<\/lastmod>/)
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/testing\/<\/loc><lastmod>2026-11-10<\/lastmod>/)
@@ -139,6 +141,83 @@ test("sitemap focuses on rich unique pages and uses accurate per-route lastmod w
         routeLastmodResolver(siteDates, undefined, snapshotDates),
     )
     assert.doesNotMatch(missing, /<lastmod>/)
+})
+
+test("sitemap dates follow each feature's title, search text and demo independently", () => {
+    const revision = (date: string, commands: string, testing: string, description: string, accent = "cyan") => ({
+        file: featureFile,
+        date,
+        source: `export const featurePages = [
+            { slug: "commands", title: "${commands}", accent: "${accent}" },
+            {
+                slug: "testing",
+                title: "${testing}",
+            },
+            { slug: "effect", title: "Effect", seoDescription: "${description}" },
+            { slug: "logs", title: "Logs" },
+        ] as const`,
+    })
+    const site = metadataDates([
+        revision("2026-11-01", "Bots", "Test", "Try it"),
+        revision("2026-11-02", "Commands", "Test", "Try it"),
+        revision("2026-11-03", "Commands", "Testing", "Try it"),
+        revision("2026-11-04", "Commands", "Testing", "Try Effect"),
+        revision("2026-11-05", "Commands", "Testing", "Try Effect", "violet"),
+    ])
+    site.set("projects/web/src/components/features/demos/logs.ts", "2026-11-06")
+    site.set("projects/web/src/components/features/demos/types.ts", "2026-11-07")
+    const date = routeLastmodResolver(site)
+    assert.equal(date("/commands/"), "2026-11-02")
+    assert.equal(date("/testing/"), "2026-11-03")
+    assert.equal(date("/effect/"), "2026-11-04")
+    assert.equal(date("/logs/"), "2026-11-06")
+})
+
+test("publisher and graph changes update only affected site pages and never redate a released article", () => {
+    const revision = (date: string, publisher: string, home: string, version: string) => ({
+        file: seoFile,
+        date,
+        source: `export const org = { name: "${publisher}" }
+            export const homeTitle = "${home}"
+            const sdkVersion = "${version}"`,
+    })
+    const site = metadataDates([
+        revision("2026-11-01", "Original", "Home", "1.0"),
+        revision("2026-11-02", "New", "Home", "1.0"),
+        revision("2026-11-03", "New", "Overview", "1.0"),
+        revision("2026-11-04", "New", "Overview", "1.1"),
+    ])
+    const snapshot = new Map([
+        ["projects/web/content/guides/index.md", "2026-11-01"],
+        ["projects/web/content/guides/testing.md", "2026-11-01"],
+    ])
+    const date = routeLastmodResolver(site, undefined, snapshot)
+    assert.equal(date("/"), "2026-11-03")
+    assert.equal(date("/playground/"), "2026-11-02")
+    assert.equal(date("/testing/"), "2026-11-02")
+    assert.equal(date("/docs/"), "2026-11-02")
+    assert.equal(date("/docs/testing/"), "2026-11-01")
+    assert.equal(date("/docs/faq/"), undefined)
+})
+
+test("authored API pages use their own website edits only with known snapshot history", () => {
+    const site = new Map([
+        ["projects/web/src/pages/docs/api/index.astro", "2026-11-02"],
+        ["projects/web/src/pages/docs/api/tasks.astro", "2026-11-03"],
+        ["projects/web/src/pages/docs/api/endpoints.astro", "2026-11-04"],
+        ["projects/web/src/pages/docs/api/[entry]/[page].astro", "2026-11-05"],
+    ])
+    const snapshot = new Map([
+        ["projects/sdk/src/index.ts", "2026-11-01"],
+        ["projects/sdk/src/api/default/messages.ts", "2026-11-01"],
+        ["projects/sdk/src/rest-routes.ts", "2026-11-01"],
+    ])
+    const date = routeLastmodResolver(site, undefined, snapshot)
+    assert.equal(date("/docs/api/"), "2026-11-02")
+    assert.equal(date("/docs/api/tasks/"), "2026-11-03")
+    assert.equal(date("/docs/api/endpoints/"), "2026-11-04")
+    assert.equal(date("/docs/api/js-ts/messages/"), "2026-11-01")
+    assert.equal(routeLastmodResolver(site, undefined, null)("/docs/api/endpoints/"), undefined)
 })
 
 test("search exclusion policy is fail-closed for API subpaths and keeps vetted unique pages indexable", () => {
@@ -268,7 +347,8 @@ test("structured data includes alternate brand names, version, dates and zero da
     const org = homeGraph.find((node) => node["@type"] === "Organization")
     assert.deepEqual(website?.alternateName, ["Fluxerly", "FluxerlyJS", "@neontechspace/fluxerly"])
     assert.deepEqual(sdk?.alternateName, ["Fluxerly", "FluxerlyJS", "@neontechspace/fluxerly"])
-    assert.ok(typeof sdk?.softwareVersion === "string" && sdk.softwareVersion.length > 0)
+    assert.ok(typeof sdk?.version === "string" && sdk.version.length > 0)
+    assert.equal(sdk.softwareVersion, undefined)
     assert.equal(org?.["@id"], "https://github.com/NeonTechSpace#organization")
     assert.equal(org?.url, "https://github.com/NeonTechSpace")
     assert.deepEqual(org?.sameAs, ["https://www.npmjs.com/org/neontechspace"])
@@ -293,7 +373,11 @@ test("structured data includes alternate brand names, version, dates and zero da
     assert.equal(article.image, "https://fluxerly.neontechspace.com/og-image.jpg")
     assert.equal(article.datePublished, "2026-10-01")
     assert.equal(article.dateModified, "2026-12-01")
-    assert.deepEqual(findDanglingIds(completeGraph([article])), [])
+    const articleGraph = completeGraph([article])
+    const articleSdk = articleGraph.find((node) => node["@type"] === "SoftwareSourceCode")
+    assert.equal(articleSdk?.version, sdk.version)
+    assert.equal(articleSdk?.softwareVersion, undefined)
+    assert.deepEqual(findDanglingIds(articleGraph), [])
 
     const featureNodes = featurePageGraph({ title: "Commands with the Plumbing Done", description: "Prefix commands", path: "/commands/" })
     assert.equal(featureNodes[0]?.["@type"], "WebPage")
@@ -308,6 +392,15 @@ test("structured data includes alternate brand names, version, dates and zero da
     assert.equal(sandboxNodes[0]?.["@type"], "WebApplication")
     assert.equal(sandboxNodes[1]?.["@type"], "BreadcrumbList")
     assert.deepEqual(findDanglingIds(sandboxNodes), [])
+})
+
+test("FAQ structured data strips Markdown while preserving identifiers and literal code", () => {
+    const items = faqFromMarkdown(
+        "## Where does `FLUXER_BOT_TOKEN` go?\n\nSee [**setup**](/docs/setup/) for _local_ tests with FLUXER_BOT_TOKEN and `__example__ * 2`",
+    )
+    assert.deepEqual(items, [
+        { question: "Where does FLUXER_BOT_TOKEN go?", answer: "See setup for local tests with FLUXER_BOT_TOKEN and __example__ * 2" },
+    ])
 })
 
 test("FAQ guide parses into a valid FAQPage structured data graph", () => {
@@ -486,13 +579,7 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
         if (pathname.startsWith("/docs/") && pathname !== "/docs/") {
             assert.ok(article, `${pathname} is missing TechArticle data`)
             assert.equal(article.dateModified, lastmod, `${pathname} dateModified disagrees with sitemap.xml`)
-            if (lastmod) {
-                assert.ok(typeof article.datePublished === "string", `${pathname} is missing datePublished`)
-                assert.match(article.datePublished, /^\d{4}-\d{2}-\d{2}$/)
-                assert.ok(article.datePublished <= lastmod, `${pathname} was published after its last modification`)
-            } else {
-                assert.equal(article.datePublished, undefined, `${pathname} has no known publication date`)
-            }
+            assert.equal(article.datePublished, undefined, `${pathname} has no verified publication date`)
         }
 
         const mainHtml = extractMainHtml(html)

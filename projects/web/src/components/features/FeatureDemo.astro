@@ -1,0 +1,255 @@
+---
+import type { FeatureSlug } from "../../lib/links"
+import { TerminalWindowIcon } from "../../lib/icons-ssr"
+import { demos } from "./demos"
+import PanelCopy from "./PanelCopy.astro"
+
+interface Props {
+    slug: FeatureSlug
+}
+
+const { slug } = Astro.props
+const demo = demos[slug]
+---
+
+<section class="feature-demo" aria-labelledby="demo-title" id="try-it">
+    <div class="page-grid">
+        <div class="example glass">
+            <div class="inputs">
+                <h2 id="demo-title">{demo.title}</h2>
+                <p>{demo.intro}</p>
+                {[demo.first, demo.second].map((group, index) => (
+                    <fieldset>
+                        <legend>{group.label}</legend>
+                        <div class="choices">
+                            {group.options.map((option, i) => (
+                                <label>
+                                    <input type="radio" name={index === 0 ? "first" : "second"} value={i} checked={i === 0} />
+                                    <span>{option}</span>
+                                </label>
+                            ))}
+                        </div>
+                    </fieldset>
+                ))}
+            </div>
+            <div class="outcomes" role="status" aria-atomic="true">
+                {demo.outcomes.map((row, i) => row.map((result, j) => (
+                    <div class="outcome" data-first={i} data-second={j} data-tone={result.tone}>
+                        <span class="combination">{demo.first.options[i]} · {demo.second.options[j]}</span>
+                        <div class="heading">
+                            <h3><TerminalWindowIcon size={22} aria-hidden="true" />{result.heading}</h3>
+                            {slug === "cli" && <PanelCopy label="Copy Starter Command" text={result.output} />}
+                        </div>
+                        <pre><code>{result.output.split(/(?<=\()|(?=\.)|(--\w+)/).map((part) =>
+                            part?.startsWith("--") ? <span class="flag">{part}</span> : part && <><wbr />{part}</>
+                        )}</code></pre>
+                        <p>{result.explanation}</p>
+                    </div>
+                )))}
+            </div>
+        </div>
+    </div>
+</section>
+
+<style>
+    .feature-demo {
+        margin-top: clamp(24px, 3vw, 52px);
+    }
+
+    .example {
+        grid-column: 1 / -1;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: clamp(20px, 2.4vw, 40px);
+        gap: clamp(24px, 4vw, 76px);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+    }
+
+    h2 {
+        font-size: var(--type-heading);
+        font-weight: var(--weight-display);
+        line-height: 1.16;
+        text-wrap: balance;
+    }
+
+    p {
+        font-size: var(--type-body);
+        line-height: 1.5;
+        color: var(--color-muted);
+    }
+
+    h2 + p {
+        margin-top: 8px;
+        max-width: 54ch;
+        text-wrap: pretty;
+    }
+
+    fieldset {
+        min-width: 0;
+        margin-top: 18px;
+    }
+
+    legend {
+        font-size: var(--type-small);
+        color: var(--color-muted);
+        margin-bottom: 5px;
+    }
+
+    .choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    label {
+        position: relative;
+    }
+
+    input {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0;
+        cursor: pointer;
+    }
+
+    label span {
+        min-width: 46px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 6px 16px;
+        color: var(--color-ink-soft);
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+    }
+
+    input:hover + span {
+        border-color: var(--accent);
+    }
+
+    input:checked + span {
+        box-shadow: inset 0 0 0 1px var(--accent);
+        border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        color: color-mix(in srgb, var(--accent) 60%, var(--color-ink));
+    }
+
+    input:focus-visible + span {
+        outline: 2px solid var(--color-ink);
+        outline-offset: 2px;
+    }
+
+    .outcomes {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        background: var(--color-night);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+    }
+
+    .outcome {
+        --tone: var(--color-violet-pale);
+        padding: clamp(20px, 2.2vw, 36px);
+        overflow-wrap: anywhere;
+        align-content: center;
+    }
+
+    .outcome[data-tone="success"] {
+        --tone: var(--color-cyan-light);
+    }
+
+    .outcome[data-tone="warning"] {
+        --tone: var(--color-gold);
+    }
+
+    .heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    h3 {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        color: var(--tone);
+        font-size: var(--type-lead);
+        font-weight: var(--weight-semibold);
+    }
+
+    pre {
+        margin-block: 18px;
+        white-space: pre-wrap;
+        font-size: var(--type-body);
+        line-height: 1.65;
+    }
+
+    .flag {
+        white-space: nowrap;
+    }
+
+    /* Stack all outcomes in one track to reserve the tallest case. Native controls work before scripts load.
+       Browsers without :has show the labelled examples in sequence instead. */
+    @supports selector(:has(input:checked)) {
+        .combination {
+            display: none;
+        }
+
+        .outcome {
+            grid-area: 1 / 1;
+        }
+
+        .example:has([name="first"][value="0"]:checked) .outcome:not([data-first="0"]),
+        .example:has([name="first"][value="1"]:checked) .outcome:not([data-first="1"]),
+        .example:has([name="first"][value="2"]:checked) .outcome:not([data-first="2"]),
+        .example:has([name="second"][value="0"]:checked) .outcome:not([data-second="0"]),
+        .example:has([name="second"][value="1"]:checked) .outcome:not([data-second="1"]),
+        .example:has([name="second"][value="2"]:checked) .outcome:not([data-second="2"]) {
+            visibility: hidden;
+        }
+    }
+
+    @supports not selector(:has(input:checked)) {
+        fieldset {
+            display: none;
+        }
+    }
+
+    @media (max-width: 899px) {
+        .example {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        label span {
+            font-size: var(--type-small);
+            padding-inline: 12px;
+        }
+
+        pre {
+            font-size: var(--type-small);
+        }
+    }
+
+    @media (max-width: 479px) {
+        .example, .outcome {
+            padding: 16px;
+        }
+
+        h2 {
+            font-size: var(--type-title);
+        }
+
+        label {
+            flex: 1 0 auto;
+        }
+    }
+</style>

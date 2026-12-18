@@ -284,7 +284,7 @@
     margin-top: var(--section-gap);
 }
 
-.feature-hero + .scene {
+.feature-demo + .scene {
     margin-top: clamp(64px, 5vw, 96px);
 }
 
@@ -520,7 +520,7 @@
         margin-top: 18px;
     }
 
-    .feature-hero + .scene {
+    .feature-demo + .scene {
         margin-top: clamp(42px, 3.8vw, 64px);
     }
 

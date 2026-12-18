@@ -115,11 +115,9 @@ const fragments = new Set([
     "cache-settings.ts.txt",
     "cache-snapshot.ts.txt",
     "cached-or-fetch.ts.txt",
-    "cli-agents-invite.sh.txt",
     "cli-doctor.log.txt",
     "cli-init.sh.txt",
     "cli-simulate.txt",
-    "cli-triage.sh.txt",
     "cli-verify.log.txt",
     "command-groups.ts.txt",
     "confirm-reaction.ts.txt",
@@ -198,12 +196,44 @@ describe("isolated snippet runs", { concurrency: snippetConcurrency }, () => {
         })
     }
 
-    test("the first test the starter's page shows runs against the starter bot", async () => {
-        const { status, output } = await run(
-            project({ "bot.js": readFileSync(join(sdk, "examples/starter/bot.js"), "utf8"), "bot.test.js": snippet("init-bot-test.js.txt") }),
-            ["--test", "--test-timeout=30000", "--test-force-exit", "bot.test.js"],
-        )
-        assert.equal(status, 0, output)
+    for (const [source, bot] of [
+        ["manual example", snippet("starter-bot.js.txt")],
+        ["generated starter", readFileSync(join(sdk, "examples/starter/bot.js"), "utf8")],
+    ] as const) {
+        test(`the First Reply test runs against the ${source}`, async () => {
+            const { status, output } = await run(
+                project({ "bot.js": bot, "bot.test.js": snippet("init-bot-test.js.txt") }),
+                ["--test", "--test-timeout=30000", "--test-force-exit", "bot.test.js"],
+            )
+            assert.equal(status, 0, output)
+        })
+    }
+
+    test("the CLI session replays the starter's replies and exports a second runnable test", async () => {
+        const cli = join(sdk, "dist/cli.js")
+        const parent = project({})
+        const init = await run(parent, [cli, "init", "my-bot", "--template", "ts", "--no-install"])
+        assert.equal(init.status, 0, init.output)
+        const folder = join(parent, "my-bot")
+        const starter = join(folder, "bot.test.ts")
+        const original = readFileSync(starter)
+        const transcript = snippet("cli-simulate.txt")
+        const prompts = [...transcript.matchAll(/^fluxerly \[(\w+)\]> (.+)$/gm)]
+        const replies = [...transcript.matchAll(/^bot \[\d+\]: (.+)$/gm)].map((match) => match[1])
+        writeFileSync(join(folder, "session.sim"), prompts.map((match) => match[2]).join("\n"))
+        const session = await run(folder, [cli, "simulate", "bot.ts", "--script", "session.sim", "--strict", "--json"])
+        assert.equal(session.status, 0, session.output)
+        const { steps } = JSON.parse(session.output) as {
+            steps: { persona: string; delivered: { content: string }[]; requests: { status: number }[] }[]
+        }
+        assert.deepEqual(steps.map((step) => step.persona), prompts.map((match) => match[1]))
+        assert.deepEqual(steps.flatMap((step) => step.delivered.map((message) => message.content)), replies)
+        assert.deepEqual(steps.flatMap((step) => step.requests.map((request) => request.status)), [200, 429, 200])
+        assert.deepEqual(readFileSync(starter), original)
+        const files = readdirSync(folder).filter((file) => file.endsWith(".test.ts"))
+        assert.equal(files.length, 2)
+        const replay = await run(folder, ["--test", "--test-timeout=30000", "--test-force-exit", ...files])
+        assert.equal(replay.status, 0, replay.output)
     })
 
     test("the Effect test really checks the reply", async () => {

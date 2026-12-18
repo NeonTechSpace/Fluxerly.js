@@ -512,6 +512,13 @@ test("A challenged counter or page cannot hide a public indexing failure on anot
     }
 })
 
+test("A known article modification date does not require guessing a publication date", async () => {
+    const { io } = fixture({
+        publicResponse: (path) => path === "/docs/commands/" && html(canonical(path) + article("2026-11-30")),
+    })
+    await deploySite(env, io)
+})
+
 test("Public route checks reject access errors, challenge HTML, wrong canonicals and search restrictions", async () => {
     for (const [path, respond] of [
         ["/", () => html(canonical("/"), {}, 404)],
@@ -523,6 +530,9 @@ test("Public route checks reject access errors, challenge HTML, wrong canonicals
         ["/playground/", (path) => html(canonical(path) + canonical(path))],
         ["/commands/", (path) => html(canonical(path), { "x-robots-tag": "noindex" })],
         ["/docs/commands/", (path) => html(canonical(path))],
+        ["/docs/commands/", (path) => html(canonical(path) + article())],
+        ["/docs/commands/", (path) => html(canonical(path) + article("2026-11-30", "unknown"))],
+        ["/docs/commands/", (path) => html(canonical(path) + article("2026-11-30", "2026-02-31"))],
         ["/docs/commands/", (path) => html(canonical(path) + article("2026-12-15", "2026-12-15"))],
         ["/docs/commands/", (path) => html(canonical(path) + article("2026-11-30", "2026-12-15"))],
         ["/docs/glossary/", (path) => html(canonical(path) + article("2026-11-30", "2026-11-30"))],

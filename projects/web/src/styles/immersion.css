@@ -243,9 +243,19 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
         transform-origin: top;
     }
 
-    /* The first scene's stretch reaches back up to the page's arrival, and the last one ends at its own scene */
-    .feature-hero + .scene .split::before {
+    .feature-demo .page-grid::before {
+        content: "";
+        position: absolute;
         top: -300px;
+        bottom: 0;
+        left: calc(var(--page-margin) - var(--station-reach));
+        width: 1px;
+        background: color-mix(in srgb, var(--accent) 46%, transparent);
+    }
+
+    /* The first scene reaches the rail beside the example, and the last one ends at its own scene */
+    .feature-demo + .scene .split::before {
+        top: -100px;
     }
 
     .scene:has(+ .next) .split::before {

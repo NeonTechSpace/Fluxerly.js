@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isExcludedFromSearch } from "../src/lib/index-policy.mjs"
+import { featureFile, metadataDates, seoFile } from "./sitemap-metadata.mjs"
 
 export { isExcludedFromSearch }
 
@@ -211,7 +212,11 @@ const featureSnippetsCache = new Map()
 function featurePagePrefixes(slug) {
     const pagePath = `projects/web/src/pages/${slug}.astro`
     if (featureSnippetsCache.has(slug)) return featureSnippetsCache.get(slug)
-    const prefixes = [pagePath]
+    const prefixes = [
+        pagePath,
+        `${featureFile}#${slug}`,
+        `projects/web/src/components/features/demos/${slug}.ts`,
+    ]
     const diskPath = join(repoRoot, pagePath)
     if (existsSync(diskPath)) {
         try {
@@ -320,8 +325,29 @@ export function buildSitemap(site, pathnames, lastmod) {
     return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join("\n")}\n</urlset>\n`
 }
 
-// Collect the earliest (published) and latest (modified) commit dates (YYYY-MM-DD) for tracked files under
-// the given paths at `ref` in one fast git pass. Returns null on shallow checkouts or missing commits
+// Read the revisions of both shared sources in one Git call. Git reports bytes, not JS string lengths.
+function sharedMetadataDates(revisions, checkout) {
+    const sources = execFileSync("git", ["cat-file", "--batch"], {
+        cwd: checkout,
+        input: revisions.map(({ commit, file }) => `${commit}:${file}\n`).join(""),
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["pipe", "pipe", "pipe"],
+    })
+    let start = 0
+    for (const revision of revisions) {
+        const end = sources.indexOf(10, start)
+        const header = sources.toString("utf8", start, end)
+        const size = / blob (\d+)$/.exec(header)?.[1]
+        if (!size) throw new Error(`Missing metadata source for ${revision.file} at ${revision.commit}`)
+        start = end + 1
+        revision.source = sources.toString("utf8", start, start + Number(size))
+        start += Number(size) + 1
+    }
+    return metadataDates(revisions.reverse())
+}
+
+// A source commit can establish a modification date. Even the earliest commit of a guide
+// or one of an API page's dependencies cannot establish when that page went public.
 export function readGitDateRanges(ref, paths, warn = console.warn) {
     try {
         // Astro prerenders from a generated chunk, so import.meta.url no longer points at this script.
@@ -334,31 +360,34 @@ export function readGitDateRanges(ref, paths, warn = console.warn) {
             warn(`Page dates omitted for ${ref} because the Git checkout is shallow`)
             return null
         }
-        const log = execFileSync("git", ["log", ref, "--format=DATE:%cs", "--name-only", "--", ...paths], {
+        const log = execFileSync("git", ["log", ref, "--format=DATE:%cs:%H", "--name-only", "--", ...paths], {
             cwd: checkout,
             encoding: "utf8",
             maxBuffer: 16 * 1024 * 1024,
             stdio: ["ignore", "pipe", "pipe"],
         })
         const dates = new Map()
+        const revisions = []
         let current = ""
+        let commit
         for (const raw of log.split("\n")) {
             const line = raw.trim()
             if (!line) continue
             if (line.startsWith("DATE:")) {
-                current = line.slice(5)
+                const [, date, hash] = line.split(":")
+                current = date
+                commit = hash
             } else if (current) {
-                const existing = dates.get(line)
-                if (!existing) {
-                    dates.set(line, { published: current, modified: current })
-                } else if (current < existing.published) {
-                    existing.published = current
-                }
+                if (!dates.has(line)) dates.set(line, { modified: current })
+                if (line === featureFile || line === seoFile) revisions.push({ file: line, date: current, commit })
             }
         }
         if (!dates.size) {
             warn(`Page dates omitted because Git found no matching files at ${ref}`)
             return null
+        }
+        if (revisions.length) {
+            for (const [key, modified] of sharedMetadataDates(revisions, checkout)) dates.set(key, { modified })
         }
         return dates
     } catch (error) {
@@ -368,22 +397,33 @@ export function readGitDateRanges(ref, paths, warn = console.warn) {
     }
 }
 
-function dateRangeFor(dates, prefixes) {
-    if (!dates) return undefined
-    let published = ""
-    let modified = ""
+function dateRangeFor(dates, prefixes, baseline) {
+    if (!dates) return baseline
+    let modified = baseline?.modified
     for (const [file, entry] of dates) {
-        if (!prefixes.some((prefix) => file === prefix || file.startsWith(prefix))) continue
+        if (!prefixes.some((prefix) => file === prefix || ((prefix.endsWith("/") || prefix.endsWith("-")) && file.startsWith(prefix)))) continue
         const entryModified = typeof entry === "string" ? entry : entry.modified
-        const entryPublished = typeof entry === "string" ? entry : entry.published
         if (entryModified && (!modified || entryModified > modified)) modified = entryModified
-        if (entryPublished && (!published || entryPublished < published)) published = entryPublished
     }
-    return modified ? { published: published || modified, modified } : undefined
+    return modified ? { modified } : undefined
 }
 
+// Only the graphs actually used by each page matter. A new release's version number,
+// download chart, navigation or an edit to another feature is not a content update.
+const schema = (...keys) => ["org", "siteName", "shareImage", ...keys].map((key) => `${seoFile}#${key}`)
+const summary = ["websiteSummary", "sdkSummary"]
+
+// These routes add their own copy to the snapshot. Other guides and generated pages
+// keep the dates of the released content even when the shared layout changes.
+const authoredDocs = new Map([
+    ["docs", ["projects/web/src/pages/docs/index.astro", ...schema(...summary, "docsIndexGraph")]],
+    ["docs/api", ["projects/web/src/pages/docs/api/index.astro"]],
+    ["docs/api/endpoints", ["projects/web/src/pages/docs/api/endpoints.astro"]],
+    ["docs/api/tasks", ["projects/web/src/pages/docs/api/tasks.astro"]],
+])
+
 export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDates) {
-    const fallbackRange = fallback ? { published: fallback, modified: fallback } : undefined
+    const fallbackRange = fallback ? { modified: fallback } : undefined
     if (!siteDates && !docsDates) return () => fallbackRange
     return (pathname) => {
         const clean = pathname.replace(/^\/|\/$/g, "")
@@ -393,7 +433,7 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
                     "projects/web/src/pages/index.astro",
                     "projects/web/src/components/Hero.astro",
                     "projects/web/src/components/sections/",
-                    "projects/web/src/data/",
+                    ...schema("homeTitle", "homeDescription", "website", "sdk", "homeGraph"),
                 ]) ?? fallbackRange
             )
         }
@@ -403,11 +443,17 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
                     "projects/web/src/pages/playground.astro",
                     "projects/web/src/islands/Playground.tsx",
                     "projects/web/src/components/playground/",
-                    "projects/web/src/lib/playground",
+                    "projects/web/src/lib/playground-",
+                    ...schema("breadcrumbs"),
                 ]) ?? fallbackRange
             )
         }
-        if (clean === "docs") return dateRangeFor(docsDates, ["projects/web/content/guides/index.md"]) ?? fallbackRange
+        const page = authoredDocs.get(clean)
+        if (page) {
+            const sources = clean === "docs" ? ["projects/web/content/guides/index.md"] : apiRoutePrefixes(clean)
+            const snapshot = dateRangeFor(docsDates, sources)
+            return snapshot ? dateRangeFor(siteDates, page, snapshot) : fallbackRange
+        }
         if (clean === "docs/examples") {
             return dateRangeFor(docsDates, ["projects/web/content/guides/examples.md", "projects/sdk/examples/"]) ?? fallbackRange
         }
@@ -422,7 +468,10 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
             const slug = clean.slice("docs/".length)
             return dateRangeFor(docsDates, [`projects/web/content/guides/${slug}.md`]) ?? fallbackRange
         }
-        return dateRangeFor(siteDates, featurePagePrefixes(clean)) ?? fallbackRange
+        return dateRangeFor(siteDates, [
+            ...featurePagePrefixes(clean),
+            ...schema(...summary, "breadcrumbs", "featurePageGraph"),
+        ]) ?? fallbackRange
     }
 }
 
@@ -431,27 +480,30 @@ export function routeLastmodResolver(siteDates, fallback, docsDates = siteDates)
     return (pathname) => resolveRange(pathname)?.modified
 }
 
-// Both the prerendered articles and the sitemap use the release's history, even on a later website build.
+// Both the prerendered articles and the sitemap use the same pair of source histories.
+let cachedSite
 let cachedSnapshot
-function snapshotDates() {
+function pageDates() {
     const { DOCS_BUILD_DATE: override, DOCS_SNAPSHOT_COMMIT: snapshot } = process.env
-    if (override && isoDate.test(override)) return { dates: null, override }
+    if (override && isoDate.test(override)) return { site: null, dates: null, override }
+    if (cachedSite === undefined) cachedSite = readGitDateRanges("HEAD", sitePaths)
     if (!cachedSnapshot || cachedSnapshot.ref !== snapshot) {
         const valid = snapshot === undefined || commitHash.test(snapshot)
         if (!valid) console.warn("Documentation dates omitted because the snapshot commit is invalid")
         cachedSnapshot = { ref: snapshot, dates: valid ? readGitDateRanges(snapshot ?? "HEAD", docsPaths) : null }
     }
-    return cachedSnapshot
+    return { site: cachedSite, dates: cachedSnapshot.dates }
 }
 
 export function resolveDocsPageDates(pathname) {
-    const { dates, override } = snapshotDates()
-    const range = routeDateRangeResolver(null, override, dates)(pathname)
-    return range && { datePublished: range.published, dateModified: range.modified }
+    const { site, dates, override } = pageDates()
+    // The version check supplies both dates explicitly for its fixture
+    if (override) return { datePublished: override, dateModified: override }
+    const dateModified = routeLastmodResolver(site, undefined, dates)(pathname)
+    return dateModified && { dateModified }
 }
 
 // Writes sitemap.xml after every build from the pages that were actually built, so no page is ever listed by hand
-// Public snapshot builds anchor /docs/* dates to DOCS_SNAPSHOT_COMMIT so website-only deploys never bump published docs dates
 export default function sitemap() {
     let site = ""
     return {
@@ -462,8 +514,7 @@ export default function sitemap() {
             },
             "astro:build:done": async ({ dir, pages }) => {
                 if (!site) throw new Error("The sitemap needs `site` in astro.config.mjs")
-                const { dates, override } = snapshotDates()
-                const siteDates = override ? null : readGitDateRanges("HEAD", sitePaths)
+                const { site: siteDates, dates, override } = pageDates()
                 const xml = buildSitemap(
                     site,
                     pages.map((page) => page.pathname),

@@ -15,7 +15,7 @@ const accent = "violet"
 ---
 
 <FeaturePage slug="results" companion="results-signpost" companionAlt="A signpost with one arm marked by a check and one by a cross">
-    <Fragment slot="title"><span class="hi">Read</span> Every Failure</Fragment>
+    <Fragment slot="title">Retry Safely with <span class="hi">Typed Results</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#results`}>
             Try Results in the Playground
@@ -24,46 +24,46 @@ const accent = "violet"
     </Fragment>
 
     <Scene id="result" step={1} side="left" {accent} guide={guide("core-concepts", "results")} guideLabel="Results in the Core Concepts">
-        <Fragment slot="title">Calls Return a Result</Fragment>
+        <Fragment slot="title">Check the Reply Before Using It</Fragment>
         <Fragment slot="text">
-            <p>Fluxerly separates startup bugs from normal operational failures. Invalid configuration throws immediately so broken deploys fail fast, whereas missing permissions, deleted channels and dropped sockets are routine network outcomes returned as a typed Result instead of crashing handlers with uncaught exceptions</p>
-            <p>Checking <code class="inline-code">isErr()</code> narrows the branch before reading <code class="inline-code">value</code>, keeping recovery inline without sprawling <code class="inline-code">try</code>/<code class="inline-code">catch</code> blocks. Code that prefers exceptions can unwrap any Result with <code class="inline-code">orThrow</code></p>
+            <p>In the default API, a reply returns a typed <code class="inline-code">Result</code>. A successful call carries the new message in <code class="inline-code">value</code>. A missing permission or network failure puts the reason in <code class="inline-code">error</code></p>
+            <p>The <code class="inline-code">isErr()</code> check tells TypeScript which field is available. The <code class="inline-code">orThrow</code> helper turns a failed Result into an exception</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Reply and check the Result" code={replyResult} />
     </Scene>
 
     <Scene id="retry" icon="retry-loop" iconAlt="A circular arrow on a stand" step={2} side="right" {accent} guide={guide("reliability", "return-the-replys-result")} guideLabel="Reliability in the Docs">
-        <Fragment slot="title">Retry Only When It Is Safe</Fragment>
+        <Fragment slot="title">Avoid a Duplicate Reply</Fragment>
         <Fragment slot="text">
-            <p>Blind retry loops cause double replies and duplicate moderation actions whenever Fluxer commits a write before the response drops on the way back. Retrying safely requires knowing whether the first attempt could already have executed</p>
-            <p>The <code class="inline-code">errors.isRetryable</code> helper returns true only when repeating the request cannot duplicate committed work, such as a failure before the payload left the bot or an explicit retryable rate limit. Fluxerly applies the exact same rule internally, retrying writes only after Fluxer asks to wait on HTTP 429</p>
+            <p>A lost response can leave the reply visible in the channel. The <code class="inline-code">errors.classifyWrite</code> helper calls this outcome <code class="inline-code">uncertain</code>. Check for the first reply before sending again</p>
+            <p>This handler retries once when <code class="inline-code">errors.isRetryable</code> confirms the call is safe to repeat. It waits at least <code class="inline-code">errors.retryAfterMs(error)</code> milliseconds when the error specifies a delay</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Retry a reply only when it is safe" code={retryReply} />
     </Scene>
 
     <Scene id="on-error" step={3} side="left" {accent} guide={guide("logging", "handle-failures-in-one-place")} guideLabel="Handle Failures in One Place">
-        <Fragment slot="title">Failures with No Caller Go to onError</Fragment>
+        <Fragment slot="title">Report Handler Failures Once</Fragment>
         <Fragment slot="text">
-            <p>Async event handlers have no caller waiting on their return value, so naive bot code either drops rejected promises silently or crashes the process. Returning a failed Result or throwing inside a handler routes the failure into <code class="inline-code">onError</code> with the original error and message IDs while omitting raw message text</p>
-            <p>If no hook is supplied, the SDK logs the failure automatically. A bounded queue serializes <code class="inline-code">onError</code> reports while a slow telemetry endpoint is busy, logging and counting overflow instead of letting alerting backpressure stall the gateway</p>
+            <p>Returning a failed Result from a handler sends the failure to <code class="inline-code">onError</code>. A thrown exception takes the same path. Without a hook, the SDK logs the failure</p>
+            <p>The hook receives the original error and relevant message IDs. If its queue fills, the SDK logs each extra report and counts it in <code class="inline-code">reportsDropped</code></p>
         </Fragment>
         <CodePanel file="TypeScript" label="Send every failure to one hook" code={onError} />
     </Scene>
 
     <Scene id="read-error" step={4} side="right" {accent} guide={guide("reliability", "read-an-sdk-error")} guideLabel="Read an SDK Error">
-        <Fragment slot="title">Errors with a Code and a Hint</Fragment>
+        <Fragment slot="title">Find the Cause and the Fix</Fragment>
         <Fragment slot="text">
-            <p>Branching on prose error strings breaks whenever wording changes. Every SDK error exposes a stable <code class="inline-code">code</code>, an actionable <code class="inline-code">hint</code> when a fix is known and sanitized <code class="inline-code">details</code> safe for logs, while <code class="inline-code">errors.apiCode</code> maps Fluxer's wire reason such as <code class="inline-code">missingPermissions</code></p>
-            <p>Formatting through <code class="inline-code">describeError</code> renders the full cause chain cleanly and masks recognized credentials before anything reaches stdout or external alerts</p>
+            <p>An SDK error carries a stable <code class="inline-code">code</code>, structured <code class="inline-code">details</code> and a <code class="inline-code">hint</code> when a fix is known. For a rejected reply, <code class="inline-code">errors.apiCode</code> can narrow the cause to <code class="inline-code">missingPermissions</code></p>
+            <p>The <code class="inline-code">describeError</code> helper formats the cause chain and masks recognized credentials</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Read the code, hint and details of a failed reply" code={readError} />
     </Scene>
 
     <Scene id="log" step={5} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Read the Default Output">
-        <Fragment slot="title">What the Log Says</Fragment>
+        <Fragment slot="title">Read a Rejected Reply</Fragment>
         <Fragment slot="text">
-            <p>Default failure logs cut triage from minutes to seconds by matching output to the failure class. Without an <code class="inline-code">onError</code> hook, an expected SDK rejection prints its event, message IDs, code, hint and safe details instead of burying the fix inside irrelevant stack frames</p>
-            <p>Here a refused reply names every permission Fluxer requires and where to grant it in channel settings, with tokens masked automatically across every field</p>
+            <p>The log shows which message triggered the handler and why Fluxer refused the reply. Here the permission hint points to the bot’s role and the channel overrides</p>
+            <p>Check both View channel and Send messages. Fluxer does not say which permission was missing</p>
         </Fragment>
         <LogPanel log={failedReply} label="The log record of a reply without permission" />
     </Scene>

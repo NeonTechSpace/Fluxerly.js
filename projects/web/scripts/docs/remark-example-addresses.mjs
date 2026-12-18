@@ -15,7 +15,7 @@ export function exampleAddress(href) {
         return false
     }
     if (!host) return false
-    if (!host.includes(".")) return true
+    if (!host.includes(".") || /^127\.\d+\.\d+\.\d+$/.test(host)) return true
     if (reservedEndings.some((ending) => host.endsWith(ending))) return true
     return reservedNames.some((name) => host === name || host.endsWith(`.${name}`))
 }

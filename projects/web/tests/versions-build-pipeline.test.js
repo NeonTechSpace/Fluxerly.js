@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { lstat, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -16,6 +16,7 @@ import {
     planScreenGroups,
 } from "../scripts/checks/versions.mjs"
 import {
+    buildPublicRedirects,
     buildVersionHeaders,
     planPublicBuild,
     prepareDocsSrcDir,
@@ -670,6 +671,9 @@ test("runPublicPipeline passes DOCS_PUBLIC_DIR only on non-primary builds and ho
 test("sitemap defers Git lookups and shares the release history with articles across build days", async (t) => {
     const gitCalls = []
     const snapshot = "b".repeat(40)
+    const links = "projects/web/src/lib/links.ts"
+    const recent = "a".repeat(40)
+    const older = "c".repeat(40)
     const checkout = resolve("fixture-checkout")
     const prevBuildDate = process.env.DOCS_BUILD_DATE
     const prevSnapshotCommit = process.env.DOCS_SNAPSHOT_COMMIT
@@ -682,9 +686,39 @@ test("sitemap defers Git lookups and shares the release history with articles ac
         gitCalls.push([command, ...args])
         if (args.includes("--is-shallow-repository")) return `false\n${checkout}\n`
         if (options.cwd !== checkout) return ""
-        if (args.includes("HEAD") && args.includes("projects/web/src")) return "DATE:2026-11-26\nprojects/web/src/pages/index.astro\n"
+        if (args.includes("HEAD") && args.includes("projects/web/src")) {
+            return [
+                `DATE:2026-11-26:${recent}`,
+                "projects/web/src/pages/index.astro",
+                "projects/web/src/pages/docs/index.astro",
+                "projects/web/src/pages/docs/api/endpoints.astro",
+                links,
+                `DATE:2026-10-10:${older}`,
+                "projects/web/src/pages/docs/api/index.astro",
+                "projects/web/src/pages/docs/api/tasks.astro",
+                links,
+            ].join("\n")
+        }
+        if (args.includes("cat-file")) {
+            const sources = options.input.trim().split("\n").map((key) => {
+                const title = key === `${recent}:${links}` ? "Commands · Bots" : "Commands"
+                const source = `const featurePages = [{ slug: "commands", title: "${title}" }, { slug: "testing", title: "Test" }]`
+                return `${"e".repeat(40)} blob ${Buffer.byteLength(source)}\n${source}\n`
+            })
+            return Buffer.from(sources.join(""))
+        }
         if (!args.includes(snapshot)) return ""
-        return "DATE:2026-11-22\nprojects/web/content/guides/quick-start.md\nDATE:2026-09-10\nprojects/web/content/guides/quick-start.md\n"
+        return [
+            "DATE:2026-11-22",
+            "projects/web/content/guides/index.md",
+            "projects/web/content/guides/quick-start.md",
+            "projects/sdk/src/core.ts",
+            "projects/sdk/src/rest-routes.ts",
+            "projects/sdk/src/api/default/messages.ts",
+            "DATE:2026-09-10",
+            "projects/web/content/guides/quick-start.md",
+            "projects/sdk/src/builders.ts",
+        ].join("\n")
     }
     const hooks = registerHooks({
         resolve(specifier, context, nextResolve) {
@@ -715,21 +749,36 @@ test("sitemap defers Git lookups and shares the release history with articles ac
 
         await integration.hooks["astro:build:done"]({
             dir: pathToFileURL(`${outDir}/`),
-            pages: [{ pathname: "" }, { pathname: "docs/quick-start/" }],
+            pages: [
+                "", "commands/", "testing/", "docs/", "docs/quick-start/", "docs/api/",
+                "docs/api/endpoints/", "docs/api/tasks/", "docs/api/core/builders-and-formatting/",
+            ].map((pathname) => ({ pathname })),
         })
         assert.ok(gitCalls.length >= 2)
         assert.ok(gitCalls.some((call) => call[0] === "git" && call[1] === "log"))
         const xml = await readFile(join(outDir, "sitemap.xml"), "utf8")
         assert.match(xml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /\/commands\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /\/testing\/<\/loc><lastmod>2026-10-10<\/lastmod>/)
         assert.match(
             xml,
             /<loc>https:\/\/fluxerly\.neontechspace\.com\/docs\/quick-start\/<\/loc><lastmod>2026-11-22<\/lastmod>/,
         )
-        const expected = { datePublished: "2026-09-10", dateModified: "2026-11-22" }
+        assert.match(xml, /\/docs\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /\/docs\/api\/endpoints\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /\/docs\/api\/<\/loc><lastmod>2026-11-22<\/lastmod>/)
+        assert.match(xml, /\/docs\/api\/tasks\/<\/loc><lastmod>2026-11-22<\/lastmod>/)
+        assert.match(xml, /\/docs\/api\/core\/builders-and-formatting\/<\/loc><lastmod>2026-11-22<\/lastmod>/)
+        const expected = { dateModified: "2026-11-22" }
+        assert.deepEqual(resolveDocsPageDates("/docs/api/endpoints/"), { dateModified: "2026-11-26" })
+        assert.deepEqual(resolveDocsPageDates("/docs/api/"), expected)
+        assert.deepEqual(resolveDocsPageDates("/docs/api/tasks/"), expected)
+        assert.deepEqual(resolveDocsPageDates("/docs/api/core/builders-and-formatting/"), expected)
         assert.deepEqual(resolveDocsPageDates("/docs/quick-start/"), expected)
         t.mock.timers.setTime(Date.parse("2026-12-02T12:00:00Z"))
         assert.deepEqual(resolveDocsPageDates("/docs/quick-start/"), expected)
         assert.equal(resolveDocsPageDates("/docs/faq/"), undefined)
+        assert.equal(gitCalls.filter((call) => call.includes("HEAD")).length, 1)
         assert.equal(gitCalls.filter((call) => call.includes(snapshot)).length, 1)
     } finally {
         hooks.deregister()
@@ -1161,6 +1210,34 @@ test("prepareDocsSrcDir exposes only pages/docs and prepareIsolatedAstroRoot iso
         configSource,
         new RegExp(pathToFileURL(resolve(webDir, "astro.config.mjs")).href.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
     )
+})
+
+test("permanent channel redirects cover both slash forms only for moved pages in the current docs", async (t) => {
+    const out = await mkdtemp(join(tmpdir(), "fluxerly-redirects-"))
+    t.after(() => rm(out, { recursive: true, force: true }))
+    const { redirects } = planPublicBuild({ versions: ["1008.1.0", "1009.0.0"] })
+    const page = async (path) => {
+        await mkdir(join(out, path), { recursive: true })
+        await writeFile(join(out, path, "index.html"), "")
+    }
+    const rules = () => buildPublicRedirects(out, redirects).trim().split("\n").map((line) => line.split(/\s+/))
+    await page("/docs/1008.1.0/api/js-ts/channels-and-threads/")
+    await page("/docs/api/bulk/channels/")
+    const versions = redirects.map((line) => line.split(/\s+/))
+    assert.deepEqual(rules(), versions)
+
+    const moved = []
+    for (const entry of ["js-ts", "core", "edge", "effect"]) {
+        const path = `/docs/api/${entry}/channels-and-threads`
+        const target = `/docs/api/${entry}/channels/`
+        await page(target)
+        moved.push([path, target, "301"], [`${path}/`, target, "301"])
+    }
+    assert.deepEqual(rules().sort(), [...moved, ...versions].sort())
+
+    // A snapshot from before the move can contain both categories
+    await page("/docs/api/core/channels-and-threads/")
+    assert.ok(!rules().some(([from]) => from.startsWith("/docs/api/core/")))
 })
 
 test("planDocsChannels and planPublicBuild handle Nightly ahead of Stable, Stable >= Nightly, deprecations and Nightly-only", () => {

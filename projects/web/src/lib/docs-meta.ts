@@ -54,7 +54,7 @@ const clean = (text: string) =>
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z0-9`"])/)
 
-// Trims an overly long description at a whole sentence or word boundary within the search snippet budget,
+// Trims an overly long description at a sentence, list item or word boundary within the search snippet budget,
 // leaving no trailing punctuation or dangling conjunction
 function trimToRoom(text: string, limit = room): string {
     const normalized = clean(text)
@@ -66,10 +66,11 @@ function trimToRoom(text: string, limit = room): string {
         if (next.length > limit) break
         whole = next
     }
-    if (whole.length >= enough) return whole
-    const slice = normalized.slice(0, limit + 1)
-    const cut = slice.lastIndexOf(" ")
-    const raw = cut > 0 ? slice.slice(0, cut) : normalized.slice(0, limit)
+    // A shorter whole sentence leaves room for completeDescription to add a different sentence that fits
+    if (whole) return whole
+    const listEnd = Math.max(normalized.lastIndexOf(", ", limit), normalized.lastIndexOf(" and ", limit))
+    const cut = listEnd >= enough ? listEnd : normalized.lastIndexOf(" ", limit)
+    const raw = normalized.slice(0, cut > 0 ? cut : limit)
     return raw
         .replace(/[\s,;:.\u2014-]+$/g, "")
         .replace(/\s+(?:and|or|including|with|for|of|in|to|from|a|an|the)$/i, "")

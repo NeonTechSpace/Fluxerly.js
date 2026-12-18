@@ -1,8 +1,5 @@
-[OK  ] (node) Node.js 26.13.0 meets >=26.13.0
-[OK  ] (esm) The package.json file enables ESM ("type": "module")
-[OK  ] (typescript) TypeScript ^7.0.0 is declared in workspace package.json
 [OK  ] (tsconfig) The tsconfig.json settings match Fluxerly's ESM and Node.js defaults
-[OK  ] (env-token) FLUXER_BOT_TOKEN is set in .env
-[WARN] (env-permissions) The .env file permissions (0644) allow group or other users to read it
-  Fix: Run chmod 600 .env so only the owner can read bot secrets
-5 passed, 1 warning, 0 failed
+[OK  ] (agents) AGENTS.md Fluxerly section is current
+[OK  ] (gitignore) The .gitignore file covers node_modules and .env
+[WARN] (env-token) FLUXER_BOT_TOKEN is empty in .env (not needed for createTestBot tests, required to connect)
+       Fix: Set FLUXER_BOT_TOKEN in .env before running the bot against Fluxer

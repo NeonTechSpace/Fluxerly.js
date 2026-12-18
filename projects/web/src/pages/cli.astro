@@ -10,115 +10,82 @@ import cliInit from "../components/features/snippets/cli-init.sh.txt?raw"
 import cliDoctor from "../components/features/snippets/cli-doctor.log.txt?raw"
 import cliVerify from "../components/features/snippets/cli-verify.log.txt?raw"
 import cliSimulate from "../components/features/snippets/cli-simulate.txt?raw"
-import cliTriage from "../components/features/snippets/cli-triage.sh.txt?raw"
-import cliAgentsInvite from "../components/features/snippets/cli-agents-invite.sh.txt?raw"
 
 const accent = "cyan"
 ---
 
 <FeaturePage slug="cli" companion="toolbox" companionAlt="An open toolbox holding a wrench and a small star vial">
-    <Fragment slot="title">CLI Tools <span class="hi">That Ship with It</span></Fragment>
+    <Fragment slot="title">Fluxer Bot <span class="hi">CLI Tools</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={guide("cli")}>
-            CLI Guide in the Docs
+            CLI Command Reference
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
         <a class="prose-link go-link" href={links.playground}>
-            Try Bots in the Playground
+            Open the Playground
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
     </Fragment>
 
-    <Scene id="init" step={1} side="left" {accent} guide={guide("cli", "generate-a-starter-with-init")} guideLabel="Init in the CLI Guide">
-        <Fragment slot="title">Scaffold a Starter or Full Example</Fragment>
+    <Scene id="init" step={1} side="left" {accent} guide={guide("cli", "generate-a-starter-with-init")} guideLabel="Templates and Examples">
+        <Fragment slot="title">Create a TypeScript Bot</Fragment>
         <Fragment slot="text">
-            <p>Hand-wiring ESM config, strict TypeScript or Effect settings, ignored <code class="inline-code">.env</code> files and an offline test harness repeats the same fragile setup on every project. One <code class="inline-code">fluxerly init</code> command creates that layout without overwriting existing files, writes optional agent rules and installs dependencies with the active package manager</p>
-            <p>Passing <code class="inline-code flag">--example</code> generates a working moderation, reaction-roles, tickets or welcome bot ready to adapt instead of starting from a blank file, and <code class="inline-code flag">--no-install</code> keeps scaffolding deterministic in offline or CI environments</p>
+            <p>With Node.js 26.13 or newer, run <code class="inline-code">fluxerly init</code> to create a bot that answers <code class="inline-code">!ping</code>. The CLI writes <code class="inline-code">bot.ts</code> and <code class="inline-code">bot.test.ts</code> in a new folder and installs the dependencies</p>
+            <p>Switch to <code class="inline-code">my-bot</code> for the remaining commands. The first test checks for a single <strong>Pong!</strong> reply and no reply to <strong>hello</strong></p>
         </Fragment>
-        <CommandChip commands={initCommandsFor("my-bot --example moderation --template ts")} />
-        <CodePanel file="Terminal" label="Scaffold a TypeScript moderation bot or Effect tickets example" code={cliInit} language="sh" />
+        <CommandChip commands={initCommandsFor("my-bot --template ts")} />
+        <CodePanel file="Terminal" label="Enter the bot folder and run the starter test offline" code={cliInit} language="sh" />
     </Scene>
 
-    <Scene id="doctor" step={2} side="right" {accent} guide={guide("cli", "check-setup-offline-with-doctor")} guideLabel="Doctor in the CLI Guide">
-        <Fragment slot="title">Check Project and Monorepo Setup Offline</Fragment>
+    <Scene id="doctor" step={2} side="right" {accent} guide={guide("cli", "check-setup-offline-with-doctor")} guideLabel="All Doctor Checks">
+        <Fragment slot="title">Check the Project Offline</Fragment>
         <Fragment slot="text">
-            <p>Most first-day bot failures are environment mismatches rather than Fluxer API errors. Running <code class="inline-code">fluxerly doctor</code> checks Node.js, ESM, TypeScript 7, Effect peer versions and workspace package drift completely offline, flagging CommonJS <code class="inline-code">require()</code> calls, deep internal imports, missing ignore entries and loose <code class="inline-code">.env</code> permissions without printing secrets</p>
-            <p>Because <code class="inline-code">doctor</code> avoids runtime features unavailable on older Node.js releases, outdated runtimes report cleanly instead of crashing at startup. Pass <code class="inline-code flag">--strict</code> in CI to fail on warnings, <code class="inline-code flag">--dir</code> for monorepo packages or <code class="inline-code flag">--json</code> for automated tooling</p>
+            <p>Run <code class="inline-code">fluxerly doctor</code> to check Node.js, installed packages, TypeScript settings and whether Git ignores the token file</p>
+            <p>A new starter warns about the empty token in <code class="inline-code">.env</code>. Leave it empty for the simulator. The bot only needs a token to connect to Fluxer</p>
         </Fragment>
-        <Fragment slot="point">Offline only: No network calls and no secrets printed</Fragment>
         <CommandChip commands={execCommands("fluxerly doctor")} />
-        <LogPanel log={cliDoctor} label="Example fluxerly doctor check output" />
+        <LogPanel log={cliDoctor} label="An excerpt from doctor before adding a token" />
     </Scene>
 
-    <Scene id="verify" step={3} side="left" {accent} guide={guide("cli", "verify-credentials-on-demand-with-verify")} guideLabel="Verify in the CLI Guide">
-        <Fragment slot="title">Verify Tokens and Gateway Discovery on Demand</Fragment>
+    <Scene id="simulate" step={3} side="left" {accent} guide={guide("cli", "simulate-a-bot-offline-with-simulate")} guideLabel="Simulator Commands">
+        <Fragment slot="title">Simulate a Rate Limit and Save the Test</Fragment>
         <Fragment slot="text">
-            <p>Mixing live network probes into static setup checks causes surprise rate limits and flaky CI jobs. Fluxerly keeps <code class="inline-code">fluxerly verify</code> strictly opt-in and read-only, validating <code class="inline-code">FLUXER_BOT_TOKEN</code> against Fluxer's current-user and gateway discovery endpoints only when explicitly invoked</p>
-            <p>To stay safe under strict rate limits, it stops immediately on HTTP 429 without retrying, refuses credentialed redirects and never prints tokens or auth headers. Pass <code class="inline-code flag">--instance</code> for self-hosted Fluxer servers, <code class="inline-code flag">--timeout</code> to bound latency or <code class="inline-code flag">--json</code> for scripts</p>
+            <p>Run <code class="inline-code">fluxerly simulate</code> and type <code class="inline-code">!ping</code>. Switch to a member and enter <code class="inline-code">:fault 429</code> before the next ping. The simulator rejects the first send and the SDK retries once, so the member sees just one reply</p>
+            <p>Save the session with <code class="inline-code">:export</code>, then leave with <code class="inline-code">:quit</code>. Run the test command again to replay both tests. For a browser view with live reload, use <code class="inline-code">fluxerly dev</code></p>
         </Fragment>
-        <Fragment slot="point">Opt-in and read-only: Never run by doctor or init</Fragment>
-        <CommandChip commands={execCommands("fluxerly verify")} />
-        <LogPanel log={cliVerify} label="Example fluxerly verify output" />
-    </Scene>
-
-    <Scene id="simulate" step={4} side="right" {accent} guide={guide("cli", "simulate-a-bot-offline-with-simulate")} guideLabel="Simulate in the CLI Guide">
-        <Fragment slot="title">Simulate Locally and Export Runnable Tests</Fragment>
-        <Fragment slot="text">
-            <p>Testing every permission edge case or rate-limit branch against a live community slows iteration and risks noisy channels. Running <code class="inline-code">fluxerly simulate</code> boots a JavaScript, TypeScript or Effect bot locally against a seeded in-memory community with persona switching, reaction triggers, custom dispatches and one-shot HTTP 429, HTTP 403 or disconnect faults</p>
-            <p>During a session, <code class="inline-code">:rest</code> and <code class="inline-code">:logs</code> expose exact wire traffic and structured records, while <code class="inline-code">fluxerly dev</code> serves the same simulator in a live browser UI with hot reload and a REST cost profiler. Running <code class="inline-code">:export</code> (or passing <code class="inline-code flag">--script</code> and <code class="inline-code flag">--export</code>) freezes the interactive run into a standalone <code class="inline-code">node:test</code> regression file</p>
-        </Fragment>
+        <Fragment slot="point">Choose an unused filename for each export to avoid overwriting the starter test</Fragment>
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
-        <CodePanel file="Simulator" label="Offline simulator session showing personas, reactions, fault injection and test export" code={cliSimulate} language="transcript" copyable={false} />
+        <CodePanel file="Simulator" label="Two pings, a simulated HTTP 429 and a new test file" code={cliSimulate} language="transcript" copyable={false} />
+        <CommandChip commands={{ npm: "npm test", pnpm: "pnpm test", bun: "bun run test" }} />
     </Scene>
 
-    <Scene id="triage" step={5} side="left" {accent} guide={guide("cli", "investigate-failures-with-triage")} guideLabel="Triage and Rules in the CLI Guide">
-        <Fragment slot="title">Triage, Agent Rules and Invite Links</Fragment>
+    <Scene id="verify" step={4} side="right" {accent} guide={guide("cli", "verify-credentials-on-demand-with-verify")} guideLabel="Token Verification Options">
+        <Fragment slot="title">Verify a Live Bot Token</Fragment>
         <Fragment slot="text">
-            <p>Pasting truncated stack traces into issues or coding agents omits version drift, SDK codes and upstream commit context. Running <code class="inline-code">fluxerly triage</code> assembles redacted project facts, doctor results, matched SDK error codes from attached logs or traces and the pinned Fluxer commit in one pass, with <code class="inline-code flag">--print</code>, <code class="inline-code flag">--out</code> or <code class="inline-code flag">--json</code> emitting the brief without launching an agent</p>
-            <p>Three companion utilities round out daily workflows: The <code class="inline-code">fluxerly codes</code> command looks up SDK, Fluxer API and gateway codes offline, <code class="inline-code">fluxerly agents</code> syncs SDK rule files across <code class="inline-code">AGENTS.md</code>, skills, Cursor, Claude, Gemini and Copilot, and <code class="inline-code">fluxerly invite</code> builds bot installation URLs offline with validated permission masks</p>
+            <p>For a live connection, set <code class="inline-code">FLUXER_BOT_TOKEN</code> in <code class="inline-code">.env</code>. Run <code class="inline-code">fluxerly verify</code> to confirm which bot owns the token and how many gateway sessions remain</p>
+            <p>This optional check contacts Fluxer without posting messages. It stops on HTTP 429 and leaves the token out of the output</p>
         </Fragment>
-        <div class="cli-group">
-            <CommandChip commands={execCommands("fluxerly triage --print")} />
-            <CodePanel file="Terminal · Triage" label="Capture a redacted trace and prepare an agent triage brief" code={cliTriage} language="sh" />
-        </div>
-        <div class="cli-group" id="agents">
-            <CommandChip commands={execCommands("fluxerly agents --target all --check")} />
-            <CodePanel file="Terminal · Agents & Invite" label="Verify agent rule files and build an offline invite URL" code={cliAgentsInvite} language="sh" />
-        </div>
+        <CommandChip commands={execCommands("fluxerly verify")} />
+        <LogPanel log={cliVerify} label="Example verification for a live bot" />
+    </Scene>
+
+    <Scene id="triage" step={5} side="left" {accent} guide={guide("cli", "investigate-failures-with-triage")} guideLabel="Troubleshoot with Triage">
+        <Fragment slot="title">Investigate a Failed Reply</Fragment>
+        <Fragment slot="text">
+            <p>Look up a log or error code with <code class="inline-code">fluxerly codes</code>. For a rejected send, check the suggested action and the permissions listed in the error details</p>
+            <p>For more context, <code class="inline-code">fluxerly triage --print</code> prints a redacted report with project settings and doctor checks without starting an agent. Review the report before sharing it</p>
+        </Fragment>
+        <CommandChip commands={execCommands("fluxerly codes message.send.rejected")} />
+        <CommandChip commands={execCommands("fluxerly triage --print")} />
+    </Scene>
+
+    <Scene id="agents" step={6} side="right" {accent} guide={guide("cli", "build-an-installation-url-with-invite")} guideLabel="Invite Permissions">
+        <Fragment slot="title">Check Agent Rules and Build an Invite</Fragment>
+        <Fragment slot="text">
+            <p>After an SDK update, run <code class="inline-code">fluxerly agents --check</code> to see whether the instructions in the starter's <code class="inline-code">AGENTS.md</code> are current</p>
+            <p>To invite the bot, replace the example number with the public application ID. The <code class="inline-code">fluxerly invite</code> command builds the link offline. Open it in Fluxer to choose a community and approve the permissions</p>
+        </Fragment>
+        <CommandChip commands={execCommands("fluxerly agents --check")} />
+        <CommandChip commands={execCommands("fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory")} />
     </Scene>
 </FeaturePage>
-
-<style>
-    .cli-group {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        min-width: 0;
-        gap: 12px;
-        margin-top: 0;
-        scroll-margin-top: 96px;
-    }
-
-    .cli-group + .cli-group {
-        margin-top: 12px;
-        padding-top: 28px;
-        border-top: 1px solid var(--color-divider);
-    }
-
-    .cli-group > :global(.cmd-chip) {
-        justify-self: start;
-    }
-
-    @media (max-width: 1440px), (max-height: 820px) {
-        .cli-group {
-            scroll-margin-top: 78px;
-        }
-    }
-
-    @media (max-width: 599px) {
-        .cli-group > :global(.cmd-chip) {
-            width: 100%;
-            justify-content: space-between;
-            box-sizing: border-box;
-        }
-    }
-</style>

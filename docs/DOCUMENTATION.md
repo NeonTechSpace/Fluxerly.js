@@ -22,8 +22,9 @@ Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) 
 ### Adding a feature page
 
 1. Create `projects/web/src/pages/<slug>.astro` and place any companion code snippets in `projects/web/src/components/features/snippets/`
-2. Register the page in `featurePages` inside [links.ts](/projects/web/src/lib/links.ts) (alongside the existing 10 feature pages including `/cli/`), which wires it into the Discover menu, sitemap and newest-version `llms.txt`
-3. Update screen coverage under `projects/web/scripts/checks/` when needed and run `pnpm --filter fluxerly-docs check:ui --changed`
+2. Register the page in `featurePages` inside [links.ts](/projects/web/src/lib/links.ts) for the Discover menu, sitemap and newest-version `llms.txt`
+3. Add a task visitors can try in `projects/web/src/components/features/demos/<slug>.ts` and register it in the [demo list](/projects/web/src/components/features/demos/index.ts). The [interactive example](/projects/web/src/components/features/FeatureDemo.astro) renders every outcome at build time. Test the decisions against the SDK or the linked example
+4. Run `pnpm --filter fluxerly-docs check:ui --changed`. The browser checks exercise the choices at phone and desktop sizes
 
 Introduce the SDK with a bot that responds to a message. Show client creation, one handler and connection before configuration, error handling and shutdown. Put advanced overview notes in JSDoc `@remarks`, not in place of precise member behavior
 
@@ -169,12 +170,12 @@ The [build-public.mjs](/projects/web/scripts/docs/build-public.mjs) script build
 
 | Address | Serves |
 | --- | --- |
-| `/docs/` | The newest version: Stable, otherwise nightly. Only these pages are in the sitemap and open to search engines |
+| `/docs/` | The newest version, Stable when available. The [index policy](/projects/web/src/lib/index-policy.mjs) selects the guides and API pages for search and the sitemap |
 | `/docs/nightly/` | The newest published nightly when it is strictly newer than Stable. Its pages install that exact version, and they carry `noindex`. When Stable is newer than or equal to nightly, `/docs/nightly/` and `/docs/nightly/*` 302 redirect to `/docs/` |
 | `/docs/<version>/` | Each older Stable release, with `noindex` |
 | `/docs/latest/` and the newest version's own address | A 302 redirect to `/docs/`, keeping the rest of the path, from a static `_redirects` file |
 
-- **Versioned routes:** Numbered nightly addresses and retired channels return 404, and each version has its own reference, changelog and search index
+- **Moved pages:** The [public build](/projects/web/scripts/docs/build-public.mjs) permanently redirects missing unversioned `channels-and-threads/` API pages to their built `channels/` equivalents. Archived versions keep their own pages. Numbered nightly addresses and retired release channels return 404
 - **Version menu:** The sidebar's version menu lists Stable, Nightly and any older Stable releases, keeping the same page when the destination has it and otherwise opening that version's overview. When a live nightly is strictly newer than Stable, Stable shows a "Newer Nightly" pill and Nightly shows a "Newer" pill. When Stable already includes the latest changes, Nightly stays visible as a disabled row ("Matches Stable") rather than linking to a stale build
 - **Deprecated versions:** A version npm marks as deprecated says so in the menu and atop its own pages with npm's message. The public build reads npm's registry on every run, so deprecating a version needs only a new deploy, and a build that can't read the registry fails
 
@@ -191,7 +192,8 @@ The [deploy.js](/projects/web/scripts/deploy.js) script uploads and verifies the
 
 - **Pre-upload checks and upload:** Validates the Workers subdomain, custom-domain ownership, source marker, sitemap, redirects and 404 page, then uploads `dist/` and [worker.ts](/projects/web/functions/worker.ts) with Wrangler from `projects/web` using [wrangler.jsonc](/projects/web/wrangler.jsonc)
 - **Post-upload verification:** Confirms the uploaded Worker serves all traffic on the custom domain. Both the exact version preview and the public site must serve the source marker, the `/docs/latest/` redirect, the download counter and the docs landing page. Only the public site must allow indexing. A Cloudflare challenge on one public resource triggers a warning without skipping the other checks. A plain access denial fails verification
-- **Public search checks:** [The public page checks](/projects/web/scripts/public-readback.js) compare the sitemap and search crawler rules with the checked build. Every sitemap page must return HTML directly, allow indexing and link to itself as canonical. Article dates must agree with the sitemap. Both take their dates from the Git history of the documentation snapshot. Missing history omits dates so rebuilding unchanged guides does not mark them as updated
+- **Public search checks:** [The public page checks](/projects/web/scripts/public-readback.js) compare the sitemap and search crawler rules with the checked build. Every sitemap page must return HTML directly, allow indexing and link to itself as canonical. Article modification dates must agree with the sitemap
+- **Page dates:** [The sitemap](/projects/web/scripts/sitemap.mjs) uses the released snapshot for guides and generated reference pages. The docs overview, API overview, endpoints and tasks also track their own website copy. Features track each slug’s page, snippets, demo, title and search metadata separately. Update the source mapping when moving content. Missing history omits dates. A source commit cannot establish the date of first publication
 - **After publication:** For a page still missing from search, compare its last crawl with the live release, check the selected canonical and inspect the live URL in Search Console. Check the sitemap report separately for fetch or parsing errors. A [request for a new crawl](https://developers.google.com/search/docs/crawling-indexing/ask-google-to-recrawl) does not guarantee inclusion. Compare the next crawl with the previous one before repeating a request
 - **IndexNow and recovery:** After verification, the Website workflow runs `node scripts/indexnow.mjs` ([indexnow.mjs](/projects/web/scripts/indexnow.mjs)) to compare the published sitemap pages with the last acknowledged `indexnow-pages` artifact. The first run submits the full sitemap. Later runs report new, changed and removed URLs, including changes whose source dates predate the release. A failed notification preserves the previous snapshot and does not fail the site deployment. Never rerun an upload after an uncertain result, reconcile it in Cloudflare first, because a failed step doesn't prove that nothing was uploaded
 

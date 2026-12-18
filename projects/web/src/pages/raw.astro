@@ -13,43 +13,43 @@ const accent = "cyan"
 ---
 
 <FeaturePage slug="raw" companion="api-book" companionAlt="A closed book with a code sign on its cover and a ribbon bookmark">
-    <Fragment slot="title">Raw Access, <span class="hi">Still Typed</span></Fragment>
+    <Fragment slot="title">Call <span class="hi">Fluxer Routes</span> Directly</Fragment>
 
     <Scene id="rest-call" step={1} side="left" {accent} guide={guide("raw-requests-and-events", "call-a-route-without-a-method")} guideLabel="Call a Route Without a Method">
-        <Fragment slot="title">Every Route That Takes a Bot or OAuth Token</Fragment>
+        <Fragment slot="title">Call a Typed Route</Fragment>
         <Fragment slot="text">
-            <p>Most bot SDKs force a bad tradeoff when a platform ships a route without a wrapper: Wait for a release or drop down to raw <code class="inline-code">fetch</code> and re-implement auth headers, rate-limit buckets and retries. Fluxerly generates <code class="inline-code">client.rest.call</code> and <code class="inline-code">OAuthClient.call</code> directly from Fluxer's OpenAPI spec at the pinned commit so every bot and delegated user route works immediately</p>
-            <p>Paths, <code class="inline-code">params</code>, <code class="inline-code">query</code> and <code class="inline-code">body</code> preserve Fluxer's exact wire names and response shapes. Misspelled fields, missing required parameters or unlisted routes fail at compile time instead of failing silently in production</p>
+            <p>When a route has no dedicated SDK method, use <code class="inline-code">client.rest.call</code> with the bot’s token or <code class="inline-code">OAuthClient.call</code> with a user’s access token</p>
+            <p>TypeScript checks the route and its fields against the API version this release covers. For example, the message list needs <code class="inline-code">channel_id</code> in <code class="inline-code">params</code> and accepts <code class="inline-code">limit</code> in <code class="inline-code">query</code></p>
         </Fragment>
-        <Fragment slot="point">The types check what the bot sends, not what Fluxer answers</Fragment>
+        <Fragment slot="point">The response type helps in the editor. Check the actual values at runtime</Fragment>
         <CodePanel file="rest-call.ts" label="Read a channel's latest messages through a typed route" code={restCall} />
-        <CodePanel file="oauth-call.ts" label="Call a typed delegated user route through OAuthClient.call" code={oauthCall} />
+        <CodePanel file="oauth-call.ts" label="List a user’s communities with OAuth" code={oauthCall} />
     </Scene>
 
     <Scene id="rest-request" step={2} side="right" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
         <Fragment slot="title">Routes Newer Than the SDK</Fragment>
         <Fragment slot="text">
-            <p>When Fluxer introduces an endpoint or field ahead of the pinned spec, or exposes a public route left out of bot OpenAPI definitions, <code class="inline-code">client.rest.request</code> provides an explicit second escape hatch without leaving the client transport layer. Its type parameter documents the expected response shape while signaling that callers still validate untrusted fields at runtime</p>
-            <p>Routing these calls through the SDK keeps shared rate-limit coordination, deadlines, token redaction and structured logging intact. Non-2xx responses return a failed Result carrying <code class="inline-code">RestRequestError</code>, and malformed request options reject locally before hitting the network</p>
+            <p>For a new field or an unlisted route, pass the method and path after <code class="inline-code">/v1</code> to <code class="inline-code">client.rest.request</code>. The example checks that the report guidelines link is a string before returning it</p>
+            <p>Both methods share the bot’s queue, rate limits and deadlines. A failed HTTP status returns a <code class="inline-code">RestRequestError</code> with the status code. Neither method updates the message cache</p>
         </Fragment>
-        <CodePanel file="raw-request.ts" label="Send an untyped route, naming the body it should return" code={restRequest} />
+        <CodePanel file="raw-request.ts" label="Read the guidelines for reporting a message" code={restRequest} />
     </Scene>
 
     <Scene id="raw-events" step={3} side="left" {accent} guide={guide("raw-requests-and-events", "read-an-event-without-a-type")} guideLabel="Read an Event Without a Type">
-        <Fragment slot="title">Gateway Events in Fluxer's Own Form</Fragment>
+        <Fragment slot="title">Inspect a Raw Gateway Event</Fragment>
         <Fragment slot="text">
-            <p>Bots building custom analytics, audit pipelines or early integrations often need the exact payload Fluxer sent on the wire. Every gateway dispatch fires on the <code class="inline-code">raw</code> event alongside normal typed handlers, and checking <code class="inline-code">documented</code> narrows <code class="inline-code">t</code> and <code class="inline-code">d</code> to Fluxer's documented gateway fields so property typos fail to compile</p>
-            <p>Keeping <code class="inline-code">documented: true</code> separate from <code class="inline-code">documented: false</code> makes the validation boundary explicit: Newly launched or undocumented dispatches still arrive with an unknown payload to inspect instead of being silently dropped, across both plain JSON and <code class="inline-code">zstd-stream</code> connections</p>
+            <p>Subscribe to <code class="inline-code">raw</code> to read dispatches with Fluxer’s field names. Check <code class="inline-code">documented</code> and the event name in <code class="inline-code">t</code> so TypeScript can infer the fields in <code class="inline-code">d</code></p>
+            <p>New event types still arrive with <code class="inline-code">documented: false</code> and an unknown body. Check raw fields before relying on them, even for documented events</p>
         </Fragment>
-        <CodePanel file="raw-event.ts" label="Read unread post counts directly from a raw FORUM_UNREADS dispatch" code={rawEvent} />
+        <CodePanel file="raw-event.ts" label="Count posts in a FORUM_UNREADS dispatch" code={rawEvent} />
     </Scene>
 
     <Scene id="voice-stages" step={4} side="right" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
-        <Fragment slot="title">Voice Signaling, Stage Channels and Compression</Fragment>
+        <Fragment slot="title">Wait for a Voice Grant</Fragment>
         <Fragment slot="text">
-            <p>Voice signaling and audio transport evolve on different schedules, so Fluxerly keeps them decoupled instead of locking bots into a temporary media stack. Calling <code class="inline-code">client.voice.joinAndWait</code> correlates a gateway join request with Fluxer's <code class="inline-code">VoiceServerUpdate</code> grant or typed refusal, while opt-in <code class="inline-code">cache.voiceStates</code> tracks active participants without extra REST reads</p>
-            <p>Stage instances are managed end to end via <code class="inline-code">client.stages</code> with typed <code class="inline-code">StagePrivacyLevel</code> values. High-traffic shards can turn on <code class="inline-code">{"gateway: { compress: \"zstd-stream\" }"}</code> to cut gateway bandwidth with zero handler changes</p>
+            <p>After requesting a stage, <code class="inline-code">client.voice.joinAndWait</code> waits for a matching voice grant or refusal. The grant supplies connection details. Audio transport is separate</p>
+            <p>This client enables <code class="inline-code">zstd-stream</code> gateway compression and reads participants from the optional <code class="inline-code">voiceStates</code> cache</p>
         </Fragment>
-        <CodePanel file="voice-stages.ts" label="Create a stage instance, join voice signaling with cached voice states and enable zstd-stream compression" code={voiceStages} />
+        <CodePanel file="voice-stages.ts" label="Request a stage and check cached voice states" code={voiceStages} />
     </Scene>
 </FeaturePage>

@@ -17,69 +17,70 @@ const accent = "cyan"
 ---
 
 <FeaturePage slug="production" companion="production-server" companionAlt="A compact server rack with wave lights on its front">
-    <Fragment slot="title">A Bot That <span class="hi">Stays Up</span></Fragment>
+    <Fragment slot="title">Restart a Bot <span class="hi">Safely</span></Fragment>
 
     <Scene id="sharding" step={1} side="left" {accent} guide={guide("sharding", "let-the-sdk-choose-the-shard-count")} guideLabel="Sharding in the Docs">
-        <Fragment slot="title">An Automatic Shard Count</Fragment>
+        <Fragment slot="title">Choose the Shard Count</Fragment>
         <Fragment slot="text">
-            <p>A shard is one gateway connection, carrying the events of part of the bot's communities. With <code class="inline-code">sharding: "auto"</code>, the SDK counts the communities at the first connect and opens one shard for every 2,000</p>
-            <p>Fluxer checks a shard's community count only when the shard starts a new session. When Fluxer refuses a new session with close code 4011, the SDK moves every shard to a larger plan in the same process and logs the move once at Warn. Multi-process deployments can pace fresh Identifies through an <code class="inline-code">IdentifyCoordinator</code></p>
+            <p>Each shard is a gateway connection for part of the bot’s communities. With <code class="inline-code">sharding: "auto"</code>, the SDK counts communities at the first connection and aims for an average of up to 2,000 per shard</p>
+            <p>If Fluxer requires more shards and closes a session with code 4011, automatic sharding can move the bot to a larger plan in the same process</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A bot that chooses its own shard count" code={shardingAuto} />
     </Scene>
 
     <Scene id="sessions" step={2} side="right" {accent} guide={guide("sharding", "resume-after-a-restart")} guideLabel="Session Resume in the Sharding Guide">
-        <Fragment slot="title">Restarts That Resume with Warm Caches</Fragment>
+        <Fragment slot="title">Resume a Saved Session</Fragment>
         <Fragment slot="text">
-            <p>A restarted bot normally starts new sessions and misses what happened while it was down. Fluxer keeps a disconnected session for 60 seconds, and <code class="inline-code">fileSessionStore</code> saves each connected shard's session at a clean shutdown and offers it at the next start. Keep that folder out of version control and readable only by the bot's account</p>
-            <p>Pair session resume with a <code class="inline-code">CacheSnapshotStore</code> such as <code class="inline-code">createFileCacheSnapshotStore</code> so bounded caches reload on startup and save at shutdown and on an optional interval. Newer live events always win over older snapshot entries, and store errors never stop the bot. Optional <code class="inline-code">{"gateway: { compress: \"zstd-stream\" }"}</code> shrinks traffic on busy shards</p>
+            <p>At clean shutdown, <code class="inline-code">fileSessionStore</code> saves each connected shard’s session. A restart within 60 seconds can resume it and receive events Fluxer kept</p>
+            <p>Fluxer can refuse even a recent session. If the session expires or Fluxer refuses it, the shard starts a new session without replaying missed events</p>
+            <p>Keep session files outside version control and readable only by the bot’s account. The separate <code class="inline-code">createFileCacheSnapshotStore</code> helper saves cached data for the next start</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A bot that saves its sessions to disk" code={sessionStore} />
         <CodePanel file="warm-shards.ts" label="Session resume paired with cache snapshots, Identify coordination and zstd-stream compression" code={cacheSnapshot} />
     </Scene>
 
     <Scene id="stop" icon="shutdown-switch" iconAlt="A power switch with a clean off position" step={3} side="left" {accent} guide={guide("starter-lifetime", "from-start-to-stop")} guideLabel="From Start to Stop">
-        <Fragment slot="title">A Stop That Finishes the Work</Fragment>
+        <Fragment slot="title">Let Active Handlers Finish</Fragment>
         <Fragment slot="text">
-            <p>Ctrl+C, or the SIGTERM a process manager sends, asks the bot to stop. It stops taking new events, lets running handlers and their requests finish for up to five seconds, a time <code class="inline-code">drainMs</code> changes, then cancels what is left and closes the connection</p>
-            <p>The <code class="inline-code">runBot</code> function never exits the process. Once it resolves, the application closes what it opened, and Node.js ends on its own</p>
+            <p>On Ctrl+C or SIGTERM, <code class="inline-code">runBot</code> stops accepting events. By default, handlers and their requests get up to five seconds to finish before cancellation. This example sets <code class="inline-code">drainMs</code> to ten seconds</p>
+            <p>Once <code class="inline-code">runBot</code> returns, the application can close its own timers and connections</p>
         </Fragment>
         <CodePanel file="bot.js" label="A bot with a longer drain and its own cleanup" code={productionStop} />
     </Scene>
 
     <Scene id="supervisor" step={4} side="right" {accent} guide={guide("sharding", "run-shards-in-several-processes")} guideLabel="Run Shards in Several Processes">
-        <Fragment slot="title">Crashed Processes, Watchdog, IPC and Rolling Restarts</Fragment>
+        <Fragment slot="title">Restart One Worker at a Time</Fragment>
         <Fragment slot="text">
-            <p>When one process is not enough, the SDK's supervisor runs several Node.js child processes, assigns their shards and paces Identifies through an optional <code class="inline-code">IdentifyCoordinator</code>. Crashed children restart up to three times in a row with a growing delay, and <code class="inline-code">watchdogMs</code> restarts any child that stops sending diagnostics</p>
-            <p>Query every worker over typed JSON IPC with <code class="inline-code">broadcast</code>, or reach one community's shard owner with <code class="inline-code">requestForGuild</code>. Roll out updates with <code class="inline-code">restartChild</code> or <code class="inline-code">rollingRestart</code> without spending crash-restart budgets</p>
+            <p>The supervisor assigns shards to Node.js child processes. By default it restarts a crashed child up to three times in a row. A configured <code class="inline-code">watchdogMs</code> also catches a child that stops sending diagnostics</p>
+            <p>For a planned update, <code class="inline-code">rollingRestart</code> with <code class="inline-code">maxUnavailable: 1</code> replaces one child at a time without spending its crash restart allowance</p>
         </Fragment>
         <CodePanel file="supervisor.ts" label="The supervisor's parent process" code={supervisor} />
         <CodePanel file="supervisor-ops.ts" label="Supervisor watchdog, typed JSON IPC and rolling restarts" code={supervisorOps} />
     </Scene>
 
     <Scene id="coordination" step={5} side="left" {accent} guide={guide("reliability", "limits-and-retry-rules")} guideLabel="Limits and Retry Rules">
-        <Fragment slot="title">Multi-Host Rate-Limit Coordination</Fragment>
+        <Fragment slot="title">Share Rate Limits Across Workers</Fragment>
         <Fragment slot="text">
-            <p>When separate processes or hosts share one bot token, local rate-limit buckets cannot see traffic on sibling machines. Run the built-in HTTP sidecar from <code class="inline-code">createRateLimitCoordinatorServer</code> and point each worker at it so every process shares Fluxer bucket windows and global pauses</p>
-            <p>If the sidecar takes longer than <code class="inline-code">coordinatorTimeoutMs</code> or goes away, workers never stall. They log <code class="inline-code">ratelimit.coordinatorUnavailable</code> at most once a minute and keep sending with local pacing</p>
+            <p>Processes that use the same bot token share Fluxer’s limits. A server created with <code class="inline-code">createRateLimitCoordinatorServer</code> lets workers coordinate request timing and global pauses</p>
+            <p>If the coordinator times out, each worker logs <code class="inline-code">ratelimit.coordinatorUnavailable</code> and falls back to local pacing</p>
         </Fragment>
         <CodePanel file="rate-limits.ts" label="Multi-host HTTP/JSON rate-limit coordinator sidecar and client" code={rateLimitCoordinator} />
     </Scene>
 
     <Scene id="health" step={6} side="right" {accent} guide={guide("application-supervision", "watch-the-connection-and-subscription")} guideLabel="The Application Supervision Guide">
-        <Fragment slot="title">Gateway Health and Worker Health, Apart</Fragment>
+        <Fragment slot="title">Check the Gateway and the Worker</Fragment>
         <Fragment slot="text">
-            <p>A connected bot can still have a stopped subscription, the registration that delivers one event to its handler. A report on the connection alone would call that bot healthy</p>
-            <p>The supervision guide reports both side by side: The gateway's state, and the critical worker's state with its failure count. Health reports carry states and counts, never event bodies or raw exceptions</p>
+            <p>A bot can connect to Fluxer while the subscription that delivers messages to its handler has stopped. A gateway check alone would miss the failure</p>
+            <p>This health report tracks both states and a count of handler failures. The bot is ready for messages when the gateway is connected and the worker is running</p>
         </Fragment>
         <CodePanel file="health.ts" label="The health report's shape" code={botHealth} />
     </Scene>
 
     <Scene id="deploy" step={7} side="left" {accent} guide={guide("production-checklist")} guideLabel="The Production Checklist">
-        <Fragment slot="title">Deploy with the Token in the Environment</Fragment>
+        <Fragment slot="title">Deploy the Bot as a Service</Fragment>
         <Fragment slot="text">
-            <p>A deployed bot is an ordinary Node.js process. Here systemd reads the token from a file that only root can read, so the bot's own account never needs access to it, and the token never sits in the code</p>
-            <p>A stop sends SIGTERM and waits 30 seconds before forcing it, which leaves the drain and cleanup room to finish. The systemd service restarts the bot after a crash or a failing exit code, but not after a clean stop</p>
+            <p>This service reads the token from an environment file that can stay readable only by root. The bot runs under its own account</p>
+            <p>On shutdown, systemd sends SIGTERM and allows 30 seconds for cleanup. It restarts the bot after a crash or a failing exit code and leaves a clean stop alone</p>
         </Fragment>
         <CodePanel file="fluxer-bot.service" label="A systemd unit for the bot" code={unit} language="ini" />
     </Scene>

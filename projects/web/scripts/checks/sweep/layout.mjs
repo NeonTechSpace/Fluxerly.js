@@ -1,3 +1,4 @@
+import { featurePages } from "../../../src/lib/links.ts"
 import { chunkScreens, routes, screenPixelArea, watchLine } from "./runtime.mjs"
 
 // Runs in the page. Every rule here is one a reader would notice on that screen
@@ -426,6 +427,59 @@ export function auditLayout(touch) {
     return [...new Set(problems)]
 }
 
+const demoRoutes = featurePages.map(({ slug }) => `/${slug}/`)
+const isDemoScreen = (screen) => screen.name === "phone-390" || screen.name === "desktop-1920"
+
+async function checkFeatureDemo(page, touch) {
+    if (!touch) {
+        await page.evaluate(() => document.querySelector(".feature-demo input[type=radio]:checked")?.focus())
+        await page.keyboard.press("ArrowRight")
+    }
+
+    // Click through the labels in one browser call. The results share a grid cell, so size alone can't tell which is shown
+    return page.evaluate((keyboard) => {
+        const demo = document.querySelector(".feature-demo")
+        if (!demo) return ["Missing feature demo"]
+        const groups = [...demo.querySelectorAll("fieldset")].map((group) => [
+            ...group.querySelectorAll("input[type=radio]"),
+        ])
+        if (groups.length !== 2 || groups.some((group) => group.length < 2 || group.length > 3))
+            return ["Feature demo needs two groups of two or three choices"]
+        const shown = (element) => element?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+        if (groups.flat().some((input) => !shown(input.labels[0]))) return ["Feature demo has a missing or hidden choice"]
+
+        const [first, second] = groups
+        const outcomes = [...demo.querySelectorAll("[data-first][data-second]")]
+        const height = demo.offsetHeight
+        const problems = new Set()
+        const check = (i, j) => {
+            const visible = outcomes.filter(shown).map(({ dataset }) => `${dataset.first}/${dataset.second}`)
+            if (!first[i].checked || !second[j].checked || demo.querySelectorAll("input:checked").length !== 2)
+                problems.add(`Feature demo did not select ${i}/${j}`)
+            if (visible.length !== 1 || visible[0] !== `${i}/${j}`)
+                problems.add(`Feature demo expected ${i}/${j}, showed ${visible.join(", ") || "no outcome"}`)
+            if (demo.offsetHeight !== height) problems.add("Feature demo changes height when switching choices")
+        }
+        if (keyboard && document.activeElement !== first[1])
+            problems.add("ArrowRight did not move to the next demo choice")
+        check(keyboard ? 1 : 0, 0)
+        for (const [i, a] of first.entries()) {
+            a.labels[0].click()
+            for (const [j, b] of second.entries()) {
+                b.labels[0].click()
+                check(i, j)
+            }
+        }
+
+        // Leave the page at its initial selection and scroll position for the next screen
+        first[0].click()
+        second[0].click()
+        document.activeElement.blur()
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+        return [...problems]
+    }, !touch)
+}
+
 const layoutRouteWeight = {
     "/": 5,
     "/docs/api/endpoints/": 4,
@@ -463,23 +517,28 @@ function batchLayoutRoutes(covered) {
     return batches.filter((batch) => batch.routes.length > 0)
 }
 
+// Reuse a context per batch and device-kind chunk. Pictures carry their dimensions in markup, so blank images suffice
+function layoutJobs(covered, sizes) {
+    const chunks = chunkScreens(sizes, 9)
+    return batchLayoutRoutes(covered).flatMap((batch) =>
+        chunks.map((screens) => ({
+            batch: batch.routes,
+            screens,
+            cost: batch.weight * screens.reduce((sum, screen) => sum + screenPixelArea(screen), 0),
+        })),
+    )
+}
+
 export function registerLayoutPart(ctx) {
     const { sizes, covers, report, inParallel, part, openPage } = ctx
+    const extraRoutes = demoRoutes.filter((route) => !routes.includes(route))
 
-    part("layout", routes, async () => {
-        // Group routes into balanced batches per device-kind chunk (reusing one context per batch and chunk with blank images):
-        // pictures carry their dimensions in markup, and route batching avoids opening a fresh context for every route and chunk
-        const chunks = chunkScreens(sizes, 9)
-        const routeBatches = batchLayoutRoutes(routes.filter(covers))
-        const jobs = routeBatches
-            .flatMap((batch) =>
-                chunks.map((screens) => ({
-                    batch: batch.routes,
-                    screens,
-                    cost: batch.weight * screens.reduce((sum, screen) => sum + screenPixelArea(screen), 0),
-                })),
-            )
-            .sort((a, b) => b.cost - a.cost)
+    part("layout", [...routes, ...extraRoutes], async () => {
+        // Reuse the full layout visits where possible. Other feature pages only need the two demo screens
+        const jobs = [
+            ...layoutJobs(routes.filter(covers), sizes),
+            ...layoutJobs(extraRoutes.filter(covers), sizes.filter(isDemoScreen)),
+        ].sort((a, b) => b.cost - a.cost)
         await inParallel(jobs, async ({ batch, screens }) => {
             const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
             try {
@@ -522,6 +581,8 @@ export function registerLayoutPart(ctx) {
                             if (window.lineDue) throw new Error("Timed out waiting for signal line rebuild")
                             return window.__auditLayout(touch)
                         }, Boolean(screen.touch))
+                        if (isDemoScreen(screen) && demoRoutes.includes(route))
+                            problems.push(...(await checkFeatureDemo(page, screen.touch)))
                         for (const problem of problems) report(problem, `${screen.name} ${route}`)
                     }
                 }

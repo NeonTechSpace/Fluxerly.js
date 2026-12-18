@@ -3,6 +3,7 @@ import "../../styles/features.css"
 import Site from "../../layouts/Site.astro"
 import Companion from "../sections/Companion.astro"
 import type { IconName } from "../../lib/art"
+import FeatureDemo from "./FeatureDemo.astro"
 import NextRow from "./NextRow.astro"
 import Space from "./Space.astro"
 import { featurePages, type FeatureSlug } from "../../lib/links"
@@ -89,6 +90,7 @@ const orbits = [
                 }
             </div>
         </section>
+        <FeatureDemo {slug} />
         <slot />
         <NextRow current={slug} lead={nextLead} />
     </Space>

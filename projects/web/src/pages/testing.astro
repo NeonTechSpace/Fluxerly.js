@@ -18,10 +18,10 @@ const accent = "violet"
 ---
 
 <FeaturePage slug="testing" companion="testing-flask" companionAlt="A lab flask with a large checkmark on it">
-    <Fragment slot="title">Tests <span class="hi">Without a Token</span></Fragment>
+    <Fragment slot="title">Test Fluxer Bots <span class="hi">Offline</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#resilience`}>
-            Try Faults in the Playground
+            Try a Rate Limit in the Playground
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
         <a class="prose-link go-link" href="/cli/#simulate">
@@ -31,66 +31,68 @@ const accent = "violet"
     </Fragment>
 
     <Scene id="options" step={1} side="left" {accent} guide={guide("testing", "share-the-bots-options-with-its-tests")} guideLabel="Share Options with Tests">
-        <Fragment slot="title">One Set of Options for the Bot and Its Tests</Fragment>
+        <Fragment slot="title">Reuse the Bot’s Commands</Fragment>
         <Fragment slot="text">
-            <p>The testing entry point, <Code class="inline-code" text="@neontechspace/fluxerly/testing" />, ships with the SDK. Its <code class="inline-code">createTestBot</code> takes the same options object as <code class="inline-code">runBot</code>, except <code class="inline-code">instance</code> and <code class="inline-code">transport</code>, which the test client owns</p>
-            <p>Keep that object in a module of its own, so the bot and its tests run the same events and commands. The token can stay unset in a test</p>
+            <p>A shared options file lets <code class="inline-code">runBot</code> and <code class="inline-code">createTestBot</code> run the same commands and event handlers. Here the test uses the bot’s real <code class="inline-code">!ping</code> command</p>
+            <p>The SDK includes <Code class="inline-code" text="@neontechspace/fluxerly/testing" />. The test client provides its own instance and transport, and the token can stay unset</p>
         </Fragment>
         <CodePanel file="bot-options.ts" label="The bot's options in their own module" code={botOptions} />
     </Scene>
 
-    <Scene id="first-test" step={2} side="right" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="The First Test in the Testing Guide">
-        <Fragment slot="title">A First Test with Say</Fragment>
+    <Scene id="first-test" step={2} side="right" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="Write a First Test">
+        <Fragment slot="title">Check the Reply</Fragment>
         <Fragment slot="text">
-            <p>The test client is a real client connected to an in-memory Fluxer. The <code class="inline-code">say</code> helper sends a message as a fake user, waits until the bot has finished and returns what it sent</p>
-            <p>The message goes through the SDK's own decoding and handlers, as a real one would. Node.js ships <code class="inline-code">node:test</code> as its built-in runner, so there is nothing else to install</p>
+            <p>Once the bot is ready, <code class="inline-code">bot.say("!ping")</code> sends a message as a test user. The built-in Node.js test runner checks that the bot tried to send exactly one <code class="inline-code">Pong!</code></p>
+            <p>The list includes rejected sends. To check which replies reached the channel, use <code class="inline-code">bot.turn("!ping")</code> and inspect <code class="inline-code">turn.replies</code></p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A first test" code={firstTest} />
         <CommandChip command="node --test --test-timeout=30000 --test-force-exit" />
     </Scene>
 
     <Scene id="failures" icon="errors-beacon" iconAlt="A beacon that lights on failure" step={3} side="left" {accent} guide={guide("testing", "what-the-test-does")} guideLabel="What the Test Does">
-        <Fragment slot="title">A Broken Handler Fails the Test</Fragment>
+        <Fragment slot="title">Catch a Broken Handler</Fragment>
         <Fragment slot="text">
-            <p>Without an <code class="inline-code">onError</code> hook, a command that throws is recorded as <code class="inline-code">commands.failed</code>, and <code class="inline-code">failures()</code> returns it so the test can expect it</p>
-            <p>A failure that no test reads makes the shutdown reject, so a broken handler fails the test even when no assertion looks at it. With an <code class="inline-code">onError</code> hook, the hook receives the failure instead, so the test must check what the hook received</p>
+            <p>Here <code class="inline-code">!broken</code> throws. The test checks <code class="inline-code">bot.failures()</code> for a <code class="inline-code">commands.failed</code> record. An unread failure makes the test fail at shutdown</p>
+            <p>When an <code class="inline-code">onError</code> hook handles the error, the test checks what the hook received</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A test for a command that throws" code={throwingTest} />
     </Scene>
 
     <Scene id="respond" step={4} side="right" {accent} guide={guide("testing", "test-handlers-registered-with-clienton")} guideLabel="Test client.on Handlers">
-        <Fragment slot="title">Answer as the API Would</Fragment>
+        <Fragment slot="title">Inspect a Welcome Message</Fragment>
         <Fragment slot="text">
-            <p>The <code class="inline-code">rest.respond</code> helper tells the in-memory Fluxer how to answer a request, and returns a route whose <code class="inline-code">next()</code> waits for the request it answered</p>
-            <p>Code that registers handlers with <code class="inline-code">client.on</code> instead of <code class="inline-code">runBot</code> is tested with <code class="inline-code">createTestClient</code>, the same test client without bot options</p>
+            <p>This welcome handler uses <code class="inline-code">client.on</code>. The test registers it on a client from <code class="inline-code">createTestClient</code> and simulates a member joining</p>
+            <p>The <code class="inline-code">rest.respond</code> helper supplies the API response. The test waits for the request with <code class="inline-code">sent.next()</code> and checks the greeting</p>
         </Fragment>
         <CodePanel file="welcome-test.ts" label="A test with a fake API answer" code={restRespond} />
     </Scene>
 
     <Scene id="world" step={5} side="left" {accent} guide={guide("testing", "seed-a-stateful-community-with-createtestworld")} guideLabel="Seed a Test World in the Docs">
-        <Fragment slot="title">Personas, Reactions, Faults and Local Simulation</Fragment>
+        <Fragment slot="title">Simulate a Community</Fragment>
         <Fragment slot="text">
-            <p>Pass <code class="inline-code">createTestWorld()</code> to seed an in-memory community with owner, moderator, member and direct-message personas. Drive reactions with <code class="inline-code">bot.react</code>, inject one-shot faults with <code class="inline-code">rest.respondOnce</code> and reply to outgoing gateway opcodes with <code class="inline-code">gateway.onCommand</code></p>
-            <p>The same seeded world powers <code class="inline-code">fluxerly simulate</code> in the CLI, so a bot can run interactively offline and save the session as a standalone <code class="inline-code">node:test</code> file</p>
+            <p>In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
+            <p>When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
+            <p>In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, select 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
+            <p>The CLI uses the same test world. A <code class="inline-code">fluxerly simulate</code> session can become a <code class="inline-code">node:test</code> file</p>
         </Fragment>
         <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
     </Scene>
 
     <Scene id="clock" step={6} side="right" {accent} guide={guide("testing", "test-work-that-waits")} guideLabel="Test Work That Waits">
-        <Fragment slot="title">Skip the Wait with a Test Clock</Fragment>
+        <Fragment slot="title">Skip a Ten-Minute Wait</Fragment>
         <Fragment slot="text">
-            <p>With <code class="inline-code">clock: "manual"</code>, the SDK's own timers follow a test clock that moves only when the test calls <code class="inline-code">advance</code>. Scheduled tasks, <code class="inline-code">waitFor</code> and collector timeouts and cache expiry then take no real time, so a ten-minute reminder is tested at once</p>
-            <p>Calling <code class="inline-code">advance</code> stops at each deadline on the way and waits for the work due there. Timers in the bot's own code and <code class="inline-code">Date.now()</code> keep real time</p>
+            <p>With <code class="inline-code">clock: "manual"</code>, one call to <code class="inline-code">bot.advance</code> moves the SDK clock ahead ten minutes and waits for the reminder to run</p>
+            <p>The bot’s own timers and <code class="inline-code">Date.now()</code> still use real time</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A test that moves the clock ten minutes" code={clockTest} />
     </Scene>
 
     <Scene id="effect" step={7} side="left" {accent} guide={guide("effect-application-testing", "test-a-runbot-bot-against-an-in-memory-fluxer")} guideLabel="The Effect Application Testing Guide">
-        <Fragment slot="title">The Same for Effect</Fragment>
+        <Fragment slot="title">Test an Effect Bot</Fragment>
         <Fragment slot="text">
-            <p>Applications built with Effect, a TypeScript library for typed failures and scoped cleanup, test with <Code class="inline-code" text="@neontechspace/fluxerly/effect/testing" /></p>
-            <p>It has the same <code class="inline-code">createTestBot</code>. Its controls are Effects, and the test bot shuts down when the surrounding <code class="inline-code">Effect.scoped</code> ends</p>
+            <p>The <Code class="inline-code" text="@neontechspace/fluxerly/effect/testing" /> entry point provides <code class="inline-code">createTestBot</code> with Effect controls</p>
+            <p>This test checks that the bot answers <code class="inline-code">!ping</code> and ignores <code class="inline-code">hello</code>. The bot shuts down when <code class="inline-code">Effect.scoped</code> ends</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="An Effect test" code={effectTest} />
     </Scene>

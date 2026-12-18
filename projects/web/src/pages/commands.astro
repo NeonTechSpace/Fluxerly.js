@@ -14,55 +14,55 @@ const accent = "cyan"
 ---
 
 <FeaturePage slug="commands" companion="commands-key" companionAlt="A keycap with a slash cut into it">
-    <Fragment slot="title"><span class="hi">Commands</span> with the Plumbing Done</Fragment>
+    <Fragment slot="title"><span class="hi">Prefix Commands</span> for Fluxer Bots</Fragment>
     <Fragment slot="links">
-        <a class="prose-link go-link" href={`${links.playground}#commands`}>
-            Try Commands in the Playground
+        <a class="prose-link go-link" href={`${links.playground}#guards`}>
+            Try Guards in the Playground
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
     </Fragment>
 
     <Scene id="register" step={1} side="left" {accent} guide={guide("small-bot")} guideLabel="A Small Bot with Commands">
-        <Fragment slot="title">Each Key Is a Command</Fragment>
+        <Fragment slot="title">Register Two Commands</Fragment>
         <Fragment slot="text">
-            <p>Hand-rolled string splitting and switch chains break down once a bot adds aliases or failure recovery. Passing one commands map to <code class="inline-code">runBot</code> makes each key the single source of truth for routing, logs and per-command error isolation</p>
-            <p>Returning the reply Result from <code class="inline-code">execute</code> reports failed sends under that command name while every other command keeps handling traffic</p>
+            <p>The prefix <code class="inline-code">!</code> turns the two keys in this example into <code class="inline-code">!ping</code> and <code class="inline-code">!about</code>. When a message matches, the router calls that command’s <code class="inline-code">execute</code> function</p>
+            <p>Returning the result of <code class="inline-code">reply</code> lets the router report a failed send under the command’s name</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Two commands" code={registerCommands} />
     </Scene>
 
     <Scene id="arguments" step={2} side="right" {accent} guide={guide("commands", "convert-arguments-before-execution")} guideLabel="Convert Arguments in the Docs">
-        <Fragment slot="title">Arguments Arrive Typed</Fragment>
+        <Fragment slot="title">Read Names and Durations</Fragment>
         <Fragment slot="text">
-            <p>Parsing raw message tokens inside every handler spreads duplicated <code class="inline-code">Number.isNaN</code> checks and inconsistent error messages across a codebase. Declaring each argument once lets the router validate and coerce values at the boundary, handling quoted strings via <code class="inline-code">parseQuoted</code> and turning durations such as <code class="inline-code">10m</code> into milliseconds before <code class="inline-code">execute</code> runs</p>
-            <p>Missing or invalid input never reaches business logic. The router replies with the exact validation failure and generated usage line instead, keeping handlers small and strongly typed</p>
+            <p>With <code class="inline-code">parseQuoted</code>, the command <code class="inline-code">!greet "Ada Lovelace"</code> gets one name. In <code class="inline-code">!remind 10m Check the oven</code>, the router converts the delay to milliseconds and keeps the rest as the note</p>
+            <p>A missing name or invalid delay stops the command before <code class="inline-code">execute</code>. By default, <code class="inline-code">runBot</code> replies with the reason and the command’s usage</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Commands with typed arguments" code={typedArguments} />
     </Scene>
 
-    <Scene id="guards" icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" step={3} side="left" {accent} guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands in the Commands Guide">
+    <Scene id="guards" icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" step={3} side="left" {accent} guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands">
         <Fragment slot="title">Guards and Cooldowns</Fragment>
         <Fragment slot="text">
-            <p>Guards and cooldowns stop unauthorized or repeated invocations in memory before they waste Fluxer API quota. Here <code class="inline-code">!purge</code> runs only inside a community, only for members holding Manage messages, and at most once every 30 seconds per channel</p>
-            <p>Middleware wraps every matched command for cross-cutting concerns such as timing or audit hooks. Guards remain a fast local gate rather than a replacement for Fluxer's server-side permission checks, which stay authoritative if roles change mid-flight</p>
+            <p>The guards on <code class="inline-code">!purge</code> require a community channel and the Manage messages permission. The cooldown allows one run per channel every 30 seconds</p>
+            <p>This handler only previews the count. For a real deletion, Fluxer also checks the bot’s permissions</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A guarded command with a cooldown" code={guardsCooldowns} />
     </Scene>
 
     <Scene id="groups" step={4} side="right" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Help and Groups in the Docs">
-        <Fragment slot="title">Groups for a Larger Bot</Fragment>
+        <Fragment slot="title">Group Related Commands</Fragment>
         <Fragment slot="text">
-            <p>Flat command lists grow hard to scan once a bot handles moderation, utilities and configuration together. Grouping related commands under a shared prefix word such as <code class="inline-code">!tools ping</code>, with short aliases like <code class="inline-code">!t ping</code>, structures both invocation and generated help</p>
-            <p>Groups deliberately organize discovery without inheriting hidden access rules. Keeping each guard attached to its own command prevents accidental privilege leaks when commands move between groups during refactors</p>
+            <p>The alias <code class="inline-code">t</code> makes <code class="inline-code">!t ping</code> a shortcut for <code class="inline-code">!tools ping</code>. Both reach the same handler</p>
+            <p>A group can share guards and cooldowns across its commands. The router checks group guards first, then the command’s own guards</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A command inside a group" code={commandGroups} />
     </Scene>
 
     <Scene id="help" step={5} side="left" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Generated Help in the Docs">
-        <Fragment slot="title">Help and Pages from the Same Definitions</Fragment>
+        <Fragment slot="title">Generate Help and Flip Pages</Fragment>
         <Fragment slot="text">
-            <p>Hand-written help messages drift out of date as soon as flags or descriptions change. Every command receives <code class="inline-code">sendHelp</code> built directly from the live router map, alongside <code class="inline-code">paginate</code> for long outputs that the author flips with ◀ and ▶ reactions</p>
-            <p>Built-in pagination manages author filtering, page bounds and listener cleanup automatically instead of leaving orphaned reaction handlers in memory. Reaction paging requires Add Reactions and Read Message History in the target channel</p>
+            <p>The <code class="inline-code">!help</code> handler calls <code class="inline-code">sendHelp</code> to list registered commands and their descriptions. The <code class="inline-code">!rules</code> handler uses <code class="inline-code">paginate</code> to show its own pages</p>
+            <p>By default, only the sender can turn pages with ◀ and ▶ reactions. The bot needs Add reactions and Read message history in that channel</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A help command and reaction pages" code={helpPages} />
     </Scene>

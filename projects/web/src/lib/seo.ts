@@ -69,7 +69,7 @@ const sdk: Node = {
     image: shareImage.url,
     codeRepository: links.github,
     sameAs: [links.github, links.npm],
-    softwareVersion: sdkVersion,
+    version: sdkVersion,
     programmingLanguage: ["JavaScript", "TypeScript"],
     runtimePlatform: "Node.js",
     keywords: ["Fluxer", "Fluxer bot", "Fluxer SDK", "Fluxerly", "Fluxerly.js", "FluxerlyJS", "JavaScript", "TypeScript", "Effect", "Node.js"],
@@ -84,7 +84,7 @@ const sdkSummary: Node = {
     name: siteName,
     url: `${siteUrl}/`,
     codeRepository: links.github,
-    softwareVersion: sdkVersion,
+    version: sdkVersion,
     programmingLanguage: ["JavaScript", "TypeScript"],
     author: { "@id": org["@id"] },
 }
@@ -146,7 +146,9 @@ export const homeGraph: Node[] = [website, sdk, org]
 export function plainText(markdown = ""): string {
     return markdown
         .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-        .replace(/[`*_]/g, "")
+        // Skip code spans and match paired emphasis marks only, preserving names such as FLUXER_BOT_TOKEN
+        .replace(/`[^`]+`|(?<!\w)(\*{1,2}|_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)/g, (span, _, emphasis) => emphasis ?? span)
+        .replaceAll("`", "")
         .replace(/\s+/g, " ")
         .trim()
 }

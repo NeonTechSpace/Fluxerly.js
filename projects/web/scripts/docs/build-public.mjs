@@ -8,6 +8,7 @@
 // document from a file instead, which the version check uses for its made-up versions
 // Usage: node scripts/docs/build-public.mjs [--released FOLDER] [--out FOLDER] [--registry FILE] [--skip-search]
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -155,6 +156,18 @@ export function buildVersionHeaders(builds) {
         blocks.push(`/docs/${target.path}/*\n  ! X-Robots-Tag\n  X-Robots-Tag: noindex, nofollow\n`)
     }
     return blocks.join("\n")
+}
+
+// Workers applies redirects even over existing pages. Only move missing, unversioned pages with a built destination
+export function buildPublicRedirects(out, versionRedirects) {
+    const moves = []
+    for (const entry of ["js-ts", "core", "edge", "effect"]) {
+        const from = `/docs/api/${entry}/channels-and-threads`
+        const to = `/docs/api/${entry}/channels/`
+        if (existsSync(join(out, from, "index.html")) || !existsSync(join(out, to, "index.html"))) continue
+        moves.push(`${from} ${to} 301`, `${from}/ ${to} 301`)
+    }
+    return [...moves, ...versionRedirects].join("\n") + "\n"
 }
 
 export async function rewriteVersionDocs(docs, base, concurrency = ioConcurrency) {
@@ -495,7 +508,7 @@ async function main() {
         },
         writeMetadata: async () => {
             // Addresses that lead to the newest version, and those that must stay out of search results
-            await writeFile(join(out, "_redirects"), `${redirects.join("\n")}\n`)
+            await writeFile(join(out, "_redirects"), buildPublicRedirects(out, redirects))
             const hidden = buildVersionHeaders(builds)
             const headersPath = join(out, "_headers")
             const currentHeaders = await readFile(headersPath, "utf8").catch(() => "")

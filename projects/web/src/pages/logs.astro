@@ -18,69 +18,68 @@ const accent = "violet"
 ---
 
 <FeaturePage slug="logs" companion="logs-scroll" companionAlt="A scroll of output lines unrolling from a spool">
-    <Fragment slot="title"><span class="hi">Structured Logs</span> You Can Read</Fragment>
+    <Fragment slot="title">Trace a Bot Failure with <span class="hi">Logs</span></Fragment>
 
     <Scene id="default" step={1} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Read the Default Output">
-        <Fragment slot="title">Readable from the First Run</Fragment>
+        <Fragment slot="title">Follow a Shard Through a Reconnect</Fragment>
         <Fragment slot="text">
-            <p>Bot output should work for local debugging and log aggregators without wiring a logging pipeline first. Every client formats terminal streams as compact single-line records with level, category, bracketed code and structured facts, while piped output under containers or process managers switches automatically to line-delimited JSON</p>
-            <p>Shards, reconnect decisions, long rate-limit waits and clean drains all emit stable codes by default. Timestamps prefix every line in production and are omitted here for width, and the Effect entry point routes through the running Effect logger unless a format or sink overrides it</p>
+            <p>Find the shard ID on the connection warning. A later <code class="inline-code">lifecycle.ready</code> record with the same ID and <code class="inline-code">mode=resume</code> confirms that the shard recovered its session</p>
+            <p>Terminal output groups each record by level, category and code. Piped output defaults to one JSON object per line. This example omits timestamps</p>
         </Fragment>
         <LogPanel log={twoShard} label="A two-shard bot that starts, loses one connection and stops" />
     </Scene>
 
     <Scene id="handler" step={2} side="right" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Failed Handlers in the Docs">
-        <Fragment slot="title">A Failed Handler, in Full</Fragment>
+        <Fragment slot="title">Find the Line That Threw</Fragment>
         <Fragment slot="text">
-            <p>Uncaught handler exceptions usually bury the real bug under dozens of internal transport frames. Without an <code class="inline-code">onError</code> hook, a throwing handler logs at Error with its message, cause chain and stack, collapsing internal SDK frames into one summary line so application code stands out immediately</p>
-            <p>Automatic redaction runs before formatting, masking bot tokens, auth headers, labelled passwords and cookies across messages, text fields and nested causes so crash logs stay safe to share</p>
+            <p>Without an <code class="inline-code">onError</code> hook, a handler exception appears in the log with its stack and causes. The SDK folds internal frames together so the first line in the bot’s code stands out</p>
+            <p>The logger masks the bot token and recognized credentials. Application errors can still contain private text, so review logs before sharing</p>
         </Fragment>
         <LogPanel log={handlerFailed} label="The log record of a handler that threw" />
     </Scene>
 
     <Scene id="permissions" step={3} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Rejections in the Docs">
-        <Fragment slot="title">Permission Hints</Fragment>
+        <Fragment slot="title">Check Channel Permissions</Fragment>
         <Fragment slot="text">
-            <p>Stack traces point to the wrong place when Fluxer rejects a request over channel permissions. Expected SDK errors replace stack noise with their stable code, a plain fix hint and safe structured details</p>
-            <p>Because Fluxer reports a missing-permission denial without naming which single bit failed, the hint lists every permission required for the route alongside <code class="inline-code">requiredPermissions</code> in the details so operators fix role or channel overwrites on the first try</p>
+            <p>A reply failed with HTTP 403. Fluxer reports a missing permission without naming which one, so <code class="inline-code">requiredPermissions</code> lists the permissions the operation needs</p>
+            <p>For a plain reply in a regular channel, check View channel and Send messages on the bot’s role and in the channel overrides</p>
         </Fragment>
-        <Fragment slot="point">The hint names the permissions and where to grant them</Fragment>
         <LogPanel log={failedReply} label="The log record of a reply without permission" />
     </Scene>
 
     <Scene id="levels" step={4} side="right" {accent} guide={guide("logging", "choose-levels-and-categories")} guideLabel="Levels and Categories">
-        <Fragment slot="title">Turn the Detail Up or Down</Fragment>
+        <Fragment slot="title">Debug One Part of the Bot</Fragment>
         <Fragment slot="text">
-            <p>Turning on global debug logging in production floods stdout with unrelated gateway traffic. The client defaults to info and lets callers raise verbosity per subsystem such as <code class="inline-code">rest</code> or <code class="inline-code">ratelimit</code> either at startup or live without restarting the process</p>
-            <p>During incident triage, setting <code class="inline-code">FLUXERLY_DEBUG</code> adds Debug records with zero code changes: <code class="inline-code">1</code> enables every area, while a comma-separated list narrows output to the exact subsystem under investigation</p>
+            <p>To investigate a slow reply, enable Debug records for requests or rate limits. The <code class="inline-code">client.logging.configure</code> method changes levels while the bot runs</p>
+            <p>At startup, <code class="inline-code">FLUXERLY_DEBUG</code> takes a comma-separated list of categories. A value of <code class="inline-code">1</code> enables all of them</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Change levels while the bot runs" code={loggingConfigure} />
         <CodePanel file="Terminal" label="Debug records for requests and rate limits" code={debugEnv} language="sh" />
     </Scene>
 
     <Scene id="sink" step={5} side="left" {accent} guide={guide("logging", "send-records-to-an-existing-logger")} guideLabel="Send Records to a Logger">
-        <Fragment slot="title">Into an Existing Logger</Fragment>
+        <Fragment slot="title">Send Records to a Logger</Fragment>
         <Fragment slot="text">
-            <p>Parsing formatted console text breaks whenever wording improves. Passing a <code class="inline-code">sink</code> replaces default console writes with structured record objects carrying a level, stable code, message and sanitized facts ready for Pino, Winston or custom pipelines</p>
-            <p>Alert rules should match on the stable record code rather than prose. A failing sink is isolated, counted and reported once so broken log transport can never crash an active bot</p>
+            <p>A custom <code class="inline-code">sink</code> receives structured records in place of console output. Match alerts on the stable record code so a wording change leaves them intact</p>
+            <p>If the sink fails, the SDK increments <code class="inline-code">sinkFailures</code> and reports the first failure on standard error</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Pass every record to an existing logger" code={sinkEntry} />
     </Scene>
 
     <Scene id="counters" step={6} side="right" {accent} guide={guide("logging", "count-what-happened")} guideLabel="Counters in the Logging Guide">
-        <Fragment slot="title">Count What Happened</Fragment>
+        <Fragment slot="title">Count Repeated Failures</Fragment>
         <Fragment slot="text">
-            <p>Log output protects disk and console budgets by collapsing repeated identical warnings and errors inside a one-minute window and reporting the suppressed count. When health endpoints need exact numbers, <Code class="inline-code" text="client.diagnostics().counters" /> exposes running totals since startup for handler failures, dropped events, reconnects, retries and rate-limit waits</p>
-            <p>Counters record every occurrence, including deduplicated repeats, giving liveness probes and dashboards an accurate picture without parsing log streams</p>
+            <p>By default, the logger groups identical warnings and errors within a minute. A single visible error can represent many failed attempts</p>
+            <p>The totals in <Code class="inline-code" text="client.diagnostics().counters" /> include repeats. A health check can track handler failures, dropped events and reconnects without parsing logs</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A health snapshot from the counters" code={healthSnapshot} />
     </Scene>
 
     <Scene id="observe" step={7} side="left" {accent} guide={guide("logging", "export-metrics-and-traces-with-opentelemetry")} guideLabel="OpenTelemetry Export in the Logging Guide">
-        <Fragment slot="title">Metrics and Traces</Fragment>
+        <Fragment slot="title">Measure Request and Handler Time</Fragment>
         <Fragment slot="text">
-            <p>Instead of locking bots into one telemetry vendor, the <code class="inline-code">observe</code> hook emits a clean measurement after each SDK operation completes: Request route, status and latency, rate-limit wait duration, shard reconnects and handler or command outcomes</p>
-            <p>Measurements strip tokens, payloads and message text before delivery so they export safely to OpenTelemetry or Prometheus, and exceptions inside <code class="inline-code">observe</code> never interrupt bot traffic</p>
+            <p>The <code class="inline-code">observe</code> hook reports request durations, rate-limit waits, reconnects and handler outcomes. Compare the time spent waiting for Fluxer with the time spent in the handler</p>
+            <p>This example records durations and counts reconnects with an OpenTelemetry meter</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Record durations and reconnects with a meter" code={observe} />
     </Scene>
