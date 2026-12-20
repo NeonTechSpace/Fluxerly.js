@@ -18,7 +18,7 @@ import type { RequestOptions, AuditedRequestOptions } from "#sdk/client"
  * Interruption waits for owned cleanup but cannot undo write requests already sent. Success is not a gateway acknowledgement.
  * Expected failures use GuildOperationError or ClientClosedError. Defects and interruption retain Cause.
  * Inputs are copied on execution, not Effect construction. Returned roles contain bigint permissions and require explicit JSON conversion.
- * Every remote role mutation accepts AuditedRequestOptions. The fetchAll, getAllOrFetch and fetchCanManage methods reject auditReason
+ * Every remote role mutation accepts AuditedRequestOptions. Read methods reject auditReason
  *
  * @category Roles and permissions
  */
@@ -63,6 +63,20 @@ export interface Roles {
      * This always reads remotely, without pagination or background refresh
      */
     fetchAll(guildId: string, options?: RequestOptions): Effect.Effect<readonly GuildRole[], GuildOperationFailure>
+    /**
+     * Fetch a frozen record of member counts keyed by decimal role ID for the given decimal guildId.
+     * Each role has a count, including zero for unused roles, except the implicit everyone role, which is absent.
+     * Fluxer requires ManageRoles and can return counts up to 30 seconds old. This read bypasses the SDK caches
+     * and needs no gateway connection. The timeoutMs budget includes retries and defaults to rest.defaultTimeoutMs.
+     *
+     * @remarks
+     * Each Effect execution starts a request. Interruption waits for cleanup.
+     * A denied request or malformed response fails with GuildOperationError
+     */
+    fetchMemberCounts(
+        guildId: string,
+        options?: RequestOptions,
+    ): Effect.Effect<Readonly<Record<string, number>>, GuildOperationFailure>
     /**
      * Return the community's complete cached role list from roles.getAll when known complete, or fetch it remotely
      * while coalescing concurrent misses for the same guildId onto one in-flight request.
@@ -131,7 +145,7 @@ export interface Roles {
     ): Effect.Effect<GuildRole, GuildOperationFailure>
     /**
      * Delete a role and remove its member assignments in Fluxer.
-     * The everyone role cannot be deleted.
+     * The everyone role cannot be deleted. Fluxer blocks deletion of a managed role while its bot is a member.
      * Fluxer removes the role from each member in separate writes before it deletes the role, and does not roll them back.
      * A failure can leave the role in place after some members already lost it, so fetch the role and the affected members again before retrying.
      * HTTP 204 succeeds with no value, without proving member-event delivery.

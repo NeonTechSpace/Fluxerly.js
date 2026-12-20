@@ -1446,6 +1446,7 @@ export function parityInstanceOAuthGatewayAndFlags(client: Client, oauthClient: 
                 stageAudience: { "500": [[0, 99]] },
                 stageWatch: ["500", "501"],
             },
+            "101": { focusedChannelId: ["200", "400"] as const },
         }
         yield* client.gateway.updateSubscriptions(subscriptionsInput)
 

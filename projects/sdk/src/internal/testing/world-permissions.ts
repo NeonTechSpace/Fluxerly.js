@@ -14,10 +14,26 @@ import {
 } from "../../permissions.js"
 import { evaluateMemberHierarchy, evaluateRoleManagement } from "../role-hierarchy.js"
 import type { WireChannel, WireGuild, WireMember, WirePermissionOverwrite, WireRole, WireThread } from "./fixtures.js"
-import type { TestWorldCapabilitiesOptions, TestWorldCapabilityViolation, TestWorldChannelOverwrite } from "./types.js"
+import type {
+    TestWorld,
+    TestWorldCapabilitiesOptions,
+    TestWorldCapabilityViolation,
+    TestWorldChannelOverwrite,
+} from "./types.js"
 
 const allPermissionBits = (1n << 64n) - 1n
 const decimalBitfieldPattern = /^(0|[1-9][0-9]{0,19})$/
+const parsedPermissionBitsCache = new Map<string, bigint>()
+const maxParsedPermissionBitsCache = 512
+const cachedPermissionChannels = new WeakMap<
+    WireChannel,
+    {
+        readonly overwritesRef: unknown
+        readonly guildId: string | undefined
+        readonly type: number
+        readonly value: ValidatedPermissionChannel
+    }
+>()
 const orderedPermissionEntries = Object.freeze(
     (Object.entries(Permissions) as [keyof typeof Permissions, bigint][]).map(([name, bit]) =>
         Object.freeze([name, bit] as const),
@@ -39,9 +55,18 @@ export function parseWorldPermissionBits(value: bigint | string | undefined, fal
             throw new TypeError("Permission bitfield must be between 0n and 2^64 - 1")
         return value
     }
-    if (typeof value === "string" && decimalBitfieldPattern.test(value.trim())) {
-        const parsed = BigInt(value.trim())
-        if (parsed <= allPermissionBits) return parsed
+    if (typeof value === "string") {
+        const cached = parsedPermissionBitsCache.get(value)
+        if (cached !== undefined) return cached
+        const trimmed = value.trim()
+        if (decimalBitfieldPattern.test(trimmed)) {
+            const parsed = BigInt(trimmed)
+            if (parsed <= allPermissionBits) {
+                if (parsedPermissionBitsCache.size < maxParsedPermissionBitsCache)
+                    parsedPermissionBitsCache.set(trimmed, parsed)
+                return parsed
+            }
+        }
     }
     throw new TypeError("Permission bitfield must be a bigint or unsigned 64-bit decimal string")
 }
@@ -108,6 +133,8 @@ function toDecodedRole(role: WireRole, guildId: string): GuildRole {
         permissions: parseWorldPermissionBits(role.permissions, 0n),
         hoist: role.hoist,
         mentionable: role.mentionable,
+        managed: role.managed,
+        ...(role.tags === undefined ? {} : { tags: role.tags.bot_id ? { botId: role.tags.bot_id } : {} }),
     }
 }
 
@@ -122,35 +149,45 @@ function toDecodedMember(member: WireMember, guildId: string): GuildMember {
     }
 }
 
-function toPermissionRolesMap(
-    roles: ReadonlyMap<string, WireRole>,
-    guildId: string,
-): ReadonlyMap<string, ValidatedPermissionRole> {
-    const map = new Map<string, ValidatedPermissionRole>()
-    for (const role of roles.values()) {
-        map.set(role.id, {
-            id: role.id,
-            guildId,
-            permissions: parseWorldPermissionBits(role.permissions, 0n),
-        })
-    }
-    if (!map.has(guildId)) map.set(guildId, { id: guildId, guildId, permissions: 0n })
-    return map
-}
-
 function toPermissionChannel(channel: WireChannel): ValidatedPermissionChannel {
-    const overwrites: PermissionOverwrite[] = readWireOverwrites(channel).map((entry) => ({
-        id: entry.id,
-        type: entry.type === 0 ? "role" : "member",
-        allow: parseWorldPermissionBits(entry.allow, 0n),
-        deny: parseWorldPermissionBits(entry.deny, 0n),
-    }))
-    return {
+    const raw = channel.permission_overwrites
+    const canCache = raw === undefined || Object.isFrozen(raw)
+    if (canCache) {
+        const cached = cachedPermissionChannels.get(channel)
+        if (
+            cached !== undefined &&
+            cached.overwritesRef === raw &&
+            cached.guildId === channel.guild_id &&
+            cached.type === channel.type
+        ) {
+            return cached.value
+        }
+    }
+    const overwrites: PermissionOverwrite[] =
+        raw === undefined || (Array.isArray(raw) && raw.length === 0)
+            ? []
+            : readWireOverwrites(channel).map((entry) => ({
+                  id: entry.id,
+                  type: entry.type === 0 ? "role" : "member",
+                  allow: parseWorldPermissionBits(entry.allow, 0n),
+                  deny: parseWorldPermissionBits(entry.deny, 0n),
+              }))
+    const value: ValidatedPermissionChannel = {
         id: channel.id,
         guildId: channel.guild_id,
         type: channel.type,
         permissionOverwrites: overwrites,
     }
+    // Fixture authors can freeze the list while keeping individual rules editable
+    if (canCache && (raw === undefined || (Array.isArray(raw) && raw.every(Object.isFrozen)))) {
+        cachedPermissionChannels.set(channel, {
+            overwritesRef: raw,
+            guildId: channel.guild_id,
+            type: channel.type,
+            value,
+        })
+    }
+    return value
 }
 
 /** Compute effective guild, channel or thread permissions for a member using Fluxerly's real permission engine */
@@ -163,12 +200,34 @@ export function computeWorldMemberPermissions(input: {
     readonly parentChannel?: WireChannel | undefined
 }): bigint {
     const { guild, member, roles, channel, thread, parentChannel } = input
-    const permRoles = toPermissionRolesMap(roles, guild.id)
-    const roleIds = member.roles.filter((roleId) => roleId !== guild.id && permRoles.has(roleId))
+    if (member.user.id === guild.owner_id) return allPermissionBits
+
+    const guildId = guild.id
+    const permRoles = new Map<string, ValidatedPermissionRole>()
+    const everyone = roles.get(guildId)
+    permRoles.set(guildId, {
+        id: guildId,
+        guildId,
+        permissions: everyone === undefined ? 0n : parseWorldPermissionBits(everyone.permissions, 0n),
+    })
+    const roleIds: string[] = []
+    for (const roleId of member.roles) {
+        if (roleId === guildId) continue
+        const role = roles.get(roleId)
+        if (role === undefined) continue
+        roleIds.push(roleId)
+        if (!permRoles.has(roleId)) {
+            permRoles.set(roleId, {
+                id: roleId,
+                guildId,
+                permissions: parseWorldPermissionBits(role.permissions, 0n),
+            })
+        }
+    }
     const targetChannel = thread !== undefined ? parentChannel : channel
     return computePermissionBits({
-        guildId: guild.id,
-        isOwner: member.user.id === guild.owner_id,
+        guildId,
+        isOwner: false,
         memberUserId: member.user.id,
         roleIds,
         roles: permRoles,
@@ -180,6 +239,14 @@ export function computeWorldMemberPermissions(input: {
 /** Whether actor has all required permission bits (Administrator and owner have every bit) */
 export function hasAllPermissions(effective: bigint, required: bigint): boolean {
     return (effective & Permissions.Administrator) === Permissions.Administrator || (effective & required) === required
+}
+
+/** Timeouts block chat in the persona's community separately from permission bits and end at the exact expiry */
+export function isWorldPersonaTimedOut(world: TestWorld, persona: string, nowMs: number): boolean {
+    const actor = Object.hasOwn(world.personas, persona) ? world.personas[persona] : undefined
+    if (!actor?.guildId) return false
+    const until = world.getGuild(actor.guildId)?.members.get(actor.user.id)?.communication_disabled_until
+    return until != null && Date.parse(until) > nowMs
 }
 
 /** Check Fluxer member moderation hierarchy (owner, self, highest explicit role) using Fluxerly's real hierarchy rules */

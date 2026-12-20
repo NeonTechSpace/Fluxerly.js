@@ -141,8 +141,9 @@ export interface WebhookClient extends AsyncDisposable {
     /**
      * Change this webhook's message and return its updated snapshot.
      * A plain string replaces only the text, as shorthand for `{ content }`.
-     * Omitted fields stay unchanged.
-     * Mentions default off and attachments cannot be replaced.
+     * Omitted content, embeds and flags stay unchanged. Attachments cannot be replaced.
+     * Fluxer recalculates mentions without notifying anyone. The SDK sends an empty selection unless allowedMentions
+     * is supplied. Combining everyone with listed users or roles fails before dispatch with reason input
      * Supplied flags, including 0, replace the writable flags MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications
      * and clear MessageFlags.VoiceMessage, which an edit cannot set again. Omit flags to preserve an existing voice note.
      * Crossposted, IsCrosspost and SourceMessageDeleted are server-managed.

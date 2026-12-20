@@ -847,8 +847,8 @@ export type MemberMentionPreference = (typeof MemberMentionPreferences)[keyof ty
  * Change this bot's nickname and community-specific profile in one community
  *
  * Omitted properties are not sent and leave the provider value unchanged. Null clears the corresponding property.
- * Clearing avatar, banner, bio or accentColor requires no community-profile entitlement. Without it, Fluxer silently
- * ignores new values for those fields. Its response does not expose bio or pronouns,
+ * Bots can set an avatar without a community-profile entitlement. Without it, Fluxer ignores new banners, bios and
+ * accent colors. All four fields can be cleared. The response does not expose bio or pronouns,
  * leaving those fields write-only through this SDK. Fluxer performs its own image, content, verification and
  * permission checks after this SDK validates the input shape. Images are base64 image data, alone or as a data URI, and
  * base64 with nonzero bits before its = padding fails locally, as Fluxer refuses it. The encoded JSON body, including
@@ -905,8 +905,8 @@ export interface MemberEdit {
      * normalization. Fluxer names it nick
      */
     readonly nickname?: string | null
-    /** Complete replacement list of 0–250 distinct positive decimal role IDs, excluding the implicit everyone role.
-     * Fluxer names it roles
+    /** Replacement list of 0–250 distinct positive decimal role IDs, excluding the implicit everyone role.
+     * Fluxer retains omitted managed roles and rejects new managed assignments. Fluxer names this field roles
      */
     readonly roleIds?: readonly string[]
     /** Whether the member is community-muted in voice. Fluxer names it mute */
@@ -1120,6 +1120,13 @@ export interface GuildRole extends RoleReference {
     readonly hoist: boolean
     /** Whether anyone can mention the role */
     readonly mentionable: boolean
+    /** Whether Fluxer manages this role for a bot. Older servers and cache snapshots that omit the flag read as false */
+    readonly managed: boolean
+    /** Ownership details when supplied by Fluxer. Check managed before trying to assign or remove the role */
+    readonly tags?: {
+        /** Decimal ID of the bot that owns the role, when supplied */
+        readonly botId?: string
+    }
     /** Separate member-list ordering, preserving absent versus null */
     readonly hoistPosition?: number | null
     /** Image icon hash, not an image URL. Use assets.roleIcon for its URL. Null means no image icon, and omission means unavailable.
@@ -1288,6 +1295,7 @@ export type GuildOperation =
     | "guilds.applySelfAssignableRoles"
     | "members.removeRole"
     | "roles.fetchAll"
+    | "roles.fetchMemberCounts"
     | "roles.getAllOrFetch"
     | "roles.fetchCanManage"
     | "roles.create"
@@ -1515,7 +1523,7 @@ export interface SelfAssignableRoleSection {
     }[]
     /** Maximum simultaneous choices, or null for unlimited */
     readonly maxRoles: number | null
-    /** Members need at least one of these roles when the list is nonempty */
+    /** Members need at least one of these roles to add a choice when the list is nonempty */
     readonly requiredRoleIds: readonly string[]
 }
 
@@ -1536,7 +1544,8 @@ export interface SelfAssignableRoleSectionInput {
     }[]
     /** Limit to 1 through 25 choices. One swaps the previous choice. Omit or pass null for unlimited */
     readonly maxRoles?: number | null
-    /** Up to 25 roles, any one required to add or remove a choice. Omit or pass an empty list for open access */
+    /** Up to 25 roles, any one required to add a choice. Omit or pass an empty list for open access.
+     * Fluxer's request schema also mentions removal, but GuildSelfAssignableRoleService permits leaving after access is lost */
     readonly requiredRoleIds?: readonly string[]
 }
 

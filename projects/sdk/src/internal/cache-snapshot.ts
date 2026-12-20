@@ -27,7 +27,7 @@ import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
 import type { Message, MessageCore, MessageField } from "#sdk/messages"
 import type { DirectMessageChannel, User } from "#sdk/users"
 import { maximumTimerMs } from "./clock.js"
-import { count as nonNegativeInt32, int32, record } from "./decode/primitives.js"
+import { count as nonNegativeInt32, identifier, int32, record } from "./decode/primitives.js"
 import { timestamp } from "./decode/timestamp.js"
 import type { ClientCacheStores } from "./client/caches.js"
 import type { ResourceKind, Resources } from "./guild-cache.js"
@@ -584,6 +584,16 @@ const isForumTag = (value: unknown): boolean =>
     (value.emojiId === null || nonEmptyString(value.emojiId)) &&
     (value.emojiName === null || typeof value.emojiName === "string")
 
+// Version 1 snapshots written before managed roles omitted the flag. Keep the caller's snapshot untouched.
+function roleEntries(raw: unknown): unknown {
+    if (!Array.isArray(raw)) return raw
+    return raw.map((entry: unknown) =>
+        record(entry) && record(entry.value) && entry.value.managed === undefined
+            ? { ...entry, value: { ...entry.value, managed: false } }
+            : entry,
+    )
+}
+
 const isRoleValue = (value: unknown): value is GuildRole =>
     record(value) &&
     nonEmptyString(value.id) &&
@@ -596,6 +606,9 @@ const isRoleValue = (value: unknown): value is GuildRole =>
     isUint64BigInt(value.permissions) &&
     typeof value.hoist === "boolean" &&
     typeof value.mentionable === "boolean" &&
+    typeof value.managed === "boolean" &&
+    (value.tags === undefined ||
+        (record(value.tags) && (value.tags.botId === undefined || identifier(value.tags.botId)))) &&
     isOptionalNullableFiniteNumber(value.hoistPosition) &&
     isOptionalNullableString(value.icon) &&
     isOptionalNullableString(value.unicodeEmoji)
@@ -873,7 +886,7 @@ export function importClientSnapshotDetailed<M extends MessageCore = Message>(
     let rolesAllIncomplete = false
     const incompleteRoleGuildIds = new Set<string>()
     const parsedRoles = parseEntryList<GuildRole>(
-        activeEntries.roles,
+        roleEntries(activeEntries.roles),
         isRoleValue,
         (role) => ownsGuild(role.guildId),
         (item) => {

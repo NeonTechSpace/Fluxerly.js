@@ -355,6 +355,7 @@ describe("Permissions.RequestToSpeak, Permissions.ModerateStage and perm_core ch
             color: 0,
             hoist: false,
             mentionable: false,
+            managed: false,
         },
     ]
 

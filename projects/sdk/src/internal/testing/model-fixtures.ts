@@ -251,6 +251,7 @@ export function buildModelFixtures(source: {
                 permissions: 0n,
                 hoist: false,
                 mentionable: false,
+                managed: false,
                 icon: null,
                 unicodeEmoji: null,
             },

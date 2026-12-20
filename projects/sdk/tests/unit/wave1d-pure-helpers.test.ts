@@ -60,6 +60,7 @@ const makeRole = (id: string, position: number, permissions = 0n, hoistPosition?
     permissions,
     hoist: false,
     mentionable: false,
+    managed: false,
 })
 
 const makeMember = (userId: string, roleIds: readonly string[]): GuildMember => ({

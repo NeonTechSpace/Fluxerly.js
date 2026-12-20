@@ -190,7 +190,8 @@ test.each(modes)("%s validates moderation input before dispatch and rejects malf
 })
 
 test("timeout reasons retain Unicode payloads, allow null, and never project onto members", () => {
-    const set = memberTimeout(target, 60_000, { timeoutReason: "  規則違反  " })
+    const timeout = { durationMs: 60_000, nowMs: Date.parse("2026-09-12T11:59:00Z") }
+    const set = memberTimeout(target, timeout, { timeoutReason: "  規則違反  " })
     expect(set).not.toBeInstanceOf(InputValidationFailure)
     if (set instanceof InputValidationFailure) throw Error("Expected timeout request")
     expect(JSON.parse(set.json!)).toMatchObject({ timeout_reason: "  規則違反  " })
@@ -198,16 +199,16 @@ test("timeout reasons retain Unicode payloads, allow null, and never project ont
         set.decode({ ...member(), communication_disabled_until: "2026-09-12T12:00:00Z", timeout_reason: "private" }),
     ).toEqual(expect.not.objectContaining({ timeoutReason: expect.anything() }))
 
-    const clear = memberTimeout(target, null, { timeoutReason: null }, true)
+    const clear = memberTimeout(target, null, { timeoutReason: null })
     expect(clear).not.toBeInstanceOf(InputValidationFailure)
     if (clear instanceof InputValidationFailure) throw Error("Expected clear-timeout request")
     expect(JSON.parse(clear.json!)).toEqual({ communication_disabled_until: null, timeout_reason: null })
     // Fluxer reads an empty reason as null, the same as no reason, so it is sent as given
-    const empty = memberTimeout(target, 60_000, { timeoutReason: "" })
+    const empty = memberTimeout(target, timeout, { timeoutReason: "" })
     if (empty instanceof InputValidationFailure) throw Error("Expected an empty timeout reason to be sent")
     expect(JSON.parse(empty.json!)).toMatchObject({ timeout_reason: "" })
     for (const timeoutReason of [" ", "😀".repeat(257)]) {
-        const result = memberTimeout(target, 60_000, { timeoutReason })
+        const result = memberTimeout(target, timeout, { timeoutReason })
         expect(result).toBeInstanceOf(InputValidationFailure)
         expect((result as InputValidationFailure).detail.path).toBe("options.timeoutReason")
     }

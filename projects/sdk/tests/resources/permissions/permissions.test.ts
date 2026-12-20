@@ -51,6 +51,7 @@ const role = (id: string, permissions: bigint, guildId = "20") => ({
     permissions,
     hoist: false,
     mentionable: false,
+    managed: false,
 })
 const channel = (overwrites: NonNullable<PermissionInput["channel"]>["permissionOverwrites"] = []) => ({
     id: "50",

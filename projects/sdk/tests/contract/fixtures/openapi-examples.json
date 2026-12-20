@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "795013fc349dfdad1fb08f0f4c1edb35fd464823",
+        "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "d8faa1dd29995eecfc0d8db1e5500857d5a06572115cab9cb4d4d7e25358415b"
+        "sha256": "0fdfcc7ec6532647ad8e2a90d8187e6a11de27b6e46eb2cdd3ccb62024d35a2b"
     },
     "factsSha256": "c34dc9da7515930d017e95bb8d59097dfbb69e10f658ac0f1952a3671a0c2422",
     "schemas": {
@@ -5886,7 +5886,9 @@
                             "hoist": true,
                             "mentionable": true,
                             "icon": "icon",
-                            "unicode_emoji": "unicode_emoji"
+                            "unicode_emoji": "unicode_emoji",
+                            "managed": true,
+                            "tags": { "bot_id": "668811406267681678" }
                         }
                     ],
                     "emojis": [{ "id": "744805132688845628", "name": "name", "animated": true, "nsfw": true }],
@@ -6079,7 +6081,9 @@
                             "hoist": true,
                             "mentionable": true,
                             "icon": null,
-                            "unicode_emoji": null
+                            "unicode_emoji": null,
+                            "managed": true,
+                            "tags": { "bot_id": "668811406267681678" }
                         }
                     ],
                     "emojis": [{ "id": "744805132688845628", "name": "name", "animated": true, "nsfw": true }],
@@ -6273,7 +6277,9 @@
                                 "hoist": true,
                                 "mentionable": true,
                                 "icon": "icon",
-                                "unicode_emoji": "unicode_emoji"
+                                "unicode_emoji": "unicode_emoji",
+                                "managed": true,
+                                "tags": { "bot_id": "668811406267681678" }
                             }
                         ],
                         "emojis": [{ "id": "744805132688845628", "name": "name", "animated": true, "nsfw": true }],
@@ -6471,7 +6477,9 @@
                                 "hoist": true,
                                 "mentionable": true,
                                 "icon": null,
-                                "unicode_emoji": null
+                                "unicode_emoji": null,
+                                "managed": true,
+                                "tags": { "bot_id": "668811406267681678" }
                             }
                         ],
                         "emojis": [{ "id": "744805132688845628", "name": "name", "animated": true, "nsfw": true }],
@@ -6946,7 +6954,8 @@
                     "hoist": false,
                     "mentionable": false,
                     "icon": "icon",
-                    "unicode_emoji": "unicode_emoji"
+                    "unicode_emoji": "unicode_emoji",
+                    "managed": false
                 }
             },
             {
@@ -6961,7 +6970,9 @@
                     "hoist": true,
                     "mentionable": true,
                     "icon": "icon",
-                    "unicode_emoji": "unicode_emoji"
+                    "unicode_emoji": "unicode_emoji",
+                    "managed": true,
+                    "tags": { "bot_id": "668811406267681678" }
                 }
             },
             {
@@ -6976,7 +6987,9 @@
                     "hoist": true,
                     "mentionable": true,
                     "icon": null,
-                    "unicode_emoji": null
+                    "unicode_emoji": null,
+                    "managed": true,
+                    "tags": { "bot_id": "668811406267681678" }
                 }
             }
         ],
@@ -6995,7 +7008,9 @@
                         "hoist": true,
                         "mentionable": true,
                         "icon": "icon",
-                        "unicode_emoji": "unicode_emoji"
+                        "unicode_emoji": "unicode_emoji",
+                        "managed": true,
+                        "tags": { "bot_id": "668811406267681678" }
                     }
                 ]
             },
@@ -7012,10 +7027,16 @@
                         "hoist": true,
                         "mentionable": true,
                         "icon": null,
-                        "unicode_emoji": null
+                        "unicode_emoji": null,
+                        "managed": true,
+                        "tags": { "bot_id": "668811406267681678" }
                     }
                 ]
             }
+        ],
+        "GuildRoleMemberCountsResponse": [
+            { "name": "minimal", "value": {} },
+            { "name": "full", "value": { "744805132688845628": 9007199254740991 } }
         ],
         "UserPartialResponse": [
             {

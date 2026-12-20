@@ -217,7 +217,7 @@ These measurements are local evidence, not hosted throughput claims or mandatory
 The [repository pin](/projects/release/upstream/manifest.json) tracks Fluxer's upstream surface:
 
 - **Tracked inputs:** OpenAPI document, gateway documentation folder, parameterized rate-limit buckets, cited source files (`sourceFacts`), recursive Git-tree hashed source folders (`sourceTrees`, covering the Gleam and Rust gateway, schemas, constants, limits, errors and `voice`) and top-level/package folder names (`folders`, flagging new voice-related folder names for review without counting as drift)
-- **Keying and citation check:** Enum names, bit flags and parameters are keyed by value or name, with experiment-gated additions labeled. A [release test](/projects/release/tests/upstream.test.js) fails whenever SDK source cites a Fluxer gateway, schema, constants, limits, errors or voice note file that neither `sourceFacts` nor `sourceTrees` covers
+- **Keying and citation check:** Enum names, bit flags and parameters are keyed by value or name, with experiment-gated additions labeled. A [release test](/projects/release/tests/upstream.test.js) checks that `sourceFacts` or `sourceTrees` covers cited gateway, schema, constants, limits, errors and voice note files. It also checks the webhook, message send and mention services because mention rules can change without changing the schema
 
 After reviewing an upstream commit range (see [Compatibility reviews](/docs/COMPATIBILITY.md)), update the pin from [projects/](/projects/) in order:
 

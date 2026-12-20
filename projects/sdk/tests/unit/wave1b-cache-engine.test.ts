@@ -40,6 +40,7 @@ const roleFixture = (guildId: string, id: string, position: number, name = `role
         permissions: 0n,
         hoist: false,
         mentionable: false,
+        managed: false,
     })
 
 const guildFixture = (id: string, name = `guild-${id}`): Guild =>

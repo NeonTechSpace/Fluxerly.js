@@ -200,6 +200,7 @@ operation|default|Roles.delete|(role: RoleReference, options?: AuditedRequestOpt
 operation|default|Roles.edit|(role: RoleReference, input: RoleEdit, options?: AuditedRequestOptions | undefined) => ResultAsync<GuildRole, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.fetchAll|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<readonly GuildRole[], CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.fetchCanManage|(role: RoleReference, options?: CanManageOptions | undefined) => ResultAsync<boolean, CancelledError | ConfigurationError | GuildOperationFailure>
+operation|default|Roles.fetchMemberCounts|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<Readonly<Record<string, number>>, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|Roles.get|(role: RoleReference) => GuildRole | undefined
 operation|default|Roles.getAll|(guildId: string) => readonly GuildRole[] | undefined
 operation|default|Roles.getAllOrFetch|(guildId: string, options?: RequestOptions | undefined) => ResultAsync<readonly GuildRole[], CancelledError | ConfigurationError | GuildOperationFailure>
@@ -476,6 +477,7 @@ operation|native|Roles.delete|(role: RoleReference, options?: AuditedRequestOpti
 operation|native|Roles.edit|(role: RoleReference, input: RoleEdit, options?: AuditedRequestOptions | undefined) => Effect<GuildRole, GuildOperationFailure, never>
 operation|native|Roles.fetchAll|(guildId: string, options?: RequestOptions | undefined) => Effect<readonly GuildRole[], GuildOperationFailure, never>
 operation|native|Roles.fetchCanManage|(role: RoleReference, options?: CanManageOptions | undefined) => Effect<boolean, GuildOperationFailure, never>
+operation|native|Roles.fetchMemberCounts|(guildId: string, options?: RequestOptions | undefined) => Effect<Readonly<Record<string, number>>, GuildOperationFailure, never>
 operation|native|Roles.get|(role: RoleReference) => Effect<GuildRole | undefined, never, never>
 operation|native|Roles.getAll|(guildId: string) => Effect<readonly GuildRole[] | undefined, never, never>
 operation|native|Roles.getAllOrFetch|(guildId: string, options?: RequestOptions | undefined) => Effect<readonly GuildRole[], GuildOperationFailure, never>
@@ -2657,10 +2659,12 @@ field|shared|GuildRole.hoist|boolean|optional=false|nullable=false
 field|shared|GuildRole.hoistPosition|null | number | undefined|optional=true|nullable=true
 field|shared|GuildRole.icon|null | string | undefined|optional=true|nullable=true
 field|shared|GuildRole.id|string|optional=false|nullable=false
+field|shared|GuildRole.managed|boolean|optional=false|nullable=false
 field|shared|GuildRole.mentionable|boolean|optional=false|nullable=false
 field|shared|GuildRole.name|string|optional=false|nullable=false
 field|shared|GuildRole.permissions|bigint|optional=false|nullable=false
 field|shared|GuildRole.position|number|optional=false|nullable=false
+field|shared|GuildRole.tags|undefined | { readonly botId?: string; }|optional=true|nullable=false
 field|shared|GuildRole.unicodeEmoji|null | string | undefined|optional=true|nullable=true
 field|shared|GuildRoleUpdateBulk.guildId|string|optional=false|nullable=false
 field|shared|GuildRoleUpdateBulk.roles|readonly GuildRole[]|optional=false|nullable=false
@@ -2711,7 +2715,7 @@ field|shared|GuildSticker.tags|readonly string[]|optional=false|nullable=false
 field|shared|GuildStickersUpdate.guildId|string|optional=false|nullable=false
 field|shared|GuildStickersUpdate.items|readonly GuildSticker[]|optional=false|nullable=false
 field|shared|GuildSubscriptionInput.active|boolean | undefined|optional=true|nullable=false
-field|shared|GuildSubscriptionInput.focusedChannelId|null | string | undefined|optional=true|nullable=true
+field|shared|GuildSubscriptionInput.focusedChannelId|null | readonly string[] | string | undefined|optional=true|nullable=true
 field|shared|GuildSubscriptionInput.memberListChannels|Readonly<Record<string, readonly GuildMemberListRange[]>> | undefined|optional=true|nullable=false
 field|shared|GuildSubscriptionInput.memberListOps|MemberListOpsMode | undefined|optional=true|nullable=false
 field|shared|GuildSubscriptionInput.members|readonly string[] | undefined|optional=true|nullable=false
@@ -3071,6 +3075,7 @@ field|shared|InstancePush.publicVapidKey|null | string|optional=false|nullable=t
 field|shared|InstancePush.relaySigningKeyHashes|null | readonly string[] | undefined|optional=true|nullable=true
 field|shared|InstanceRegistration.adminRegistrationUrlsEnabled|boolean|optional=false|nullable=false
 field|shared|InstanceRegistration.mode|string|optional=false|nullable=false
+field|shared|InstanceRegistration.pendingApprovalMessage|null | string | undefined|optional=true|nullable=true
 field|shared|InstanceResolveError._tag|"ClientClosedError" | "ConfigurationError" | "ConnectionError" | "ConnectionTimeoutError" | "RateLimitError"|optional=false|nullable=false
 field|shared|InstanceResolveError.code|string|optional=false|nullable=false
 field|shared|InstanceResolveError.details|Readonly<Record<string, unknown>>|optional=false|nullable=false
@@ -4051,6 +4056,7 @@ field|shared|RestRoutes.GET /guilds/{guild_id}/members|Route<PathParameters<Guil
 field|shared|RestRoutes.GET /guilds/{guild_id}/members/@me|Route<PathParameters<GuildIdPath>, GuildMemberResponse>|optional=false|nullable=false
 field|shared|RestRoutes.GET /guilds/{guild_id}/members/{user_id}|Route<PathParameters<GuildIdUserIdPath>, GuildMemberResponse>|optional=false|nullable=false
 field|shared|RestRoutes.GET /guilds/{guild_id}/roles|Route<PathParameters<GuildIdPath>, GuildRoleListResponse>|optional=false|nullable=false
+field|shared|RestRoutes.GET /guilds/{guild_id}/roles/member-counts|Route<PathParameters<GuildIdPath>, GuildRoleMemberCountsResponse>|optional=false|nullable=false
 field|shared|RestRoutes.GET /guilds/{guild_id}/stickers|Route<PathParameters<GuildIdPath>, GuildStickerWithUserListResponse>|optional=false|nullable=false
 field|shared|RestRoutes.GET /guilds/{guild_id}/threads/active|Route<PathParameters<GuildIdPath>, ActiveThreadsResponse>|optional=false|nullable=false
 field|shared|RestRoutes.GET /guilds/{guild_id}/vanity-url|Route<PathParameters<GuildIdPath>, GuildVanityURLResponse>|optional=false|nullable=false

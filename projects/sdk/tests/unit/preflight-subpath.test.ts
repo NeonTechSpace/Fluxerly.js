@@ -51,6 +51,7 @@ function makeRole(id: string, position: number, permissions: bigint, name = `rol
         permissions,
         hoist: false,
         mentionable: false,
+        managed: false,
     })
 }
 

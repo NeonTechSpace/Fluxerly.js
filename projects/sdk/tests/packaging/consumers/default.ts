@@ -1423,6 +1423,7 @@ export async function parityInstanceOAuthGatewayAndFlags(
             stageAudience: { "500": [[0, 99]] },
             stageWatch: ["500", "501"],
         },
+        "101": { focusedChannelId: ["200", "400"] as const },
     }
     const updatedSubs = await client.gateway.updateSubscriptions(subscriptionsInput)
 

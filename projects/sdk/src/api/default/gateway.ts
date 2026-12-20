@@ -144,6 +144,8 @@ export interface GatewayCommands {
      * an empty map `{}` is rejected locally as an input error.
      * Communities also cap explicit members at 1,000, thread member lists at 10, watched stages at 2 and the encoded
      * frame at 16,384 bytes.
+     * Only visiting user sessions use `focusedChannelId`. It has no effect on bots. Pass one channel or public
+     * thread ID or a list. The SDK sends the first two distinct IDs in order. Pass `null` or `[]` to clear focus.
      * Subscribe to `guildMemberListUpdate`, `threadMemberListUpdate`, `stageAudienceListUpdate` or `guildSync` to
      * receive decoded replies. Automatic `gateway.ignoredEvents: "auto"` keeps those four dispatches enabled.
      * Verifies ownership and readiness of every referenced shard before handing any frame to a socket.

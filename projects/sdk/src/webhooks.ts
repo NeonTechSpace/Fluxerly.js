@@ -260,7 +260,9 @@ export type WebhookMessageOptions = {
     readonly nonce?: MessageNonce
     /** Message behavior flags from MessageFlags. SuppressEmbeds and SuppressNotifications are writable, and VoiceMessage on a send that carries a voice note, not on a forward. Omission uses Fluxer's default. A webhook voice note's waveform may hold at most 256 characters. Crossposted, IsCrosspost and SourceMessageDeleted are server-managed and fail locally before dispatch */
     readonly flags?: number
-    /** Which mentions may notify people. By default, mention text does not enable notifications */
+    /** Which mentions may notify people. The SDK explicitly disables notifications by default.
+     * A raw webhook request that omits allowed_mentions allows user mentions
+     */
     readonly allowedMentions?: AllowedMentions
     /** Whether to send this webhook message as text-to-speech, default false */
     readonly tts?: boolean
@@ -388,7 +390,9 @@ export interface WebhookMessageEdit {
     readonly content?: string | null
     /** New rich-message cards as plain objects or EmbedBuilder instances, or an empty array to remove the existing embeds */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Which mentions in the edited message may notify people. Notifications are disabled by default for this edit */
+    /** Which mentions to retain when Fluxer checks the edited message. Defaults to none, even on a flags-only edit.
+     * Edits do not notify anyone. Combining everyone with listed users or roles fails before dispatch
+     */
     readonly allowedMentions?: AllowedMentions
 }
 

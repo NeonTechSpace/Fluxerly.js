@@ -73,6 +73,7 @@ const decodedSchemas = [
     { name: "GuildBanListResponse" },
     { name: "GuildRoleResponse" },
     { name: "GuildRoleListResponse" },
+    { name: "GuildRoleMemberCountsResponse" },
     { name: "UserPartialResponse" },
     { name: "UserPrivateResponse" },
     { name: "GuildEmojiResponse" },
@@ -342,8 +343,16 @@ function schemaExamples(spec, root, facts = []) {
             context.mode === "full" &&
             (isObject(schema.additionalProperties) || (!hasProperties && schema.additionalProperties === true))
         ) {
-            const { type = "string", pattern = snowflakePattern, description: _, ...other } = schema.propertyNames ?? {}
-            if (type !== "string" || pattern !== snowflakePattern || Object.keys(other).length > 0)
+            const names = schema.propertyNames ?? {}
+            const keySchema =
+                typeof names.$ref === "string" && Object.keys(names).length === 1 ? resolveRef(names.$ref)[1] : names
+            const { type = "string", pattern = snowflakePattern, format, description: _, ...other } = keySchema
+            if (
+                type !== "string" ||
+                pattern !== snowflakePattern ||
+                (format !== undefined && format !== "snowflake") ||
+                Object.keys(other).length > 0
+            )
                 throw new Error(`Unsupported map keys at ${at.owner}${at.local}`)
             const key = snowflake(at.name)
             const item = build(schema.additionalProperties, context, { ...at, local: `${at.local}.*` })

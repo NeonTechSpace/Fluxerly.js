@@ -42,6 +42,8 @@ import { snapshotBotEvents } from "../../src/internal/bot-runner.js"
 test("every recognized ApiErrorCode has an actionable hint and never falls through to 403 permission advice", () => {
     const permissionHint = apiErrorHint(null, 403)
     const nonPermission403Codes = [
+        "MANAGED_ROLE_CANNOT_BE_ASSIGNED",
+        "MANAGED_ROLE_CANNOT_BE_DELETED",
         "INVITES_DISABLED",
         "FEATURE_NOT_AVAILABLE_SELF_HOSTED",
         "GUILD_VERIFICATION_REQUIRED",

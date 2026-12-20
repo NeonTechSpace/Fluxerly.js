@@ -101,7 +101,8 @@ function makeRole(guildId: string, id: string, position: number, permissions: bi
         permissions,
         hoist: false,
         mentionable: false,
-    }) as unknown as GuildRole
+        managed: false,
+    })
 }
 
 function makeChannel(guildId: string, id: string, allow: bigint, deny: bigint): GuildChannel {
@@ -3141,6 +3142,31 @@ test("overwriteExisting rejects malformed channel permissionOverwrites and enfor
     expect(sharedRoleTarget.resources!.peek("roles", "200", "rb2")?.id).toBe("rb2")
     expect(sharedRoleTarget.resources!.peek("roles", "200", "rb3")?.id).toBe("rb3")
     expect(sharedRoleTarget.resources!.hasCompleteRoles("200")).toBe(true)
+})
+
+test("role snapshots preserve managed ownership, upgrade older roles and drop invalid ownership data", () => {
+    const target = makeStores(() => 0)
+    const meta = { totalShards: 1, shardIds: [0], messageFields: null, closingOrClosed: () => false } as const
+    const { managed: _, ...legacy } = makeRole("100", "1", 1, 0n)
+    const values = [
+        legacy,
+        { ...makeRole("100", "2", 2, 0n), managed: true, tags: { botId: "50" } },
+        { ...makeRole("200", "3", 3, 0n), managed: "false" },
+        { ...makeRole("200", "4", 4, 0n), tags: { botId: 50 } },
+    ]
+    const snapshot = {
+        ...exportClientSnapshot(target, meta),
+        completeRoleGuildIds: ["100", "200"],
+        entries: { roles: values.map((value) => ({ key: value.guildId + ":" + value.id, value, expiresAt: null })) },
+    }
+    expect(importClientSnapshot(target, meta, snapshot)).toEqual({ imported: 2, skipped: 2, rejected: false })
+    expect(target.resources!.peek("roles", "100", "1")).toMatchObject({ managed: false })
+    expect(legacy).not.toHaveProperty("managed")
+    const owned = target.resources!.peek("roles", "100", "2")
+    expect(owned).toMatchObject({ managed: true, tags: { botId: "50" } })
+    expect(Object.isFrozen(owned?.tags)).toBe(true)
+    expect(target.resources!.hasCompleteRoles("100")).toBe(true)
+    expect(target.resources!.hasCompleteRoles("200")).toBe(false)
 })
 
 test("rejects out-of-range uint64 permissions, malformed member.roleIds and threads missing parentId", () => {

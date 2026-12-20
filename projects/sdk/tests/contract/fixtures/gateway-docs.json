@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "795013fc349dfdad1fb08f0f4c1edb35fd464823",
+        "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "88a6afb569bcba6456309af12120f8bec19650b63178303fa59b123759062858"
+        "sha256": "17625dd12edbc38c6eb2e356d0f1da86c1a983e81a0b267dd5fc8d9754a79729"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -1776,9 +1776,9 @@
                 },
                 {
                     "name": "favorite_memes",
-                    "optional": false,
+                    "optional": true,
                     "type": "array[meme object]",
-                    "description": "Saved memes, the newest 1000, and empty for sessions with the `FAVORITES` session flag",
+                    "description": "Saved memes, the newest 1000, and empty for sessions with the `FAVORITES` session flag. Missing when they could not be loaded",
                     "shape": {
                         "kind": "array",
                         "item": { "kind": "rest", "name": "meme", "link": "/http-api/memes/#meme-object" }
@@ -1788,7 +1788,7 @@
                     "name": "favorites",
                     "optional": true,
                     "type": "favorites state object",
-                    "description": "Only for sessions with the `FAVORITES` session flag",
+                    "description": "Only for sessions with the `FAVORITES` session flag. If it could not be loaded it is missing, and the client fetches it with Get favorites state",
                     "shape": {
                         "kind": "rest",
                         "name": "favorites state",
@@ -6720,6 +6720,33 @@
                     "type": "?string",
                     "description": "The Unicode emoji used as the role icon, or null",
                     "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "managed",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the role belongs to a bot",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "tags",
+                    "optional": true,
+                    "type": "role tags object",
+                    "description": "What manages the role. Only present when `managed` is true",
+                    "shape": { "kind": "rest", "name": "role tags", "link": "/http-api/permissions/#role-tags-object" }
+                }
+            ]
+        },
+        "/http-api/permissions/#role-tags-object": {
+            "title": "Role tags object",
+            "file": "permissions.mdx",
+            "fields": [
+                {
+                    "name": "bot_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "The ID of the bot the role belongs to",
+                    "shape": { "kind": "snowflake" }
                 }
             ]
         },

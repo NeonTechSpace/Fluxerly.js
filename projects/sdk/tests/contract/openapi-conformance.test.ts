@@ -135,6 +135,10 @@ const decoders: Record<string, Decoder> = {
         route: () => `GET /guilds/${guildId}/roles`,
         run: (api) => api.client.roles.fetchAll(guildId),
     },
+    GuildRoleMemberCountsResponse: {
+        route: () => `GET /guilds/${guildId}/roles/member-counts`,
+        run: (api) => api.client.roles.fetchMemberCounts(guildId),
+    },
     UserPartialResponse: {
         route: (user) => `GET /users/${user.id}`,
         run: (api, user) => api.client.users.fetch(user.id),

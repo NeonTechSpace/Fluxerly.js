@@ -41,7 +41,11 @@ export async function sendToWebhookUrl(url: string, content: string) {
 
 The `send` method takes a plain string for a text-only message, or an object with other fields such as `embeds` or `tts`, and `editMessage` accepts the same forms to change a sent message. By default `send` passes `wait=true` and returns a [Result](/docs/glossary/#result) holding the created `Message`. Pass `{ wait: false }` when the caller does not need the created message back so Fluxer answers HTTP 204 and the Result resolves with `void`
 
-Mentions in webhook messages do not notify anyone unless `allowedMentions` allows them. The `await using` declaration shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
+Webhook sends through the SDK explicitly disable notifications unless `allowedMentions` allows them. A raw webhook send that omits `allowed_mentions` allows user mentions
+
+Webhook edits recalculate mentions without sending notifications. The SDK selects none by default, even when changing only flags. Pass `allowedMentions: { users: [userId] }` to keep a user mentioned in the text. Combining `everyone: true` with a list of users or roles fails before the edit is sent
+
+The `await using` declaration shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
 
 <details>
 <summary>Follower webhooks and unknown kinds</summary>

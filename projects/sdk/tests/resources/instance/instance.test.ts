@@ -1051,6 +1051,24 @@ test.each(modes)(
     },
 )
 
+test.each(modes)("%s preserves custom, default and unadvertised approval notices", async (mode) => {
+    const policy = { mode: "approval", admin_registration_urls_enabled: true }
+    const expected = { mode: "approval", adminRegistrationUrlsEnabled: true }
+    const notice = "A moderator will review this request within 24 hours"
+    for (const [extra, projected] of [
+        [{ pending_approval_message: notice }, { pendingApprovalMessage: notice }],
+        [{ pending_approval_message: null }, { pendingApprovalMessage: null }],
+        [{}, {}],
+        [{ pending_approval_message: false }, {}],
+    ] as const) {
+        vi.stubGlobal("fetch", async () => Response.json(document({ registration: { ...policy, ...extra } })))
+        const value = await client(mode)
+        const { registration } = await settle(value.instance.resolve())
+        expect(registration).toStrictEqual({ ...expected, ...projected })
+        expect(Object.isFrozen(registration)).toBe(true)
+    }
+})
+
 test.each(modes)("%s resolves extended InstanceEndpoints and optional discovery metadata sections", async (mode) => {
     vi.stubGlobal(
         "fetch",

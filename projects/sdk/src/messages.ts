@@ -489,10 +489,10 @@ export interface AllowedMentions {
      */
     readonly roles?: readonly string[]
     /** Permit @everyone and @here notifications, default false.
-     * Fluxer reads the mention settings of a channel message edit, and of a send, reply or webhook send that has content
+     * Fluxer reads the mention settings of channel and webhook edits, and of a send, reply or webhook send that has content
      * or replies to a message. There it accepts this only without listed users or roles, so `everyone: true` with a
      * nonempty `users` or `roles` list fails with reason `input`, constraint `relationship` and path `allowedMentions`,
-     * before any request. Elsewhere, such as a send with only embeds or files or a webhook message edit, Fluxer ignores
+     * before any request. Elsewhere, such as a send with only embeds or files, Fluxer ignores
      * the combination, so it is sent. Empty lists are fine
      */
     readonly everyone?: boolean

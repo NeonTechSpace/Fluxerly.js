@@ -26,12 +26,13 @@ import { maxClientPayloadBytes, Opcode } from "./protocol/gateway.js"
 import { guildShardId } from "./sharding.js"
 import { validateForumUnreadsRequest } from "./thread-events.js"
 
-/** Upstream Fluxer opcode 14 Lazy Request limits (fluxerapp/fluxer@b975baa542fe) */
+/** Upstream Fluxer opcode 14 Lazy Request limits */
 const maxSubscriptionChannelsPerGuild = 50
 const maxSubscriptionRangesPerChannel = 10
 const maxSubscriptionRangeEnd = 100_000
 const maxSubscriptionRangeSpan = 99
 const maxSubscriptionMembersPerGuild = 1_000
+const maxFocusedChannelsPerGuild = 2
 const maxSubscriptionThreadMemberListsPerGuild = 10
 const maxSubscriptionStageAudienceChannelsPerGuild = 1
 const maxSubscriptionStageAudienceRangesPerChannel = 3
@@ -239,19 +240,32 @@ function validateOptionalMemberListOps(
     return value
 }
 
-function validateOptionalFocusedChannel(
-    value: unknown,
-    path: string,
-): string | null | undefined | InputValidationFailure {
-    if (value === undefined || value === null) return value
+function focusedChannelId(value: unknown, path: string): string | InputValidationFailure {
     const parsed = inputGatewayId(value)
     if (parsed === undefined)
         return inputValidationFailure(
             path,
             typeof value === "string" ? "format" : "type",
-            "Focused channel ID must be null or a positive canonical decimal string no greater than 9223372036854775807",
+            "Each focused channel ID must be a positive canonical decimal string no greater than 9223372036854775807",
         )
     return parsed
+}
+
+function validateOptionalFocusedChannel(
+    value: unknown,
+    path: string,
+): GatewayGuildSubscription["focused_channel_id"] | InputValidationFailure {
+    if (value === undefined || value === null) return value
+    if (!Array.isArray(value)) return focusedChannelId(value, path)
+    // Fluxer's guild/subscriptions/unified.gleam selects the first two unique IDs before checking visibility.
+    // An unreadable channel therefore cannot be replaced with a later entry from the same list
+    const focus: string[] = []
+    for (let index = 0; index < value.length && focus.length < maxFocusedChannelsPerGuild; index++) {
+        const id = focusedChannelId(value[index], `${path}[${index}]`)
+        if (id instanceof InputValidationFailure) return id
+        if (!focus.includes(id)) focus.push(id)
+    }
+    return Object.freeze(focus)
 }
 
 function validateGuildSubscriptionEntry(

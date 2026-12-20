@@ -1155,10 +1155,9 @@ export function encodeEdit(input: unknown, emptyIsAbsent = false): EncodedBody |
         emptyIsAbsent,
     )
     if (body instanceof InputValidationFailure) return body
-    // A channel message edit always sends allowed_mentions, so Fluxer always reads them
-    // (fluxer_api/src/api/channel/services/message/MessageEditService.ts:128-130 at 0098958f). A webhook message edit,
-    // the only caller with emptyIsAbsent, never reads them (MessageSendService.ts:1178-1240)
-    const mentions = encodeAllowedMentions(field("allowedMentions"), !emptyIsAbsent)
+    // Both edit routes read the explicit allowed_mentions the SDK sends, including on flags-only edits
+    // (fluxer_api/src/api/channel/services/message/MessageSendService.ts:1412-1433 at 02543e3f)
+    const mentions = encodeAllowedMentions(field("allowedMentions"), true)
     if (mentions instanceof InputValidationFailure) return mentions
     const hasBodyInput =
         field("content") !== undefined || field("embeds") !== undefined || field("attachments") !== undefined

@@ -1,20 +1,20 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "795013fc349dfdad1fb08f0f4c1edb35fd464823",
+    "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "d8faa1dd29995eecfc0d8db1e5500857d5a06572115cab9cb4d4d7e25358415b"
+        "sha256": "0fdfcc7ec6532647ad8e2a90d8187e6a11de27b6e46eb2cdd3ccb62024d35a2b"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
-            "sha256": "eaf6a04eb97a5db8abec3976b676c9c80c4c02327059a928bb18a47927d907ce"
+            "sha256": "b83ac5630084cd066fc5d306125c6bcdc9f60c68beb2c675776b1f09075fc578"
         },
         {
             "key": "validationErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts",
-            "sha256": "e9633ec97927e444d095ce1c65cc6f99b15bc98c3b66ac70d761f05b32f12592"
+            "sha256": "3e046d4cbaafc75ea0212eb774a1c3a325cd0ec5937c944e03ab98d2260dd7c5"
         },
         {
             "key": "channelConstants",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "44b7d6b44c063478d631b10f4ef4e505535b28f45d7c92c7e9a4db6e34230329"
+            "sha256": "e4fe539bac9188bc05c95557f34472670dae60cb3d7131322cc23910b9ba3f4a"
         },
         {
             "key": "gatewayOpcode",
@@ -288,6 +288,8 @@
             "IP_BAN_DECLINED",
             "IP_BAN_LINKED_TO_DECISION",
             "LOCAL_SIGN_IN_METHOD_REQUIRED",
+            "MANAGED_ROLE_CANNOT_BE_ASSIGNED",
+            "MANAGED_ROLE_CANNOT_BE_DELETED",
             "MAX_ACTIVE_THREADS",
             "MAX_APPLICATIONS",
             "MAX_BADGES",
@@ -742,8 +744,8 @@
             "ROLE_ICON_AND_EMOJI_EXCLUSIVE",
             "ROLE_ICON_SOURCE_AND_ICON_EXCLUSIVE",
             "SEARCH_FILTER_NEEDS_MEMBERSHIP",
-            "SELF_ASSIGNABLE_ROLE_ABOVE_MODERATOR_ROLES",
-            "SELF_ASSIGNABLE_ROLE_HAS_ELEVATED_PERMISSIONS",
+            "SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR",
+            "SELF_ASSIGNABLE_ROLE_MANAGED",
             "SESSION_TIMEOUT",
             "SETUP_TOKEN_INVALID",
             "SETUP_TOKEN_REQUIRED",
@@ -768,7 +770,6 @@
             "SYSTEM_CHANNEL_MUST_BE_IN_GUILD",
             "SYSTEM_CHANNEL_MUST_BE_TEXT",
             "TAG_ALREADY_TAKEN",
-            "TAG_STYLE_REQUIRES_EMAIL_SIGN_IN",
             "THIS_VANITY_URL_IS_ALREADY_TAKEN",
             "TICKET_ALREADY_COMPLETED",
             "TIMEOUT_CANNOT_EXCEED_365_DAYS",
@@ -1713,6 +1714,12 @@
                     "method": "GET",
                     "path": "/guilds/{guild_id}/roles",
                     "tokens": ["botToken", "oauth2Token", "sessionToken"],
+                    "query": []
+                },
+                "GET /guilds/{}/roles/member-counts": {
+                    "method": "GET",
+                    "path": "/guilds/{guild_id}/roles/member-counts",
+                    "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
                 "GET /guilds/{}/stickers": {
@@ -3332,12 +3339,15 @@
                     "hoist_position",
                     "icon",
                     "id",
+                    "managed",
                     "mentionable",
                     "name",
                     "permissions",
                     "position",
+                    "tags",
                     "unicode_emoji"
                 ],
+                "GuildRoleTags": ["bot_id"],
                 "GuildRoleUpdateRequest": [
                     "color",
                     "hoist",
@@ -3585,7 +3595,7 @@
                     "public_vapid_key",
                     "relay_signing_key_hashes"
                 ],
-                "InstanceRegistrationSchema": ["admin_registration_urls_enabled", "mode"],
+                "InstanceRegistrationSchema": ["admin_registration_urls_enabled", "mode", "pending_approval_message"],
                 "InstanceServicesSchema": ["bluesky_enabled", "connection_providers", "gif_enabled", "youtube_enabled"],
                 "InstanceSetupSchema": [
                     "account_identity_lock_reason",

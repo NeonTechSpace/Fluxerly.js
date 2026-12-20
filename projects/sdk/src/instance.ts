@@ -177,6 +177,10 @@ export interface InstanceRegistration {
     readonly mode: string
     /** Whether admin-issued registration URLs are accepted */
     readonly adminRegistrationUrlsEnabled: boolean
+    /** Plain text to show while a new account awaits administrator approval.
+     * Null selects the default notice. Omitted if discovery leaves the field out or supplies an invalid value
+     */
+    readonly pendingApprovalMessage?: string | null
 }
 
 /**

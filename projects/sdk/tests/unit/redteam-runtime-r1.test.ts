@@ -203,6 +203,7 @@ const roleFixture = (guildId: string, id: string, position: number): GuildRole =
         permissions: 0n,
         hoist: false,
         mentionable: false,
+        managed: false,
     })
 
 const messageFixture = (id: string, channelId = "20"): Message =>

@@ -340,6 +340,7 @@ describe("pure calculatePermissions without Effect", () => {
         permissions: Permissions.ViewChannel | Permissions.SendMessages,
         hoist: false,
         mentionable: false,
+        managed: false,
     }
     const mod: GuildRole = {
         id: "101",
@@ -350,6 +351,7 @@ describe("pure calculatePermissions without Effect", () => {
         permissions: Permissions.ManageMessages | Permissions.SendMessagesInThreads | Permissions.Speak,
         hoist: false,
         mentionable: false,
+        managed: false,
     }
     const admin: GuildRole = {
         id: "102",
@@ -360,6 +362,7 @@ describe("pure calculatePermissions without Effect", () => {
         permissions: Permissions.Administrator,
         hoist: false,
         mentionable: false,
+        managed: false,
     }
     const textChannel: GuildTextChannel = {
         id: "200",

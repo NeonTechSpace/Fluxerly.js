@@ -452,16 +452,31 @@ try {
         }
         assert.equal(emptyEdit?.reason, "input")
         assert.equal(emptyEdit?.outcome, "notDispatched")
-        // Fluxer never reads the mention settings of a webhook message edit, so everyone with listed users is sent
-        // (MessageSendService.ts:1178-1240)
-        const textCleared = await value(
-            hook.editMessage(sent.id, { content: "", flags: 0, allowedMentions: { everyone: true, users: [botId] } }),
+        await assert.rejects(
+            () => value(hook.editMessage(sent.id, { flags: 0, allowedMentions: { everyone: true, users: [botId] } })),
+            (error) =>
+                error?.reason === "input" &&
+                error.outcome === "notDispatched" &&
+                error.inputValidation?.path === "allowedMentions",
         )
+        const textCleared = await value(hook.editMessage(sent.id, { content: "", flags: 0 }))
         assert.equal(textCleared.content, "")
         assert.equal(textCleared.embeds[0]?.title, keptTitle)
         const clearedReadback = (await api("GET", `/channels/${sent.channelId}/messages/${sent.id}`)).data
         assert.equal(clearedReadback.content ?? "", "")
         assert.equal(clearedReadback.embeds?.[0]?.title, keptTitle)
+        report(stage)
+        // Only the sandbox bot is eligible for a mention. A flags-only SDK edit explicitly selects none
+        stage = "webhook_message_edit_mentions"
+        const mentioned = await value(
+            hook.editMessage(sent.id, { content: `<@${botId}>`, allowedMentions: { users: [botId] } }),
+        )
+        assert.deepEqual(
+            mentioned.mentions.map((user) => user.id),
+            [botId],
+        )
+        const unmentioned = await value(hook.editMessage(sent.id, { flags: 0 }))
+        assert.deepEqual(unmentioned.mentions, [])
         report(stage)
         // Fluxer accepts null content on webhook sends and edits, a padded nonce it trims and a null attachment title,
         // which its multipart webhook schema allows unlike a null description (WebhookRequestSchemas.ts:64-102, 158-160)

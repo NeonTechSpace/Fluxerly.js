@@ -321,24 +321,31 @@ export function computePermissionBits(input: {
     if (!channel) return permissions
 
     const overwrites = channel.permissionOverwrites
-    for (const overwrite of overwrites)
-        if (overwrite.type === "role" && overwrite.id === guildId)
-            permissions = applyOverwriteBits(permissions, overwrite)
-
-    let roleAllow = 0n
-    let roleDeny = 0n
-    const assignedRoles = new Set(roleIds)
-    for (const overwrite of overwrites)
-        if (overwrite.type === "role" && assignedRoles.has(overwrite.id)) {
-            roleAllow |= overwrite.allow
-            roleDeny |= overwrite.deny
-        }
-    permissions = (permissions & ~roleDeny) | roleAllow
-
-    if (memberUserId !== undefined)
+    if (overwrites.length > 0) {
         for (const overwrite of overwrites)
-            if (overwrite.type === "member" && overwrite.id === memberUserId)
+            if (overwrite.type === "role" && overwrite.id === guildId)
                 permissions = applyOverwriteBits(permissions, overwrite)
+
+        if (roleIds.length > 0) {
+            let roleAllow = 0n
+            let roleDeny = 0n
+            const assignedRoles = roleIds.length > 2 ? new Set(roleIds) : undefined
+            for (const overwrite of overwrites)
+                if (
+                    overwrite.type === "role" &&
+                    (assignedRoles !== undefined ? assignedRoles.has(overwrite.id) : roleIds.includes(overwrite.id))
+                ) {
+                    roleAllow |= overwrite.allow
+                    roleDeny |= overwrite.deny
+                }
+            permissions = (permissions & ~roleDeny) | roleAllow
+        }
+
+        if (memberUserId !== undefined)
+            for (const overwrite of overwrites)
+                if (overwrite.type === "member" && overwrite.id === memberUserId)
+                    permissions = applyOverwriteBits(permissions, overwrite)
+    }
 
     if (inThread) permissions = applyThreadPermissions(permissions)
 

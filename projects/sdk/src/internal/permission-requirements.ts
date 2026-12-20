@@ -278,6 +278,8 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
             ["ManageRoles"],
             "Fluxer also requires the bot's highest role to be above the role",
         ),
+        // guild/services/GuildRoleService.ts:535-538 at dae72cd7
+        "roles.fetchMemberCounts": requires("guild", ["ManageRoles"]),
         // guild/services/GuildRoleService.ts:121, 180-185
         "roles.create": requires("guild", ["ManageRoles"], "Also, the bot can grant only permissions it has"),
         // guild/services/GuildRoleService.ts:202-222

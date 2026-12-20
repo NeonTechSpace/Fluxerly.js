@@ -77,7 +77,8 @@ async function fixture(mode: Mode, initial = ready(), fragmented = false) {
     transport.url = `ws://${address.address}:${address.port}`
     vi.stubGlobal("fetch", async () => Response.json(hostedDiscoveryDocument))
     const scope = Scope.makeUnsafe()
-    const options = { token: "fixture-only-not-a-credential", connection: { startupTimeoutMs: 3000 } }
+    // Measure the payload boundary, not how quickly a busy test worker can copy and parse 100 MiB
+    const options = { token: "fixture-only-not-a-credential", connection: { startupTimeoutMs: 15_000 } }
     const client =
         mode === "default"
             ? createClient(options)

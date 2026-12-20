@@ -53,7 +53,7 @@ export const AuditLogActions: Readonly<{
     readonly RoleCreate: 30
     /** A community role's settings changed */
     readonly RoleUpdate: 31
-    /** A community role was deleted */
+    /** A community role was deleted. For a managed role, a managed_bot_id change can identify the owning bot in oldValue */
     readonly RoleDelete: 32
     /** An invitation code was created */
     readonly InviteCreate: 40

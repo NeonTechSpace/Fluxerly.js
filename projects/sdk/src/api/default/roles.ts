@@ -25,7 +25,7 @@ import type { RequestOptions, AuditedRequestOptions, CanManageOptions } from "./
  * Inputs are copied when called.
  * Results are snapshots, not gateway acknowledgement.
  * Role permissions use bigint, which requires explicit conversion before JSON serialization.
- * Every remote role mutation accepts AuditedRequestOptions. The fetchAll, getAllOrFetch and fetchCanManage methods reject auditReason
+ * Every remote role mutation accepts AuditedRequestOptions. Read methods reject auditReason
  *
  * @category Roles and permissions
  */
@@ -82,6 +82,20 @@ export interface Roles {
         guildId: string,
         options?: RequestOptions,
     ): ResultAsync<readonly GuildRole[], GuildOperationFailure | CancelledError | ConfigurationError>
+    /**
+     * Fetch a frozen record of member counts keyed by decimal role ID for the given decimal guildId.
+     * Each role has a count, including zero for unused roles, except the implicit everyone role, which is absent.
+     * Fluxer requires ManageRoles and can return counts up to 30 seconds old. This read bypasses the SDK caches
+     * and needs no gateway connection. The timeoutMs budget includes retries and defaults to rest.defaultTimeoutMs.
+     *
+     * @remarks
+     * The request starts on call. An aborted signal returns CancelledError after cleanup.
+     * A denied request or malformed response returns a GuildOperationError
+     */
+    fetchMemberCounts(
+        guildId: string,
+        options?: RequestOptions,
+    ): ResultAsync<Readonly<Record<string, number>>, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Return the community's complete cached role list from roles.getAll when known complete, or fetch it remotely
      * while coalescing concurrent misses for the same guildId onto one in-flight request.
@@ -159,7 +173,7 @@ export interface Roles {
     ): ResultAsync<GuildRole, GuildOperationFailure | CancelledError | ConfigurationError>
     /**
      * Delete a role and remove its member assignments in Fluxer.
-     * The everyone role cannot be deleted.
+     * The everyone role cannot be deleted. Fluxer blocks deletion of a managed role while its bot is a member.
      * Fluxer removes the role from each member in separate writes before it deletes the role, and does not roll them back.
      * A failure can leave the role in place after some members already lost it, so fetch the role and the affected members again before retrying.
      * HTTP 204 succeeds with no value, without proving member-event delivery.

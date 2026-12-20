@@ -577,7 +577,7 @@ export interface EdgeWebhookMessageInput {
     readonly content?: string | null
     /** Rich embeds as plain objects or EmbedBuilder instances */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mention notification settings. Defaults to AllowedMentions.none */
+    /** Mention notification settings. Defaults to AllowedMentions.none. A text send cannot combine everyone with selected users or roles */
     readonly allowedMentions?: AllowedMentions
     /** Writable message flags from MessageFlags */
     readonly flags?: number
@@ -611,7 +611,7 @@ export interface EdgeWebhookMessageEdit {
     readonly content?: string | null
     /** Replacement embeds as plain objects or EmbedBuilder instances */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mention notification settings. Defaults to AllowedMentions.none */
+    /** Mentions to retain, defaulting to none. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
     readonly allowedMentions?: AllowedMentions
     /** Replacement writable message flags */
     readonly flags?: number
@@ -2760,7 +2760,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
 // 4. Stateless Fetch-only Webhook Client (createEdgeWebhookClient)
 // ---------------------------------------------------------------------------
 
-function encodeEdgeAllowedMentions(value: AllowedMentions | undefined): Record<string, unknown> {
+function encodeEdgeAllowedMentions(value: AllowedMentions | undefined) {
     const resolved = value ?? AllowedMentions.none
     return {
         parse: resolved.everyone === true ? ["everyone"] : [],
@@ -2772,6 +2772,7 @@ function encodeEdgeAllowedMentions(value: AllowedMentions | undefined): Record<s
 
 function validateEdgeAllowedMentions(
     value: unknown,
+    parseMentions: boolean,
 ): { readonly ok: true; readonly encoded: Record<string, unknown> } | { readonly ok: false; readonly message: string } {
     if (value === undefined) return { ok: true, encoded: encodeEdgeAllowedMentions(undefined) }
     if (!isPlainObject(value)) {
@@ -2790,7 +2791,11 @@ function validateEdgeAllowedMentions(
     if (input.roles !== undefined && !isDenseArrayOf(input.roles, isString)) {
         return { ok: false, message: "Webhook allowedMentions.roles must be an array of strings" }
     }
-    return { ok: true, encoded: encodeEdgeAllowedMentions(value as AllowedMentions) }
+    const encoded = encodeEdgeAllowedMentions(value as AllowedMentions)
+    if (parseMentions && encoded.parse.length && (encoded.users.length || encoded.roles.length)) {
+        return { ok: false, message: "Webhook mentions cannot combine everyone with listed users or roles" }
+    }
+    return { ok: true, encoded }
 }
 
 function encodeEdgeEmbeds(
@@ -2947,7 +2952,10 @@ function resolveWebhookApiBase(options: EdgeWebhookClientOptions): string {
 function serializeEdgeWebhookSendPayload(
     normalized: EdgeWebhookMessageInput,
 ): { readonly ok: true; readonly body: string } | { readonly ok: false; readonly message: string } {
-    const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions)
+    const allowedMentionsResult = validateEdgeAllowedMentions(
+        normalized.allowedMentions,
+        normalized.content !== undefined,
+    )
     if (!allowedMentionsResult.ok) return allowedMentionsResult
     const embedsResult = encodeEdgeEmbeds(normalized.embeds)
     if (!embedsResult.ok) return embedsResult
@@ -3105,7 +3113,7 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
             if (!isPlainObject(normalized)) {
                 return edgeError(0, "invalid_input", "Webhook message edit must be a string or an object")
             }
-            const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions)
+            const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions, true)
             if (!allowedMentionsResult.ok) return edgeError(0, "invalid_input", allowedMentionsResult.message)
             const embedsResult = encodeEdgeEmbeds(normalized.embeds)
             if (!embedsResult.ok) return edgeError(0, "invalid_input", embedsResult.message)

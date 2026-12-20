@@ -116,6 +116,23 @@ test("keeps the Fluxer system user ID 0 on an entry made by staff", () => {
     expect(result?.entries[0]).toMatchObject({ actionType: AuditLogActions.MemberBanAdd, userId: "0", targetId: "31" })
 })
 
+// GuildRoleService serializes managed_bot_id in changes. GuildAuditLogEntryMapper leaves it out of options.
+test("keeps the owning bot ID on a managed role deletion", () => {
+    const request = validRequest(auditLogPage("20", { actionType: AuditLogActions.RoleDelete }))
+    const result = request.decode(
+        page([
+            entry({
+                action_type: AuditLogActions.RoleDelete,
+                target_id: "40",
+                options: undefined,
+                changes: [{ key: "managed_bot_id", old_value: "31" }],
+            }),
+        ]),
+    )
+    expect(result?.entries[0]?.changes).toEqual([{ key: "managed_bot_id", oldValue: "31" }])
+    expect(result?.entries[0]?.options).toBeUndefined()
+})
+
 // Fluxer 597116a: GuildMemberService records the member snapshots' roles lists, sorted, as one roles change
 test("keeps a member role change as the full role ID lists before and after", () => {
     const request = validRequest(auditLogPage("20", { userId: "30" }))

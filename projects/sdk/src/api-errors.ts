@@ -32,6 +32,14 @@ export const apiErrorMappings = {
         code: "maxSelfAssignedRoles",
         explanation: "The member has reached the role selection limit",
     },
+    MANAGED_ROLE_CANNOT_BE_ASSIGNED: {
+        code: "managedRoleCannotBeAssigned",
+        explanation: "Fluxer controls membership of this bot role",
+    },
+    MANAGED_ROLE_CANNOT_BE_DELETED: {
+        code: "managedRoleCannotBeDeleted",
+        explanation: "The bot that owns this role is still in the community",
+    },
     DISCOVERY_APPLICATIONS_PAUSED: {
         code: "discoveryApplicationsPaused",
         explanation: "Discovery applications and listing changes are paused",
@@ -561,6 +569,8 @@ export const validationErrorMappings = {
     INVALID_MESSAGE_DATA: "The submitted message data is invalid",
     INVALID_PARENT_CHANNEL: "The specified parent channel is invalid",
     INVALID_ROLE_ID: "The submitted role identifier is invalid",
+    SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR: "This role must be below the editor's highest role to grant wider access",
+    SELF_ASSIGNABLE_ROLE_MANAGED: "A managed role cannot be offered as a choice",
     INVALID_RTC_REGION: "The specified voice region is invalid",
     INVALID_SNOWFLAKE: "A submitted identifier is invalid",
     INVALID_SNOWFLAKE_FORMAT: "A submitted identifier has an invalid format",
@@ -627,6 +637,8 @@ export type ApiErrorCode =
     | "pollExpired"
     | "notAPollMessage"
     | "maxSelfAssignedRoles"
+    | "managedRoleCannotBeAssigned"
+    | "managedRoleCannotBeDeleted"
     | "discoveryApplicationsPaused"
     | "cannotSendPollInPersonalNotes"
     | "cannotSendPollInChannel"
@@ -767,6 +779,8 @@ export type ApiProviderCode =
     | "POLL_EXPIRED"
     | "NOT_A_POLL_MESSAGE"
     | "MAX_SELF_ASSIGNED_ROLES"
+    | "MANAGED_ROLE_CANNOT_BE_ASSIGNED"
+    | "MANAGED_ROLE_CANNOT_BE_DELETED"
     | "DISCOVERY_APPLICATIONS_PAUSED"
     | "CANNOT_SEND_POLL_IN_PERSONAL_NOTES"
     | "CANNOT_SEND_POLL_IN_CHANNEL"
@@ -981,6 +995,8 @@ export type ApiValidationCode =
     | "INVALID_MESSAGE_DATA"
     | "INVALID_PARENT_CHANNEL"
     | "INVALID_ROLE_ID"
+    | "SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR"
+    | "SELF_ASSIGNABLE_ROLE_MANAGED"
     | "INVALID_RTC_REGION"
     | "INVALID_SNOWFLAKE"
     | "INVALID_SNOWFLAKE_FORMAT"
@@ -1162,6 +1178,8 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     pollExpired: "Fetch the latest message to check the results",
     notAPollMessage: "Choose a message with a poll",
     maxSelfAssignedRoles: "Remove a selected role from this section before adding another",
+    managedRoleCannotBeAssigned: "Choose an ordinary community role for manual changes",
+    managedRoleCannotBeDeleted: "Leave the managed role in place while its bot belongs to the community",
     discoveryApplicationsPaused: "Wait for the instance to resume discovery applications",
     cannotSendPollInPersonalNotes: "Send the poll to a supported message channel",
     cannotSendPollInChannel: "Choose a channel that supports polls",

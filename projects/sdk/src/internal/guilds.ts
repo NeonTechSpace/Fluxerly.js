@@ -1116,11 +1116,17 @@ function decodeRole(value: unknown, guildId: string): GuildRole | undefined {
         !unsignedPermission(BigInt(value.permissions)) ||
         typeof value.hoist !== "boolean" ||
         typeof value.mentionable !== "boolean" ||
+        (value.managed !== undefined && typeof value.managed !== "boolean") ||
         (value.hoist_position !== undefined && value.hoist_position !== null && !int32(value.hoist_position)) ||
         !optionalNullableText(value.icon) ||
         !optionalNullableText(value.unicode_emoji)
     )
         return undefined
+    let tags: GuildRole["tags"]
+    if (value.tags !== undefined) {
+        if (!record(value.tags) || (value.tags.bot_id !== undefined && !identifier(value.tags.bot_id))) return undefined
+        tags = Object.freeze(value.tags.bot_id === undefined ? {} : { botId: value.tags.bot_id })
+    }
     return Object.freeze({
         guildId,
         id: value.id,
@@ -1130,6 +1136,8 @@ function decodeRole(value: unknown, guildId: string): GuildRole | undefined {
         permissions: BigInt(value.permissions),
         hoist: value.hoist,
         mentionable: value.mentionable,
+        managed: value.managed ?? false,
+        ...(tags === undefined ? {} : { tags }),
         ...(value.hoist_position === undefined ? {} : { hoistPosition: value.hoist_position as number | null }),
         ...(value.icon === undefined ? {} : { icon: value.icon as string | null }),
         ...(value.unicode_emoji === undefined ? {} : { unicodeEmoji: value.unicode_emoji as string | null }),
@@ -1165,6 +1173,32 @@ export function roleList(rawGuildId: string): GuildValidationResult<readonly Gui
         method: "GET",
         status: 200,
         decode: (value) => decodeRoles(value, guildId),
+    }
+}
+
+export function roleMemberCounts(rawGuildId: string): GuildValidationResult<Readonly<Record<string, number>>> {
+    const guildId = inputId(rawGuildId)
+    if (guildId === undefined)
+        return inputValidationFailure(
+            "guildId",
+            "format",
+            "Guild IDs must be decimal strings, because JavaScript numbers cannot hold Fluxer IDs exactly",
+        )
+    return {
+        guildId,
+        bucket: "guild:role:member_counts",
+        path: `/guilds/${guildId}/roles/member-counts`,
+        method: "GET",
+        status: 200,
+        decode(value) {
+            if (!record(value)) return undefined
+            const counts: Record<string, number> = {}
+            for (const [roleId, count] of Object.entries(value)) {
+                if (roleId === guildId || inputId(roleId) !== roleId || !nonNegativeInteger(count)) return undefined
+                counts[roleId] = count
+            }
+            return Object.freeze(counts)
+        },
     }
 }
 

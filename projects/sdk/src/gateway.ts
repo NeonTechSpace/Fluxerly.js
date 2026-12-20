@@ -513,8 +513,13 @@ export interface GuildSubscriptionInput {
     readonly memberListOps?: MemberListOpsMode
     /** Explicit member user IDs to subscribe to for presence and updates, at most 1,000 per community */
     readonly members?: readonly string[]
-    /** Open channel or public thread ID for a visiting session, or null to clear it. Maps to wire focused_channel_id */
-    readonly focusedChannelId?: string | null
+    /**
+     * Channels or public threads whose messages and reactions a visiting user session receives. Bots cannot visit
+     * communities, so this field has no effect on bot delivery. During a visit, Fluxer ignores other subscription
+     * options. Pass one ID or a list. The SDK sends the first two distinct IDs in order. Fluxer then drops any
+     * the session cannot read. Pass `null` or `[]` to clear focus. Maps to wire focused_channel_id
+     */
+    readonly focusedChannelId?: string | readonly string[] | null
     /** Whether to subscribe to thread events in this community */
     readonly threads?: boolean
     /** Thread IDs whose full member lists to subscribe to, at most 10 per community. Maps to wire thread_member_lists */

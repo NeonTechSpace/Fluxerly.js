@@ -241,7 +241,8 @@ export interface Guilds {
         options?: AuditedRequestOptions,
     ): Effect.Effect<readonly SelfAssignableRoleSection[], GuildOperationFailure>
     /** Replace all self-assignable role sections in display order. Pass an empty array to clear them.
-     * Requires ManageGuild, ManageRoles and feature availability. Fluxer rejects unsafe roles.
+     * Requires ManageGuild, ManageRoles and feature availability. Managed roles and the everyone role cannot be choices.
+     * Fluxer checks role hierarchy for new choices and wider access. Review grants before opening a section to members.
      * Returns the saved sections with IDs and invalidates the guild cache. Cancellation cannot undo a completed change
      */
     setSelfAssignableRoles(

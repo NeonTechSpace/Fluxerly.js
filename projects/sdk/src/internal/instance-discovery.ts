@@ -153,6 +153,9 @@ function parseRegistration(value: unknown): InstanceRegistration | undefined {
     return Object.freeze({
         mode: value.mode,
         adminRegistrationUrlsEnabled: value.admin_registration_urls_enabled,
+        ...(nullableText(value.pending_approval_message)
+            ? { pendingApprovalMessage: value.pending_approval_message }
+            : {}),
     })
 }
 

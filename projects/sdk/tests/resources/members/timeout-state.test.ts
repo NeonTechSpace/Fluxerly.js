@@ -1,14 +1,52 @@
 import { Clock, Effect } from "effect"
 import { TestClock } from "effect/testing"
 import { expect, test } from "vitest"
-import { GuildOperationError, type Client as DefaultClient, type GuildMember } from "../../../src/index.js"
+import { GuildOperationError, Permissions, type Client as DefaultClient, type GuildMember } from "../../../src/index.js"
 import { createClient as createNative, type Client as NativeClient } from "../../../src/effect.js"
+import { createTestClient, createTestWorld } from "../../../src/testing.js"
+import { createTestClient as createNativeTestClient } from "../../../src/effect-testing.js"
 import { fixtureToken, modes, setup } from "../../support/both-apis.js"
+import { settle } from "../../support/settle.js"
 
 const until = "2026-10-01T12:00:00.000Z"
 const at = (iso: string) => new Date(iso)
 const member = (communicationDisabledUntil?: string | null) =>
     ({ communicationDisabledUntil }) as Pick<GuildMember, "communicationDisabledUntil">
+
+test("manual timeouts start at the current simulation time and expire even when repeated after a jump", async () => {
+    const world = createTestWorld({ botPermissions: Permissions.ModerateMembers })
+    await using api = createTestClient({ world, clock: "manual" })
+    const target = { guildId: world.guild.id, userId: world.personas.member.user.id }
+    const { members } = api.client
+    for (const expiry of [60_000, 120_000]) {
+        const timed = await settle(members.timeout(target, 60_000))
+        expect(timed.communicationDisabledUntil).toBe(new Date(expiry).toISOString())
+        await api.advance(59_999)
+        expect(members.timeoutState(timed)).toBe("active")
+        await api.advance(1)
+        expect(members.timeoutState(timed)).toBe("none")
+    }
+})
+
+test("Effect timeouts start when executed using the client's clock", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const clock = yield* TestClock.make({ warningDelay: "10 seconds" })
+                const world = createTestWorld({ botPermissions: Permissions.ModerateMembers })
+                const api = yield* createNativeTestClient({ world }).pipe(Effect.provideService(Clock.Clock, clock))
+                const { members } = api.client
+                const target = { guildId: world.guild.id, userId: world.personas.member.user.id }
+                const send = members.timeout(target, 60_000)
+                yield* clock.setTime(Date.parse(until) - 60_000)
+                const timed = yield* send
+                expect(timed.communicationDisabledUntil).toBe(until)
+                expect(members.timeoutState(timed)).toBe("active")
+                yield* clock.adjust(60_000)
+                expect(members.timeoutState(timed)).toBe("none")
+            }),
+        ),
+    ))
 
 test.each(modes)(
     "%s timeoutState reports none, active or unknown, ending a timeout at its exact expiry",

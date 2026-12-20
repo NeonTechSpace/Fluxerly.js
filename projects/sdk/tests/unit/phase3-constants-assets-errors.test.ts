@@ -163,6 +163,8 @@ test("maps Phase 3 API and validation error codes, removes stale codes and prese
             { path: "recipients", code: "CANNOT_ADD_YOURSELF_TO_GROUP_DM" },
             { path: "parent_id", code: "CATEGORIES_CANNOT_HAVE_PARENTS" },
             { path: "audit_reason", code: "INVALID_AUDIT_LOG_REASON" },
+            { path: "sections.0.roles.2.id", code: "SELF_ASSIGNABLE_ROLE_MANAGED" },
+            { path: "sections.1.required_role_ids", code: "SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR" },
         ],
     })
     expect(formDetail?.validationErrors).toEqual([
@@ -180,6 +182,16 @@ test("maps Phase 3 API and validation error codes, removes stale codes and prese
             path: "audit_reason",
             providerCode: "INVALID_AUDIT_LOG_REASON",
             explanation: validationErrorMappings.INVALID_AUDIT_LOG_REASON,
+        },
+        {
+            path: "sections.0.roles.2.id",
+            providerCode: "SELF_ASSIGNABLE_ROLE_MANAGED",
+            explanation: validationErrorMappings.SELF_ASSIGNABLE_ROLE_MANAGED,
+        },
+        {
+            path: "sections.1.required_role_ids",
+            providerCode: "SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR",
+            explanation: validationErrorMappings.SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR,
         },
     ])
 })

@@ -176,6 +176,7 @@ import {
     roleDelete,
     roleEdit,
     roleList,
+    roleMemberCounts,
     roleReorder,
     roleResetHoistPositions,
     roleSetHoistPositions,
@@ -900,10 +901,19 @@ function defineOperations<M extends MessageCore>() {
                     owner.guild("members.setDeaf", () => memberVoiceFlag(target, "deaf", input, options), options),
             ),
             timeout: op(2, (owner: Owner, target: MemberReference, durationMs: number, options?: TimeoutOptions) =>
-                owner.guild("members.timeout", () => memberTimeout(target, durationMs, options), options),
+                owner.guild(
+                    "members.timeout",
+                    () =>
+                        memberTimeout(
+                            target,
+                            { durationMs, nowMs: owner.logical.clock.currentTimeMillisUnsafe() },
+                            options,
+                        ),
+                    options,
+                ),
             ),
             clearTimeout: op(1, (owner: Owner, target: MemberReference, options?: TimeoutOptions) =>
-                owner.guild("members.clearTimeout", () => memberTimeout(target, null, options, true), options),
+                owner.guild("members.clearTimeout", () => memberTimeout(target, null, options), options),
             ),
             timeoutState: pure(
                 (
@@ -1003,6 +1013,9 @@ function defineOperations<M extends MessageCore>() {
             getAll: get((owner: Owner, guildId: string) => owner.getRoleList(guildId)),
             fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.guild("roles.fetchAll", () => roleList(guildId), options),
+            ),
+            fetchMemberCounts: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                owner.guild("roles.fetchMemberCounts", () => roleMemberCounts(guildId), options),
             ),
             getAllOrFetch: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
                 owner.getAllOrFetchRoles(guildId, options),

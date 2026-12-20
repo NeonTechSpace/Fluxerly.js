@@ -230,7 +230,11 @@ try {
         roles.length === rawRoles.length &&
             roles.every((role) =>
                 rawRoles.some(
-                    (rawRole) => rawRole?.id === role.id && String(rawRole.permissions) === role.permissions.toString(),
+                    (rawRole) =>
+                        rawRole?.id === role.id &&
+                        String(rawRole.permissions) === role.permissions.toString() &&
+                        (rawRole.managed ?? false) === role.managed &&
+                        rawRole.tags?.bot_id === role.tags?.botId,
                 ),
             ),
     )
@@ -245,6 +249,20 @@ try {
         layer: "guild_level_raw_permission_bitfield_from_current_guild_member_and_role_observations",
         channelOverwritesChecked: false,
     })
+
+    stage = "role_member_counts"
+    if ((rawPermissions & sdk.Permissions.ManageRoles) === 0n) {
+        skip(stage, "missing_manage_roles")
+    } else {
+        const counts = await value(client.roles.fetchMemberCounts(guildId))
+        // The server can cache this observation for 30 seconds, independently of the role list above
+        assert.ok(Object.isFrozen(counts) && !Object.hasOwn(counts, guildId))
+        for (const [id, count] of Object.entries(counts)) {
+            assert.match(id, /^\d+$/)
+            assert.ok(Number.isSafeInteger(count) && count >= 0)
+        }
+        report(stage)
+    }
 
     stage = "channel_permission_snapshots_and_independent_calculation"
     const visibleChannels = await value(client.channels.fetchAll(guildId))

@@ -109,7 +109,14 @@ describe("discoverEdgeInstance", () => {
                     headers: { location: "https://new.example/.well-known/fluxer" },
                 })
             }
-            return Response.json(hostedDiscoveryDocument)
+            return Response.json({
+                ...hostedDiscoveryDocument,
+                registration: {
+                    mode: "approval",
+                    admin_registration_urls_enabled: false,
+                    pending_approval_message: "Check back after moderator review",
+                },
+            })
         }
 
         const result = await discoverEdgeInstance("https://old.example", {
@@ -121,6 +128,7 @@ describe("discoverEdgeInstance", () => {
             expect(result.status).toBe(200)
             expect(result.data.endpoints.apiPublic).toBe("https://fluxer.com/api")
             expect(result.data.endpoints.webapp).toBe("https://fluxer.com")
+            expect(result.data.registration?.pendingApprovalMessage).toBe("Check back after moderator review")
             expect(result.data.links.channel({ id: "2", guildId: "1" })).toBe("https://fluxer.com/channels/1/2")
             expect(result.data.assets.defaultAvatar("12")).toBe("https://fluxerstatic.com/avatars/0.png")
         }
@@ -411,6 +419,18 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         })
         expect(webhook.id).toBe("12345")
 
+        for (const allowedMentions of [
+            { everyone: true, users: ["30"] },
+            { everyone: true, roles: ["40"] },
+        ]) {
+            const payload = { content: "Mixed", allowedMentions }
+            const invalid = { ok: false, code: "invalid_input" }
+            expect(await webhook.send(payload)).toMatchObject(invalid)
+            expect(await webhook.editMessage("700", payload)).toMatchObject(invalid)
+            expect(await webhook.editMessage("700", { flags: 0, allowedMentions })).toMatchObject(invalid)
+        }
+        expect(calls).toHaveLength(0)
+
         const sent = await webhook.send(
             new MessageBuilder().content("Hello").embed(new EmbedBuilder().title("Status").footer("Footer")),
             { threadId: "888" },
@@ -441,6 +461,9 @@ describe("createEdgeWebhookClient and fromUrl", () => {
             content: "Hello",
             allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
             embeds: [{ title: "Status", footer: { text: "Footer" } }],
+        })
+        expect(calls[3]!.body).toMatchObject({
+            allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
         })
         expect(() => createEdgeWebhookClient.fromUrl("http://insecure.example/api/webhooks/1/tok")).toThrow(
             ConfigurationError,

@@ -102,9 +102,10 @@ export interface Members {
         options?: MemberChunkOptions,
     ): Stream.Stream<MemberChunk, MemberChunkFailure>
     /**
-     * Replace one member's entire assigned role list in a single PATCH request.
+     * Replace one member's assignable roles in a single PATCH request.
      * Use 0–250 distinct positive decimal role IDs no greater than 9,223,372,036,854,775,807.
-     * An empty array clears assigned roles, and the implicit everyone role is rejected as input.
+     * An empty array clears assignable roles. The implicit everyone role is rejected as input.
+     * Fluxer retains existing managed roles even when omitted and rejects newly assigned managed roles.
      * IDs are copied by index when execution starts, without fetching or merging the old roles.
      * Fluxer requires ManageRoles and checks hierarchy.
      * This can overwrite concurrent role changes
@@ -209,8 +210,8 @@ export interface Members {
      * An empty input or unknown key fails locally.
      * Fluxer checks permissions and field-specific rate limits.
      * Changing the bot's own nickname requires ChangeNickname. Without it, Fluxer can return success with the old nickname, so inspect the returned member.
-     * Clearing avatar, banner, bio or accentColor requires no community-profile entitlement.
-     * Without it, Fluxer silently ignores new values for those fields.
+     * Bots can set a community avatar without the community-profile entitlement.
+     * Without that entitlement Fluxer ignores new banners, bios and accent colors. All four fields can be cleared.
      * The returned member excludes bio and pronouns, so success does not prove those fields were stored.
      * Writes with unknown outcomes or cancellation remove the affected cache entry.
      * A definite rejection preserves the old snapshot
@@ -318,7 +319,7 @@ export interface Members {
     /**
      * Temporarily restrict a community member for durationMs milliseconds.
      * The duration must be an integer from 1 through 31,536,000,000 ms.
-     * Expiry is calculated when execution starts, so queue and network time consume part of the duration.
+     * The client's clock sets expiry when execution starts, so queue and network time consume part of the duration.
      * If expiry is past when Fluxer processes it, the request can clear the timeout.
      * ModerateMembers and Fluxer's hierarchy rules apply, and self and administrator targets are rejected.
      * In a community whose mfaLevel is GuildMfaLevels.Elevated, the call fails with reason rejected, HTTP 400 and apiError.code twoFactorRequired, unless the bot owns the community or its application owner has two-factor authentication enabled.
@@ -584,7 +585,8 @@ export interface Members {
         roleId: string,
         options?: AuditedRequestOptions,
     ): Effect.Effect<void, GuildOperationFailure>
-    /** Remove a role from the bot itself. Fluxer checks section eligibility or ManageRoles and hierarchy.
+    /** Remove a role from the bot itself. Section prerequisites apply only when adding the role.
+     * Outside an active section, Fluxer checks ManageRoles and hierarchy.
      * Cancellation cannot undo a completed change
      */
     removeSelfRole(
@@ -595,7 +597,7 @@ export interface Members {
     /**
      * Grant one role to a member without replacing their other roles.
      * Use a decimal role ID, excluding the implicit everyone role.
-     * Fluxer requires ManageRoles and checks hierarchy.
+     * Fluxer rejects manual grants and removals of managed roles, requires ManageRoles and checks hierarchy.
      * HTTP 204 succeeds with no value, not an event acknowledgement or proof the role was previously absent.
      * Fluxer currently accepts auditReason on member-role add and remove routes without retaining it in an audit entry.
      * The example collects one future reaction addition before assigning the role.

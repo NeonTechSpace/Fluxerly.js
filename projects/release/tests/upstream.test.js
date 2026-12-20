@@ -1475,7 +1475,7 @@ test("The manifest's watched source files are relative, hashed and listed once",
         assert.throws(() => validateManifest({ ...value, sourceFacts }), /invalid/)
 })
 
-test("Every Fluxer schema, constants, limits, errors, gateway or voice note file the SDK cites as the source of a copied rule is watched", () => {
+test("Cited Fluxer schemas, constants, limits, errors, gateway, webhook mention and voice note rules are watched", () => {
     const sdk = fileURLToPath(new URL("../../sdk/", import.meta.url))
     const manifest = JSON.parse(readFileSync(new URL("../upstream/manifest.json", import.meta.url), "utf8"))
     const watchedFiles = new Set((manifest.sourceFacts ?? []).map(({ path }) => path))
@@ -1489,11 +1489,18 @@ test("Every Fluxer schema, constants, limits, errors, gateway or voice note file
             .map((name) => join(sdk, "src", name)),
         join(sdk, "tests/contract/fixtures/openapi-server-facts.json"),
     ]
-    for (const file of sources)
-        for (const [path] of readFileSync(file, "utf8").matchAll(
+    for (const file of sources) {
+        const source = readFileSync(file, "utf8")
+        for (const [path] of source.matchAll(
             /(?:fluxer_gateway\/(?:src|rust\/crates)|fluxer_common\/js\/fluxer-(?:schema|constants|limits|errors)\/src|fluxer_app\/src\/features\/voice)\/[\w/.-]+\.(?:ts|gleam|rs)/g,
         ))
             cited.add(path)
+        // The webhook mention rules can change without a change to the request schema
+        for (const [path] of source.matchAll(
+            /fluxer_api\/src\/api\/(?:channel\/services\/message\/Message(?:Send|Mention)Service|webhook\/WebhookService)\.ts/g,
+        ))
+            cited.add(path)
+    }
     assert.ok(cited.size > 5)
     assert.deepEqual([...cited].filter((path) => !covered(path)).sort(), [])
 })

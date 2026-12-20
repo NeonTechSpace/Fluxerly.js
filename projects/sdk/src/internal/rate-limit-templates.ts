@@ -85,6 +85,7 @@ const parameterizedTemplates = [
     "guild:role:hoist_positions_reset::guild_id",
     "guild:role:hoist_positions::guild_id",
     "guild:role:list::guild_id",
+    "guild:role:member_counts::guild_id",
     "guild:role:positions::guild_id",
     "guild:role:update::guild_id",
     "guild:sticker:bulk_create::guild_id",

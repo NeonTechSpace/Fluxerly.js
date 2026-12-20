@@ -54,6 +54,37 @@ async function open(mode: Mode, cache: NonNullable<ClientOptions["cache"]>) {
 const ids = (roles: readonly GuildRole[] | undefined) => roles?.map((role) => role.id)
 
 describeBothApis("cached role lists and the bot's own member", (mode) => {
+    test("managed ownership survives REST reads, guild snapshots and role updates without leaving stale tags", async () => {
+        const driver = await open(mode, { roles: true })
+        await driver.ready()
+        const { fixtures } = driver.test
+        const { guild: guildId, bot: botId } = fixtures.ids
+        const owned = fixtures.role({ managed: true, tags: { bot_id: botId } })
+        const legacy = fixtures.role({ managed: undefined })
+        driver.test.rest.respondOnce("GET /guilds/:id/roles", { body: [owned, legacy] })
+        const roles = await driver.fetchAll(guildId)
+        const owner = roles.find((role) => role.id === owned.id)
+        expect(owner).toMatchObject({ managed: true, tags: { botId } })
+        expect(Object.isFrozen(owner?.tags)).toBe(true)
+        expect(roles.find((role) => role.id === legacy.id)?.managed).toBe(false)
+
+        const created = fixtures.role({ managed: true, tags: { bot_id: botId } })
+        driver.emit("GUILD_CREATE", fixtures.guildCreate({ roles: [...fixtures.guildCreate().roles, created] }))
+        expect(driver.role(guildId, created.id)).toMatchObject({ managed: true, tags: { botId } })
+        driver.emit("GUILD_ROLE_UPDATE", { guild_id: guildId, role: fixtures.role({ id: created.id }) })
+        expect(driver.role(guildId, created.id)?.managed).toBe(false)
+        expect(driver.role(guildId, created.id)).not.toHaveProperty("tags")
+        driver.emit("GUILD_ROLE_UPDATE_BULK", { guild_id: guildId, roles: [created] })
+        expect(driver.role(guildId, created.id)?.tags?.botId).toBe(botId)
+        driver.emit("GUILD_ROLE_CREATE", { guild_id: guildId, role: owned })
+        expect(driver.role(guildId, owned.id)?.tags?.botId).toBe(botId)
+
+        for (const invalid of [{ managed: null }, { tags: [] }, { tags: { bot_id: "01" } }]) {
+            driver.test.rest.respondOnce("GET /guilds/:id/roles", { body: [{ ...owned, ...invalid }] })
+            await expect(driver.fetchAll(guildId)).rejects.toThrow()
+        }
+    })
+
     test("answer from a guildCreate and from fetches, highest role first, without requests", async () => {
         const driver = await open(mode, { roles: true, members: true })
         await driver.ready()

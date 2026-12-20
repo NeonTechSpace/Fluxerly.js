@@ -249,6 +249,9 @@ test.each(modes)("%s sends and manages owned messages without bot authentication
         allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
     })
     expect(calls[0]!.body).not.toHaveProperty("nonce")
+    expect(calls[2]!.body).toMatchObject({
+        allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+    })
     expect(calls.slice(1).every((call) => call.url.endsWith("/messages/400"))).toBe(true)
 })
 
@@ -465,23 +468,28 @@ test.each(modes)("%s webhook message edits send empty embed text, which Fluxer r
     expect(bodies).toHaveLength(kept.length + 2)
 })
 
-// Fluxer reads the mention settings of a webhook send with content, and never those of a webhook message edit
-// (fluxer_api/src/api/channel/services/message/MessageSendService.ts:1083-1085, 1178-1240 at 0098958f)
-test.each(modes)("%s refuses everyone with listed users or roles on sends, and edits send it", async (mode) => {
+test.each(modes)("%s checks mixed webhook mentions only when Fluxer parses them", async (mode) => {
     const fetch = stubFetchWithHostedDiscovery(async () => Response.json(message()))
     const { webhook } = await setup(mode)
     for (const allowedMentions of [
         { everyone: true, users: ["30"] },
         { everyone: true, roles: ["40"] },
-    ])
-        await expect(settle(webhook.send({ content: "mixed", allowedMentions }))).rejects.toMatchObject({
+    ]) {
+        const failure = {
             reason: "input",
             outcome: "notDispatched",
             inputValidation: { path: "allowedMentions", constraint: "relationship" },
-        })
+        }
+        await expect(settle(webhook.send({ content: "mixed", allowedMentions }))).rejects.toMatchObject(failure)
+        await expect(settle(webhook.editMessage("400", { content: "mixed", allowedMentions }))).rejects.toMatchObject(
+            failure,
+        )
+        await expect(settle(webhook.editMessage("400", { flags: 0, allowedMentions }))).rejects.toMatchObject(failure)
+    }
     expect(hostedOperationCalls(fetch)).toEqual([])
-    await settle(webhook.editMessage("400", { content: "mixed", allowedMentions: { everyone: true, users: ["30"] } }))
-    expect(hostedOperationCalls(fetch)).toHaveLength(1)
+    await settle(webhook.send({ embeds: [{ title: "Status" }], allowedMentions: { everyone: true, users: ["30"] } }))
+    await settle(webhook.editMessage("400", { content: "<@30>", allowedMentions: { users: ["30"] } }))
+    expect(hostedOperationCalls(fetch)).toHaveLength(2)
 })
 
 test.each(modes)("%s encodes tagged webhook reply and forward references", async (mode) => {

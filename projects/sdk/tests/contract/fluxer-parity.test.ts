@@ -73,9 +73,9 @@ describe("unified offline Fluxer contract verifier", () => {
             closeCodesVerified: 12,
         })
         expect(byName.get("OpenAPI Bot Routes and Schema Fields")?.stats).toMatchObject({
-            botRoutesVerified: 155,
+            botRoutesVerified: 156,
             oauthRoutesVerified: 7,
-            internalRoutesCovered: 141,
+            internalRoutesCovered: 142,
         })
 
         const report = formatParityReport(result, { report: true })

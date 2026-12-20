@@ -153,7 +153,13 @@ Choose **Open in Playground**, then **Run**. No token is needed
 3. Choose **Share**, then **Download Tests** (under **More** on small screens). The ZIP includes the bot and an [offline test](/docs/testing/) that checks both replies
 
 ```ts playground
-import { ChannelType, defineBot, errors, guards, orThrow, runBot } from "@neontechspace/fluxerly"
+import { ChannelType, defineBot, errors, guards, orThrow, permissionBits, runBot } from "@neontechspace/fluxerly"
+
+// Grant the simulated bot only the access this example uses
+export const simulateWorld = {
+    botPermissions: permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory", "ManageChannels"]),
+    enforcePermissions: true,
+}
 
 export const bot = defineBot({
     commands: {
@@ -322,7 +328,9 @@ export function syncedChildren(category: GuildChannel, channels: readonly GuildC
 
 When `GuildFeatures.SelfAssignableRolesEnabled` is active, members can pick from sections in Fluxer. Read `guild.selfAssignableRoleSections` first. The [section update](/docs/api/js-ts/guilds-and-members/#guilds-setselfassignableroles) replaces the entire list, so keep every section that should remain. An empty list clears the configuration. The bot needs **Manage community** and **Manage roles**
 
-Set `maxRoles` to 1 for a choice like a team color. Choosing another role in that section switches the member's selection. To restrict a section, set `requiredRoleIds` to the roles that qualify a member. Holding any one of them is enough
+Set `maxRoles` to 1 for a choice like a team color. Choosing another role in that section switches the member's selection. To restrict a section, set `requiredRoleIds` to the roles that qualify a member. Holding any one of them is enough to join. Members can leave even after losing that qualifying role
+
+Keep managed roles and the everyone role out of the choices. Check the permissions each choice grants, including moderation powers. Fluxer checks the bot's role rank when adding a choice or widening access. In a test world, enable `GuildFeatures.SelfAssignableRoles` to configure the sections and `GuildFeatures.SelfAssignableRolesEnabled` to let members pick
 
 The [addSelfRole](/docs/api/js-ts/guilds-and-members/#members-addselfrole) and [removeSelfRole](/docs/api/js-ts/guilds-and-members/#members-removeselfrole) methods change the bot's own roles. To grant a role to the person running a command, use the member operation below
 
@@ -346,6 +354,8 @@ After approval, pass the original result value to `client.guilds.applySelfAssign
 
 ## Grant a configured opt-in role
 
+Skip roles with `role.managed` set to true when choosing an opt-in role. Fluxer manages membership for these roles. The optional `role.tags?.botId` identifies the bot that owns the role
+
 Call this helper from a command in a community that lets a member opt into a role. Take `roleId` from trusted application configuration, not from command text, and configure only roles that members may assign to themselves. Fluxer checks the [role hierarchy](/docs/glossary/#role-hierarchy) on the request: The bot's highest role must rank above the role, whichever member receives it
 
 ```ts
@@ -362,6 +372,21 @@ export async function grantOptInRole(
 ```
 
 The helper gives the configured role to the command's author. It returns `undefined` when the message is not from a person in a community, and otherwise the Result of the role request. Fluxer enforces the role hierarchy, management restrictions and the bot's `ManageRoles` permission on [`addRole`](/docs/api/js-ts/guilds-and-members/#members-addrole), so the command must inspect that Result and apply any additional access policy of the application
+
+## Count members by role
+
+Use one request to find unused roles without downloading the member list. The bot needs `ManageRoles`. The result includes a count for every role except `@everyone`
+
+```ts
+import { orThrow, type Client } from "@neontechspace/fluxerly"
+
+export async function unusedRoleIds(client: Client, guildId: string) {
+    const counts = orThrow(await client.roles.fetchMemberCounts(guildId))
+    return Object.keys(counts).filter((roleId) => counts[roleId] === 0)
+}
+```
+
+Fluxer can return counts up to 30 seconds old. Review the roles before removing any of them. The offline test world reads its current memberships immediately
 
 ## Give a role an icon
 

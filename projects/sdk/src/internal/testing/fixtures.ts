@@ -137,6 +137,13 @@ export interface WireRole {
     readonly hoist: boolean
     /** Whether anyone may mention the role */
     readonly mentionable: boolean
+    /** Whether Fluxer manages this role for a bot. The role fixture defaults to false */
+    readonly managed: boolean
+    /** Ownership details for a managed role */
+    readonly tags?: {
+        /** Decimal ID of the bot this role belongs to, when supplied */
+        readonly bot_id?: string
+    }
     /** Image icon hash, or null when the role has no image icon */
     readonly icon: string | null
     /** Unicode emoji shown with the role, or null when unset */
@@ -1035,6 +1042,7 @@ export function createFixtures(): Fixtures {
                 permissions: "0",
                 hoist: false,
                 mentionable: false,
+                managed: false,
                 icon: null,
                 unicode_emoji: null,
             },

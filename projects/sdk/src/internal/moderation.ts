@@ -47,15 +47,14 @@ function timeoutSettings(
 
 export function memberTimeout(
     target: MemberReference,
-    durationMs: number | null,
+    timeout: { readonly durationMs: number; readonly nowMs: number } | null,
     options?: TimeoutOptions,
-    clear = false,
 ): GuildRequest<GuildMember> | InputValidationFailure {
     const request = memberFetch(target)
     const extra = timeoutSettings(options)
     if (request instanceof InputValidationFailure) return request
     if (extra instanceof InputValidationFailure) return extra
-    if (!clear && !integer(durationMs, 1, 31_536_000_000))
+    if (timeout !== null && !integer(timeout.durationMs, 1, 31_536_000_000))
         return inputValidationFailure(
             "durationMs",
             "range",
@@ -68,7 +67,8 @@ export function memberTimeout(
         timeoutReason: true,
         method: "PATCH",
         json: JSON.stringify({
-            communication_disabled_until: clear ? null : new Date(Date.now() + durationMs!).toISOString(),
+            communication_disabled_until:
+                timeout === null ? null : new Date(timeout.nowMs + timeout.durationMs).toISOString(),
             ...(options?.timeoutReason === undefined ? {} : { timeout_reason: options.timeoutReason }),
         }),
         cache: { selection: { kind: "members", guildId, id: userId }, mutation: true },

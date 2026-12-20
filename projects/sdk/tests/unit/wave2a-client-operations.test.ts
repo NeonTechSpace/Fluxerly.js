@@ -386,6 +386,7 @@ describe.each(modes)("%s Wave 2-A client operations", (mode) => {
                     permissions: Permissions.ViewChannel,
                     hoist: false,
                     mentionable: false,
+                    managed: false,
                 },
                 {
                     guildId: "20",
@@ -396,6 +397,7 @@ describe.each(modes)("%s Wave 2-A client operations", (mode) => {
                     permissions: Permissions.KickMembers | Permissions.SendMessagesInThreads,
                     hoist: false,
                     mentionable: false,
+                    managed: false,
                 },
             ],
             channel: {

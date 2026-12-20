@@ -30,6 +30,7 @@ const role = (id: string, position: number, guildId = "20") => ({
     permissions: 0n,
     hoist: false,
     mentionable: false,
+    managed: false,
 })
 const input = (actor = member("2", ["100"]), target = member("3", ["101"])): RoleHierarchyInput => ({
     guild: guild(),

@@ -63,7 +63,7 @@ export interface GatewayGuildSubscription {
     readonly member_list_channels?: Readonly<Record<string, readonly (readonly [number, number])[]>>
     readonly member_list_ops?: 0 | 1
     readonly members?: readonly string[]
-    readonly focused_channel_id?: string | null
+    readonly focused_channel_id?: string | readonly string[] | null
     readonly threads?: boolean
     readonly thread_member_lists?: readonly string[]
     readonly stage_audience?: Readonly<Record<string, readonly (readonly [number, number])[]>>
