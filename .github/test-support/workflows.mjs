@@ -92,13 +92,14 @@ function windowsGitBash() {
 export const bash = process.platform === "win32" ? windowsGitBash() : "bash"
 
 /**
- * Runs a workflow's shell script the way a job step does, with a bounded run. The environment holds only what the test names
+ * Runs a workflow's shell script with a bounded run. Noninteractive Bash still sources BASH_ENV with --norc,
+ * so ignore local startup scripts unless the test explicitly supplies one
  * @param {string} script
  * @param {{ cwd?: string, env?: Record<string, string | undefined>, timeout?: number }} [options]
  */
 export function runScript(script, { cwd, env = {}, timeout = 10_000 } = {}) {
     const result = spawnSync(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
-        cwd, encoding: "utf8", timeout, windowsHide: true, env: { ...process.env, ...env },
+        cwd, encoding: "utf8", timeout, windowsHide: true, env: { ...process.env, BASH_ENV: undefined, ...env },
     })
     assert.ifError(result.error)
     return result

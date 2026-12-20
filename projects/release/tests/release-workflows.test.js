@@ -6,7 +6,6 @@ import { join } from "node:path"
 import test from "node:test"
 import {
     assertSerialized,
-    bash,
     checkout,
     evaluate,
     jobsOf,
@@ -166,22 +165,13 @@ test("Nightly preparation runs at midnight and midday and starts only Release pu
     })
     // Run the dispatch against a fake gh to read the exact arguments it receives
     const checksum = "c".repeat(64)
-    const result = spawnSync(
-        bash,
-        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", 'gh() { printf "%s\\n" "$@"; }\n' + dispatch.run],
-        {
-            encoding: "utf8",
-            timeout: 10_000,
-            windowsHide: true,
-            env: {
-                ...process.env,
-                GITHUB_REPOSITORY: "owner/repo",
-                PREPARATION_RUN_ID: "30",
-                CANDIDATE_CHECKSUM: checksum,
-            },
+    const result = runScript('gh() { printf "%s\\n" "$@"; }\n' + dispatch.run, {
+        env: {
+            GITHUB_REPOSITORY: "owner/repo",
+            PREPARATION_RUN_ID: "30",
+            CANDIDATE_CHECKSUM: checksum,
         },
-    )
-    assert.ifError(result.error)
+    })
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
         "workflow",
@@ -276,25 +266,9 @@ test("Stable and nightly dispatch their own preparation run and the checksum rea
             const env = Object.fromEntries(
                 Object.entries(dispatch.env).map(([key, value]) => [key, evaluate(value, context)]),
             )
-            const sent = spawnSync(
-                bash,
-                [
-                    "--noprofile",
-                    "--norc",
-                    "-e",
-                    "-o",
-                    "pipefail",
-                    "-c",
-                    'gh() { printf "%s\\n" "$@"; }\n' + dispatch.run,
-                ],
-                {
-                    encoding: "utf8",
-                    timeout: 10_000,
-                    windowsHide: true,
-                    env: { ...process.env, ...env, GITHUB_REPOSITORY: "owner/repo" },
-                },
-            )
-            assert.ifError(sent.error)
+            const sent = runScript('gh() { printf "%s\\n" "$@"; }\n' + dispatch.run, {
+                env: { ...env, GITHUB_REPOSITORY: "owner/repo" },
+            })
             assert.equal(sent.status, 0, sent.stderr)
             assert.deepEqual(sent.stdout.trim().split(/\r?\n/), [
                 "workflow",
