@@ -1,5 +1,17 @@
 import assert from "node:assert/strict"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import {
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
+import { SourceMap } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -19,6 +31,56 @@ function temporary(check) {
         rmSync(directory, { recursive: true })
     }
 }
+
+await test("Internal JavaScript keeps source positions, declaration docs, bundler hints and license notices", () => {
+    temporary((directory) => {
+        for (const path of ["scripts", "src/internal", "node_modules"])
+            mkdirSync(join(directory, path), { recursive: true })
+        symlinkSync(
+            dirname(fileURLToPath(import.meta.resolve("typescript/package.json"))),
+            join(directory, "node_modules/typescript"),
+            "junction",
+        )
+        for (const path of ["scripts/build.js", "tsconfig.json"]) copyFileSync(join(sdk, path), join(directory, path))
+        writeFileSync(
+            join(directory, "package.json"),
+            JSON.stringify({ type: "module", exports: { ".": { import: "./dist/index.js" } } }),
+        )
+        writeFileSync(join(directory, "src/index.ts"), 'export { result } from "./internal/owner.js"')
+        const source = (name, text) => writeFileSync(join(directory, "src/internal", `${name}.ts`), text)
+        const output = (file) => readFileSync(join(directory, "dist/internal", file), "utf8")
+        source("pure", "/** @internal */\nexport const choices = /* @__PURE__ */ new Set([1])")
+        source("licensed", "/** @license MIT */\nexport const label = 'example'")
+        const owner = [
+            'import { choices } from "./pure.js"',
+            'import { label } from "./licensed.js"',
+            "/** @internal */",
+            "export const result = choices.has(1) ? label : null",
+        ]
+        source("owner", owner.join("\n"))
+        const build = () =>
+            execFileSync(process.execPath, ["scripts/build.js"], {
+                cwd: directory,
+                timeout: 30_000,
+                env: { ...process.env, CI: "", FLUXERLY_CLEAN_BUILD: "0" },
+            })
+        build()
+        assert.match(output("pure.js"), /@__PURE__/)
+        assert.match(output("licensed.js"), /@license MIT/)
+        assert.match(output("owner.d.ts"), /@internal/)
+        assert.doesNotMatch(output("owner.js"), /@internal/)
+        const map = new SourceMap(JSON.parse(output("owner.js.map")))
+        const line = output("owner.js")
+            .split("\n")
+            .findIndex((text) => text.includes("result"))
+        assert.equal(map.findEntry(line, 0).originalLine, owner.length - 1)
+
+        const modified = () => statSync(join(directory, "dist/internal/owner.js")).mtimeMs
+        const before = modified()
+        build()
+        assert.equal(modified(), before, "An unchanged incremental build rewrote internal JavaScript")
+    })
+})
 
 await test("npm staging preserves compiler artifacts and documentation at a candidate version", () => {
     temporary((directory) => {

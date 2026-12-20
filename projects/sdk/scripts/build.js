@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs"
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -53,13 +53,45 @@ function syncIncrementalOutput(output) {
     return expected
 }
 
+// Internal JSDoc already ships in the source and declarations. Let tsc omit the extra copy in JavaScript
+// and emit its matching map. Skip unchanged output and keep files with bundler annotations or legal notices intact
+function emitInternalJavaScript(compile) {
+    const files = globSync("dist/internal/**/*.js", { cwd: sdk })
+        .filter((path) => {
+            const text = readFileSync(join(sdk, path), "utf8")
+            return text.includes("/**") && !/[@#]__|@preserve|@licen[cs]e|copyright|spdx-|\/[*/]!/i.test(text)
+        })
+        .map((path) => join(sdk, path.replace(/^dist/, "src").replace(/\.js$/, ".ts")))
+    if (!files.length) return
+
+    // The full build already checked these files. Avoid following imports into modules that must keep comments
+    const config = join(dirname(buildInfoPath), "internal-js.json")
+    mkdirSync(dirname(config), { recursive: true })
+    writeFileSync(
+        config,
+        JSON.stringify({
+            extends: join(sdk, "tsconfig.json"),
+            compilerOptions: {
+                noCheck: true,
+                noResolve: true,
+                removeComments: true,
+                declaration: false,
+                declarationMap: false,
+            },
+            include: [],
+            files,
+        }),
+    )
+    compile(["-p", config])
+}
+
 export function build({ clean = Boolean(process.env.CI) || process.env.FLUXERLY_CLEAN_BUILD === "1" } = {}) {
     const require = createRequire(import.meta.url)
     const compiler = join(dirname(require.resolve("typescript/package.json")), "bin/tsc")
     const output = resolve(sdk, "dist")
     assert.equal(dirname(output), resolve(sdk))
     let expected
-    const args = [compiler, "-p", "tsconfig.json"]
+    const args = ["-p", "tsconfig.json"]
     if (clean) {
         // dist is generated and ignored: A clean output prevents deleted source modules from surviving a release
         rmSync(output, { recursive: true, force: true })
@@ -69,12 +101,15 @@ export function build({ clean = Boolean(process.env.CI) || process.env.FLUXERLY_
         mkdirSync(dirname(buildInfoPath), { recursive: true })
         args.push("--incremental", "--tsBuildInfoFile", buildInfoPath)
     }
-    execFileSync(process.execPath, args, {
-        cwd: sdk,
-        stdio: "inherit",
-        timeout: 120_000,
-        windowsHide: true,
-    })
+    const compile = (options) =>
+        execFileSync(process.execPath, [compiler, ...options], {
+            cwd: sdk,
+            stdio: "inherit",
+            timeout: 120_000,
+            windowsHide: true,
+        })
+    compile(args)
+    emitInternalJavaScript(compile)
     if (expected) {
         for (const path of expected) assert.ok(existsSync(resolve(sdk, path)), `Incremental build is missing ${path}`)
         // Incremental tsc leaves dist/index.js untouched when only internal modules changed, so refresh its timestamp
