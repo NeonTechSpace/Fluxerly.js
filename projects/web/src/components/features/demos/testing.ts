@@ -12,9 +12,15 @@ export default defineDemo({
             return {
                 tone,
                 heading: limited ? "Two Send Attempts" : "One Rejected Attempt",
-                output: limited
-                    ? 'const sent = await bot.say("!ping")\nassert.equal(sent.length, 2)'
-                    : 'assert.equal((await bot.say("!ping")).length, 1)\nassert.equal(bot.failures().length, 1)',
+                output: [
+                    "const before = bot.requests().length",
+                    'await bot.say("!ping")',
+                    "const sends = bot.requests().slice(before).filter(",
+                    '    (r) => r.method === "POST" && r.path.endsWith("/messages"),',
+                    ")",
+                    `assert.equal(sends.length, ${limited ? 2 : 1})`,
+                    `assert.equal(bot.failures().length, ${limited ? 0 : 1})`,
+                ].join("\n"),
                 explanation: limited
                     ? "The SDK waits for the rate limit to lift and retries. The test sees both the rejected send and the retry"
                     : "The bot lacks permission to reply. The test counts the rejected attempt and checks the expected failure",

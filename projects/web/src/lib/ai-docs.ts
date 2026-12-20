@@ -50,7 +50,7 @@ function linkOf(url: string): string {
     return match && guideSlugs.has(slug) ? `${site}${base}${slug}.md${match[2] ?? ""}` : absolute(url)
 }
 
-export const guideMarkdown = (source: string) => guideAsMarkdown(source).replace(/\]\((\/docs\/[^)\s]*)\)/g, (_: string, url: string) => `](${linkOf(url)})`)
+export const guideMarkdown = (source: string) => guideAsMarkdown(source).replace(/\]\((\/(?!\/)[^)\s]*)\)/g, (_: string, url: string) => `](${linkOf(url)})`)
 
 // One guide read on its own, away from the site, says which SDK version it describes. The combined export says so once, at its top
 export const singleGuideMarkdown = (source: string) => guideMarkdown(source).replace(/^(?:# .*\n\n)?/, (title) => `${title}This guide describes SDK version ${version}\n\n`)

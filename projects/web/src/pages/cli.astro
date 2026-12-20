@@ -40,18 +40,18 @@ const accent = "cyan"
     <Scene id="doctor" step={2} side="right" {accent} guide={guide("cli", "check-setup-offline-with-doctor")} guideLabel="All Doctor Checks">
         <Fragment slot="title">Check the Project Offline</Fragment>
         <Fragment slot="text">
-            <p>Run <code class="inline-code">fluxerly doctor</code> to check Node.js, installed packages, TypeScript settings and whether Git ignores the token file</p>
-            <p>A new starter warns about the empty token in <code class="inline-code">.env</code>. Leave it empty for the simulator. The bot only needs a token to connect to Fluxer</p>
+            <p>Run <code class="inline-code">fluxerly audit</code> to check setup and invite permissions without a token. It follows local imports without running the bot. Add <code class="inline-code">--json</code> for a coding agent or an automated check</p>
+            <p>For setup alone, <code class="inline-code">fluxerly doctor</code> warns about an empty token. Use <code class="inline-code flag">--offline</code> while testing or <code class="inline-code flag">--launch</code> to catch missing settings before connecting</p>
         </Fragment>
-        <CommandChip commands={execCommands("fluxerly doctor")} />
-        <LogPanel log={cliDoctor} label="An excerpt from doctor before adding a token" />
+        <CommandChip commands={execCommands("fluxerly audit")} />
+        <LogPanel log={cliDoctor} caption="fluxerly doctor" label="An excerpt from doctor before adding a token" />
     </Scene>
 
     <Scene id="simulate" step={3} side="left" {accent} guide={guide("cli", "simulate-a-bot-offline-with-simulate")} guideLabel="Simulator Commands">
         <Fragment slot="title">Simulate a Rate Limit and Save the Test</Fragment>
         <Fragment slot="text">
             <p>Run <code class="inline-code">fluxerly simulate</code> and type <code class="inline-code">!ping</code>. Switch to a member and enter <code class="inline-code">:fault 429</code> before the next ping. The simulator rejects the first send and the SDK retries once, so the member sees just one reply</p>
-            <p>Save the session with <code class="inline-code">:export</code>, then leave with <code class="inline-code">:quit</code>. Run the test command again to replay both tests. For a browser view with live reload, use <code class="inline-code">fluxerly dev</code></p>
+            <p>Save the session with <code class="inline-code">:export session.test.ts</code>, then leave with <code class="inline-code">:quit</code>. Run the test command again to replay both tests. For a browser view with live reload, use <code class="inline-code">fluxerly dev</code></p>
         </Fragment>
         <Fragment slot="point">Choose an unused filename for each export to avoid overwriting the starter test</Fragment>
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
@@ -83,9 +83,15 @@ const accent = "cyan"
         <Fragment slot="title">Check Agent Rules and Build an Invite</Fragment>
         <Fragment slot="text">
             <p>After an SDK update, run <code class="inline-code">fluxerly agents --check</code> to see whether the instructions in the starter's <code class="inline-code">AGENTS.md</code> are current</p>
-            <p>To invite the bot, replace the example number with the public application ID. The <code class="inline-code">fluxerly invite</code> command builds the link offline. Open it in Fluxer to choose a community and approve the permissions</p>
+            <p>Replace the example number with the public application ID. The <code class="inline-code">--from bot.ts</code> option estimates permissions from the source without running the bot. Review the permissions before approving the invite in Fluxer</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly agents --check")} />
-        <CommandChip commands={execCommands("fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory")} />
+        <CommandChip commands={execCommands("fluxerly invite 1234567890123456789 --from bot.ts")} />
     </Scene>
 </FeaturePage>
+
+<style>
+    .flag {
+        white-space: nowrap;
+    }
+</style>

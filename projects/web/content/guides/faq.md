@@ -50,7 +50,9 @@ A response without a usable retry delay also fails. Waits of a second or longer 
 
 ## How can a bot be tested without Fluxer?
 
-The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. Its `createTestBot` function runs a bot from the same options object it passes to `runBot`. Tests deliver events, answer requests and check what the bot sent, without a network, token or account. Effect applications use `@neontechspace/fluxerly/effect/testing`. See [Test a bot without Fluxer](/docs/testing/)
+Open the [welcome bot in the Playground](/playground/#welcome) and choose **Events**, then **Member Joined**. The welcome card should appear in the simulated channel. Download the starter ZIP to run the same bot locally with its tests
+
+For an existing project, [test the bot's own commands](/docs/testing/) with `createTestBot` from `@neontechspace/fluxerly/testing` or `@neontechspace/fluxerly/effect/testing`. Tests check confirmed replies separately from failed attempts. No Fluxer account or token is needed
 
 ## Does the bot need sharding?
 

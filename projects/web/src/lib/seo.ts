@@ -12,7 +12,7 @@ const sdkVersion = process.env.DOCS_VERSION ?? sdkPackage.version
 
 export const homeTitle = "Fluxerly.js · Fluxer bot SDK for JavaScript, TypeScript, Effect"
 export const homeDescription =
-    "Build Fluxer bots and applications in JavaScript, TypeScript or Effect. Start with one file and take full control when you need it. Open source by NeonTechSpace"
+    "Build Fluxer bots in JavaScript, TypeScript or Effect with Fluxerly.js. Try a complete bot in the browser, test it offline and download a working project"
 
 // The picture every link preview shows
 export const shareImage = {

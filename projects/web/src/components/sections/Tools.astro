@@ -17,15 +17,15 @@ interface ToolItem {
 // Each tool ends in the page it is read about, or the command that runs it
 const items: ToolItem[] = [
     {
-        title: "Browser SDK Playground",
-        text: `Write and run JavaScript, TypeScript and Effect bots in the browser from built-in starter presets, including Guards & Roles and Confirm & Pages. Trigger HTTP 429, HTTP 403 and WebSocket faults, inspect traffic live and export a runnable ZIP starter`,
-        href: links.playground,
-        link: "Open the Playground",
+        title: "Try a Complete Bot",
+        text: `Open a support ticket as a member, switch to another member and check that the channel is private. Download the edited bot and its tests in one ZIP`,
+        href: `${links.playground}#tickets`,
+        link: "Try Tickets in the Playground",
     },
     {
-        title: "Offline Setup Checks",
-        text: `Run ${code("fluxerly doctor")} offline to catch Node.js, ESM, TypeScript 7, Effect peer, workspace and ${code(".env")} setup mistakes without printing secrets. Opt into read-only ${code("fluxerly verify")} to check a live token and gateway discovery on demand`,
-        commands: execCommands("fluxerly doctor"),
+        title: "Check Setup and Permissions",
+        text: `Run ${code("fluxerly audit")} to check the project and follow local imports for missing permissions. Add ${code("--json")} for a coding agent. Before connecting, ${code("fluxerly doctor --launch")} checks required settings without printing their values`,
+        commands: execCommands("fluxerly audit"),
         href: "/cli/#doctor",
         link: "Explore the CLI",
     },
@@ -37,15 +37,15 @@ const items: ToolItem[] = [
         link: "See Triage Output",
     },
     {
-        title: "Offline Simulator, Source and Test Helpers",
-        text: `Run bots offline in a terminal with ${code("fluxerly simulate")} and export sessions as runnable ${code("node:test")} files. The package also ships full TypeScript source, source maps, editor docs and the ${code("/testing")} entry points`,
+        title: "Save a Session as a Test",
+        text: `Run a local bot with ${code("fluxerly simulate")} in the terminal or ${code("fluxerly dev")} in a browser. Switch channels, simulate a rate limit and save a test that checks the retry delivered one reply`,
         commands: execCommands("fluxerly simulate"),
         href: "/cli/#simulate",
         link: "See the Simulator",
     },
     {
         title: "Agent Rules and Invite CLI",
-        text: `Sync SDK rules into ${code("AGENTS.md")}, ${code("SKILL.md")}, Cursor, Claude and Gemini files with ${code("fluxerly agents")}, or generate bot invite URLs offline with ${code("fluxerly invite")}`,
+        text: `Sync SDK rules into ${code("AGENTS.md")}, ${code("SKILL.md")} and editor settings. Use ${code("fluxerly invite --from bot.ts --check")} to review the permissions before generating an invite`,
         commands: execCommands("fluxerly agents"),
         href: "/cli/#agents",
         link: "All CLI Tools",
@@ -54,10 +54,10 @@ const items: ToolItem[] = [
 
 // The tools in short, under the lead
 const facts = [
-    "Browser playground with starter presets and ZIP export",
-    "Offline doctor checks and opt-in verify",
+    "Tickets, welcomes, reaction roles and moderation",
+    "Offline project checks before adding a token",
     "Agent triage for any coding agent",
-    "Offline simulator, source and test helpers",
+    "Replayable tests for bot actions and replies",
     "Agent rules and invite CLI",
 ]
 ---

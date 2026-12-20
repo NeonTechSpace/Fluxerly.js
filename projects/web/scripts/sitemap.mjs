@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { starterExamples } from "../../sdk/src/internal/starter-data.ts"
 import { isExcludedFromSearch } from "../src/lib/index-policy.mjs"
 import { featureFile, metadataDates, seoFile } from "./sitemap-metadata.mjs"
 
@@ -11,7 +12,11 @@ export { isExcludedFromSearch }
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url))
 const isoDate = /^\d{4}-\d{2}-\d{2}$/
 const commitHash = /^[a-f0-9]{40}$/i
-const sitePaths = ["projects/web/src"]
+// The Playground loads working-tree examples. The examples guide below uses the release snapshot.
+const playgroundExamples = starterExamples
+    .filter((name) => name !== "starter")
+    .map((name) => `projects/sdk/examples/${name}/`)
+const sitePaths = ["projects/web/src", ...playgroundExamples]
 const docsPaths = [
     "projects/web/content",
     "projects/sdk/src",
@@ -442,8 +447,11 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
                 dateRangeFor(siteDates, [
                     "projects/web/src/pages/playground.astro",
                     "projects/web/src/islands/Playground.tsx",
+                    "projects/web/src/islands/PlaygroundWorld.tsx",
+                    "projects/web/src/islands/playground-presets.ts",
                     "projects/web/src/components/playground/",
                     "projects/web/src/lib/playground-",
+                    ...playgroundExamples,
                     ...schema("breadcrumbs"),
                 ]) ?? fallbackRange
             )

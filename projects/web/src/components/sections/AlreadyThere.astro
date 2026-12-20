@@ -37,7 +37,7 @@ const items: Item[] = [
     {
         icon: "testing-flask",
         title: "Tests Without a Token",
-        text: "The <code class=\"inline-code\">createTestBot</code> helper and <code class=\"inline-code\">createTestWorld</code> personas run the bot's own options against an in-memory Fluxer, so tests need no network or account",
+        text: "Run the bot's real commands with <code class=\"inline-code\">createTestBot</code>. A rejected send counts as zero replies, a successful retry counts as one and an unreadable response stays unconfirmed",
         code: 'const replies = await bot.say("!ping")',
         href: "/testing/",
         link: "Explore Offline Testing",

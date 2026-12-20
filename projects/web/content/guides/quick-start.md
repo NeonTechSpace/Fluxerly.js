@@ -1,7 +1,7 @@
 ---
 title: Start a bot
 navTitle: Quick start
-description: Send !ping and receive Pong! from a bot
+description: Try !ping in a browser, test a bot locally without a token and connect it to Fluxer when ready
 search:
     - getting started
     - hello world bot
@@ -9,7 +9,17 @@ search:
     - my first bot
 ---
 
-Before starting, [create a Fluxer bot](/docs/create-a-bot/), copy its token when Fluxer shows it and add the bot to a community. Fluxer shows a token only once, and the project below has a file for it. Fluxerly is tested against Node.js 26.13 or newer
+Open [Commands in the Playground](/playground/#commands), select **Run** and send **!ping**. The bot replies **Pong!** in a simulated channel. No account, token or installation is required
+
+## Try a complete bot
+
+1. In **Complete Bots**, choose **Tickets**. Run the bot and send `!ticket` as **Member**
+2. Select the new ticket channel. In **World**, check who can view it. The requester and staff should have access. **Other Member** should not
+3. Choose **Chat**, switch to **Moderator**, select the ticket channel and send `!close`. The ticket should disappear while the original channel remains
+
+For a bot that reacts to events, choose **Welcome** and run it. Select **Events** and **Member Joined** to trigger a greeting without a second account
+
+From **Code**, choose **Download Starter (.zip)** to keep the project. To include a test of the recorded steps, choose **Share** and **Download Tests**. Review the files and expected results, then run `npm install` and `npm test` in the extracted folder with Node.js 26.13 or newer. Continue with [Test locally](/docs/quick-start/#test-locally) or [generate a fresh project](/docs/quick-start/#generate-the-project)
 
 ## Generate the project
 
@@ -24,13 +34,31 @@ cd my-bot
 
 Pass a directory or pick a bundled example directly (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets` or `welcome`), such as `npx @neontechspace/fluxerly init my-bot --example moderation`. Adding `--template js`, `--template ts` or `--template effect` skips the language prompt
 
-The JavaScript and TypeScript starter templates write the bot shown below, and the Effect template writes the [Effect starter bot](/docs/effect-first-bot/). Each template adds a test, an `AGENTS.md` file and an empty `.env` file when one does not already exist, then installs dependencies and prints the remaining steps
+The JavaScript and TypeScript starter templates write the bot shown below, and the Effect template writes the [Effect starter bot](/docs/effect-first-bot/). Each template adds a test, an `AGENTS.md` file and a `.env.example` with the settings the example uses. The generator creates `.env` if needed, installs dependencies and prints the remaining steps
 
 The folder may already hold the `.env` and `.gitignore` that the [manual setup](/docs/quick-start/#2-save-the-token) describes. The command keeps the `.env` and its token, adds `node_modules` and `.env` to the `.gitignore` when they are missing and leaves the rest of that file as it is. When any other file that the command writes already exists, such as `package.json` or `bot.js`, it stops without writing anything
 
-Set `FLUXER_BOT_TOKEN` in `.env` to the bot token. Check the bot offline with `npm test`, `pnpm test` or `bun run test`, or chat with it locally in a terminal with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) without a token or network. To experiment in the browser first, open the [Playground](/playground/) and download a runnable ZIP starter
+## Test locally
 
-Start the live bot with `npm start`, `pnpm start` or `bun run start` and continue with [Try it](/docs/quick-start/#try-it). While editing, run `npm run dev`, `pnpm dev` or `bun run dev` so Node.js restarts the bot after each saved change
+Leave the token blank. After installing dependencies, run the commands for the desired workflow in the project folder
+
+| Task | npm | pnpm | Bun |
+| --- | --- | --- | --- |
+| Run the tests | `npm test` | `pnpm test` | `bun run test` |
+| Open the local Playground | `npm run playground` | `pnpm run playground` | `bun run playground` |
+| Chat in the terminal | `npm run simulate` | `pnpm run simulate` | `bun run simulate` |
+
+Use the [simulator](/docs/cli/#simulate-a-bot-offline-with-simulate) to try a command from the chosen example. For the default starter, send `!ping`, then `:fault 403` and another `!ping`. The first reply arrives. The second send fails because the simulator denies permission. Type `:quit` to exit
+
+## Connect a generated bot
+
+[Create a Fluxer bot](/docs/create-a-bot/), copy the token while it is visible and invite the bot to a community. For a downloaded project, copy `.env.example` to `.env` first if needed. Set `FLUXER_BOT_TOKEN` in `.env` and fill in any [example settings](/docs/examples/). Run [the launch check](/docs/cli/#check-setup-offline-with-doctor) to catch missing settings locally
+
+```command
+{"kind":"exec","command":"fluxerly doctor --launch"}
+```
+
+Start the live bot with `npm start`, `pnpm start` or `bun run start`. The `dev` script also connects to Fluxer and restarts the live bot on each save. For the default starter, continue with [Try it](/docs/quick-start/#try-it)
 
 ## Set up the project by hand
 
@@ -59,7 +87,7 @@ When a coding agent helps write the bot, copy the SDK's rules for it into the pr
 
 ### 2. Save the token
 
-Save the token in a file named `.env` in the bot's folder:
+For a live connection, [create a Fluxer bot](/docs/create-a-bot/) and save its token in a file named `.env` in the bot's folder:
 
 ```text
 FLUXER_BOT_TOKEN=paste-the-token-here

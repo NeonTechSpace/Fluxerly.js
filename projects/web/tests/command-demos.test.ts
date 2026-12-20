@@ -53,6 +53,7 @@ test("the displayed assertions count rejected sends only when checking attempts"
             const check = {
                 [method]: (command: string) => bot[method](command, { timeoutMs: 5_000 }),
                 failures: bot.failures,
+                requests: bot.requests,
             }
             await runInNewContext(`(async () => { ${outcome.output} })()`, { bot: check, assert })
             assert.equal(fault.requests().length, 1)

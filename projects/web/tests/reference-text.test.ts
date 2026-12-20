@@ -7,6 +7,7 @@ import { test } from "node:test"
 import type { Codes, Entry, Member, Signature } from "../src/lib/reference.ts"
 import type { Endpoints } from "../src/lib/endpoints.ts"
 import { checkedText, codesMarkdown, endpointsMarkdown, firstSentence, referenceText, referenceTextProblems, shownSentence, tasksMarkdown } from "../src/lib/reference-text.ts"
+import { siteOrigin } from "../src/lib/site-address.mjs"
 
 const context = { about: "Fixture", absolute: (url: string) => `https://example.test${url}` }
 const stringType = "string"
@@ -148,6 +149,18 @@ function verifyBuiltOnManyInDist(distDir: URL) {
     if (existsSync(nightlyRoot)) roots.push({ url: nightlyRoot, label: "dist/docs/nightly" })
     for (const root of roots) verifyBuiltOnManyRoot(root.url, root.label, false)
 }
+
+test("the examples guide and combined Markdown keep Playground links usable away from the site", () => {
+    const dist = new URL("../dist/", import.meta.url)
+    // Published snapshots can predate the complete bot presets
+    const publicBuild = existsSync(new URL("_redirects", dist))
+    for (const file of ["docs/examples.md", "docs/llms-full.txt"]) {
+        const markdown = readFileSync(new URL(file, dist), "utf8")
+        const links = [...markdown.matchAll(/\]\(([^)\s]+)\)/g)].map((match) => match[1]!)
+        assert.equal(links.find((url) => /^\/(?!\/)/.test(url)), undefined, file)
+        if (!publicBuild) assert.ok(links.includes(`${siteOrigin}/playground/#tickets`), file)
+    }
+})
 
 test("the generated model gives a text reference and task list with no problems", () => {
     const model = JSON.parse(readFileSync(new URL("../content/reference/model.json", import.meta.url), "utf8")) as { entries: Entry[] }

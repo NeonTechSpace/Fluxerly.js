@@ -226,7 +226,9 @@ describe("isolated snippet runs", { concurrency: snippetConcurrency }, () => {
         const { steps } = JSON.parse(session.output) as {
             steps: { persona: string; delivered: { content: string }[]; requests: { status: number }[] }[]
         }
-        assert.deepEqual(steps.map((step) => step.persona), prompts.map((match) => match[1]))
+        // A prompt shows who is speaking before the command. A :persona step reports the new speaker
+        const speakers = steps.map((_, index) => steps[index - 1]?.persona ?? "owner")
+        assert.deepEqual(speakers, prompts.map((match) => match[1]))
         assert.deepEqual(steps.flatMap((step) => step.delivered.map((message) => message.content)), replies)
         assert.deepEqual(steps.flatMap((step) => step.requests.map((request) => request.status)), [200, 429, 200])
         assert.deepEqual(readFileSync(starter), original)

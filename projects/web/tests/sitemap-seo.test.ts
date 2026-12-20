@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { apiRoutePrefixes, buildSitemap, isExcludedFromSearch, routeLastmodResolver, sitemapPaths } from "../scripts/sitemap.mjs"
 import { featureFile, metadataDates, seoFile } from "../scripts/sitemap-metadata.mjs"
 import { featurePages } from "../src/lib/links.ts"
+import { isCompleteBotPreset, playgroundPresets } from "../src/islands/playground-presets.ts"
 import {
     completeGraph,
     docsIndexGraph,
@@ -198,6 +199,41 @@ test("publisher and graph changes update only affected site pages and never reda
     assert.equal(date("/docs/"), "2026-11-02")
     assert.equal(date("/docs/testing/"), "2026-11-01")
     assert.equal(date("/docs/faq/"), undefined)
+})
+
+// A mistyped bot link would still return HTTP 200 and quietly load the default editor
+function checkPlaygroundTarget(target: URL, source: string) {
+    if (target.pathname !== "/playground/" || !target.hash || target.hash.startsWith("#s=")) return
+    const id = target.hash.slice(1)
+    assert.ok(
+        isCompleteBotPreset(id) || playgroundPresets.some((preset) => preset.id === id),
+        `${source} links unknown Playground bot ${target.href}`,
+    )
+}
+
+test("GitHub and npm Playground links resolve to real bots", () => {
+    for (const path of ["../../../docs/README.md", "../../sdk/README.md"]) {
+        const markdown = readFileSync(new URL(path, import.meta.url), "utf8")
+        for (const [url] of markdown.matchAll(/https:\/\/fluxerly\.neontechspace\.com\/playground\/#[^\s"')<>]+/g)) {
+            checkPlaygroundTarget(new URL(url), path)
+        }
+    }
+})
+
+test("the Playground tracks the examples it runs while the examples guide keeps its release date", () => {
+    const snapshot = new Map([["projects/sdk/examples/tickets/bot.ts", "2026-11-01"]])
+    const site = new Map([
+        ["projects/web/src/pages/playground.astro", "2026-11-02"],
+        ["projects/sdk/examples/tickets/bot.ts", "2026-11-03"],
+        ["projects/sdk/examples/starter/bot.ts", "2026-11-05"],
+        ["projects/sdk/src/internal/invite-command.ts", "2026-11-06"],
+    ])
+    const date = routeLastmodResolver(site, undefined, snapshot)
+    assert.equal(date("/playground/"), "2026-11-03")
+    site.set("projects/web/src/islands/PlaygroundWorld.tsx", "2026-11-04")
+    assert.equal(date("/playground/"), "2026-11-04")
+    assert.equal(date("/docs/examples/"), "2026-11-01")
+    assert.equal(date("/"), undefined)
 })
 
 test("authored API pages use their own website edits only with known snapshot history", () => {
@@ -608,6 +644,7 @@ test("built site sitemap has zero thin pages, zero near-duplicates, zero crawl/J
                 assert.ok(relTokens.includes("nofollow"), `${pathname} links excluded target ${rawHref} without rel="nofollow"`)
             } else {
                 assert.ok(listedSet.has(target.pathname), `${pathname} links missing or noncanonical page ${rawHref}`)
+                checkPlaygroundTarget(target, pathname)
                 if (target.pathname.startsWith("/docs/") && target.hash) docsLinks.set(target.href, pathname)
             }
         }

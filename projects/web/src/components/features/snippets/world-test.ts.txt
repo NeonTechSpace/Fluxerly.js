@@ -22,7 +22,7 @@ test("personas, reactions, one-shot faults and gateway commands", async () => {
     const replies = await bot.say("!ping", { persona: "owner" })
     assert.deepEqual(bot.failures(), [])
     assert.equal(rateLimited.requests().length, 1)
-    assert.equal(replies.at(-1)?.content, "Pong!")
+    assert.deepEqual(replies.map((reply) => reply.content), ["Pong!"])
 
     // Answer outgoing opcode 4 voice join commands from the fake gateway
     bot.gateway.onCommand(4, (_command, controls) => {

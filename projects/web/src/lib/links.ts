@@ -31,6 +31,7 @@ export type GuideSlug =
     | "deploying"
     | "edge-and-dashboards"
     | "events-and-collectors"
+    | "examples"
     | "history-and-cache"
     | "production-checklist"
     | "production-patterns"
@@ -149,9 +150,9 @@ export const featurePages = [
     {
         slug: "testing",
         title: "Test Fluxer Bots Offline",
-        summary: "Simulate rate limits and permission errors, then check which replies arrive without using a token or a network",
+        summary: "Try a private ticket as two different members. Check who can see it and which replies arrive without a live token",
         seoTitle: "Test Fluxer Bots Without a Token or Network · Fluxerly.js",
-        seoDescription: "Run real Fluxer bot tests against an in-memory Fluxer gateway and HTTP server with createTestBot, fixtures and a manual test clock",
+        seoDescription: "Test a Fluxer bot offline with createTestBot. Check private channel access, confirmed replies and retries, then advance time to test cooldowns",
         accent: "violet",
     },
     {
@@ -181,9 +182,9 @@ export const featurePages = [
     {
         slug: "cli",
         title: "Fluxer Bot CLI Tools",
-        summary: "Generate a starter, check its setup and turn a simulated conversation into a repeatable test",
-        seoTitle: "CLI, Doctor and Simulator for Fluxer Bots · Fluxerly.js",
-        seoDescription: "Scaffold Fluxer bots, check project setup offline with doctor, run opt-in token verification, simulate locally and bundle redacted agent triage",
+        summary: "Create a bot, check the permissions it needs and save a simulated conversation as a test",
+        seoTitle: "Fluxer Bot CLI · Setup, Permissions and Simulation · Fluxerly.js",
+        seoDescription: "Create a Fluxer bot from the terminal. Check setup and invite permissions with fluxerly audit, simulate a rate limit and save a repeatable test",
         accent: "cyan",
     },
 ] as const

@@ -6,11 +6,12 @@
 
 interface Props {
     log: string
+    caption?: string
     // Accessible name of the excerpt
     label: string
 }
 
-const { log, label } = Astro.props
+const { log, label, caption = "Terminal" } = Astro.props
 
 type Field = { key: string; value: string }
 type Nested =
@@ -105,7 +106,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
 ---
 
 <figure class="log-panel glass">
-    <figcaption class="bar"><span class="file">Terminal</span></figcaption>
+    <figcaption class="bar"><span class="file">{caption}</span></figcaption>
     <div class="records" tabindex="0" role="group" aria-label={label}>
         {
             entries.map((entry) => (

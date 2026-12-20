@@ -8,6 +8,7 @@ Find a task below and follow its link to the guide section or reference page tha
 
 ## Start
 
+- [Try a complete ticket bot in the browser without a token](/playground/#tickets)
 - [Create a Fluxer application and get its token](/docs/create-a-bot/)
 - [Add the bot to a community](/docs/create-a-bot/#3-invite-the-bot-to-a-community)
 - [Run a first bot that answers !ping](/docs/quick-start/)
@@ -15,7 +16,7 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Understand clients, events, Results and caches](/docs/core-concepts/)
 - [See patterns that work differently in Fluxerly](/docs/different-patterns/)
 - [Run code when the bot is connected](/docs/starter-lifetime/#run-code-once-the-bot-is-connected)
-- [Copy a complete example bot](/docs/examples/)
+- [Download a bot for welcomes, moderation, reaction roles or tickets](/docs/examples/)
 
 ## Messages
 
@@ -96,6 +97,9 @@ Find a task below and follow its link to the guide section or reference page tha
 ## Testing
 
 - [Test a bot without Fluxer](/docs/testing/)
+- [Check a member's access to a private channel](/docs/testing/#seed-a-stateful-community-with-createtestworld)
+- [Separate confirmed replies from send attempts](/docs/testing/#inspect-what-the-bot-sent)
+- [Save a simulation as a regression test](/docs/testing/#simulate-locally-and-export-tests)
 - [Test a runBot bot with its own options](/docs/testing/#share-the-bots-options-with-its-tests)
 - [Test handlers registered with client.on](/docs/testing/#test-handlers-registered-with-clienton)
 - [Look up the test client](/docs/api/testing/)
@@ -113,6 +117,7 @@ Find a task below and follow its link to the guide section or reference page tha
 
 ## Help
 
+- [Check project setup and invite permissions with fluxerly audit](/docs/cli/#check-a-project-with-audit)
 - [Check project setup offline with fluxerly doctor](/docs/cli/#check-setup-offline-with-doctor)
 - [Investigate a bug with fluxerly triage](/docs/cli/#investigate-failures-with-triage)
 - [Match a log line with its fix](/docs/troubleshooting/#match-a-log-line-with-its-fix)

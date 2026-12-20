@@ -2,6 +2,10 @@
     "about": "Behavior docs search must keep on the built index, which scripts/checks/search.mjs checks after the query sets. readAs is how search must read the query, null for as typed, so a real word is never rewritten. suggestion is a correction it may only offer. first is the place the first result must open, and top3 lists places one of which must be among the first three results",
     "cases": [
         { "q": "fluxerlyjs", "readAs": null, "first": "/docs/", "why": "The SDK name without the dot opens the docs overview" },
+        { "q": "audit --json", "first": "/docs/cli/", "why": "A project audit flag distinguishes the command from community audit logs" },
+        { "q": "invite --check", "first": "/docs/cli/", "why": "A permission check needs the command that inspects the bot source" },
+        { "q": "confirmed deliveries", "first": "/docs/testing/", "why": "Bot tests distinguish attempted sends from delivered replies" },
+        { "q": "download project", "first": "/docs/examples/", "why": "The example bots include downloadable projects with tests" },
         { "q": "send embd", "readAs": "send embed", "first": "/docs/messages/#build-an-embed", "why": "A clear typo is read before pages that miss a word are tried" },
         { "q": "colector", "readAs": "collector", "why": "A missing letter is a typo" },
         { "q": "event listener", "top3": ["/docs/core-concepts/#events-and-handlers", "/docs/events-and-collectors/", "/docs/api/js-ts/client/#on"], "why": "A reader's word finds the docs' own" },

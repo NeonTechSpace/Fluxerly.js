@@ -1,15 +1,15 @@
 ---
 title: "Build a Fluxer bot"
 navTitle: "Overview"
-description: "Start a Fluxer bot, explore SDK architecture and read the API reference for JavaScript, TypeScript and Effect"
+description: "Try a Fluxerly.js (FluxerlyJS) bot without a token, test channel access and download a working project in JavaScript, TypeScript or Effect"
 ---
 
-Fluxerly.js is a Fluxer-native ESM SDK for Node.js 26.13 or newer. Follow these steps to go from an empty folder to a tested, running bot:
+The Playground runs in a browser. Local projects use ES modules and Node.js 26.13 or newer
 
-1. [Create a bot](/docs/create-a-bot/): Register a Fluxer application, copy its bot token and generate an invite URL with the required permissions
-2. [Quick start](/docs/quick-start/): Scaffold a starter project, store the token in `.env` and test `!ping` locally or against Fluxer
-3. [Use the Fluxerly CLI](/docs/cli/): Scaffold examples with `fluxerly init`, verify setup offline with `fluxerly doctor`, simulate bots locally with `fluxerly simulate` and inspect failures with `fluxerly triage`
-4. [Open the Playground](/playground/): Run and edit Fluxer bots directly in the browser against an in-memory community with no token required, or browse complete [example bots](/docs/examples/) and the [small bot walkthrough](/docs/small-bot/)
+1. [Send a ping in the Playground](/playground/#commands) without a token or [open a private ticket](/playground/#tickets) and switch members to check access
+2. Pick a [complete example bot](/docs/examples/), download the starter ZIP with its tests and follow the [quick start](/docs/quick-start/) to run it locally
+3. Use the [Fluxerly CLI](/docs/cli/) to check setup and permissions with `fluxerly audit` and try commands with `fluxerly simulate`
+4. [Create a bot](/docs/create-a-bot/) to connect to Fluxer. Register an application, save the token and invite the bot to a community
 
 ## How the SDK is structured
 
@@ -18,7 +18,7 @@ Every bot shares one gateway, REST queue, rate-limit handler, caching layer and 
 - **Default JavaScript and TypeScript API:** Imported from `@neontechspace/fluxerly`, using `async` functions and explicit [`Result`](/docs/glossary/#result) values for expected Fluxer or network failures instead of uncaught exceptions. Call `orThrow` when throwing fits better, or return a result from a handler so the SDK reports it automatically
 - **Optional native Effect 4 API:** Imported from `@neontechspace/fluxerly/effect`, exposing the same client, commands, collectors and supervision with typed error channels, scoped resource cleanup and `Layer` composition
 - **Built-in prefix command router:** Registers commands, groups, typed arguments, permission guards, cooldowns and generated help pages inside `runBot` or standalone routers
-- **In-memory test harness:** Runs real decoders, caches, commands and handlers against an in-memory Fluxer gateway and HTTP transport with `createTestBot`, `createTestClient` and `createTestWorld`, without a token or live network
+- **[Offline testing](/docs/testing/):** Use `createTestWorld` to check permissions and `createTestBot` to tell confirmed replies apart from failed sends and retries. The [small bot walkthrough](/docs/small-bot/) shows how to share one bot between tests and live use
 - **Production supervision and CLI:** Adds automatic sharding, session resume, graceful shutdown draining, multi-process supervision and the bundled `fluxerly` CLI for scaffolding, offline setup checks, simulation and triage
 
 ## Install and run a first bot

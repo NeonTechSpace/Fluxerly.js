@@ -39,6 +39,7 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
         {Astro.url.pathname === "/" && <link rel="preload" as="image" type="image/avif" fetchpriority="high" href={mascotArt.smallAvif} imagesrcset={mascotAvifSrcset} imagesizes={mascotSizes} />}
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
         {(Astro.url.pathname === "/" || Astro.url.pathname === "/playground/") && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
+        <slot name="head" />
         <Seo title={title} description={description} noindex={noindex} graph={graph} />
         <PageTransitions />
         <!-- The homepage's first frame waits for the whole hero, so a reload never shows the header alone, with the conductor gone,

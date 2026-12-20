@@ -20,8 +20,8 @@ const accent = "violet"
 <FeaturePage slug="testing" companion="testing-flask" companionAlt="A lab flask with a large checkmark on it">
     <Fragment slot="title">Test Fluxer Bots <span class="hi">Offline</span></Fragment>
     <Fragment slot="links">
-        <a class="prose-link go-link" href={`${links.playground}#resilience`}>
-            Try a Rate Limit in the Playground
+        <a class="prose-link go-link" href={`${links.playground}#tickets`}>
+            Test a Private Ticket
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
         <a class="prose-link go-link" href="/cli/#simulate">
@@ -42,8 +42,8 @@ const accent = "violet"
     <Scene id="first-test" step={2} side="right" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="Write a First Test">
         <Fragment slot="title">Check the Reply</Fragment>
         <Fragment slot="text">
-            <p>Once the bot is ready, <code class="inline-code">bot.say("!ping")</code> sends a message as a test user. The built-in Node.js test runner checks that the bot tried to send exactly one <code class="inline-code">Pong!</code></p>
-            <p>The list includes rejected sends. To check which replies reached the channel, use <code class="inline-code">bot.turn("!ping")</code> and inspect <code class="inline-code">turn.replies</code></p>
+            <p>Once the bot is ready, <code class="inline-code">bot.say("!ping")</code> sends a message as a test user. The test checks that the channel received exactly one <code class="inline-code">Pong!</code></p>
+            <p>Only confirmed replies appear in the list. Use <code class="inline-code">bot.requests()</code> to count send attempts, including rejected requests and retries</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A first test" code={firstTest} />
         <CommandChip command="node --test --test-timeout=30000 --test-force-exit" />
@@ -73,7 +73,7 @@ const accent = "violet"
             <p>In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
             <p>When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
             <p>In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, select 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
-            <p>The CLI uses the same test world. A <code class="inline-code">fluxerly simulate</code> session can become a <code class="inline-code">node:test</code> file</p>
+            <p>Test worlds check permissions by default. In the <a class="prose-link" href={`${links.playground}#tickets`}>ticket bot</a>, send <code class="inline-code">!ticket</code>, enter the new channel and switch to Other Member. Only the requester and staff should see the conversation</p>
         </Fragment>
         <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
