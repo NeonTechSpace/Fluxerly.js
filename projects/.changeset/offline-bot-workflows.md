@@ -8,6 +8,8 @@ The testing APIs now count confirmed deliveries in `say()`, `react()` and `turn(
 
 Test worlds enforce permissions by default with a non-administrator bot. Set `botPermissions` to the permissions the bot actually needs. Use `world.permissionsFor(persona, channelId)` to check who has access. The `recordedEffects` helper captures results for replay
 
+Custom implementations of `TestWorld` must provide `enforcePermissions` and `permissionsFor`. Worlds created with `createTestWorld()` already include both
+
 Member timeouts use the client clock for both setting and checking expiry. Advancing a simulated clock also restores voting when a timeout ends
 
 ### Check a bot before connecting

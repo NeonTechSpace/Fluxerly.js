@@ -6,6 +6,8 @@
 
 Use `roles.fetchMemberCounts(guildId)` with ManageRoles to read member counts by role ID. The everyone role is omitted. Fluxer may return counts up to 30 seconds old
 
+Custom implementations and test doubles of `Roles` must add `fetchMemberCounts` in both the default and Effect APIs
+
 Role snapshots now require `managed`. Set it to false in fixtures for ordinary roles. Check `tags?.botId` for ownership. Fluxer controls managed membership and refuses deletion while the bot remains in the community. The new SDK error codes are `managedRoleCannotBeAssigned` and `managedRoleCannotBeDeleted`
 
 In test worlds, enable `SELF_ASSIGNABLE_ROLES` for editing role sections and `SELF_ASSIGNABLE_ROLES_ENABLED` for picking roles. Members can leave a role after losing the prerequisite. Check the permissions a role grants before offering it to members
