@@ -321,8 +321,15 @@ describe.each(modes)("%s test client waits", (mode) => {
         expect(replies.requests()).toEqual([])
 
         await driver.emit("MESSAGE_CREATE", driver.fixtures.message({ content: "!ping" }))
-        // The response handler has not answered yet, so the client is still busy
-        await expect(driver.idle({ timeoutMs: 50 })).rejects.toBeInstanceOf(TestTimeoutError)
+        // A pending response should keep the client busy without polling on every event loop turn
+        const turns = vi.spyOn(globalThis, "setImmediate")
+        try {
+            await expect(driver.idle({ timeoutMs: 50 })).rejects.toBeInstanceOf(TestTimeoutError)
+            // Allow extra scheduler work while catching the thousands of callbacks a busy loop would schedule
+            expect(turns.mock.calls.length).toBeLessThan(200)
+        } finally {
+            turns.mockRestore()
+        }
         response.resolve()
         await driver.idle()
         expect(replies.requests()).toHaveLength(1)

@@ -9,6 +9,9 @@
  */
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { LogRecord } from "#sdk/logging"
+import { trackAttempt, type AttemptRecord } from "../attempt-record.js"
+import { identifier, record } from "../decode/primitives.js"
+import { validateGatewayMessage } from "../message.js"
 import { normalizeText } from "../text-normalize.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
@@ -124,18 +127,16 @@ export interface TestReplies {
     readonly author: WireUser
 }
 
-const isMessageSend = (request: Pick<TestRequest, "method" | "path">) =>
-    request.method === "POST" && pathPattern("/channels/:channel/messages")(request.path)
-const isMessageEdit = (request: Pick<TestRequest, "method" | "path">) =>
-    request.method === "PATCH" && pathPattern("/channels/:channel/messages/:message")(request.path)
+const sendPath = pathPattern("/channels/:channel/messages")
+const editPath = pathPattern("/channels/:channel/messages/:message")
 
 /** Build the message a send or edit request describes, echoing the fields a bot usually sets as Fluxer stores them */
-function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean, overrideId?: string): WireMessage {
+function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean): WireMessage {
     const [, , channelId, , messageId] = request.path.split("/")
     const body =
         typeof request.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
     const { guild_id: _, ...message } = replies.fixtures.message({
-        id: edit ? messageId! : (overrideId ?? replies.fixtures.nextId()),
+        id: edit ? messageId! : replies.fixtures.nextId(),
         channel_id: channelId!,
         author: replies.author,
         content: typeof body.content === "string" ? normalizeText(body.content) : "",
@@ -147,15 +148,54 @@ function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean
     return Object.freeze(message)
 }
 
-/** Extract the wire message ID from a 2xx JSON response description so sentMessages preserves the server-assigned ID */
-function responseMessageId(response: TestResponse): string | undefined {
-    if (response instanceof Response || typeof response !== "object" || response === null) return undefined
-    const status = response.status ?? (response.body === undefined ? 204 : 200)
-    if (status < 200 || status >= 300) return undefined
-    const { body } = response
-    if (typeof body !== "object" || body === null) return undefined
-    const id = (body as { id?: unknown }).id
-    return typeof id === "string" ? id : undefined
+/**
+ * A response can arrive long after the request was handed to a matcher, route or waiter. Keep its diagnostics on
+ * that very request without adding response data to JSON request logs. In particular, never infer a delivery by
+ * matching observer events with requests on the same route, or by inspecting a world after a message was deleted
+ */
+function recordRequest(base: TestRequest, signal: AbortSignal | null | undefined, fixtures: Fixtures) {
+    const send = base.method === "POST" && sendPath(base.path)
+    const edit = base.method === "PATCH" && editPath(base.path)
+    let id: string | undefined
+    let message: WireMessage | undefined
+    const attempt: AttemptRecord & { status?: number } = {
+        received(value) {
+            if (!record(value) || !identifier(value.id)) return
+            id = value.id
+            if (!send && !edit) return
+            const [, , channelId, , messageId] = base.path.split("/")
+            if (value.channel_id !== channelId || (edit && value.id !== messageId)) return
+            // Low-level rest.request accepts arbitrary JSON, even for the channel message routes
+            if (!validateGatewayMessage(value, "MESSAGE_UPDATE")) return
+            // The REST decoder treats a missing or null collection as empty. Keep the wire fixture arrays usable
+            // for assertions even when a custom responder omits fields or explicitly returns null
+            const snapshot = fixtures.message({
+                ...value,
+                ...(value.embeds === null ? { embeds: [] } : {}),
+                ...(value.attachments === null ? { attachments: [] } : {}),
+                ...(value.stickers === null ? { stickers: [] } : {}),
+            })
+            if (value.guild_id === undefined) {
+                const { guild_id: _, ...withoutGuild } = snapshot
+                message = Object.freeze(withoutGuild)
+            } else message = Object.freeze(snapshot)
+        },
+    }
+    if (signal) trackAttempt(signal, attempt)
+    const request = Object.freeze(
+        Object.defineProperties(base, {
+            responseStatus: { get: () => attempt.status },
+            outcome: { get: () => attempt.outcome },
+            responseId: { get: () => (attempt.outcome === "success" ? id : undefined) },
+            sentMessage: { get: () => (send && attempt.outcome === "success" ? message : undefined) },
+            editedMessage: { get: () => (edit && attempt.outcome === "success" ? message : undefined) },
+        }),
+    )
+    return { request, attempt, send, edit }
+}
+
+function escapeRegExpSegment(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
 /** Compile a string path pattern, where :name matches one segment */
@@ -164,15 +204,14 @@ function pathPattern(pattern: string): (path: string) => boolean {
     if (!pattern.startsWith("/"))
         throw new ConfigurationError("configuration", "Test request paths must start with / or be absolute http URLs")
     const expected = pattern.split("/")
-    return (path) => {
-        const actual = path.split("/")
-        return (
-            actual.length === expected.length &&
-            expected.every((segment, index) =>
-                segment.startsWith(":") && segment.length > 1 ? actual[index] !== "" : segment === actual[index],
-            )
-        )
+    if (!expected.some((segment) => segment.startsWith(":") && segment.length > 1)) {
+        return (path) => path === pattern
     }
+    const source = `^${expected
+        .map((segment) => (segment.startsWith(":") && segment.length > 1 ? "[^/]+" : escapeRegExpSegment(segment)))
+        .join("/")}$`
+    const compiled = new RegExp(source)
+    return (path) => compiled.test(path)
 }
 
 function methodPattern(method: unknown): ((request: TestRequest) => boolean) | undefined {
@@ -183,9 +222,20 @@ function methodPattern(method: unknown): ((request: TestRequest) => boolean) | u
     return (request) => request.method === expected
 }
 
+function compileRegExpMatcher(matcher: RegExp): (value: string) => boolean {
+    const cloned = new RegExp(matcher.source, matcher.flags)
+    return (value: string) => {
+        cloned.lastIndex = 0
+        return cloned.test(value)
+    }
+}
+
 function compileMatcher(matcher: TestRequestMatcher): (request: TestRequest) => boolean {
     if (typeof matcher === "function") return (request) => (matcher(request) as unknown) === true
-    if (matcher instanceof RegExp) return (request) => new RegExp(matcher.source, matcher.flags).test(request.path)
+    if (matcher instanceof RegExp) {
+        const matchPath = compileRegExpMatcher(matcher)
+        return (request) => matchPath(request.path)
+    }
     let method: unknown
     let path: unknown
     if (typeof matcher === "string") {
@@ -203,11 +253,7 @@ function compileMatcher(matcher: TestRequestMatcher): (request: TestRequest) => 
         )
     const methodMatches = methodPattern(method)
     const pathMatches =
-        path instanceof RegExp
-            ? (value: string) => new RegExp(path.source, path.flags).test(value)
-            : typeof path === "string"
-              ? pathPattern(path)
-              : undefined
+        path instanceof RegExp ? compileRegExpMatcher(path) : typeof path === "string" ? pathPattern(path) : undefined
     if (!pathMatches)
         throw new ConfigurationError("configuration", "Test request matcher paths must be strings or RegExps")
     return (request) => (methodMatches?.(request) ?? true) && pathMatches(request.path)
@@ -311,12 +357,6 @@ export class TestHttp implements TestRest {
     readonly #requests: TestRequest[] = []
     /** Pending next calls of every route, failed with ClientClosedError when the transport closes */
     readonly #waits = new Set<(error: unknown) => void>()
-    /** Messages described by recorded sends, built once when the automatic reply or sentMessages first needs them */
-    readonly #sent = new WeakMap<TestRequest, WireMessage>()
-    /** Messages described by recorded edits, built once when the automatic edit reply or turn summary needs them */
-    readonly #edited = new WeakMap<TestRequest, WireMessage>()
-    /** Final HTTP status returned for each recorded request, when answered with a Response */
-    readonly #status = new WeakMap<TestRequest, number>()
     #inFlight = 0
     #closed = false
 
@@ -470,32 +510,11 @@ export class TestHttp implements TestRest {
         return Object.freeze([...this.#requests])
     }
 
-    /** The messages described by the message sends among these requests, in order */
+    /** Confirmed deliveries in request order, including messages that have since been edited or deleted */
     sentMessages(requests: readonly TestRequest[]): readonly WireMessage[] {
-        return Object.freeze(requests.filter(isMessageSend).map((request) => this.#sentMessage(request)))
-    }
-
-    /** The wire message recorded for one message send request */
-    sentMessage(request: TestRequest): WireMessage {
-        return this.#sentMessage(request)
-    }
-
-    /** The wire message recorded for one message edit request */
-    editedMessage(request: TestRequest): WireMessage {
-        let message = this.#edited.get(request)
-        if (!message) this.#edited.set(request, (message = echoedMessage(this.replies, request, true)))
-        return message
-    }
-
-    /** The HTTP status returned for a recorded request, when answered with a Response */
-    responseStatus(request: TestRequest): number | undefined {
-        return this.#status.get(request)
-    }
-
-    #sentMessage(request: TestRequest): WireMessage {
-        let message = this.#sent.get(request)
-        if (!message) this.#sent.set(request, (message = echoedMessage(this.replies, request, false)))
-        return message
+        const messages: WireMessage[] = []
+        for (const { sentMessage } of requests) if (sentMessage) messages.push(sentMessage)
+        return Object.freeze(messages)
     }
 
     /** The fetch-compatible function passed to the client's transport option */
@@ -547,16 +566,20 @@ export class TestHttp implements TestRest {
             this.#recordFailure(error, base, `A test request matcher failed on ${base.method} ${base.path}`)
             throw error
         }
-        const recorded: TestRequest = Object.freeze({ ...base, matched: route !== undefined })
+        const {
+            request: recorded,
+            attempt,
+            send,
+            edit,
+        } = recordRequest({ ...base, matched: route !== undefined }, init.signal, this.replies.fixtures)
         this.#requests.push(recorded)
-        if (!route && isMessageSend(recorded)) {
-            this.#status.set(recorded, 200)
-            return Response.json(this.#sentMessage(recorded))
+        if (!route && send) {
+            attempt.status = 200
+            return Response.json(echoedMessage(this.replies, recorded, false))
         }
-        if (!route && isMessageEdit(recorded)) {
+        if (!route && edit) {
             const edited = echoedMessage(this.replies, recorded, true)
-            this.#edited.set(recorded, edited)
-            this.#status.set(recorded, 200)
+            attempt.status = 200
             return Response.json(edited)
         }
         if (!route) {
@@ -568,7 +591,7 @@ export class TestHttp implements TestRest {
                 status: 404,
                 fields: { method: recorded.method, path: recorded.path },
             })
-            this.#status.set(recorded, 404)
+            attempt.status = 404
             return Response.json(
                 { code: "NOT_FOUND", message: `No test response matches ${recorded.method} ${recorded.path}` },
                 { status: 404 },
@@ -586,15 +609,13 @@ export class TestHttp implements TestRest {
         // A registered Response answers every match lazily without stalling unread cancellation on its tee
         if (typeof response !== "function") {
             const httpResponse = response instanceof Response ? cloneStaticResponse(response) : toResponse(response)
-            this.#status.set(recorded, httpResponse.status)
-            this.#recordMessageResponse(recorded, response)
+            attempt.status = httpResponse.status
             return httpResponse
         }
         try {
             const resolved = await settle(Promise.resolve(response(recorded)))
             const httpResponse = toResponse(resolved)
-            this.#status.set(recorded, httpResponse.status)
-            this.#recordMessageResponse(recorded, resolved)
+            attempt.status = httpResponse.status
             return httpResponse
         } catch (error) {
             if (error instanceof HeldRequestRejection) throw error.reason
@@ -606,32 +627,6 @@ export class TestHttp implements TestRest {
                 `The test response handler for ${recorded.method} ${recorded.path} failed`,
             )
             throw error
-        }
-    }
-
-    #recordMessageResponse(recorded: TestRequest, response: TestResponse) {
-        if (isMessageSend(recorded)) {
-            const messageId = responseMessageId(response)
-            if (messageId !== undefined)
-                this.#sent.set(recorded, echoedMessage(this.replies, recorded, false, messageId))
-            return
-        }
-        if (isMessageEdit(recorded)) {
-            const messageId = responseMessageId(response)
-            if (messageId !== undefined) {
-                const body =
-                    !(response instanceof Response) && typeof response === "object" && response !== null
-                        ? response.body
-                        : undefined
-                if (
-                    typeof body === "object" &&
-                    body !== null &&
-                    typeof (body as { channel_id?: unknown }).channel_id === "string" &&
-                    typeof (body as { content?: unknown }).content === "string"
-                )
-                    this.#edited.set(recorded, Object.freeze({ ...(body as WireMessage) }))
-                else this.#edited.set(recorded, echoedMessage(this.replies, recorded, true, messageId))
-            }
         }
     }
 

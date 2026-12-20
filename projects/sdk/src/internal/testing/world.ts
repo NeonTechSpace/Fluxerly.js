@@ -7,6 +7,7 @@
 import type { RestRoutes } from "#sdk/rest-routes"
 import { AuditLogActions } from "../../audit-logs.js"
 import { Permissions } from "../../guilds.js"
+import { inputId, integerInRange } from "../decode/primitives.js"
 import { groupRecipientIds } from "../group-dm.js"
 import { normalizeText } from "../text-normalize.js"
 import {
@@ -61,6 +62,19 @@ import {
 } from "./world-permissions.js"
 
 const testWorldBrand = Symbol.for("fluxerly.testing.world")
+const clientClocks = new WeakMap<TestWorld, Array<() => number>>()
+
+/** Use the latest attached client's clock for timeouts. Closing it restores any previous client of this world */
+export function attachWorldClock(world: TestWorld, now: () => number): () => void {
+    const clocks = clientClocks.get(world) ?? []
+    clocks.push(now)
+    clientClocks.set(world, clocks)
+    return () => {
+        const index = clocks.lastIndexOf(now)
+        if (index >= 0) clocks.splice(index, 1)
+        if (clocks.length === 0) clientClocks.delete(world)
+    }
+}
 
 /** Supported option keys of {@link TestWorldOptions} */
 export const testWorldOptionKeys: readonly string[] = Object.freeze([
@@ -98,6 +112,8 @@ export function isTestWorld(value: unknown): value is TestWorld {
 
 const defaultBasePermissions =
     Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory | Permissions.AddReactions
+const defaultBotPermissions =
+    defaultBasePermissions | Permissions.EmbedLinks | Permissions.AttachFiles | Permissions.SendPolls
 const defaultModPermissions =
     defaultBasePermissions |
     Permissions.KickMembers |
@@ -264,6 +280,7 @@ interface WorldState {
     readonly defaultEnforcePermissions: boolean
     readonly defaultEnforceCapabilities: TestWorldCapabilitiesOptions | undefined
     readonly defaultSyncGateway: boolean
+    readonly now: () => number
     activeEmit: ((type: string, payload: unknown) => void) | undefined
     pinSequence: number
     readonly recordReaction: (messageId: string, emoji: string, userId: string, action: "add" | "remove") => boolean
@@ -273,6 +290,25 @@ interface WorldState {
 
 function currentBotMember(state: WorldState, guildState: InternalGuildState): WireMember {
     return guildState.members.get(state.botUser.id) ?? guildState.initialBotMember
+}
+
+/** Resolve current membership for access checks. The initial fixture must not restore a removed member's grants */
+function memberPermissions(
+    guildState: InternalGuildState,
+    userId: string,
+    channel?: WireChannel,
+    thread?: WireThread,
+): bigint {
+    const member = guildState.members.get(userId)
+    if (!member || guildState.bans.has(userId) || (thread && !channel)) return 0n
+    return computeWorldMemberPermissions({
+        guild: guildState.guild,
+        member,
+        roles: guildState.roles,
+        channel,
+        thread,
+        parentChannel: channel,
+    })
 }
 
 function buildGuildCreatePayload(state: WorldState, guildState: InternalGuildState): WireGuildCreate {
@@ -397,7 +433,7 @@ function createGuildState(
     const modRoleId = fixtures.nextId()
     const botRoleId = fixtures.nextId()
 
-    const botPermissions = parseWorldPermissionBits(options.botPermissions, Permissions.Administrator)
+    const botPermissions = parseWorldPermissionBits(options.botPermissions, defaultBotPermissions)
     const botPosition = options.botPosition ?? 3
     if (!Number.isInteger(botPosition) || botPosition < 0)
         throw new TypeError("Test world botPosition must be a nonnegative integer")
@@ -430,6 +466,9 @@ function createGuildState(
         name: "Bot",
         position: botPosition,
         permissions: botPermissions.toString(),
+        ...(botPermissions !== 0n && guild.features.includes("SELF_ASSIGNABLE_ROLES")
+            ? { managed: true, tags: Object.freeze({ bot_id: botUser.id }) }
+            : {}),
     })
 
     const ownerMember = fixtures.member({ guild_id: guild.id, user: ownerUser, roles: [] })
@@ -675,6 +714,31 @@ function pollClosed(poll: WorldPoll): boolean {
     return poll.results?.is_finalized === true || Date.parse(poll.expiry) <= fixtureEpochMs
 }
 
+/** Verify the voter before updating results. Direct message dispatches omit the community ID */
+function checkVoter(
+    state: WorldState,
+    actor: TestPersona,
+    location: ReturnType<typeof findChannelLocation>,
+): string | undefined {
+    const userId = actor.user.id
+    if (location?.kind === "dm") {
+        if (!location.dm.recipients.some((recipient) => recipient.id === userId))
+            throw new TypeError("Only a recipient can vote in this direct message")
+        return undefined
+    }
+    const member = location?.guildState.members.get(userId)
+    if (!location || !actor.guildId || !member || member.user.bot || location.guildState.bans.has(userId))
+        throw new TypeError("Only a community member can vote in this poll")
+    const bits = memberPermissions(location.guildState, userId, location.channel, location.thread)
+    const until = member.communication_disabled_until
+    if (
+        !hasAllPermissions(bits, Permissions.ViewChannel | Permissions.ReadMessageHistory) ||
+        (until && Date.parse(until) > state.now())
+    )
+        throw new TypeError("This persona cannot vote in this channel")
+    return location.guildState.guild.id
+}
+
 function pollResults(
     state: WorldState,
     id: string,
@@ -917,6 +981,20 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
             ? answer(request, 200, [...guildState.roles.values()])
             : notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
     })
+    add("GET /guilds/:guildId/roles/member-counts", (request) => {
+        const [, , guildId] = request.path.split("/")
+        const guildState = guildId ? state.guildStates.get(guildId) : undefined
+        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
+        const denied = guardRead({ request, guildState, requiredBits: Permissions.ManageRoles })
+        if (denied) return denied
+        // Model the latest gateway snapshot without the hosted service's 30-second count cache.
+        const counts: Record<string, number> = {}
+        for (const id of guildState.roles.keys()) if (id !== guildId) counts[id] = 0
+        for (const member of guildState.members.values()) {
+            for (const id of member.roles) if (Object.hasOwn(counts, id)) counts[id] = counts[id]! + 1
+        }
+        return answer(request, 200, counts)
+    })
     add("GET /guilds/:guildId/channels", (request) => {
         const [, , guildId] = request.path.split("/")
         const guildState = guildId ? state.guildStates.get(guildId) : undefined
@@ -1052,51 +1130,106 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
     add("POST /channels/:channelId/typing", (request) => answer(request, 204))
 }
 
-// fluxer_common/js/fluxer-constants/src/SelfAssignableRoleRules.ts checks channel
-// grants as well as guild permissions, and orders tied positions by snowflake
-const moderatorBits =
-    Permissions.Administrator |
-    Permissions.KickMembers |
-    Permissions.BanMembers |
-    Permissions.ModerateMembers |
-    Permissions.ManageNicknames |
-    Permissions.ManageRoles
-const blockedChoiceBits =
-    moderatorBits |
-    Permissions.ManageChannels |
-    Permissions.ManageGuild |
-    Permissions.ViewAuditLog |
-    Permissions.ManageMessages |
-    Permissions.MentionEveryone |
-    Permissions.MuteMembers |
-    Permissions.DeafenMembers |
-    Permissions.MoveMembers |
-    Permissions.ManageWebhooks |
-    Permissions.ManageExpressions |
-    Permissions.PinMessages |
-    Permissions.BypassSlowmode |
-    Permissions.ModerateStage |
-    Permissions.PrioritySpeaker |
-    Permissions.CreateExpressions |
-    Permissions.UpdateRtcRegion |
-    Permissions.ManageThreads
+type WorldSectionInput = RestRoutes["PUT /guilds/{guild_id}/self-assignable-roles"]["input"]["body"]["sections"]
 
-function eligibleRole(guild: InternalGuildState, role: WireRole) {
-    if ((BigInt(role.permissions) & blockedChoiceBits) !== 0n) return false
-    for (const channel of guild.channels.values()) {
-        if (
-            readWireOverwrites(channel).some(
-                (entry) => entry.type === 0 && entry.id === role.id && (BigInt(entry.allow) & blockedChoiceBits) !== 0n,
-            )
-        )
-            return false
+const wireRoleId = (id: unknown) => inputId(typeof id === "number" ? id.toString() : id)
+
+// Raw REST requests can bypass the SDK's section encoder. Fluxer trims text and accepts integer IDs on the wire
+function parseWorldSections(value: unknown): WorldSectionInput | undefined {
+    if (!Array.isArray(value) || value.length > 10) return undefined
+    const sections: WorldSectionInput[number][] = []
+    for (const section of value) {
+        if (!isPlainObject(section) || !Array.isArray(section.roles) || !integerInRange(section.roles.length, 1, 25))
+            return undefined
+        const id = wireRoleId(section.id)
+        if (section.id !== undefined && !id) return undefined
+        const { content = "", max_roles = null, required_role_ids = [] } = section
+        if (typeof content !== "string" || normalizeText(content).length > 1000) return undefined
+        if (max_roles !== null && !integerInRange(max_roles, 1, 25)) return undefined
+        if (!Array.isArray(required_role_ids) || required_role_ids.length > 25) return undefined
+        const required = required_role_ids.map(wireRoleId)
+        if (!required.every((roleId) => roleId !== undefined)) return undefined
+        const roles = []
+        for (const role of section.roles) {
+            if (!isPlainObject(role)) return undefined
+            const roleId = wireRoleId(role.id)
+            const { description = "" } = role
+            if (!roleId || typeof description !== "string" || normalizeText(description).length > 100) return undefined
+            roles.push({ id: roleId, description: normalizeText(description) })
+        }
+        sections.push({
+            ...(id ? { id } : {}),
+            content: normalizeText(content),
+            roles,
+            max_roles,
+            required_role_ids: required,
+        })
     }
-    for (const other of guild.roles.values()) {
-        if (other.id === guild.guild.id || (BigInt(other.permissions) & moderatorBits) === 0n) continue
-        if (role.position > other.position || (role.position === other.position && BigInt(role.id) <= BigInt(other.id)))
-            return false
-    }
-    return true
+    return sections
+}
+
+// GuildSelfAssignableRoleService checks hierarchy for newly available choices, not elevated permissions.
+// With any-of prerequisites, a new alternative opens the role to people who could not pick it before
+function sectionErrors(ctx: RouteContext, guildState: InternalGuildState, sections: WorldSectionInput) {
+    const { guild, roles } = guildState
+    const saved = guild.self_assignable_role_sections ?? []
+    const prior = new Map<string, readonly string[]>()
+    for (const section of saved) for (const role of section.roles) prior.set(role.id, section.required_role_ids)
+    const seen = new Set<string>()
+    const choices: Array<{ path: string; code: string }> = []
+    const requirements: typeof choices = []
+    const hierarchy: typeof choices = []
+    const actor = currentBotMember(ctx.state, guildState)
+    sections.forEach((section, index) => {
+        const base = `sections.${index}`
+        const required = (section.required_role_ids ?? []).map(String)
+        const stored = saved.find((s) => s.id === String(section.id))?.required_role_ids
+        required.forEach((id, i) => {
+            if (id === guild.id || (!roles.has(id) && !stored?.includes(id)))
+                requirements.push({ path: `${base}.required_role_ids.${i}`, code: "INVALID_ROLE_ID" })
+        })
+        section.roles.forEach((choice, i) => {
+            const id = String(choice.id)
+            const role = roles.get(id)
+            const path = `${base}.roles.${i}.id`
+            if (!role || id === guild.id) choices.push({ path, code: "INVALID_ROLE_ID" })
+            else if (role.managed) choices.push({ path, code: "SELF_ASSIGNABLE_ROLE_MANAGED" })
+            else if (seen.has(id)) choices.push({ path, code: "DUPLICATE_SELF_ASSIGNABLE_ROLE" })
+            else seen.add(id)
+            if (!role || !ctx.enforcePermissions || actor.user.id === guild.owner_id) return
+            const before = prior.get(id)
+            const opens =
+                !before ||
+                (before.length > 0 && (!required.length || required.some((candidate) => !before.includes(candidate))))
+            if (opens && !canManageWorldRole({ guild, actor, role, roles }))
+                hierarchy.push({
+                    path: before ? `${base}.required_role_ids` : path,
+                    code: "SELF_ASSIGNABLE_ROLE_ABOVE_EDITOR",
+                })
+        })
+    })
+    // Fluxer returns the first 25 field errors, in this order
+    return [...choices, ...requirements, ...hierarchy].slice(0, 25).map((error) => ({ ...error, message: error.code }))
+}
+
+function worldSections(state: WorldState, guild: WireGuild, sections: WorldSectionInput) {
+    const reusable = new Set(guild.self_assignable_role_sections?.map((section) => section.id))
+    return Object.freeze(
+        sections.map((section) => {
+            const id = String(section.id)
+            return Object.freeze({
+                id: reusable.delete(id) ? id : state.fixtures.nextId(),
+                content: section.content ?? "",
+                roles: Object.freeze(
+                    section.roles.map((role) =>
+                        Object.freeze({ id: String(role.id), description: role.description ?? "" }),
+                    ),
+                ),
+                max_roles: section.max_roles ?? null,
+                required_role_ids: Object.freeze([...new Set((section.required_role_ids ?? []).map(String))]),
+            })
+        }),
+    )
 }
 
 function installRoleAndMemberRoutes(ctx: RouteContext): void {
@@ -1112,33 +1245,13 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
             requiredBits: Permissions.ManageGuild | Permissions.ManageRoles,
         })
         if (guard.denied) return guard.response
-        if (!isPlainObject(request.body) || !Array.isArray(request.body.sections))
-            return answer(request, 400, { code: "INVALID_FORM_BODY" })
-        const body = request.body as RestRoutes["PUT /guilds/{guild_id}/self-assignable-roles"]["input"]["body"]
-        const sections = Object.freeze(
-            body.sections.map((section) =>
-                Object.freeze({
-                    id: section.id == null ? state.fixtures.nextId() : String(section.id),
-                    content: section.content ?? "",
-                    roles: Object.freeze(
-                        section.roles.map((role) =>
-                            Object.freeze({ id: String(role.id), description: role.description ?? "" }),
-                        ),
-                    ),
-                    max_roles: section.max_roles ?? null,
-                    required_role_ids: Object.freeze((section.required_role_ids ?? []).map(String)),
-                }),
-            ),
-        )
-        const seen = new Set<string>()
-        for (const section of sections) {
-            for (const role of section.roles) {
-                const found = guildState.roles.get(role.id)
-                if (!found || role.id === guildId || seen.has(role.id) || !eligibleRole(guildState, found))
-                    return answer(request, 400, { code: "INVALID_FORM_BODY" })
-                seen.add(role.id)
-            }
-        }
+        if (!guildState.guild.features.includes("SELF_ASSIGNABLE_ROLES"))
+            return answer(request, 403, { code: "SELF_ASSIGNABLE_ROLES_UNAVAILABLE" })
+        const input = isPlainObject(request.body) && parseWorldSections(request.body.sections)
+        if (!input) return answer(request, 400, { code: "INVALID_FORM_BODY" })
+        const errors = sectionErrors(ctx, guildState, input)
+        if (errors.length) return answer(request, 400, { code: "INVALID_FORM_BODY", errors })
+        const sections = worldSections(state, guildState.guild, input)
         const guild = Object.freeze({ ...guildState.guild, self_assignable_role_sections: sections })
         guildState.guild = guild
         state.guilds.set(guild.id, guild)
@@ -1255,27 +1368,7 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         return answer(request, 200, updated, guard.violation ? { capabilityViolation: guard.violation } : undefined)
     })
 
-    add("DELETE /guilds/:guildId/roles/:roleId", (request) => {
-        const [, , guildId, , roleId] = request.path.split("/")
-        const guildState = guildId ? state.guildStates.get(guildId) : undefined
-        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
-        const existing = roleId ? guildState.roles.get(roleId) : undefined
-        if (!existing) return notFound(request, "UNKNOWN_ROLE", "Unknown Role")
-        if (existing.id === guildState.guild.id)
-            return answer(request, 400, { code: "INVALID_ROLE", message: "Cannot delete the default role" })
-        const guard = guardWrite({
-            request,
-            guildState,
-            requiredBits: Permissions.ManageRoles,
-            checkExtra: () =>
-                canManageWorldRole({
-                    guild: guildState.guild,
-                    actor: currentBotMember(state, guildState),
-                    role: existing,
-                    roles: guildState.roles,
-                }),
-        })
-        if (guard.denied) return guard.response
+    const removeRole = (guildState: InternalGuildState, request: TestRequest, existing: WireRole) => {
         guildState.roles.delete(existing.id)
         const sections = guildState.guild.self_assignable_role_sections
         if (
@@ -1329,9 +1422,43 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         recordAudit(state, guildState, request, {
             actionType: AuditLogActions.RoleDelete,
             targetId: existing.id,
+            ...(existing.tags?.bot_id ? { options: { managed_bot_id: existing.tags.bot_id } } : {}),
             changes: [{ key: "name", old_value: existing.name }],
         })
         dispatch("GUILD_ROLE_DELETE", { guild_id: guildState.guild.id, role_id: existing.id })
+    }
+
+    const removeBotRoles = (guildState: InternalGuildState, request: TestRequest, user: WireUser) => {
+        if (!user.bot) return
+        for (const role of guildState.roles.values()) {
+            if (role.managed && role.tags?.bot_id === user.id) removeRole(guildState, request, role)
+        }
+    }
+
+    add("DELETE /guilds/:guildId/roles/:roleId", (request) => {
+        const [, , guildId, , roleId] = request.path.split("/")
+        const guildState = guildId ? state.guildStates.get(guildId) : undefined
+        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
+        const existing = roleId ? guildState.roles.get(roleId) : undefined
+        if (!existing) return notFound(request, "UNKNOWN_ROLE", "Unknown Role")
+        if (existing.id === guildState.guild.id)
+            return answer(request, 400, { code: "INVALID_ROLE", message: "Cannot delete the default role" })
+        const guard = guardWrite({
+            request,
+            guildState,
+            requiredBits: Permissions.ManageRoles,
+            checkExtra: () =>
+                canManageWorldRole({
+                    guild: guildState.guild,
+                    actor: currentBotMember(state, guildState),
+                    role: existing,
+                    roles: guildState.roles,
+                }),
+        })
+        if (guard.denied) return guard.response
+        if (existing.managed && (!existing.tags?.bot_id || guildState.members.has(existing.tags.bot_id)))
+            return answer(request, 403, { code: "MANAGED_ROLE_CANNOT_BE_DELETED" })
+        removeRole(guildState, request, existing)
         return answer(request, 204, undefined, guard.violation ? { capabilityViolation: guard.violation } : undefined)
     })
 
@@ -1340,20 +1467,19 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         const [, , guildId, , userId, , roleId] = request.path.split("/")
         const guildState = guildId ? state.guildStates.get(guildId) : undefined
         if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
-        const member =
-            userId === "@me" ? currentBotMember(state, guildState) : userId ? guildState.members.get(userId) : undefined
+        const member = userId ? guildState.members.get(userId === "@me" ? state.botUser.id : userId) : undefined
         if (!member) return notFound(request, "UNKNOWN_MEMBER", "Unknown Member")
         const role = roleId ? guildState.roles.get(roleId) : undefined
         if (!role || role.id === guildState.guild.id) return notFound(request, "UNKNOWN_ROLE", "Unknown Role")
         const addRole = request.method === "PUT"
+        // Fluxer checks prerequisites only for picking a role, even though its request schema still mentions removal
         const section =
-            userId === "@me" &&
-            guildState.guild.features.includes("SELF_ASSIGNABLE_ROLES_ENABLED") &&
-            (!addRole || eligibleRole(guildState, role))
+            userId === "@me" && guildState.guild.features.includes("SELF_ASSIGNABLE_ROLES_ENABLED")
                 ? guildState.guild.self_assignable_role_sections?.find(
                       (group) =>
                           group.roles.some((option) => option.id === role.id) &&
-                          (!group.required_role_ids.length ||
+                          (!addRole ||
+                              !group.required_role_ids.length ||
                               group.required_role_ids.some((id) => member.roles.includes(id))),
                   )
                 : undefined
@@ -1361,7 +1487,9 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
             request,
             guildState,
             requiredBits: section ? 0n : Permissions.ManageRoles,
+            // After ManageRoles, Fluxer reports a managed role before checking the actor's rank
             checkExtra: () =>
+                role.managed ||
                 section !== undefined ||
                 canManageWorldRole({
                     guild: guildState.guild,
@@ -1371,16 +1499,27 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
                 }),
         })
         if (guard.denied) return guard.response
+        if (role.managed) return answer(request, 403, { code: "MANAGED_ROLE_CANNOT_BE_ASSIGNED" })
+        if (
+            section &&
+            addRole &&
+            member.communication_disabled_until &&
+            Date.parse(member.communication_disabled_until) > state.now()
+        )
+            return answer(request, 403, { code: "COMMUNICATION_DISABLED" })
         const oldRoles = [...member.roles]
-        let nextRoles = oldRoles.filter((id) => id !== role.id)
+        let nextRoles = addRole ? oldRoles : oldRoles.filter((id) => id !== role.id)
         if (addRole) {
-            if (section?.max_roles != null && !oldRoles.includes(role.id)) {
+            if (section?.max_roles != null) {
                 const choices = new Set(section.roles.map((choice) => choice.id))
-                if (section.max_roles === 1) nextRoles = nextRoles.filter((id) => !choices.has(id))
-                else if (nextRoles.filter((id) => choices.has(id)).length >= section.max_roles)
+                if (section.max_roles === 1) nextRoles = nextRoles.filter((id) => id === role.id || !choices.has(id))
+                else if (
+                    !oldRoles.includes(role.id) &&
+                    nextRoles.filter((id) => choices.has(id)).length >= section.max_roles
+                )
                     return answer(request, 400, { code: "MAX_SELF_ASSIGNED_ROLES" })
             }
-            nextRoles = oldRoles.includes(role.id) ? oldRoles : [...nextRoles, role.id]
+            if (!nextRoles.includes(role.id)) nextRoles.push(role.id)
         }
         const updated: WireMember = Object.freeze({ ...member, roles: Object.freeze(nextRoles) })
         guildState.members.set(member.user.id, updated)
@@ -1396,6 +1535,21 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
 
     add("PUT /guilds/:guildId/members/:userId/roles/:roleId", changeRole)
     add("DELETE /guilds/:guildId/members/:userId/roles/:roleId", changeRole)
+
+    // Match GuildMemberValidationService before comparing hierarchy. Omitted managed roles are unchanged
+    const replacementRoles = (guildState: InternalGuildState, member: WireMember, requested: readonly unknown[]) => {
+        const next = new Set<string>()
+        for (const raw of requested) {
+            const id = wireRoleId(raw)
+            if (!id) continue
+            const role = guildState.roles.get(id)
+            if (!role) continue
+            if (role.managed && !member.roles.includes(role.id)) return undefined
+            next.add(role.id)
+        }
+        for (const id of member.roles) if (guildState.roles.get(id)?.managed) next.add(id)
+        return [...next]
+    }
 
     const analyzeMemberPatch = (body: Record<string, unknown>, member: WireMember) => {
         let requiredBits = 0n
@@ -1501,7 +1655,12 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
               ? guildState.members.get(userId)
               : undefined
         if (!member) return notFound(request, "UNKNOWN_MEMBER", "Unknown Member")
-        const body = isPlainObject(request.body) ? request.body : {}
+        let body = isPlainObject(request.body) ? request.body : {}
+        if (Array.isArray(body.roles)) {
+            const roles = isSelf ? member.roles : replacementRoles(guildState, member, body.roles)
+            if (!roles) return answer(request, 403, { code: "MANAGED_ROLE_CANNOT_BE_ASSIGNED" })
+            body = { ...body, roles }
+        }
         const actor = currentBotMember(state, guildState)
         let violation: TestWorldCapabilityViolation | undefined
         if (!isSelf) {
@@ -1589,6 +1748,7 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         })
         if (guard.denied) return guard.response
         guildState.members.delete(member.user.id)
+        removeBotRoles(guildState, request, member.user)
         recordAudit(state, guildState, request, {
             actionType: AuditLogActions.MemberKick,
             targetId: member.user.id,
@@ -1639,6 +1799,7 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         })
         guildState.bans.set(userId, ban)
         if (existingMember) guildState.members.delete(userId)
+        removeBotRoles(guildState, request, user)
         for (const id of state.pollVotes.keys()) {
             const message = state.messages.get(id)
             if (
@@ -2096,17 +2257,42 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
 }
 
 function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages: boolean): void {
-    const { state, answer, notFound, guardWrite, dispatch, add } = ctx
+    const { state, answer, notFound, guardWrite, dispatch } = ctx
+    type ChannelHandler = (
+        request: TestRequest,
+        path: readonly string[],
+        location: ReturnType<typeof findChannelLocation>,
+    ) => TestResponse
+    // A deleted channel can retain history. Check access before any message operation can see that history
+    const add = (matcher: string, handler: ChannelHandler) => {
+        ctx.add(matcher, (request) => {
+            const path = request.path.split("/")
+            const location = path[2] ? findChannelLocation(state, path[2]) : undefined
+            if (ctx.enforcePermissions) {
+                if (!location || (location.kind === "thread" && !location.channel))
+                    return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
+                if (request.method === "GET" && location.kind !== "dm") {
+                    const bits = memberPermissions(
+                        location.guildState,
+                        state.botUser.id,
+                        location.channel,
+                        location.thread,
+                    )
+                    if (!hasAllPermissions(bits, Permissions.ViewChannel)) return ctx.forbidden(request)
+                }
+            }
+            return handler(request, path, location)
+        })
+    }
 
     // Message reads
-    add("GET /channels/:channelId/messages", (request) => {
-        const [, , channelId] = request.path.split("/")
-        if (!channelId || !findChannelLocation(state, channelId))
-            return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
+    add("GET /channels/:channelId/messages", (request, path, loc) => {
+        const [, , channelId] = path
+        if (!channelId || !loc) return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
         return answer(request, 200, queryChannelMessages(state, request, channelId))
     })
-    add("GET /channels/:channelId/messages/:messageId", (request) => {
-        const [, , channelId, , messageId] = request.path.split("/")
+    add("GET /channels/:channelId/messages/:messageId", (request, path) => {
+        const [, , channelId, , messageId] = path
         const message = messageId ? state.messages.get(messageId) : undefined
         return message && message.channel_id === channelId
             ? answer(request, 200, message)
@@ -2114,12 +2300,11 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
     })
 
     // Single message delete
-    add("DELETE /channels/:channelId/messages/:messageId", (request) => {
-        const [, , channelId, , messageId] = request.path.split("/")
+    add("DELETE /channels/:channelId/messages/:messageId", (request, path, loc) => {
+        const [, , channelId, , messageId] = path
         const existing = messageId ? state.messages.get(messageId) : undefined
         if (existing !== undefined && existing.channel_id !== channelId)
             return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
         let violation: TestWorldCapabilityViolation | undefined
         if (loc && loc.kind !== "dm") {
             const isOwnMessage = existing !== undefined && existing.author.id === state.botUser.id
@@ -2161,9 +2346,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
     })
 
     // Bulk message delete
-    add("POST /channels/:channelId/messages/bulk-delete", (request) => {
-        const [, , channelId] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("POST /channels/:channelId/messages/bulk-delete", (request, path, loc) => {
+        const [, , channelId] = path
         if (!loc || loc.kind === "dm") return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
         const guard = guardWrite({
             request,
@@ -2200,18 +2384,16 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
     })
 
     // Pins (supports both Fluxer's GET /channels/:id/messages/pins and GET /channels/:id/pins)
-    const handleGetPins = (request: TestRequest): TestResponse => {
-        const [, , channelId] = request.path.split("/")
-        if (!channelId || !findChannelLocation(state, channelId))
-            return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
+    const handleGetPins: ChannelHandler = (request, path, loc) => {
+        const [, , channelId] = path
+        if (!channelId || !loc) return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
         return answer(request, 200, queryChannelPins(state, request, channelId))
     }
     add("GET /channels/:channelId/messages/pins", handleGetPins)
     add("GET /channels/:channelId/pins", handleGetPins)
 
-    add("PUT /channels/:channelId/pins/:messageId", (request) => {
-        const [, , channelId, , messageId] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("PUT /channels/:channelId/pins/:messageId", (request, path, loc) => {
+        const [, , channelId, , messageId] = path
         if (!loc) return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
         const message = messageId ? state.messages.get(messageId) : undefined
         if (!message || message.channel_id !== channelId) return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
@@ -2255,9 +2437,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         return answer(request, 204, undefined, violation ? { capabilityViolation: violation } : undefined)
     })
 
-    add("DELETE /channels/:channelId/pins/:messageId", (request) => {
-        const [, , channelId, , messageId] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("DELETE /channels/:channelId/pins/:messageId", (request, path, loc) => {
+        const [, , channelId, , messageId] = path
         if (!loc) return notFound(request, "UNKNOWN_CHANNEL", "Unknown Channel")
         const message = messageId ? state.messages.get(messageId) : undefined
         if (!message || message.channel_id !== channelId) return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
@@ -2311,9 +2492,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
     })
 
     // Reactions
-    add("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request) => {
-        const [, , channelId, , messageId, , rawEmoji] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("PUT /channels/:channelId/messages/:messageId/reactions/:emoji/@me", (request, path, loc) => {
+        const [, , channelId, , messageId, , rawEmoji] = path
         let violation: TestWorldCapabilityViolation | undefined
         if (loc && loc.kind !== "dm" && messageId && rawEmoji) {
             const key = canonicalReactionKey(safeDecodeUriSegment(rawEmoji))
@@ -2350,9 +2530,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         return answer(request, 204, undefined, violation ? { capabilityViolation: violation } : undefined)
     })
 
-    add("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request) => {
-        const [, , channelId, , messageId, , rawEmoji, userId] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji/:userId", (request, path, loc) => {
+        const [, , channelId, , messageId, , rawEmoji, userId] = path
         let violation: TestWorldCapabilityViolation | undefined
         if (loc && loc.kind !== "dm") {
             const isOwn = userId === "@me" || userId === state.botUser.id
@@ -2385,9 +2564,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         return answer(request, 204, undefined, violation ? { capabilityViolation: violation } : undefined)
     })
 
-    add("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji", (request) => {
-        const [, , channelId, , messageId, , rawEmoji] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("DELETE /channels/:channelId/messages/:messageId/reactions/:emoji", (request, path, loc) => {
+        const [, , channelId, , messageId, , rawEmoji] = path
         let violation: TestWorldCapabilityViolation | undefined
         if (loc && loc.kind !== "dm") {
             const guard = guardWrite({
@@ -2417,9 +2595,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         return answer(request, 204, undefined, violation ? { capabilityViolation: violation } : undefined)
     })
 
-    add("DELETE /channels/:channelId/messages/:messageId/reactions", (request) => {
-        const [, , channelId, , messageId] = request.path.split("/")
-        const loc = channelId ? findChannelLocation(state, channelId) : undefined
+    add("DELETE /channels/:channelId/messages/:messageId/reactions", (request, path, loc) => {
+        const [, , channelId, , messageId] = path
         let violation: TestWorldCapabilityViolation | undefined
         if (loc && loc.kind !== "dm") {
             const guard = guardWrite({
@@ -2443,8 +2620,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         return answer(request, 204, undefined, violation ? { capabilityViolation: violation } : undefined)
     })
 
-    add("GET /channels/:channelId/messages/:messageId/reactions/:emoji/users", (request) => {
-        const [, , , , messageId, , rawEmoji] = request.path.split("/")
+    add("GET /channels/:channelId/messages/:messageId/reactions/:emoji/users", (request, path) => {
+        const [, , , , messageId, , rawEmoji] = path
         const page =
             messageId && rawEmoji
                 ? queryUsers(
@@ -2463,8 +2640,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
 
     // Stateful message create & edit
     if (statefulMessages) {
-        add("GET /channels/:channelId/polls/:messageId/answers/:answerId", (request) => {
-            const [, , channelId, , id, , answerId] = request.path.split("/")
+        add("GET /channels/:channelId/polls/:messageId/answers/:answerId", (request, path, location) => {
+            const [, , channelId, , id, , answerId] = path
             const message = id ? state.messages.get(id) : undefined
             if (!message || message.channel_id !== channelId)
                 return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
@@ -2477,18 +2654,10 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 (!pollClosed(poll) && poll.results_visibility !== 0)
             )
                 return ctx.forbidden(request)
-            const location = findChannelLocation(state, message.channel_id)
             if (poll.anonymous_voting && (!location || location.kind === "dm")) return ctx.forbidden(request)
             if (location && location.kind !== "dm" && (ctx.enforcePermissions || poll.anonymous_voting)) {
                 const { guildState, channel, thread } = location
-                const bits = computeWorldMemberPermissions({
-                    guild: guildState.guild,
-                    member: currentBotMember(state, guildState),
-                    roles: guildState.roles,
-                    channel,
-                    thread,
-                    parentChannel: channel,
-                })
+                const bits = memberPermissions(guildState, state.botUser.id, channel, thread)
                 const required =
                     Permissions.ViewChannel |
                     Permissions.ReadMessageHistory |
@@ -2498,8 +2667,8 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             const voters = state.pollVotes.get(message.id)?.voters.get(Number(answerId))
             return answer(request, 200, { users: queryUsers(state, request, voters).items })
         })
-        add("POST /channels/:channelId/polls/:messageId/expire", (request) => {
-            const [, , channelId, , id] = request.path.split("/")
+        add("POST /channels/:channelId/polls/:messageId/expire", (request, path, location) => {
+            const [, , channelId, , id] = path
             const message = id ? state.messages.get(id) : undefined
             if (!message || message.channel_id !== channelId)
                 return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
@@ -2514,17 +2683,15 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             })
             state.messages.set(message.id, updated)
             if (message.poll.anonymous_voting && !message.poll.moderators_see_votes) state.pollVotes.delete(message.id)
-            const location = findChannelLocation(state, channelId)
             dispatch("MESSAGE_UPDATE", {
                 ...updated,
                 ...(location && location.kind !== "dm" ? { guild_id: location.guildState.guild.id } : {}),
             })
             return answer(request, 200, updated)
         })
-        add("POST /channels/:channelId/messages", (request) => {
-            const [, , channelId] = request.path.split("/")
+        add("POST /channels/:channelId/messages", (request, path, loc) => {
+            const [, , channelId] = path
             const body = isPlainObject(request.body) ? request.body : {}
-            const loc = channelId ? findChannelLocation(state, channelId) : undefined
             let violation: TestWorldCapabilityViolation | undefined
             if (loc && loc.kind !== "dm") {
                 let requiredBits = Permissions.ViewChannel | Permissions.SendMessages
@@ -2565,14 +2732,13 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
             })
         })
 
-        add("PATCH /channels/:channelId/messages/:messageId", (request) => {
-            const [, , channelId, , messageId] = request.path.split("/")
+        add("PATCH /channels/:channelId/messages/:messageId", (request, path, loc) => {
+            const [, , channelId, , messageId] = path
             const stored = messageId ? state.messages.get(messageId) : undefined
             if (stored === undefined || stored.channel_id !== channelId)
                 return notFound(request, "UNKNOWN_MESSAGE", "Unknown Message")
             if (stored.poll) return answer(request, 400, { code: "CANNOT_EDIT_POLL_MESSAGE" })
             const body = isPlainObject(request.body) ? request.body : {}
-            const loc = channelId ? findChannelLocation(state, channelId) : undefined
             let violation: TestWorldCapabilityViolation | undefined
             if (loc && loc.kind !== "dm") {
                 let requiredBits = Permissions.ViewChannel
@@ -2665,14 +2831,7 @@ function installWorldRoutes(
             if (enforceCapabilities?.mode !== "record") return { denied: true, response: forbidden(request, violation) }
         }
         if (enforcePermissions) {
-            const effective = computeWorldMemberPermissions({
-                guild: guildState.guild,
-                member: currentBotMember(state, guildState),
-                roles: guildState.roles,
-                channel: thread === undefined ? channel : undefined,
-                thread,
-                parentChannel: thread !== undefined ? channel : undefined,
-            })
+            const effective = memberPermissions(guildState, state.botUser.id, channel, thread)
             if (
                 (effectiveRequiredBits !== 0n && !hasAllPermissions(effective, effectiveRequiredBits)) ||
                 (checkExtra !== undefined && !checkExtra(effective))
@@ -2685,11 +2844,7 @@ function installWorldRoutes(
 
     const guardRead: RouteContext["guardRead"] = ({ request, guildState, requiredBits }) => {
         if (!enforcePermissions || requiredBits === 0n) return undefined
-        const effective = computeWorldMemberPermissions({
-            guild: guildState.guild,
-            member: currentBotMember(state, guildState),
-            roles: guildState.roles,
-        })
+        const effective = memberPermissions(guildState, state.botUser.id)
         return hasAllPermissions(effective, requiredBits) ? undefined : forbidden(request)
     }
 
@@ -2881,19 +3036,24 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
 /**
  * Create a seeded in-memory Fluxer server with multi-guild state, default roles (@everyone, Moderator and Bot),
  * built-in and custom personas (owner, moderator, member and dm), channels, threads, direct messages, bans, pins,
- * synthetic audit logs, stateful messages, persona voting, reaction tracking and opt-in permission, capability and gateway
- * synchronization. Pass it to createTestClient({ world }) or createTestBot({ world }), or install its REST routes
- * manually with world.install(test.rest).
+ * synthetic audit logs, stateful messages, persona voting and reaction tracking.
+ * The seeded bot has ordinary messaging permissions. Permission and role hierarchy checks are enabled by default.
+ * Supply botPermissions for features such as moderation or channel management. Capability checks and gateway
+ * synchronization are optional. Pass the world to createTestClient({ world }) or createTestBot({ world }), or
+ * install its REST routes manually with world.install(test.rest).
  * Opening a group DM creates a new channel owned by the bot. Each listed user must share a community with the bot.
  * Register custom responses to simulate privacy settings, lower recipient limits or CAPTCHA challenges
  *
  * @example
  * ```ts
  * import assert from "node:assert/strict"
+ * import { Permissions } from "@neontechspace/fluxerly"
  * import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
  *
  * export async function worldExample() {
  *     const world = createTestWorld({ guild: { name: "Test Community" } })
+ *     const required = Permissions.ViewChannel | Permissions.SendMessages
+ *     assert.equal(world.permissionsFor("moderator", world.channel.id) & required, required)
  *     await using bot = createTestBot({
  *         world,
  *         commands: {
@@ -3048,9 +3208,10 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         reactionStore,
         pollVotes: new Map(),
         capabilityViolations: [],
-        defaultEnforcePermissions: options.enforcePermissions === true,
+        defaultEnforcePermissions: options.enforcePermissions !== false,
         defaultEnforceCapabilities,
         defaultSyncGateway: options.syncGateway === true,
+        now: () => clientClocks.get(world)?.at(-1)?.() ?? fixtureEpochMs,
         activeEmit: undefined,
         pinSequence: 0,
         recordReaction,
@@ -3140,10 +3301,23 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         messages,
         bans: primary.guildState.bans,
         auditLogs: primary.guildState.auditLogs,
+        enforcePermissions: state.defaultEnforcePermissions,
         syncGateway: state.defaultSyncGateway,
         addGuild,
         getGuild: (guildId: string) => guildStates.get(guildId)?.publicView,
         guildCreate,
+        permissionsFor(persona, channelId) {
+            const actor = Object.hasOwn(personas, persona) ? personas[persona] : undefined
+            if (!actor) throw new TypeError(`Unknown test world persona ${JSON.stringify(persona)}`)
+            const location = findChannelLocation(state, channelId)
+            if (!location) throw new TypeError(`Unknown test world channel ${JSON.stringify(channelId)}`)
+            const userId = actor.user.id
+            if (location.kind === "dm")
+                return location.dm.recipients.some((recipient) => recipient.id === userId) ? defaultBasePermissions : 0n
+            const { guildState, channel, thread } = location
+            if (!channel) throw new TypeError(`Missing parent channel for thread ${JSON.stringify(channelId)}`)
+            return actor.guildId ? memberPermissions(guildState, userId, channel, thread) : 0n
+        },
         vote(messageId, answerIds, options) {
             const message = messages.get(messageId)
             if (!message?.poll) throw new TypeError("No poll on this message")
@@ -3154,37 +3328,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
             if (!actor?.user || actor.user.bot || actor.user.id === botUser.id)
                 throw new TypeError("Only a human persona can vote")
             const userId = actor.user.id
-            const location = findChannelLocation(state, message.channel_id)
-            const guildState = location?.kind === "dm" ? undefined : location?.guildState
-            const member = guildState?.members.get(userId)
-            if (location?.kind === "dm") {
-                if (!location.dm.recipients.some((recipient) => recipient.id === userId))
-                    throw new TypeError("Only a recipient can vote in this direct message")
-            } else {
-                if (
-                    !location ||
-                    !guildState ||
-                    !actor.guildId ||
-                    !member ||
-                    guildState.bans.has(userId) ||
-                    member.user.bot
-                )
-                    throw new TypeError("Only a community member can vote in this poll")
-                const bits = computeWorldMemberPermissions({
-                    guild: guildState.guild,
-                    member,
-                    roles: guildState.roles,
-                    channel: location.channel,
-                    thread: location.thread,
-                    parentChannel: location.channel,
-                })
-                if (
-                    !hasAllPermissions(bits, Permissions.ViewChannel | Permissions.ReadMessageHistory) ||
-                    (member.communication_disabled_until &&
-                        Date.parse(member.communication_disabled_until) > fixtureEpochMs)
-                )
-                    throw new TypeError("This persona cannot vote in this channel")
-            }
+            const guildId = checkVoter(state, actor, findChannelLocation(state, message.channel_id))
             if (
                 !Array.isArray(answerIds) ||
                 new Set(answerIds).size !== answerIds.length ||
@@ -3192,7 +3336,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
             )
                 throw new TypeError("Choose distinct answers from this poll")
             if (!poll.allow_multiselect && answerIds.length > 1) throw new TypeError("Choose only one answer")
-            return replaceVotes(state, message, poll, guildState?.guild.id, userId, answerIds, state.activeEmit)
+            return replaceVotes(state, message, poll, guildId, userId, answerIds, state.activeEmit)
         },
         pollVotes(messageId, persona = "owner") {
             const poll = messages.get(messageId)?.poll

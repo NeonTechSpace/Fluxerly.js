@@ -2,6 +2,8 @@ import {
     createTestBot,
     createTestClient,
     createTestWorld,
+    recordedEffects,
+    type RecordedEffect,
     fixtures,
     type Fixtures,
     type TestClient,
@@ -78,6 +80,9 @@ export async function worldPersonaBotTest(): Promise<readonly WireMessage[]> {
     await bot.ready()
     const member: TestPersonaName = "member"
     const replies = await bot.say("!ping", { persona: member, timeoutMs: 5_000 })
+    const effects: readonly RecordedEffect[] = recordedEffects(world, bot.requests(), replies)
+    const access: bigint = world.permissionsFor(member, world.channel.id)
+    void [access, effects, world.enforcePermissions, bot.requests()[0]?.outcome]
     const first = replies[0]
     if (first !== undefined) {
         await bot.react({ channelId: first.channel_id, id: first.id }, "👍", {

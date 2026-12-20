@@ -8,7 +8,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 // Real timers even when a test fakes the global ones, so idle can count quiet event loop turns
-import { clearTimeout, setTimeout } from "node:timers"
+import { clearImmediate, clearTimeout, setImmediate, setTimeout } from "node:timers"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
 import type { LogCategory, LogLevel, LogRecord, LoggingOptions, LogSink } from "#sdk/logging"
 import type { TransportOptions } from "#sdk/rest"
@@ -46,7 +46,7 @@ import type {
     TestWorldOptions,
 } from "./types.js"
 import { timedWait, waitTimeout } from "./wait.js"
-import { createTestWorld, isTestWorld, parseTestReactionEmoji, testWorldOptionKeys } from "./world.js"
+import { attachWorldClock, createTestWorld, isTestWorld, parseTestReactionEmoji, testWorldOptionKeys } from "./world.js"
 
 const defaultHeartbeatIntervalMs = 41_250
 /** Consecutive quiet event loop turns after which idle treats the client as settled */
@@ -391,14 +391,14 @@ function selectChunkMembers(
     return { selected, notFound }
 }
 
-function recordMessageTurnRequest(http: TestHttp, req: TestRequest, summary: MutableTurnSummary): boolean {
-    const { method, path } = req
-    if (method === "POST" && /^\/channels\/[^/]+\/messages$/.test(path)) {
-        summary.replies.push(http.sentMessage(req))
+function recordMessageTurnRequest(req: TestRequest, summary: MutableTurnSummary): boolean {
+    const { method, path, sentMessage, editedMessage } = req
+    if (sentMessage) {
+        summary.replies.push(sentMessage)
         return true
     }
-    if (method === "PATCH" && /^\/channels\/[^/]+\/messages\/[^/]+$/.test(path)) {
-        summary.edits.push(http.editedMessage(req))
+    if (editedMessage) {
+        summary.edits.push(editedMessage)
         return true
     }
     const singleDelete = method === "DELETE" ? /^\/channels\/([^/]+)\/messages\/([^/]+)$/.exec(path) : null
@@ -632,6 +632,10 @@ export interface TestTime {
     moveTo(time: number): void
 }
 
+function readWorldTime(time: TestTime | undefined, now = Date.now): () => number {
+    return time === undefined ? now : () => time.now()
+}
+
 /**
  * Reject option keys that a test client does not accept, before any client exists. Transport and instance get their
  * own explanation, because the test client owns them, and so does a clock setting on a native test client. Any other
@@ -711,9 +715,10 @@ export class TestHarness {
     /** Shard session and guild pairs already seeded with GUILD_CREATE under syncGateway */
     readonly #syncedGuildSessions = new Set<string>()
     /** Deferred syncGateway dispatch timers, counted by idle and cleared on close */
-    readonly #syncTimers = new Set<ReturnType<typeof setTimeout>>()
+    readonly #syncTimers = new Set<ReturnType<typeof setImmediate>>()
     /** The manual clock that advance moves, or undefined for a client on real time */
     readonly #time: TestTime | undefined
+    readonly #detachWorldClock: (() => void) | undefined
     /** The advance in progress, so a later call starts once it has finished */
     #advancing: Promise<void> = Promise.resolve()
 
@@ -721,7 +726,11 @@ export class TestHarness {
      * Check the test options and build the fake transport. createTime makes the manual clock when the options select
      * clock "manual", and only the default test client passes it
      */
-    constructor(options: object, createTime?: () => TestTime, runtime?: { readonly fakeClock?: boolean }) {
+    constructor(
+        options: object,
+        createTime?: () => TestTime,
+        runtime?: { readonly fakeClock?: boolean; readonly now?: () => number },
+    ) {
         if (typeof options !== "object" || options === null)
             throw new ConfigurationError("configuration", "Test client options must be an object")
         checkTestOptionKeys(options, createTime === undefined ? [] : defaultTestSettingKeys)
@@ -761,15 +770,16 @@ export class TestHarness {
                 emit: (type, payload) => {
                     if (this.#closed) return
                     // Deliver syncGateway dispatches after the REST response settles, matching Fluxer's wire ordering
-                    const timer = setTimeout(() => {
+                    const timer = setImmediate(() => {
                         this.#syncTimers.delete(timer)
                         if (this.#closed) return
                         this.gateway.emitIfSubscribed(type, payload, { ignoreDisconnected: true })
-                    }, 0)
+                    })
                     this.#syncTimers.add(timer)
                 },
             })
             this.#installDefaultMemberChunkResponder()
+            this.#detachWorldClock = attachWorldClock(this.world, readWorldTime(this.#time, runtime?.now))
         }
     }
 
@@ -973,6 +983,8 @@ export class TestHarness {
             let blocked = 0
             let stalled = 0
             let last = activity()
+            let unchanged = 0
+            let immediate: ReturnType<typeof setImmediate> | undefined
             let timer: ReturnType<typeof setTimeout> | undefined
             // Set by a global setImmediate callback, which Effect fibers also run on. A turn in which it did not run
             // proves nothing, because fake timers that replace setImmediate stop every fiber, so it is never counted as quiet
@@ -981,7 +993,11 @@ export class TestHarness {
                 turned = true
             }
             const fail = (error: unknown) => settle({ error })
-            // A zero-delay timer passes a whole event loop turn, including the immediate callbacks Effect fibers run on
+            // Schedule both callbacks in order so the real immediate observes a full turn even with fake timers
+            const schedule = () => {
+                globalThis.setImmediate(turn)
+                immediate = setImmediate(check)
+            }
             const check = () => {
                 const now = activity()
                 const still =
@@ -997,6 +1013,7 @@ export class TestHarness {
                 quiet = settledNow && !busy ? quiet + 1 : 0
                 blocked = waiting && settledNow && inSdk ? blocked + 1 : 0
                 stalled = turned ? 0 : stalled + 1
+                unchanged = now === last && busy ? unchanged + 1 : 0
                 last = now
                 if (quiet >= idleTurns || blocked >= blockedTurns) return settle({ value: undefined })
                 if (stalled >= idleTurns)
@@ -1006,13 +1023,14 @@ export class TestHarness {
                         }),
                     )
                 turned = false
-                globalThis.setImmediate(turn)
-                timer = setTimeout(check, 0)
+                // In-memory work normally settles in a few turns. Avoid spinning a core while waiting for user I/O
+                if (unchanged >= blockedTurns) timer = setTimeout(schedule, 1)
+                else schedule()
             }
-            globalThis.setImmediate(turn)
-            timer = setTimeout(check, 0)
+            schedule()
             this.#idleWaits.add(fail)
             return () => {
+                clearImmediate(immediate)
                 clearTimeout(timer)
                 this.#idleWaits.delete(fail)
             }
@@ -1148,9 +1166,9 @@ export class TestHarness {
         }
 
         for (const req of requests) {
-            const status = this.http.responseStatus(req)
-            if (status === undefined || status < 200 || status >= 300) continue
-            if (recordMessageTurnRequest(this.http, req, summary)) continue
+            const status = req.responseStatus
+            if (req.outcome !== "success" || status === undefined || status < 200 || status >= 300) continue
+            if (recordMessageTurnRequest(req, summary)) continue
             if (recordReactionTurnRequest(req, summary)) continue
             recordGuildTurnRequest(req, summary)
         }
@@ -1407,7 +1425,8 @@ export class TestHarness {
     close() {
         if (this.#closed) return
         this.#closed = true
-        for (const timer of this.#syncTimers) clearTimeout(timer)
+        this.#detachWorldClock?.()
+        for (const timer of this.#syncTimers) clearImmediate(timer)
         this.#syncTimers.clear()
         this.http.close()
         for (const fail of this.#idleWaits) fail(new ClientClosedError())

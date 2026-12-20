@@ -100,6 +100,41 @@ async function misuse(run: () => Promise<unknown>): Promise<unknown> {
 }
 
 describe.each(modes)("%s test client", (mode) => {
+    test("visiting subscriptions focus the first two distinct channels and reject malformed IDs before sending", async () => {
+        const driver = await open(mode)
+        await driver.ready()
+        const { gateway } = driver.test.client
+        await settle(
+            gateway.updateSubscriptions({
+                "100": { focusedChannelId: [" 200 ", "200", "201", "202"] as const },
+                "101": { focusedChannelId: "203" },
+                "102": { focusedChannelId: [] },
+                "103": { focusedChannelId: null },
+            }),
+        )
+        await expect(
+            settle(gateway.updateSubscriptions({ "100": { focusedChannelId: ["200", "200", "0"] } })),
+        ).rejects.toMatchObject({
+            reason: "input",
+            inputValidation: { path: "subscriptions.100.focusedChannelId[2]", constraint: "format" },
+        })
+        expect(
+            driver.test
+                .commands()
+                .filter((command) => command.op === 14)
+                .map((command) => command.d),
+        ).toEqual([
+            {
+                subscriptions: {
+                    "100": { focused_channel_id: ["200", "201"] },
+                    "101": { focused_channel_id: "203" },
+                    "102": { focused_channel_id: [] },
+                    "103": { focused_channel_id: null },
+                },
+            },
+        ])
+    })
+
     test("rejects auto-suppressed events registered after READY without consuming a sequence", async () => {
         const driver = await open(mode, { gateway: { ignoredEvents: "auto" } })
         await driver.ready()

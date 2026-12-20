@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Cause, Effect, Exit, Fiber, Scope } from "effect"
 import { describe, expect, onTestFinished, test } from "vitest"
-import { ClientClosedError, ConfigurationError } from "../../src/index.js"
+import { ClientClosedError, ConfigurationError, Permissions } from "../../src/index.js"
 import {
     createTestBot as createDefaultTestBot,
     createTestClient as createDefaultTestClient,
@@ -486,7 +486,7 @@ describe.each(modes)("%s TestWorld and opt-in isolation", (mode) => {
     test("world.install supports statefulMessages: false, onHandled observations and uninstall cleanup", async () => {
         if (mode !== "default") return
         await using test = createDefaultTestClient()
-        const world = createDefaultTestWorld({ fixtures: test.fixtures })
+        const world = createDefaultTestWorld({ fixtures: test.fixtures, botPermissions: Permissions.ManageMessages })
         const handled: { path: string; status: number; deletedMessageId?: string }[] = []
         const uninstall = world.install(test.rest, {
             statefulMessages: false,

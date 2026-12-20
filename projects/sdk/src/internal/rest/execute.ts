@@ -297,6 +297,7 @@ export function executeRestRequest<M extends MessageCore, A>(
         // it, stays unchanged
         Effect.onExit((exit) =>
             Effect.sync(() => {
+                if (request.recording) request.recording.outcome ??= operationOutcome(exit)
                 if (observing(runtime.logging))
                     emitObservation(runtime.logging, {
                         type: "restOperation",

@@ -18,6 +18,7 @@ import { apiErrorHint, rejectedWebhookToken, routeAction, type ApiErrorDetail } 
 import type { MessageCore } from "#sdk/messages"
 import type { RateLimitReport } from "#sdk/rate-limit-coordinator"
 import type { EncodedBody } from "../attachments.js"
+import { attemptRecord, type AttemptRecord } from "../attempt-record.js"
 import { auditHeader } from "../audit.js"
 import type { CacheRequest } from "../cache.js"
 import type { ChannelCacheGuard, ChannelCacheRequest } from "../channel-cache.js"
@@ -62,6 +63,8 @@ export function retriesAsRead(request: { readonly method: string; readonly retry
  * The owner fills instance, sources and the cache guards before the first attempt
  */
 export type Request<A> = {
+    /** Last recorded attempt awaiting the operation's final outcome, only for the in-memory transport */
+    recording?: AttemptRecord
     method: "POST" | "GET" | "PATCH" | "DELETE" | "PUT"
     /** Major resource for route grouping and message-cache ownership: A channel or guild ID, or a fixed label such as "application" */
     channel: string
@@ -546,6 +549,16 @@ export function runAttempt<A, M extends MessageCore>(
             const durationMs = state.requestMs ?? 0
             const status = state.response?.status ?? null
             const rejection = restFailureOf(exit)
+            const recording = attemptRecord(state.controller.signal)
+            if (recording) {
+                // Retries and preparation requests have their own results. Only the last attempt should inherit
+                // the operation's final status after deadline handling and resource cleanup
+                if (request.recording && !request.recording.outcome) request.recording.outcome = "unknown"
+                if (status === 429 || (request.preparation && status !== null && status >= 400 && status < 500))
+                    recording.outcome = "rejected"
+                else if (request.preparation) recording.outcome = Exit.isSuccess(exit) ? "success" : "unknown"
+                request.recording = recording
+            }
             const apiError = apiErrorOf(rejection, exit)
             // A rejected token or permission persists until someone changes the configuration, so it is logged
             // even when the application handles the Result, and logging.dedupe limits repeats. Inside a handler the

@@ -1,7 +1,12 @@
 ---
 title: Test a bot without Fluxer
 navTitle: Testing a bot
-description: Run commands and handlers against an in-memory Fluxer with the testing entry points, without a token or network
+description: Use createTestWorld to test a bot offline without administrator access. Compare attempted sends with confirmed replies
+search:
+    - offline testing
+    - non-admin test world
+    - confirmed deliveries
+    - confirmed replies
 ---
 
 The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. A test sends the bot a fake message or event and checks the requests the bot made. No token, network or Fluxer account is needed, and the events pass through the SDK's own decoding, [caches](/docs/glossary/#cache) and [handlers](/docs/glossary/#handler). See the [offline testing feature overview](/testing/) for a tour of fixtures, worlds and manual clocks
@@ -96,8 +101,8 @@ Node.js finds test files such as `bot.test.js` and `bot.test.ts` and runs TypeSc
 
 1. The `createTestBot` call creates a test client and registers the bot's events and commands on it, as `runBot` would. The unset token falls back to a test token, and `processSignals` is ignored. The `await using` declaration shuts the client down when the test ends, even after a failed assertion
 2. The `ready()` call runs the bot's `setup`, if it has one, connects to the fake gateway and waits for READY
-3. The `say` call delivers a message from a fake user, exactly as Fluxer would send it, waits until the bot has stopped working and returns the messages the bot sent meanwhile. The fake Fluxer API answers each message the bot sends with that message, so no response needs registering. The list shows what the bot tried to send, even when `rest.respond` rejected the request, and a failure that an `onError` hook handled does not appear in `failures()`
-4. The test checks that nothing failed, then the content of what the bot sent, and an empty list shows that the second test's message was ignored
+3. The `say` call sends a message from a fake user, waits for the bot to finish and returns confirmed replies. The fake Fluxer API answers message sends automatically
+4. The test checks for failures before comparing replies. An empty list alone can also mean the bot tried to reply and failed. Check `failures()` for unhandled failures and any `onError` hook for failures it handled
 
 Check `failures()` before reply assertions when using `await using`. If an assertion and the cleanup both fail, Node.js can show only `SuppressedError`. A test that expects a failure should check that failure instead
 
@@ -176,7 +181,7 @@ test("!remind replies with the note once its delay has passed", async () => {
 
 The `advance` call stops at each SDK deadline on the way and runs the work due there, so an interval task advanced by three intervals runs three times. Before moving on, it waits for bot code that awaits its own database, files or timers, as `idle()` does
 
-The test clock also drives `waitFor` and collector timeouts, cooldowns in the command router's own store, cache expiry, request pacing and the heartbeat. A cooldown store passed to a command, such as `commands.memoryCooldowns()`, keeps real time, and so do `Date.now()` and timers in the bot's own code and the `timeoutMs` of `next()`, `idle()` and `say`. A bot with more than one shard or automatic sharding cannot use the manual clock
+The test clock also drives member timeouts, `waitFor` and collector timeouts, cooldowns in the command router's own store, cache expiry, request pacing and the heartbeat. A cooldown store passed to a command, such as `commands.memoryCooldowns()`, keeps real time, and so do `Date.now()` and timers in the bot's own code and the `timeoutMs` of `next()`, `idle()` and `say`. A bot with more than one shard or automatic sharding cannot use the manual clock
 
 A command that waits on the test clock, such as one that awaits `waitFor`, finishes only once the clock moves. The `say` call then resolves with what the bot sent before it started waiting, and `advance` lets the command finish:
 
@@ -254,7 +259,9 @@ Suppressed `MESSAGE_CREATE` still arrives for a direct bot mention, `@here` or `
 
 Pass `world: true` or a `TestWorld` created with `createTestWorld(options?)` to `createTestBot` or `createTestClient` when a test needs realistic community reads, role hierarchy checks, message storage and reactions without registering individual `rest.respond` routes by hand
 
-A `TestWorld` seeds four built-in personas (`owner`, `moderator`, `member` and `dm`), installs stateful REST routes for guilds, channels, roles, members, messages and reactions, and powers persona-aware `say` and `react` controls:
+Permission and role hierarchy checks now run by default. The bot starts with access to ordinary messages, reactions, embeds, attachments and polls. When upgrading tests that manage roles or channels, grant the permissions the bot needs through `botPermissions` and set `botPosition` above the roles it must manage. Reserve `createTestWorld({ botPermissions: Permissions.Administrator })` for tests that specifically need administrator access
+
+A `TestWorld` seeds four built-in personas (`owner`, `moderator`, `member` and `dm`). Use `member` to test ordinary access, then switch to `moderator` to test a staff action
 
 ```ts
 import assert from "node:assert/strict"
@@ -303,7 +310,7 @@ Both `say` and `react` require an attached world when `persona` is passed. Expli
 A `TestWorld` models a full in-memory Fluxer server across one or more communities:
 
 - Multi-guild and channel state: Pass `guilds` to `createTestWorld` or call `world.addGuild()` to add extra communities, inspect per-guild state with `world.getGuild(guildId)`, and seed active `threads`, direct-message channels (`dmChannel`, `dmChannels`), channel `overwrites`, `bans`, `messages` and custom `personas`
-- Permission and hierarchy enforcement: Set `enforcePermissions: true` alongside `botPermissions` and `botPosition` so stateful writes run Fluxerly's real permission calculation and role-hierarchy checks, returning HTTP 403 `MISSING_PERMISSIONS` on unauthorized writes
+- Access checks: Inspect `world.permissionsFor("member", channelId)` after a change. Check both `Permissions.ViewChannel` and `Permissions.SendMessages` before assuming the member can post. A hidden channel can retain the send permission. The `world.enforcePermissions` flag shows whether the world enforces permissions. Custom `rest.respond` handlers can bypass world checks and state changes
 - Declared capability checks: Pass `enforceCapabilities: { permissions, mode: "reject" }` (or `mode: "record"`) to flag any REST write whose required Fluxer permission is missing from the bot's declared bitmask (for example from [`defineCapabilities`](/docs/production-patterns/#declare-capabilities-and-audit-guilds-with-preflight)) and inspect violations through `world.capabilityViolations()`
 - Gateway sync and snapshots: Enable `syncGateway: true` to emit `GUILD_CREATE` after `ready()` and dispatch matching gateway events when stateful REST routes mutate channels, members or messages. Call `world.snapshot()` for a deep frozen snapshot of guilds, roles, channels, threads, members, messages, pins, reactions, bans, synthetic `auditLogs` and capability violations
 
@@ -317,7 +324,7 @@ With `syncGateway: true`, wait for `idle()` after voting before checking handler
 
 ### Assert full turns with bot.turn()
 
-While `say` returns only messages the bot sent, `testBot.turn(content, options?)` returns a structured `TestTurnResult` grouping the incoming `message` alongside every successful `replies`, `edits`, `deletions`, `reactions`, `roleChanges`, `channelEdits`, `bans` and `kicks` action recorded during that turn:
+Use `testBot.turn(content, options?)` to check the incoming `message`, confirmed `replies` and other changes together. The result groups `edits`, `deletions`, `reactions`, `roleChanges`, `channelEdits`, `bans` and `kicks` for that turn
 
 ```ts
 import assert from "node:assert/strict"
@@ -356,7 +363,6 @@ test("turn records replies, reactions, role changes and world state", async () =
     const world = createTestWorld({
         botPermissions: permissions,
         roles: [{ name: "Verified", position: 1 }],
-        enforcePermissions: true,
         enforceCapabilities: { permissions, mode: "reject" },
     })
 
@@ -523,6 +529,16 @@ Pass the `DryRunTransport` directly as `createClient({ token, transport: dryRun 
 
 ## Inspect what the bot sent
 
+The `say` and `react` calls now count only confirmed sends, just like `turn().replies`. When updating a test that counted attempts, filter `requests()` for message sends or inspect the matching route's `requests()`. A message deleted later in the same turn still counts as a confirmed send
+
+| Response to a send | Attempts | Confirmed replies |
+| --- | --- | --- |
+| HTTP 403 denies permission | 1 | 0 |
+| HTTP 429 followed by a successful retry | 2 | 1 |
+| HTTP 200 with an unreadable message body | 1 | 0 |
+
+After the bot settles, read `responseStatus` and `outcome` directly on each request. A confirmed send exposes `sentMessage` and a confirmed edit exposes `editedMessage`. An `unknown` outcome means the write may have reached Fluxer. Check the destination before [trying again](/docs/reliability/#send-once-when-the-outcome-is-uncertain)
+
 The test client records everything, without the token or Authorization header:
 
 - HTTP requests: The `requests()` method lists each one with its method, path, query, parsed JSON body and uploaded `files`. Each `TestRequestFile` exposes `bytes()` for a fresh `Uint8Array` copy and `text()` for UTF-8 decoding so tests can assert uploaded file payloads directly
@@ -566,6 +582,10 @@ test("voice.joinAndWait resolves from a gateway command reply", async () => {
 ## Simulate locally and export tests
 
 Use [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) to run the same `TestWorld` interactively in a terminal without a token or network. Switch personas with `:persona moderator`, trigger reactions with `:react last ✅`, inject faults with `:fault 429` and save the session as a standalone `node:test` file with `:export tests/session.test.ts`
+
+The simulator and [local Playground](/docs/cli/#develop-interactively-with-dev) can turn a session into a regression test. Review the expected effects before keeping it. For a ticket, check the reply destination, who can see the new channel and whether closing it removed the correct channel. Use fictional messages and IDs so recordings contain no private data
+
+For custom assertions, both testing entry points export `recordedEffects(world, requests, replies?, options?)`. Save the request count before a step, then pass `testBot.requests().slice(before)` as `requests` immediately after the bot settles. Pass `{ previousRequests: testBot.requests().slice(0, before), secrets: [token] }` as the fourth argument to keep references consistent across steps and mask custom secrets of six or more characters. The ordered effects include messages, edits, deletions, channel access, role changes and moderation actions
 
 <details>
 <summary>Fixtures, shards and reconnects</summary>

@@ -195,15 +195,20 @@ describe("a rejected reply", () => {
         commands: { ping: { execute: ({ reply }) => reply("Pong!") } },
     }
 
-    test("still appears in say, and fails the test through failures() without an onError hook", async () => {
+    test("appears only in requests, and fails the test through failures() without an onError hook", async () => {
         await using bot = createDefaultTestBot({ commands })
         await bot.ready()
         bot.rest.respond("POST /channels/:id/messages", rejected)
-        expect((await bot.say("!ping")).map((message) => message.content)).toEqual(["Pong!"])
+        expect(await bot.say("!ping")).toEqual([])
+        expect(bot.requests()[0]).toMatchObject({
+            body: { content: "Pong!" },
+            responseStatus: 403,
+            outcome: "rejected",
+        })
         expect(bot.failures()).toEqual([expect.objectContaining({ code: "commands.failed" })])
     })
 
-    test("still appears in say, and an onError hook takes it out of failures()", async () => {
+    test("remains visible in requests when an onError hook handles it", async () => {
         const reports: unknown[] = []
         await using bot = createDefaultTestBot({
             commands,
@@ -211,7 +216,8 @@ describe("a rejected reply", () => {
         })
         await bot.ready()
         bot.rest.respond("POST /channels/:id/messages", rejected)
-        expect((await bot.say("!ping")).map((message) => message.content)).toEqual(["Pong!"])
+        expect(await bot.say("!ping")).toEqual([])
+        expect(bot.requests()[0]?.outcome).toBe("rejected")
         await vi.waitFor(() => expect(reports).toHaveLength(1))
         expect(bot.failures()).toEqual([])
     })

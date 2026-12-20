@@ -5,6 +5,7 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import type { GatewayErrorData } from "../../gateway-payloads.js"
+import type { RestOperationObservation } from "../../observer.js"
 import type { TransportOptions } from "../../rest.js"
 import type {
     Fixtures,
@@ -202,7 +203,9 @@ export interface TestRequestFile {
 
 /**
  * One HTTP request a test client sent, as recorded by the test transport and passed to response handlers.
- * The record never contains the Authorization header, and a webhook token in the path reads "[redacted]"
+ * The record never contains the Authorization header, and a webhook token in the path reads "[redacted]".
+ * Inspect the non-enumerable response fields after the operation settles. They are absent on matcher inputs and
+ * dry-run writes. Test clients and bots keep a separate record for each attempt, including retries
  *
  * @category Testing
  */
@@ -232,6 +235,16 @@ export interface TestRequest {
      * automatic reply to a message send or edit, or otherwise with the default 404
      */
     readonly matched: boolean
+    /** HTTP status before decoding, undefined when no response arrived */
+    readonly responseStatus?: number
+    /** REST outcome after decoding and cleanup. An unreadable 2xx response to a typed message send yields "unknown" */
+    readonly outcome?: RestOperationObservation["outcome"]
+    /** Top-level decimal ID of a successful JSON response, when present */
+    readonly responseId?: string
+    /** Confirmed channel message at creation, retained even after a later edit or deletion */
+    readonly sentMessage?: WireMessage
+    /** Confirmed channel message returned by an edit, before any subsequent changes */
+    readonly editedMessage?: WireMessage
 }
 
 /**
@@ -626,9 +639,9 @@ export interface TestTurnKick {
 export interface TestTurnResult {
     /** Incoming human message delivered to the bot during this turn */
     readonly message: WireMessage
-    /** Messages sent by the bot during this turn (2xx POST /channels/:id/messages), in send order */
+    /** Confirmed message sends during this turn, in request order. Inspect requests() for rejected or uncertain attempts */
     readonly replies: readonly WireMessage[]
-    /** Messages edited by the bot during this turn (2xx PATCH /channels/:id/messages/:id), in order */
+    /** Confirmed message edits during this turn, in request order */
     readonly edits: readonly WireMessage[]
     /** Message deletions performed during this turn (2xx single and bulk deletes), in order */
     readonly deletions: readonly TestTurnDeletion[]
@@ -828,7 +841,13 @@ export interface TestWorldCapabilitiesOptions {
 export interface TestWorldGuildOptions {
     /** Overrides merged into the seeded community record */
     readonly guild?: WireGuild | WireOverrides<WireGuild>
-    /** Permission bitfield granted to the seeded Bot role, default Permissions.Administrator */
+    /**
+     * Permission bitfield granted to the seeded Bot role. Defaults to ViewChannel, SendMessages, ReadMessageHistory,
+     * AddReactions, EmbedLinks, AttachFiles and SendPolls. A supplied value replaces these defaults. The bot also
+     * inherits the everyone role, which starts with ViewChannel, SendMessages, ReadMessageHistory and AddReactions.
+     * With SELF_ASSIGNABLE_ROLES and a positive grant, the seeded role belongs to the bot and is managed.
+     * Pass Permissions.Administrator explicitly to simulate an administrator
+     */
     readonly botPermissions?: bigint | string
     /** Hierarchy position of the seeded Bot role, default 3 */
     readonly botPosition?: number
@@ -925,7 +944,7 @@ export interface TestWorldInstallOptions {
     readonly statefulMessages?: boolean
     /** Optional callback invoked synchronously whenever a world route handles a request */
     readonly onHandled?: (event: TestWorldHandledEvent) => void
-    /** Override whether Fluxer permission and role-hierarchy enforcement runs on stateful writes */
+    /** Override this world's permission and role hierarchy checks for this installation only */
     readonly enforcePermissions?: boolean
     /** Override declared capability checking on stateful REST writes */
     readonly enforceCapabilities?: TestWorldCapabilitiesOptions
@@ -954,7 +973,7 @@ export interface TestWorldRestTarget {
 
 /**
  * Options for seeding a {@link TestWorld} with custom fixtures, community metadata, bot account, permissions, role
- * hierarchy, overwrites, personas, additional guilds, messages and opt-in permission, capability and gateway sync modes
+ * hierarchy, overwrites, personas, additional guilds, messages, capability checks and gateway synchronization
  *
  * @category Testing
  */
@@ -968,9 +987,10 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
     /** Built-in persona overrides or additional custom personas keyed by persona name */
     readonly personas?: Readonly<Record<string, TestWorldPersonaConfig>>
     /**
-     * When true, stateful REST writes check Fluxerly's real permission calculation and role-hierarchy rules against
-     * the world's current roles, overwrites and memberships, returning HTTP 403 MISSING_PERMISSIONS on unauthorized
-     * writes. Default false
+     * Check permissions and role hierarchy on guarded REST operations against current roles, overwrites and
+     * memberships. Defaults to true. Denied operations return HTTP 403 MISSING_PERMISSIONS and message operations
+     * in a missing channel return HTTP 404 UNKNOWN_CHANNEL. Set to false for an explicitly permissive fixture.
+     * Custom REST responses are independent of these checks
      */
     readonly enforcePermissions?: boolean
     /**
@@ -989,11 +1009,12 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
 
 /**
  * An in-memory seeded Fluxer server with multi-guild state, roles, channels, threads, personas, members, users, direct
- * messages, bans, pins, audit logs, stateful messages, reaction tracking and opt-in permission, capability and gateway
- * synchronization. Attach to a test client through the world option or install its REST routes manually with install()
+ * messages, bans, pins, audit logs, stateful messages, reaction tracking and default permission checks. Capability
+ * checks and gateway synchronization are optional. Attach to a test client through the world option or install its
+ * REST routes manually with install()
  * Sent polls start empty and finalize immediately on an explicit close. The fixture clock does not advance their
- * expiry. Register REST responses for instance-specific rollout rules. Include SELF_ASSIGNABLE_ROLES_ENABLED in the
- * guild features to exercise role choices
+ * expiry. Add SELF_ASSIGNABLE_ROLES to guild features to simulate enrollment for editing role sections.
+ * Add SELF_ASSIGNABLE_ROLES_ENABLED to enable member choices. Register custom REST responses for account experiments
  *
  * @category Testing
  */
@@ -1034,6 +1055,8 @@ export interface TestWorld {
     readonly bans: Map<string, TestWorldBan>
     /** Synthetic audit-log entries recorded for mutations in the primary community, oldest first */
     readonly auditLogs: WireAuditLogEntry[]
+    /** Whether this world checks permissions and role hierarchy by default. A route installation can override it */
+    readonly enforcePermissions: boolean
     /** Whether gateway synchronization is enabled on this world */
     readonly syncGateway: boolean
     /** Add another seeded community to this world, making it visible to GET /users/@me/guilds and guild routes */
@@ -1042,6 +1065,15 @@ export interface TestWorld {
     getGuild(guildId: string): TestWorldGuild | undefined
     /** Build a complete GUILD_CREATE payload reflecting the named community's (or primary community's) current state */
     guildCreate(guildId?: string): WireGuildCreate
+    /**
+     * Read a persona's current permission bits for a channel, including role and member overwrites. Threads use
+     * the parent channel. Check ViewChannel as well as any action bit, since a hidden channel may retain other bits.
+     * This calculation is independent of REST enforcement and does not check timeouts or role hierarchy.
+     * Returns zero for nonmembers, banned users and DM personas outside direct messages. Direct message recipients
+     * receive ViewChannel, SendMessages, ReadMessageHistory and AddReactions for simulation, others receive zero.
+     * Throws TypeError for an unknown persona, unknown channel or missing thread parent
+     */
+    permissionsFor(persona: TestPersonaName | (string & {}), channelId: string): bigint
     /** Read current reaction counts and reacting user IDs on a message */
     reactions(messageId: string): readonly TestWorldReactionState[]
     /** Record a user or bot reaction addition or removal on a message in the world's reaction state */
@@ -1052,6 +1084,7 @@ export interface TestWorld {
      * Replace a human persona's votes on a stored poll, defaulting to the owner. Pass an empty array to withdraw.
      * Throws TypeError before changing state for an unknown or closed poll, invalid choices, a bot, or a persona
      * without access. A community vote needs current membership and a direct message needs its recipient.
+     * Community timeouts follow the most recently attached open test client's clock, or the fixture time without one.
      * Updates the bot-visible results synchronously and returns the gateway changes, removals first. Repeating the
      * same choices returns no changes. Hidden counts omit both answer and voter IDs, anonymous votes omit voter IDs.
      * With syncGateway enabled, the attached client receives those changes automatically. Wait for idle() before

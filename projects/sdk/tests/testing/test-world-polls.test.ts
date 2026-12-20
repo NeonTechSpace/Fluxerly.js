@@ -1,4 +1,5 @@
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { expect, test } from "vitest"
 import { Permissions } from "../../src/index.js"
 import { createTestClient, createTestWorld } from "../../src/testing.js"
@@ -6,6 +7,30 @@ import * as native from "../../src/effect-testing.js"
 import { settle } from "../support/settle.js"
 
 const poll = { question: "When?", answers: [{ text: "Friday" }, { text: "Saturday" }] }
+
+test("voting honors the active client's timeout clock without sharing time across worlds", async () => {
+    const world = createTestWorld({ botPermissions: Permissions.ModerateMembers | Permissions.SendPolls })
+    await using api = createTestClient({ world, clock: "manual" })
+    const { id } = await settle(api.client.messages.send(world.channel.id, { poll }))
+    const actor = { persona: "member" }
+    await settle(api.client.members.timeout({ guildId: world.guild.id, userId: world.personas.member.user.id }, 1_000))
+    await using other = createTestClient({ world: true, clock: "manual" })
+    await other.advance(1_000)
+    expect(() => world.vote(id, [1], actor)).toThrow(TypeError)
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const clock = yield* TestClock.make({ warningDelay: "10 seconds" })
+                yield* native.createTestClient({ world }).pipe(Effect.provideService(Clock.Clock, clock))
+                yield* clock.setTime(1_000)
+                expect(world.vote(id, [1], actor)).toHaveLength(1)
+            }),
+        ),
+    )
+    expect(() => world.vote(id, [], actor)).toThrow(TypeError)
+    await api.advance(1_000)
+    expect(world.vote(id, [], actor)).toHaveLength(1)
+})
 
 test("public votes replace choices, page by user ID and update the message before handlers run", async () => {
     const world = createTestWorld({ syncGateway: true })
@@ -97,7 +122,9 @@ test("Effect receives replayable hidden vote changes and only sees the multisele
     ))
 
 test("anonymous votes never reveal the voter in events, even when privileged lookup is enabled", async () => {
-    const world = createTestWorld()
+    const world = createTestWorld({
+        botPermissions: Permissions.ManageChannels | Permissions.SendPolls | Permissions.SeeVotesOnAnonymousPolls,
+    })
     await using api = createTestClient({ world })
     const { messages, channels } = api.client
     const hidden = await settle(messages.send(world.channel.id, { poll: { ...poll, anonymousVoting: true } }))
@@ -165,7 +192,9 @@ test("invalid ballots and inaccessible personas leave the original vote intact",
 })
 
 test("a kick keeps votes, a ban removes only open votes in the affected community", async () => {
-    const world = createTestWorld()
+    const world = createTestWorld({
+        botPermissions: Permissions.SendPolls | Permissions.KickMembers | Permissions.BanMembers,
+    })
     await using api = createTestClient({ world })
     const { messages, members } = api.client
     const open = await settle(messages.send(world.channel.id, { poll }))

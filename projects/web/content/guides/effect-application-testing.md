@@ -243,7 +243,7 @@ test("!ping replies Pong! and other messages get no reply", async () => {
 })
 ```
 
-The `say` Effect delivers a message from a fake user as Fluxer would send it, waits until the bot has stopped working and returns the messages the bot sent meanwhile. The fake Fluxer API answers each message the bot sends with that message, so no response needs registering. The list shows what the bot tried to send, even when `rest.respond` rejected the request, and a failure that an `onError` hook handled does not appear in `failures()`
+The `say` Effect sends a message from a fake user, waits for the bot to finish and returns confirmed replies. Like `react` and `turn().replies`, it excludes rejected and uncertain sends. Use [`requests()` to count attempts](/docs/testing/#inspect-what-the-bot-sent), including retries. Check an `onError` hook separately for failures it handled
 
 For other events, `emit` delivers a gateway event, `idle()` waits until the bot has stopped working, and `rest.respond` controls how the fake Fluxer API answers a request. These waits have no deadline unless `timeoutMs` is passed, so run tests with `node --test --test-timeout=10000 --test-force-exit` to fail a bot that never settles
 

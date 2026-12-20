@@ -154,6 +154,7 @@ export const moduleConformance = Object.freeze({
         entrypoint: "@neontechspace/fluxerly/testing",
         categories: Object.freeze({
             "test client factories": ["createDryRunTransport", "createTestBot", "createTestClient", "createTestWorld"],
+            "recorded effects": ["recordedEffects"],
             "wire fixture builders": ["createFixtures", "createModelFixtures", "fixtures", "fixtureToken"],
             "test wait and failure errors": ["TestTimeoutError", "UnhandledTestFailuresError"],
         }),
@@ -168,6 +169,7 @@ export const moduleConformance = Object.freeze({
                 "createTestWorld",
                 "runTestBot",
             ],
+            "recorded effects": ["recordedEffects"],
             "wire fixture builders": ["createFixtures", "createModelFixtures", "fixtures", "fixtureToken"],
             "test wait and failure errors": ["TestTimeoutError", "UnhandledTestFailuresError"],
             "test client service": ["FluxerTestClient"],

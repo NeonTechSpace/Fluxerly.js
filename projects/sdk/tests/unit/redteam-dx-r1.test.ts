@@ -122,7 +122,7 @@ function rawHttpRequest(options: {
 
 describe("Task 1: TestWorld role creation position matches Fluxer", () => {
     test("POST /guilds/:guildId/roles creates roles at position 1 below bot role under enforcePermissions", async () => {
-        const world = createTestWorld({ enforcePermissions: true })
+        const world = createTestWorld({ botPermissions: Permissions.ManageRoles })
         await using test = createDefaultTestClient({ world })
         await test.ready()
         const { client } = test
@@ -809,7 +809,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
         }
 
         // (f) DELETE role removes stale permission overwrites targeting that role
-        const roleWorld = createTestWorld()
+        const roleWorld = createTestWorld({ botPermissions: Permissions.ManageRoles })
         await using roleTest = createDefaultTestClient({ world: roleWorld })
         await roleTest.ready()
         const role = await roleTest.client.roles.create(roleWorld.guild.id, { name: "Ephemeral" })
@@ -847,7 +847,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
         if (beforePage.isOk()) expect(beforePage.value.map((g) => g.id)).toEqual(["200", "300"])
 
         // (h) Ban audit reason precedence: body.reason wins over X-Audit-Log-Reason in both world and harness
-        const banWorld = createTestWorld()
+        const banWorld = createTestWorld({ botPermissions: Permissions.BanMembers })
         await using banTest = createDefaultTestBot({
             world: banWorld,
             commands: {
@@ -870,7 +870,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
         expect(banTurn.bans.at(-1)?.reason).toBe("body reason wins")
 
         // (i) syncGateway: true emits MESSAGE_CREATE, MESSAGE_UPDATE, MESSAGE_REACTION_* for bot REST writes
-        const syncWorld = createTestWorld({ syncGateway: true })
+        const syncWorld = createTestWorld({ syncGateway: true, botPermissions: Permissions.ManageMessages })
         await using syncTest = createDefaultTestClient({ world: syncWorld })
         await syncTest.ready()
         const seenEvents: string[] = []
@@ -1473,10 +1473,11 @@ describe("Round 2: DryRun write routes, replay monotonic timeout and TestWorld l
     })
 
     test("TestWorld exposes live channel and guild getters on world and guild views", async () => {
-        const world = createTestWorld()
+        const world = createTestWorld({ botPermissions: Permissions.ManageChannels })
         const primaryGuildView = world.getGuild(world.guild.id)!
         const secondaryGuildView = world.addGuild({
             guild: { id: "8800", name: "Secondary Guild" },
+            botPermissions: Permissions.ManageChannels,
         })
         await using test = createDefaultTestClient({ world })
         await test.ready()

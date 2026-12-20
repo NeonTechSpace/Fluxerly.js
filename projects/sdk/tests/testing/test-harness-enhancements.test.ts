@@ -260,7 +260,13 @@ describe("waitForHandled", () => {
                     const msg = yield* Fiber.join(waiter)
                     const completed = yield* Ref.get(done)
 
+                    // Only the executed wait spends its deadline. Leave the other one registered
+                    // through the timeout, then finish the delivery before starting its clock
+                    const unstarted = test.waitForHandled("messageCreate", { timeoutMs: 20 })
                     const timedOut = yield* Effect.exit(test.waitForHandled("messageCreate", { timeoutMs: 20 }))
+                    yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "later" }))
+                    yield* test.idle()
+                    expect((yield* unstarted).content).toBe("later")
                     return { content: msg.content, completed, timedOut }
                 }),
             ).pipe(Effect.provide(TestClock.layer())),
@@ -282,7 +288,7 @@ describe("waitForHandled", () => {
                     const seen: string[] = []
                     const test = yield* createNativeTestClient()
                     yield* test.client.on("messageCreate", (message) =>
-                        Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15))).pipe(
+                        Effect.yieldNow.pipe(
                             Effect.andThen(
                                 Effect.sync(() => {
                                     seen.push(message.content)
@@ -292,14 +298,14 @@ describe("waitForHandled", () => {
                     )
                     yield* test.ready()
 
-                    // Pattern 1: Sequential without forkScoped or Effect.yieldNow, plus timeoutMs starts only on execution
+                    // Deliver the matching event before the first execution to prove eager registration
                     const wait = test.waitForHandled("messageCreate", {
                         filter: (message) => message.content.startsWith("hit:"),
-                        timeoutMs: 60,
+                        timeoutMs: 1_000,
                     })
-                    yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 80)))
                     yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "miss" }))
                     yield* test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hit:1" }))
+                    yield* test.idle()
                     const first = yield* wait
                     const seenAfterFirst = [...seen]
 

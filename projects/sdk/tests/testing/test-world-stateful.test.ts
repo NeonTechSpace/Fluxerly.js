@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 import { AuditLogActions, ChannelType, Permissions } from "../../src/index.js"
+import { isWorldPersonaTimedOut } from "../../src/internal/testing/world-permissions.js"
 import {
     createTestBot as createDefaultTestBot,
     createTestClient as createDefaultTestClient,
@@ -34,6 +35,9 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
             owner_id: world.botUser.id,
             recipients: [member],
         })
+        expect(world.permissionsFor("member", group.id) & Permissions.SendMessages).toBe(Permissions.SendMessages)
+        expect(world.permissionsFor("moderator", group.id)).toBe(0n)
+        expect((await settle(api.client.messages.send(group.id, "Members only"))).channelId).toBe(group.id)
         expect(await settle(directMessages.fetch(group.id))).toEqual(group)
         const dm = await settle(directMessages.open(member.id))
         expect(dm.type).toBe("dm")
@@ -63,7 +67,15 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
     })
 
     test("supports role CRUD, member role assignment, edit, timeout, kick, ban and unban with audit logs", async () => {
-        const world = createTestWorld()
+        const world = createTestWorld({
+            botPermissions:
+                Permissions.ManageRoles |
+                Permissions.ManageNicknames |
+                Permissions.ModerateMembers |
+                Permissions.KickMembers |
+                Permissions.BanMembers |
+                Permissions.ViewAuditLog,
+        })
         await using test = createDefaultTestClient({ world })
         await test.ready()
         const { client } = test
@@ -100,7 +112,12 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
             auditReason: "cooling off",
         })
         expect(timedOut.isOk()).toBe(true)
-        expect(world.members.get(targetId)?.communication_disabled_until).not.toBeNull()
+        const expiry = Date.parse(world.members.get(targetId)!.communication_disabled_until!)
+        expect(world.permissionsFor("member", world.channel.id) & Permissions.SendMessages).toBe(
+            Permissions.SendMessages,
+        )
+        expect(isWorldPersonaTimedOut(world, "member", expiry - 1)).toBe(true)
+        expect(isWorldPersonaTimedOut(world, "member", expiry)).toBe(false)
 
         // Member kick
         const kicked = await client.members.kick({ guildId, userId: targetId }, { auditReason: "rule 1" })
@@ -156,7 +173,15 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
     })
 
     test("supports channel CRUD, overwrites, pins, bulk message delete and threads", async () => {
-        const world = createTestWorld()
+        const world = createTestWorld({
+            botPermissions:
+                Permissions.ManageChannels |
+                Permissions.ManageRoles |
+                Permissions.PinMessages |
+                Permissions.ManageMessages |
+                Permissions.SendMessagesInThreads |
+                Permissions.CreatePublicThreads,
+        })
         await using test = createDefaultTestClient({ world })
         await test.ready()
         const { client } = test
@@ -178,8 +203,9 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
         if (editedChannel.isOk() && editedChannel.value.type === ChannelType.Text)
             expect(editedChannel.value.topic).toBe("Updated topic")
 
+        const moderatorRole = world.personas.moderator.member!.roles[0]!
         const setOverwrite = await client.channels.setPermissionOverwrite(channelId, {
-            id: world.guild.id,
+            id: moderatorRole,
             type: "role",
             allow: Permissions.ViewChannel,
             deny: Permissions.SendMessages,
@@ -187,15 +213,17 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
         expect(setOverwrite.isOk()).toBe(true)
         expect(world.channels.get(channelId)?.permission_overwrites).toEqual([
             {
-                id: world.guild.id,
+                id: moderatorRole,
                 type: 0,
                 allow: String(Permissions.ViewChannel),
                 deny: String(Permissions.SendMessages),
             },
         ])
 
-        const removedOverwrite = await client.channels.removePermissionOverwrite(channelId, world.guild.id)
+        expect(world.permissionsFor("moderator", channelId) & Permissions.SendMessages).toBe(0n)
+        const removedOverwrite = await client.channels.removePermissionOverwrite(channelId, moderatorRole)
         expect(removedOverwrite.isOk()).toBe(true)
+        expect(world.permissionsFor("moderator", channelId) & Permissions.SendMessages).toBe(Permissions.SendMessages)
         expect(world.channels.get(channelId)?.permission_overwrites).toEqual([])
 
         // Messages, pins and bulk delete
@@ -225,16 +253,31 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
         expect(thread.isOk()).toBe(true)
         if (thread.isErr()) return
         expect(world.threads.has(thread.value.id)).toBe(true)
+        expect(world.permissionsFor("member", thread.value.id) & Permissions.SendMessages).toBe(0n)
+        const reply = await settle(client.messages.send(thread.value.id, "thread reply"))
+        expect(reply.channelId).toBe(thread.value.id)
 
         const activeThreads = await client.threads.fetchActive(guildId)
         expect(activeThreads.isOk()).toBe(true)
         if (activeThreads.isOk()) expect(activeThreads.value.map((item) => item.id)).toContain(thread.value.id)
 
-        // Delete channel cleans up child messages and threads
+        // Deleting a channel also removes its threads as send targets, retaining history by default
         const deletedChannel = await client.channels.delete(channelId)
         expect(deletedChannel.isOk()).toBe(true)
         expect(world.channels.has(channelId)).toBe(false)
         expect(world.threads.has(thread.value.id)).toBe(false)
+        const missing = { status: 404, apiError: { providerCode: "UNKNOWN_CHANNEL" } }
+        for (const target of [msg1.value, reply]) {
+            expect(() => world.permissionsFor("owner", target.channelId)).toThrow(TypeError)
+            expect(await expectErr(client.messages.send(target.channelId, "after deletion"))).toMatchObject(missing)
+            expect(await expectErr(client.messages.fetch(target))).toMatchObject(missing)
+            expect(await expectErr(client.messages.edit(target, "new"))).toMatchObject(missing)
+            expect(await expectErr(client.messages.addReaction(target, "👍"))).toMatchObject(missing)
+            expect(await expectErr(client.messages.delete(target))).toMatchObject(missing)
+            expect(world.messages.get(target.id)?.content).toBe(target.content)
+            expect(world.reactions(target.id)).toHaveLength(0)
+        }
+        expect([...world.messages.keys()]).toEqual([msg1.value.id, reply.id])
         expect(test.failures()).toEqual([])
     })
 })
@@ -245,7 +288,7 @@ describe("TestWorld multi-guild support", () => {
             guild: { name: "Primary" },
             guilds: [{ guild: { name: "Secondary" } }],
         })
-        const added = world.addGuild({ guild: { name: "Added Later" } })
+        const added = world.addGuild({ guild: { name: "Added Later" }, botPermissions: Permissions.ManageRoles })
 
         await using test = createDefaultTestClient({ world })
         await test.ready()
@@ -268,22 +311,137 @@ describe("TestWorld multi-guild support", () => {
 })
 
 describe("TestWorld permissions, role hierarchy, personas and capability enforcement", () => {
-    test("enforcePermissions enforces missing permissions, role hierarchy, owner protection and channel overwrites", async () => {
+    test("the default bot can send ordinary messages but needs grants for privileged actions", async () => {
+        const world = createTestWorld()
+        expect(world.enforcePermissions).toBe(true)
+        await using api = createDefaultTestClient({ world })
+        const greeting = await settle(api.client.messages.send(world.channel.id, { embeds: [{ title: "Hi" }] }))
+        await settle(api.client.messages.addReaction(greeting, "👍"))
+        expect(
+            await expectErr(api.client.channels.create(world.guild.id, { type: ChannelType.Text, name: "staff" })),
+        ).toMatchObject({ status: 403 })
+        expect(await expectErr(api.client.roles.create(world.guild.id, { name: "Helper" }))).toMatchObject({
+            status: 403,
+        })
+        expect(world.channels.size).toBe(1)
+        expect(world.auditLogs).toEqual([])
+
+        const sandbox = world.addGuild({ botPermissions: Permissions.ManageChannels })
+        await settle(api.client.channels.create(sandbox.guild.id, { type: ChannelType.Text, name: "staff" }))
+        expect(sandbox.channels.size).toBe(2)
+        expect(await expectErr(api.client.roles.create(sandbox.guild.id, { name: "Still denied" }))).toMatchObject({
+            status: 403,
+        })
+    })
+
+    test("permission reads notice a changed rule inside a frozen list of channel overwrites", () => {
+        const world = createTestWorld()
+        const rule = { id: world.guild.id, type: 0, allow: "0", deny: "0" }
+        const { id } = world.channel
+        world.channels.set(id, { ...world.channel, permission_overwrites: Object.freeze([rule]) })
+        const visible = () => world.permissionsFor("member", id) & Permissions.ViewChannel
+        expect(visible()).toBe(Permissions.ViewChannel)
+        rule.deny = String(Permissions.ViewChannel)
+        expect(visible()).toBe(0n)
+    })
+
+    test("losing channel access or membership blocks reads and sends, including on earlier messages", async () => {
+        const world = createTestWorld({
+            channels: [
+                {
+                    id: "200",
+                    name: "staff",
+                    permission_overwrites: [
+                        { id: "@everyone", type: 0, allow: "0", deny: String(Permissions.ViewChannel) },
+                    ],
+                },
+            ],
+            messages: [{ id: "101", channel_id: "200", content: "private" }],
+        })
+        await using api = createDefaultTestClient({ world })
+        const { messages } = api.client
+        const previous = await settle(messages.send(world.channel.id, "before removal"))
+        const assertBlocked = async (target: { channelId: string; id: string }) => {
+            expect(await expectErr(messages.fetch(target))).toMatchObject({ status: 403 })
+            expect(await expectErr(messages.fetchHistory(target.channelId))).toMatchObject({ status: 403 })
+            expect(await expectErr(messages.send(target.channelId, "blocked"))).toMatchObject({ status: 403 })
+        }
+        await assertBlocked({ channelId: "200", id: "101" })
+        world.members.delete(world.botUser.id)
+        await assertBlocked(previous)
+        expect(world.messages.size).toBe(2)
+    })
+
+    test("permissionsFor rechecks membership, role grants and ticket visibility at the time of each call", async () => {
+        const world = createTestWorld({
+            botPermissions: Permissions.ManageChannels | Permissions.ManageRoles,
+            personas: { outsider: {} },
+        })
+        await using api = createDefaultTestClient({ world })
+        const guildId = world.guild.id
+        const staffId = world.personas.moderator.member!.roles[0]!
+        const { ViewChannel } = Permissions
+        const ticket = await settle(
+            api.client.channels.create(guildId, {
+                type: ChannelType.Text,
+                name: "private-ticket",
+                permissionOverwrites: [
+                    { id: guildId, type: "role", deny: ViewChannel, allow: 0n },
+                    { id: staffId, type: "role", allow: ViewChannel, deny: 0n },
+                    { id: world.personas.member.user.id, type: "member", allow: ViewChannel, deny: 0n },
+                    { id: world.botUser.id, type: "member", allow: ViewChannel, deny: 0n },
+                ],
+            }),
+        )
+        const visible = (name: string) => (world.permissionsFor(name, ticket.id) & ViewChannel) !== 0n
+        expect(visible("member")).toBe(true)
+        expect(visible("moderator")).toBe(true)
+        expect(visible("owner")).toBe(true)
+        expect(visible("outsider")).toBe(false)
+        expect(visible("dm")).toBe(false)
+        expect(() => visible("misspelled")).toThrow(TypeError)
+        const userId = world.personas.outsider!.user.id
+        await settle(api.client.members.addRole({ guildId, userId }, staffId))
+        expect(visible("outsider")).toBe(true)
+        await settle(api.client.members.removeRole({ guildId, userId }, staffId))
+        expect(visible("outsider")).toBe(false)
+        world.members.delete(world.personas.member.user.id)
+        expect(visible("member")).toBe(false)
+    })
+
+    test("only explicit opt-outs skip hierarchy, even Administrator cannot grant a higher role", async () => {
+        for (const options of [{ enforcePermissions: false }, { botPermissions: Permissions.Administrator }]) {
+            const higher = "500000000000000001"
+            const world = createTestWorld({
+                ...options,
+                roles: [{ id: higher, name: "Senior Staff", position: 10, permissions: "0" }],
+            })
+            await using api = createDefaultTestClient({ world })
+            const role = await settle(api.client.roles.create(world.guild.id, { name: "Allowed" }))
+            expect(world.roles.has(role.id)).toBe(true)
+            const member = { guildId: world.guild.id, userId: world.personas.member.user.id }
+            const grant = api.client.members.addRole(member, higher)
+            if (options.enforcePermissions === false) await settle(grant)
+            else expect(await expectErr(grant)).toMatchObject({ status: 403 })
+            expect(world.members.get(member.userId)?.roles.includes(higher)).toBe(options.enforcePermissions === false)
+        }
+    })
+
+    test("permissions, role hierarchy, owner protection and channel overwrites apply by default", async () => {
         const highRoleId = "500000000000000001"
         const lowRoleId = "500000000000000002"
         const world = createTestWorld({
-            botPermissions: Permissions.ViewChannel | Permissions.BanMembers | Permissions.ManageMessages,
+            botPermissions: Permissions.ViewChannel | Permissions.BanMembers | Permissions.PinMessages,
             botPosition: 5,
             roles: [
                 { id: highRoleId, name: "Senior Staff", position: 10, permissions: "0" },
                 { id: lowRoleId, name: "Member Plus", position: 2, permissions: "0" },
             ],
-            overwrites: [{ id: "@everyone", type: "role", deny: Permissions.ManageMessages }],
+            overwrites: [{ id: "@everyone", type: "role", deny: Permissions.PinMessages }],
             personas: {
                 senior: { user: { username: "senior" }, roles: ["Senior Staff"] },
                 raider: { user: { username: "raider" }, roles: [lowRoleId] },
             },
-            enforcePermissions: true,
         })
         await using bot = createDefaultTestBot({
             world,
@@ -319,7 +477,7 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
         if (banOwner.isErr())
             expect(banOwner.error).toMatchObject({ status: 403, apiError: { providerCode: "MISSING_PERMISSIONS" } })
 
-        // Channel overwrite denies ManageMessages -> pin fails with 403 MISSING_PERMISSIONS
+        // Channel overwrite denies PinMessages -> pin fails with 403 MISSING_PERMISSIONS
         const seededMsg = world.fixtures.message({ channel_id: world.channel.id, guild_id: guildId, content: "note" })
         world.messages.set(seededMsg.id, seededMsg)
         const pinDenied = await bot.client.messages.pin({ channelId: world.channel.id, id: seededMsg.id })
@@ -336,6 +494,7 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
 
     test("enforceCapabilities flags undeclared writes in reject and record modes", async () => {
         const rejectWorld = createTestWorld({
+            botPermissions: Permissions.BanMembers,
             enforceCapabilities: { permissions: Permissions.ViewChannel | Permissions.SendMessages },
         })
         await using rejectClient = createDefaultTestClient({ world: rejectWorld })
@@ -357,6 +516,7 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
         expect(rejectWorld.bans.size).toBe(0)
 
         const recordWorld = createTestWorld({
+            botPermissions: Permissions.BanMembers,
             enforceCapabilities: { permissions: Permissions.ViewChannel | Permissions.SendMessages, mode: "record" },
         })
         await using recordClient = createDefaultTestClient({ world: recordWorld })
@@ -374,7 +534,9 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
 
 describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.turn()", () => {
     test("poll privacy is fixed on send, with deterministic closing and no simulated voters", async () => {
-        const world = createTestWorld()
+        const world = createTestWorld({
+            botPermissions: Permissions.SendPolls | Permissions.ManageChannels | Permissions.SeeVotesOnAnonymousPolls,
+        })
         await using test = createDefaultTestClient({ world })
         const { messages, channels } = test.client
         const send = () =>
@@ -398,8 +560,11 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         expect((await messages.fetchPollVoters(second.value, 1)).isOk()).toBe(true)
     })
 
-    test("self-assignable roles reject elevated choices and swap single selections on the bot", async () => {
-        const world = createTestWorld({ guild: { features: ["SELF_ASSIGNABLE_ROLES_ENABLED"] } })
+    test("self-assignable roles reject managed choices and swap single selections on the bot", async () => {
+        const world = createTestWorld({
+            guild: { features: ["SELF_ASSIGNABLE_ROLES", "SELF_ASSIGNABLE_ROLES_ENABLED"] },
+            botPermissions: Permissions.ManageGuild | Permissions.ManageRoles,
+        })
         await using test = createDefaultTestClient({ world })
         const { members, guilds, roles } = test.client
         const guild = world.guild.id
@@ -410,8 +575,16 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         }
         const red = await create("Red")
         const blue = await create("Blue")
-        const elevated = { id: world.botMember.roles[0]! }
-        expect((await guilds.setSelfAssignableRoles(guild, [{ roles: [elevated] }])).isErr()).toBe(true)
+        const managed = { id: world.botMember.roles[0]! }
+        expect(world.roles.get(managed.id)).toMatchObject({ managed: true, tags: { bot_id: world.botUser.id } })
+        expect(await expectErr(guilds.setSelfAssignableRoles(guild, [{ roles: [managed] }]))).toMatchObject({
+            status: 400,
+            apiError: {
+                validationErrors: expect.arrayContaining([
+                    expect.objectContaining({ providerCode: "SELF_ASSIGNABLE_ROLE_MANAGED" }),
+                ]),
+            },
+        })
         const saved = await guilds.setSelfAssignableRoles(guild, [{ roles: [red, blue], maxRoles: 1 }])
         if (saved.isErr()) throw saved.error
         const read = await guilds.fetch(guild)
@@ -423,15 +596,17 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         expect(world.botMember.roles).not.toContain(red.id)
         expect(world.botMember.roles).toContain(blue.id)
         expect((await members.removeSelfRole(guild, blue.id)).isOk()).toBe(true)
-        expect(world.botMember.roles).toEqual([elevated.id])
+        expect(world.botMember.roles).toEqual([managed.id])
         const gated = await guilds.setSelfAssignableRoles(guild, [{ roles: [blue], requiredRoleIds: [red.id] }])
         if (gated.isErr()) throw gated.error
         expect((await roles.delete({ guildId: guild, id: red.id })).isOk()).toBe(true)
         expect(world.guild.self_assignable_role_sections?.[0]?.required_role_ids).toEqual([red.id])
+        const retained = await settle(guilds.setSelfAssignableRoles(guild, gated.value))
+        expect(retained).toEqual(gated.value)
     })
 
     test("reaction writes dispatch only when the stored user or emoji changes", async () => {
-        const world = createTestWorld({ syncGateway: true })
+        const world = createTestWorld({ syncGateway: true, botPermissions: Permissions.ManageMessages })
         await using test = createDefaultTestClient({ world })
         const seen: string[] = []
         const { client } = test
@@ -457,7 +632,10 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
     })
 
     test("syncGateway seeds GUILD_CREATE on ready() and dispatches mutations to client caches and handlers", async () => {
-        const world = createTestWorld({ syncGateway: true })
+        const world = createTestWorld({
+            syncGateway: true,
+            botPermissions: Permissions.ManageChannels | Permissions.ManageRoles,
+        })
         await using test = createDefaultTestClient({
             world,
             cache: { guilds: true, channels: true, roles: true, members: true, messages: true },
@@ -548,7 +726,14 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
     })
 
     test("world.snapshot() returns an immutable snapshot and bot.turn() summarizes high-level actions in both APIs", async () => {
-        const world = createTestWorld()
+        const world = createTestWorld({
+            botPermissions:
+                Permissions.ManageMessages |
+                Permissions.ManageRoles |
+                Permissions.ManageChannels |
+                Permissions.KickMembers |
+                Permissions.BanMembers,
+        })
         const roleToAdd = world.fixtures.role({ name: "Muted", position: 1 })
         world.roles.set(roleToAdd.id, roleToAdd)
 

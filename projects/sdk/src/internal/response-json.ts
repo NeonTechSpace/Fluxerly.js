@@ -4,6 +4,7 @@
  * and lock release are always awaited without hiding cleanup failures.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import { attemptRecord } from "./attempt-record.js"
 import { TransportError } from "./effect-failures.js"
 
 /** Default maximum JSON response body size (16 MiB) */
@@ -280,12 +281,15 @@ export async function readBoundedJson(response: Response, options: ReadBoundedTe
     const read = await readBoundedText(response, options)
     if (read.kind !== "ok") return read
     if (read.bytes === 0) return { kind: "empty" }
+    let value: unknown
     try {
-        return { kind: "ok", value: JSON.parse(read.text) as unknown, bytes: read.bytes }
+        value = JSON.parse(read.text)
     } catch {
         // allow-silent: Non-JSON text returns { kind: "invalidJson" } for the caller to classify
         return { kind: "invalidJson" }
     }
+    if (options.signal && response.ok) attemptRecord(options.signal)?.received(value)
+    return { kind: "ok", value, bytes: read.bytes }
 }
 
 /**

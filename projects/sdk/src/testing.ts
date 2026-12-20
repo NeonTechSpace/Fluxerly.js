@@ -85,6 +85,7 @@ import type {
 import type { Fixtures, WireMessage } from "./internal/testing/fixtures.js"
 
 export { createTestWorld } from "./internal/testing/world.js"
+export { recordedEffects, type RecordedEffect } from "./internal/testing/recorded-effects.js"
 export { createDryRunTransport } from "./internal/testing/dry-run.js"
 export {
     createFixtures,
@@ -602,11 +603,10 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
     ready(options?: OperationOptions): Promise<void>
     /**
      * Deliver a message with this content from a human user, wait until the bot has settled as idle does, and return
-     * the messages the bot sent meanwhile, in send order, or an empty list when it sent nothing. Run ready first.
-     * Each entry is a message send (POST /channels/:id/messages) in wire shape, built from the request body with the
-     * fields the automatic reply echoes, so it shows what the bot sent even when a rest.respond handler answered,
-     * including a send that handler rejected.
-     * Edits, reactions and other requests are not included, and remain visible through requests().
+     * confirmed message sends in request order, or an empty list when none were confirmed. Run ready first.
+     * Each entry is the channel message returned by a successful send, before any later edit or deletion.
+     * A rejected, cancelled or uncertain attempt contributes no reply. A successful retry contributes one.
+     * Inspect requests() for all attempts, their outcomes and other actions such as edits and reactions.
      * The message comes from the fixture set's default human author in its default channel and community, or from the
      * selected world persona when options.persona is passed (which requires an attached world). The options.message
      * field replaces any of those wire fields. The content is normalized as Fluxer normalizes sent text,
@@ -641,7 +641,8 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
     /**
      * Deliver a message with this content from a human user like say, wait until the bot settles, and return a
      * structured summary of the incoming message and every successful bot reply, edit, deletion, reaction, role change,
-     * channel edit, ban and kick recorded during the turn. Run ready first
+     * channel edit, ban and kick recorded during the turn. Run ready first.
+     * Replies follow the same confirmation rules as say. Inspect requests() for rejected or uncertain attempts
      *
      * @remarks
      * Rejects with TestTimeoutError when options.timeoutMs elapses while the bot is still busy, and rejects with
@@ -651,7 +652,8 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
     /**
      * Deliver a MESSAGE_REACTION_ADD (or MESSAGE_REACTION_REMOVE when options.action is "remove") dispatch targeting
      * the given message, synchronize reaction state on any attached test world, wait until the bot settles as idle
-     * does, and return the messages the bot sent meanwhile in send order. Run ready first.
+     * does, and return confirmed message sends in request order as say does. Run ready first.
+     * Rejected or uncertain sends stay visible through requests() without counting as replies.
      * Accepts a Unicode emoji such as "👍", "name:id", "<:name:id>" or "<a:name:id>".
      * Passing options.persona requires an attached world and uses that persona's account, membership and default
      * channel. Like idle and say, react has no deadline unless options.timeoutMs is set
