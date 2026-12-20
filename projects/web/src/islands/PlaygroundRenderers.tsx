@@ -1,7 +1,7 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
-import iconParts from "../lib/icon-parts.json"
+import { channelLabel, personaLabels } from "../lib/playground-world"
 import type { PlaygroundQuickPrompt } from "./playground-presets"
 import { PlaygroundPoll } from "./PlaygroundPoll"
 import type {
@@ -11,6 +11,7 @@ import type {
     SandboxPersona,
     SandboxPoll,
     SandboxReaction,
+    SandboxWorld,
 } from "../playground-runtime/protocol"
 
 interface IconPartMove {
@@ -38,7 +39,21 @@ interface IconPartSet {
     readonly pieces: readonly IconPartPiece[]
 }
 
-const testingFlaskParts: IconPartSet = iconParts["testing-flask"]
+let testingFlaskPartsCache: IconPartSet | null = null
+let testingFlaskPartsPromise: Promise<IconPartSet | null> | null = null
+
+function loadTestingFlaskParts(): Promise<IconPartSet | null> {
+    if (testingFlaskPartsCache) return Promise.resolve(testingFlaskPartsCache)
+    testingFlaskPartsPromise ??= import("../lib/icon-parts.json", { with: { type: "json" } })
+        .then((mod) => {
+            const found = (mod.default as Record<string, IconPartSet>)["testing-flask"] ?? null
+            testingFlaskPartsCache = found
+            return found
+        })
+        .catch(() => null)
+    return testingFlaskPartsPromise
+}
+
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`
 
 function flaskPieceStyle(piece: IconPartPiece): CSSProperties {
@@ -61,12 +76,24 @@ function flaskPieceStyle(piece: IconPartPiece): CSSProperties {
     return style as CSSProperties
 }
 
-function TestingFlaskCompanion({ still }: { readonly still: boolean }) {
+function TestingFlaskCompanion({ still, visible = true }: { readonly still: boolean; readonly visible?: boolean }) {
+    const [parts, setParts] = useState<IconPartSet | null>(() => testingFlaskPartsCache)
     const [live, setLive] = useState(false)
     const partsRef = useRef<HTMLSpanElement>(null)
 
     useEffect(() => {
-        if (still) {
+        if (still || !visible || parts) return
+        let cancelled = false
+        void loadTestingFlaskParts().then((loaded) => {
+            if (!cancelled && loaded) setParts(loaded)
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [still, visible, parts])
+
+    useEffect(() => {
+        if (still || !visible || !parts) {
             setLive(false)
             return
         }
@@ -101,14 +128,20 @@ function TestingFlaskCompanion({ still }: { readonly still: boolean }) {
         return () => {
             cancelled = true
         }
-    }, [still])
+    }, [still, visible, parts])
 
-    const shadowStyle: CSSProperties = {
-        left: pct(-testingFlaskParts.shadowRoom),
-        top: pct(-testingFlaskParts.shadowRoom),
-        width: pct(1 + 2 * testingFlaskParts.shadowRoom),
-        height: pct(1 + 2 * testingFlaskParts.shadowRoom),
+    if (!visible) {
+        return <div className="pg-flask-stage" aria-hidden="true" />
     }
+
+    const shadowStyle: CSSProperties | undefined = parts
+        ? {
+              left: pct(-parts.shadowRoom),
+              top: pct(-parts.shadowRoom),
+              width: pct(1 + 2 * parts.shadowRoom),
+              height: pct(1 + 2 * parts.shadowRoom),
+          }
+        : undefined
 
     return (
         <div className="pg-flask-stage" data-live={!still && live ? "true" : undefined} aria-hidden="true">
@@ -123,16 +156,16 @@ function TestingFlaskCompanion({ still }: { readonly still: boolean }) {
                     height={88}
                     decoding="async"
                 />
-                {!still && (
+                {!still && parts && (
                     <span ref={partsRef} className="pg-flask-parts">
                         <img
                             className="pg-flask-shadow"
-                            src={testingFlaskParts.shadow}
+                            src={parts.shadow}
                             alt=""
                             decoding="async"
                             style={shadowStyle}
                         />
-                        {testingFlaskParts.pieces.map((piece) => (
+                        {parts.pieces.map((piece) => (
                             <img
                                 key={piece.src}
                                 className="pg-flask-part"
@@ -208,23 +241,12 @@ function safeExternalUrl(raw: string | undefined): string | undefined {
     return /^https?:\/\//i.test(raw) ? raw : undefined
 }
 
-function formatFluxerTimestamp(unixSeconds: number, style?: string): { readonly label: string; readonly iso: string } {
-    const date = new Date(unixSeconds * 1000)
-    if (!Number.isFinite(date.getTime())) {
-        return { label: `<t:${unixSeconds}${style ? `:${style}` : ""}>`, iso: "" }
-    }
-    const iso = date.toISOString()
-    try {
-        if (style === "R") {
-            const diffSec = Math.round((date.getTime() - Date.now()) / 1000)
-            const abs = Math.abs(diffSec)
-            if (abs < 5) return { label: "just now", iso }
-            const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
-            if (abs < 60) return { label: rtf.format(diffSec, "second"), iso }
-            if (abs < 3600) return { label: rtf.format(Math.round(diffSec / 60), "minute"), iso }
-            if (abs < 86400) return { label: rtf.format(Math.round(diffSec / 3600), "hour"), iso }
-            return { label: rtf.format(Math.round(diffSec / 86400), "day"), iso }
-        }
+let cachedRtf: Intl.RelativeTimeFormat | undefined
+const cachedDtf = new Map<string, Intl.DateTimeFormat>()
+
+function getDtf(style: string): Intl.DateTimeFormat {
+    let fmt = cachedDtf.get(style)
+    if (!fmt) {
         const options: Intl.DateTimeFormatOptions =
             style === "t"
                 ? { timeStyle: "short" }
@@ -237,7 +259,30 @@ function formatFluxerTimestamp(unixSeconds: number, style?: string): { readonly 
                       : style === "F"
                         ? { dateStyle: "full", timeStyle: "short" }
                         : { dateStyle: "medium", timeStyle: "short" }
-        return { label: new Intl.DateTimeFormat("en", options).format(date), iso }
+        fmt = new Intl.DateTimeFormat("en", options)
+        cachedDtf.set(style, fmt)
+    }
+    return fmt
+}
+
+function formatFluxerTimestamp(unixSeconds: number, style?: string): { readonly label: string; readonly iso: string } {
+    const date = new Date(unixSeconds * 1000)
+    if (!Number.isFinite(date.getTime())) {
+        return { label: `<t:${unixSeconds}${style ? `:${style}` : ""}>`, iso: "" }
+    }
+    const iso = date.toISOString()
+    try {
+        if (style === "R") {
+            const diffSec = Math.round((date.getTime() - Date.now()) / 1000)
+            const abs = Math.abs(diffSec)
+            if (abs < 5) return { label: "just now", iso }
+            cachedRtf ??= new Intl.RelativeTimeFormat("en", { numeric: "auto" })
+            if (abs < 60) return { label: cachedRtf.format(diffSec, "second"), iso }
+            if (abs < 3600) return { label: cachedRtf.format(Math.round(diffSec / 60), "minute"), iso }
+            if (abs < 86400) return { label: cachedRtf.format(Math.round(diffSec / 3600), "hour"), iso }
+            return { label: cachedRtf.format(Math.round(diffSec / 86400), "day"), iso }
+        }
+        return { label: getDtf(style ?? "f").format(date), iso }
     } catch {
         return { label: iso, iso }
     }
@@ -247,16 +292,16 @@ function formatIsoTimestamp(iso: string): string {
     const parsed = Date.parse(iso)
     if (!Number.isFinite(parsed)) return iso
     try {
-        return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(parsed))
+        return getDtf("f").format(new Date(parsed))
     } catch {
         return iso
     }
 }
 
 // Safely tokenizes Fluxer timestamps, user mentions, inline code and bold text without HTML injection
-const fluxerInlineRegex = /<t:(-?\d+)(?::([tTdDfFR]))?>|<@!?(\d+)>|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g
+const fluxerInlineRegex = /<t:(-?\d+)(?::([tTdDfFR]))?>|<@!?(\d+)>|`([^`\n]+)`|\*\*([^*\n]+)\*\*|<#(\d+)>/g
 
-export function renderFluxerInline(text: string): ReactNode {
+export function renderFluxerInline(text: string, world?: SandboxWorld): ReactNode {
     if (!text) return null
     const parts: ReactNode[] = []
     let cursor = 0
@@ -273,9 +318,10 @@ export function renderFluxerInline(text: string): ReactNode {
                 </time>,
             )
         } else if (match[3] !== undefined) {
+            const member = world?.members.find(({ id }) => id === match[3])
             parts.push(
                 <span key={`m-${keySeq++}`} className="pg-fx-mention">
-                    @{match[3]}
+                    @{member ? personaLabels[member.persona] : match[3]}
                 </span>,
             )
         } else if (match[4] !== undefined) {
@@ -286,6 +332,13 @@ export function renderFluxerInline(text: string): ReactNode {
             )
         } else if (match[5] !== undefined) {
             parts.push(<strong key={`b-${keySeq++}`}>{match[5]}</strong>)
+        } else if (match[6] !== undefined) {
+            const channel = world?.channels.find(({ id }) => id === match[6])
+            parts.push(
+                <span key={`r-${keySeq++}`} className="pg-fx-mention">
+                    #{world && channel ? channelLabel(world, channel.name) : match[6]}
+                </span>,
+            )
         }
         cursor = index + match[0].length
     }
@@ -409,11 +462,14 @@ function ReactionPill({ item, reaction, active, disabled, still, onToggleReactio
 
 export interface PlaygroundChatListProps {
     readonly chat: readonly ChatItem[]
+    readonly world?: SandboxWorld
     readonly sending: boolean
     readonly interactive: boolean
+    readonly canReact?: boolean
     readonly running: boolean
     readonly still: boolean
     readonly singlePane?: boolean
+    readonly channelVisible?: boolean
     readonly bootState: "loading" | "ready" | "error"
     readonly bootError: string | null
     readonly runError: SandboxErrorPayload | null
@@ -437,11 +493,14 @@ export interface PlaygroundChatListProps {
 
 export const PlaygroundChatList = memo(function PlaygroundChatList({
     chat,
+    world,
     sending,
     interactive,
+    canReact = true,
     running,
     still,
     singlePane = false,
+    channelVisible = true,
     bootState,
     bootError,
     runError,
@@ -548,7 +607,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                 </div>
                                 {item.text && (
                                     <p className="pg-msg-text">
-                                        {item.kind === "bot" && !item.deleted ? renderFluxerInline(item.text) : item.text}
+                                        {item.kind === "bot" && !item.deleted ? renderFluxerInline(item.text, world) : item.text}
                                     </p>
                                 )}
                                 {item.embeds?.map((embed, index) => <EmbedPreview key={index} embed={embed} />)}
@@ -568,7 +627,8 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                                 item={item}
                                                 reaction={reaction}
                                                 active={hasPersonaReacted(reaction, persona)}
-                                                disabled={!interactive || sending || running}
+                                                disabled={!interactive || sending || running ||
+                                                    (!canReact && !hasPersonaReacted(reaction, persona))}
                                                 still={still}
                                                 onToggleReaction={onToggleReaction}
                                             />
@@ -584,7 +644,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
             {showGatewayStage && (
                 <div className="pg-gateway-stage">
                     <div className="pg-stage-hero">
-                        <TestingFlaskCompanion still={still} />
+                        <TestingFlaskCompanion still={still} visible={channelVisible} />
                         <div className="pg-stage-copy">
                             <h2 className="pg-stage-title">{presetLabel ? `Try ${presetLabel}` : "Sandbox Ready"}</h2>
                             <p className="pg-stage-prompt">

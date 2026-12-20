@@ -15,7 +15,9 @@ page.on("pageerror", (error) => failed.push(error.message))
 page.on("response", (response) => {
     if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`)
 })
-await page.addInitScript(() => localStorage.setItem("fluxerly.experience.v1", "still"))
+await page.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("fluxerly.experience.v1", "still")
+})
 await page.goto(base + path, { waitUntil: "load" })
 await page.waitForTimeout(1200)
 for (const selector of selectors) {

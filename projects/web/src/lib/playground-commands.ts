@@ -30,14 +30,26 @@ function field(code: string, object: SyntaxNode | null | undefined, name: string
     return object?.getChildren("Property").find((property) => key(code, property) === name)?.lastChild
 }
 
-function botOptions(code: string) {
-    const script = typescriptLanguage.parser.parse(code).topNode
+function botOptions(code: string, preParsed?: SyntaxNode) {
+    const script = preParsed ?? typescriptLanguage.parser.parse(code).topNode
     for (let statement = script.firstChild; statement; statement = statement.nextSibling) {
         const exported = statement.name === "ExportDeclaration"
         if (!exported && statement.name !== "ExpressionStatement") continue
         const value = statement.getChild("VariableDeclaration") ?? statement.getChild("AwaitExpression") ?? statement
         const call = value.getChild("CallExpression")
         const name = text(code, call?.getChild("VariableName"))
+        // The live and offline variants of a starter can share a factory. Inspect only
+        // the exported bot's direct return, without running a user-supplied function
+        if (exported && name === "makeBot" && text(code, value.getChild("VariableDefinition")) === "bot") {
+            const factory = script.getChildren("FunctionDeclaration").find(
+                (fn) => text(code, fn.getChild("VariableDefinition")) === name,
+            )
+            const result = factory?.getChild("Block")?.getChild("ReturnStatement")?.getChild("CallExpression")
+            if (text(code, result?.getChild("VariableName")) === "defineBot") {
+                const object = result?.getChild("ArgList")?.getChild("ObjectExpression")
+                if (object) return { object, statement, inline: false }
+            }
+        }
         if (call && (name === "runBot" || (exported && name === "defineBot"))) {
             const object = call.getChild("ArgList")?.getChild("ObjectExpression")
             if (object) return { object, statement, inline: name === "runBot" }
@@ -140,8 +152,8 @@ function replyExpectation(code: string, handler: SyntaxNode, message: string, va
     return { content, includes, poll }
 }
 
-export function playgroundCommands(code: string): PlaygroundCommand[] {
-    const source = botOptions(code)
+export function playgroundCommands(code: string, preParsed?: SyntaxNode): PlaygroundCommand[] {
+    const source = botOptions(code, preParsed)
     if (!source) return []
     const router = field(code, source.object, "commands")
     const prefix = literal(code, field(code, router, "prefix"))
@@ -188,8 +200,20 @@ export function playgroundCommands(code: string): PlaygroundCommand[] {
 }
 
 /** Preserve the curated messages and fault injections only while the matching preset is loaded */
-export function playgroundPrompts(code: string, preset: PlaygroundPreset) {
+export function playgroundPrompts(code: string, preset: PlaygroundPreset, memberId?: string, preParsed?: SyntaxNode) {
+    // Moderation needs a real target in the running community, whose IDs can change between runs
+    if (code === preset.code && preset.example === "moderation" && memberId && /^\d+$/.test(memberId)) {
+        const member = `<@${memberId}>`
+        const quickPrompts = [
+            { message: `!timeout ${member} 10m`, hint: "Time out the member for ten minutes" },
+            ...preset.quickPrompts,
+            { message: `!kick ${member}`, hint: "Remove the member from the community" },
+            { message: `!tempban ${member} 7d`, hint: "Ban the member for one week" },
+            { message: `!ban ${member}`, hint: "Ban the member permanently" },
+        ]
+        return { quickMessages: quickPrompts.map(({ message }) => message), quickPrompts }
+    }
     if (code === preset.code) return preset
-    const quickPrompts = playgroundCommands(code).map(({ message, hint }) => ({ message, hint }))
+    const quickPrompts = playgroundCommands(code, preParsed).map(({ message, hint }) => ({ message, hint }))
     return { quickMessages: quickPrompts.map(({ message }) => message), quickPrompts }
 }

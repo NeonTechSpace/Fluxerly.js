@@ -4,6 +4,7 @@ import { nightlyRuntimeUrl, stableRuntimeUrl } from "virtual:fluxerly-playground
 import sdkPackage from "../../../sdk/package.json"
 import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
+import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import PlaygroundIsland from "../islands/Playground"
 import { guide } from "../lib/links"
 import {
@@ -21,9 +22,9 @@ import {
 } from "../lib/playground-layout"
 import { breadcrumbs, org, shareImage, siteName, siteUrl } from "../lib/seo"
 
-const title = "Fluxerly.js SDK Sandbox · Run Bots in the Browser"
+const title = "Fluxer Bot Playground · Run and Download Bots · Fluxerly.js"
 const description =
-    "Edit and run real Fluxer bots in the browser with Fluxerly.js, TypeScript and Effect 4 on createTestBot, plus fault injection, live logs and wire traces"
+    "Try a Fluxer bot in the browser without a token. Test tickets, welcomes and reaction roles, then download the bot and its tests in a starter ZIP"
 const stableVersion = sdkPackage.version
 const nightlyVersion = process.env.PLAYGROUND_NIGHTLY_VERSION || undefined
 
@@ -31,13 +32,14 @@ const playgroundUrl = `${siteUrl}/playground/`
 const playgroundAppId = `${playgroundUrl}#app`
 const trail = breadcrumbs([
     { name: siteName, path: "/" },
-    { name: "SDK Sandbox", path: "/playground/" },
+    { name: "Playground", path: "/playground/" },
 ])
 const playgroundGraph: Record<string, unknown>[] = [
     {
         "@type": "WebApplication",
         "@id": playgroundAppId,
-        name: "Fluxerly.js SDK Sandbox",
+        name: "Fluxerly.js Playground",
+        alternateName: "Fluxerly.js SDK Sandbox",
         description,
         url: playgroundUrl,
         applicationCategory: "DeveloperApplication",
@@ -54,10 +56,12 @@ const playgroundGraph: Record<string, unknown>[] = [
         },
         featureList: [
             "In-memory Fluxer gateway and HTTP server via createTestBot",
-            "Live TypeScript 6.0 autocomplete, hover signatures and diagnostics",
+            "Complete JavaScript, TypeScript and Effect bots with offline tests",
+            "Private tickets, channel access, role changes, member joins and simulated time",
+            "TypeScript autocomplete, hover signatures and diagnostics",
             "HTTP 429 rate-limit, HTTP 403 and WebSocket disconnect fault injection",
             "Structured SDK log, REST wire and gateway frame inspection",
-            "Compressed URL hash share links and starter project export",
+            "Conversation replay, share links and downloadable starter projects",
         ],
         author: { "@id": org["@id"] },
         publisher: { "@id": org["@id"] },
@@ -65,7 +69,7 @@ const playgroundGraph: Record<string, unknown>[] = [
     {
         "@type": "WebPage",
         "@id": `${playgroundUrl}#webpage`,
-        name: "Fluxerly.js SDK Sandbox",
+        name: title,
         description,
         url: playgroundUrl,
         inLanguage: "en",
@@ -155,12 +159,12 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
-        title: "Custom Bot Code",
-        file: "sandbox.ts",
+        title: "Complete Bots",
+        file: "bot.ts",
         accent: "cyan",
-        summary: "Edit any preset live or launch guide examples straight from the docs with Open in Playground links, instant reloads and zero setup",
+        summary: "Choose Small Bot, Tickets, Welcome, Reaction Roles or Moderation in JavaScript, TypeScript or Effect. Edit the code and download the project with its tests",
         links: [
-            { label: "Example Bots", href: "/docs/examples/" },
+            { label: "Example Bots", href: guide("examples") },
             { label: "First Reply", href: "/first-reply/" },
         ],
     },
@@ -173,10 +177,10 @@ const capabilityCards: readonly {
     readonly links: readonly GuideLink[]
 }[] = [
     {
-        title: "Fault Injection and Personas",
+        title: "Test a Private Ticket",
         accent: "cyan",
         summary:
-            "Arm HTTP 429 rate limits, inject HTTP 403 permission rejections or drop the simulated WebSocket connection from the channel bar to observe backoff and resume. Switch between Owner, Moderator, Member and DM personas to test role guards",
+            "Choose Tickets and send !ticket as Member. Open the new channel and switch to Other Member to check that the conversation disappears. Inspect access in World, then switch to Moderator and send !close",
         links: [
             { label: "Testing Without Fluxer", href: guide("testing") },
             { label: "Testing Overview", href: "/testing/" },
@@ -186,7 +190,7 @@ const capabilityCards: readonly {
         title: "Structured Logs and Wire Traces",
         accent: "violet",
         summary:
-            "Inspect structured SDK logs, console output, HTTP request and response JSON bodies and raw gateway frames in the Logs, REST and WS tabs. Request identifiers link chat replies straight to matching REST calls and log records",
+            "Trigger an HTTP 429 rate limit, an HTTP 403 permission error or a WebSocket disconnect. Inspect the Logs, REST and WS tabs to trace retries and recovery. Each reply links to its request",
         links: [
             { label: "Logging Guide", href: guide("logging") },
             { label: "Logs Overview", href: "/logs/" },
@@ -196,13 +200,14 @@ const capabilityCards: readonly {
         title: "Share Links and Starter Export",
         accent: "cyan",
         summary:
-            "Share code alone or include a conversation to replay. Shared bots wait for Run or Replay. Download tests to check the same replies locally. Review messages for private information before sharing",
-        links: [{ label: "Quick Start Guide", href: guide("quick-start") }],
+            "Share code alone or include a conversation. Check for private details first. Shared bots wait for Run or Replay. Download the starter ZIP to run the tests locally or check the project with fluxerly audit",
+        links: [{ label: "Quick Start Guide", href: guide("quick-start") }, { label: "CLI Tools", href: "/cli/" }],
     },
 ]
 ---
 
 <Site {title} {description} graph={playgroundGraph}>
+    <link slot="head" rel="preload" href={stableRuntimeUrl} as="fetch" crossorigin="anonymous" />
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
             <div class="pg-ambient-aurora" aria-hidden="true"></div>
@@ -261,10 +266,92 @@ const capabilityCards: readonly {
                     stableRuntimeUrl={stableRuntimeUrl}
                     nightlyRuntimeUrl={nightlyRuntimeUrl}
                 />
+                <!-- Pre-boots the opaque-origin sandbox runtime Worker in parallel with React/CodeMirror hydration.
+                     Runs after first paint and never executes user code until Playground explicitly posts a run -->
+                <script is:inline define:vars={{ stableRuntimeUrl, shellDoc: sandboxShellSrcDoc }}>
+                    {
+                        if (
+                            typeof window !== "undefined" &&
+                            typeof Response === "function" &&
+                            typeof Response.prototype.arrayBuffer === "function" &&
+                            !window.__pgPreboot
+                        ) {
+                            const startPreboot = () => {
+                                if (window.__pgPreboot || document.querySelector(".pg[data-layout-ready]")) return
+                                const hashed = /\/runtime(?:-nightly)?-[a-f0-9]{8,}\.js$/.test(stableRuntimeUrl)
+                                const frame = document.createElement("iframe")
+                                frame.className = "pg-sandbox-frame"
+                                frame.setAttribute("sandbox", "allow-scripts")
+                                frame.setAttribute("title", "Isolated Fluxerly SDK sandbox runtime")
+                                frame.setAttribute("aria-hidden", "true")
+                                frame.tabIndex = -1
+                                frame.srcdoc = shellDoc
+                                let shellReady = false
+                                let buffer = null
+                                let booted = null
+                                let sent = false
+                                const tryInit = () => {
+                                    if (sent || !shellReady || !buffer || !frame.contentWindow) return
+                                    sent = true
+                                    const copy = buffer.slice(0)
+                                    frame.contentWindow.postMessage({ type: "initRuntime", buffer: copy }, "*", [copy])
+                                }
+                                const onMsg = (event) => {
+                                    if (event.source !== frame.contentWindow) return
+                                    const data = event.data
+                                    if (!data || typeof data !== "object") return
+                                    if (data.type === "shellReady") {
+                                        shellReady = true
+                                        tryInit()
+                                    } else if (data.type === "booted") {
+                                        booted = data
+                                    }
+                                }
+                                window.addEventListener("message", onMsg)
+                                const bufferPromise = fetch(stableRuntimeUrl, {
+                                    signal: globalThis.AbortSignal?.timeout?.(20_000),
+                                    cache: hashed ? "default" : "no-cache",
+                                }).then((res) => {
+                                    if (!res.ok) throw new Error(`Could not load playground runtime (HTTP ${res.status})`)
+                                    return res.arrayBuffer()
+                                })
+                                bufferPromise.then(
+                                    (buf) => {
+                                        buffer = buf
+                                        tryInit()
+                                    },
+                                    () => {},
+                                )
+                                document.body.appendChild(frame)
+                                window.__pgPreboot = {
+                                    url: stableRuntimeUrl,
+                                    frame,
+                                    bufferPromise,
+                                    getBooted: () => booted,
+                                    getShellReady: () => shellReady,
+                                    hasSentInit: () => sent,
+                                    detach() {
+                                        window.removeEventListener("message", onMsg)
+                                    },
+                                    dispose() {
+                                        window.removeEventListener("message", onMsg)
+                                        frame.remove()
+                                        if (window.__pgPreboot?.frame === frame) delete window.__pgPreboot
+                                    },
+                                }
+                            }
+                            if (typeof window.requestAnimationFrame === "function") {
+                                window.requestAnimationFrame(startPreboot)
+                            } else {
+                                startPreboot()
+                            }
+                        }
+                    }
+                </script>
 
                 <noscript>
                     <div class="playground-noscript glass">
-                        <h2>JavaScript Needed for the SDK Sandbox</h2>
+                        <h2>JavaScript Needed for the Playground</h2>
                         <p>
                             The interactive Fluxerly SDK sandbox executes real bot code inside an isolated browser iframe with no backend. Enable JavaScript to try it, or jump straight to the written guides
                         </p>
@@ -281,16 +368,19 @@ const capabilityCards: readonly {
         <section class="playground-guide" aria-labelledby="sandbox-guide-title" data-accent="cyan">
             <div class="pg-guide-shell">
                 <header class="pg-guide-intro">
-                    <h2 id="sandbox-guide-title">How the Browser SDK Sandbox Works</h2>
+                    <h2 id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
                     <p>
-                        The Fluxerly.js SDK Sandbox runs the real <code class="inline-code">@neontechspace/fluxerly</code> package and its <code class="inline-code">createTestBot</code> harness directly inside an isolated browser iframe and Web Worker. Every bot connects to an in-memory Fluxer gateway and HTTP server with zero external network traffic and no bot token required. TypeScript 6.0 IntelliSense runs in a separate worker to provide member autocomplete, hover signatures and live diagnostics against the active release channel
+                        The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
+                    </p>
+                    <p>
+                        Under the hood, <code class="inline-code">createTestBot</code> provides an in-memory gateway and HTTP server. The editor checks types and offers completions for the selected SDK version. The Starter download keeps the edited code and leaves live credentials blank
                     </p>
                 </header>
 
                 <div class="pg-guide-block">
                     <div class="pg-guide-block-head">
-                        <h3>Built-In Runnable Presets</h3>
-                        <p>Run seven built-in presets or edit custom code live against the simulated Fluxer transport</p>
+                        <h3>Choose a Bot or a Short Example</h3>
+                        <p>Start with a single command or pick a complete project from the bot menu</p>
                     </div>
                     <div class="pg-guide-presets">
                         {
@@ -316,7 +406,7 @@ const capabilityCards: readonly {
 
                 <div class="pg-guide-block">
                     <div class="pg-guide-block-head">
-                        <h3>Fault Injection, Wire Inspection and Sharing</h3>
+                        <h3>Check Access, Trace Requests and Share a Test</h3>
                     </div>
                     <div class="pg-guide-capabilities">
                         {
@@ -363,7 +453,6 @@ const capabilityCards: readonly {
         overflow: hidden;
         pointer-events: none;
         background-image: radial-gradient(64% 48% at 50% 10%, rgb(70 227 239 / 0.08), transparent 72%);
-        mask-image: radial-gradient(88% 76% at 50% 42%, #000 32%, rgb(0 0 0 / 0.42) 72%, transparent 100%);
     }
 
     .pg-ambient-aurora::before,
@@ -520,6 +609,8 @@ const capabilityCards: readonly {
         z-index: 5;
         padding-top: clamp(28px, 3.2vw, 48px);
         padding-bottom: clamp(24px, 3vw, 44px);
+        content-visibility: auto;
+        contain-intrinsic-size: auto 760px;
     }
 
     .pg-guide-shell {

@@ -19,6 +19,17 @@ import { buildPeek } from "./src/lib/peek-index.ts"
 import rehypePeek from "./src/lib/rehype-peek.ts"
 import fluxerlyTheme from "./src/styles/shiki-fluxerly.json" with { type: "json" }
 import { gitignoreGrammar } from "./scripts/docs/gitignore-grammar.mjs"
+import { agentsSection } from "../sdk/src/internal/agents-template.ts"
+
+// Only the installable CLI's short guidance belongs in a ZIP. Keep the full
+// version-specific guides and the Node filesystem helpers out of the browser
+const zipGuidance = {}
+for (const root of [fileURLToPath(new URL("../sdk", import.meta.url)), process.env.PLAYGROUND_NIGHTLY_SDK_DIR]) {
+    if (!root || process.env.PUBLIC_DOCS_BASE || process.env.DOCS_SKIP_PLAYGROUND === "1") continue
+    const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+    const guide = readFileSync(join(root, "agents/AGENTS.md"), "utf8").replaceAll("\r\n", "\n")
+    zipGuidance[version] = agentsSection(guide, version, "npx --no fluxerly agents")
+}
 
 // The names, codes and terms the guides' prose is marked with, from the reference model, the code catalogue and the glossary
 // The build reads one content folder: the working tree's, or a published version's snapshot when scripts/docs/build-public.mjs names one
@@ -125,6 +136,7 @@ export default defineConfig({
         },
     },
     vite: {
+        define: { __FLUXERLY_ZIP_GUIDANCE__: JSON.stringify(zipGuidance) },
         plugins: [minifyGlslPlugin(), consolidateClientChunks],
         resolve: { alias: { "@content": contentRoot } },
         // The dev server keeps its own dependency cache. Builds run in the same project while it is up, and sharing one

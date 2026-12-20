@@ -1,9 +1,8 @@
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import vm from "node:vm"
 import { constants as zlibConstants, crc32 as zlibCrc32 } from "node:zlib"
 import { bundlePlaygroundRuntime, runtimeFileName } from "../scripts/playground-runtime.mjs"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
@@ -22,6 +21,7 @@ import {
     resolveEffectivePanes,
 } from "../src/lib/playground-layout.ts"
 import { relative as shimRelative, resolve as shimResolve } from "../src/playground-runtime/shims/node-misc.ts"
+import { startSandboxVm } from "./support/playground-vm.ts"
 import { attrValue, hasClass } from "./support/html-markup.ts"
 import {
     bundleIslandCjs,
@@ -32,100 +32,6 @@ import {
 } from "./support/island-harness.ts"
 
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)))
-
-// Executes the real esbuild browser bundle inside a Node VM with browser-only globals (no Node process/Buffer/setImmediate)
-async function startSandboxVm(minify = false) {
-    const bundle = await bundlePlaygroundRuntime({ minify })
-    const listeners: ((event: { data: unknown }) => void)[] = []
-    const messages: Record<string, unknown>[] = []
-    let wake: (() => void) | undefined
-
-    const nextMessage = (type: string, timeoutMs = 8000): Promise<Record<string, unknown>> =>
-        new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                wake = undefined
-                reject(
-                    new Error(
-                        `Timed out waiting for "${type}" (seen: ${messages.map((m) => String(m.type)).join(", ")})`,
-                    ),
-                )
-            }, timeoutMs)
-            const poll = () => {
-                const index = messages.findIndex((item) => item.type === type)
-                if (index >= 0) {
-                    clearTimeout(timer)
-                    wake = undefined
-                    resolve(messages.splice(index, 1)[0]!)
-                    return true
-                }
-                return false
-            }
-            if (!poll()) wake = () => void poll()
-        })
-
-    const channels: MessageChannel[] = []
-    class TrackedMessageChannel extends MessageChannel {
-        constructor() {
-            super()
-            channels.push(this)
-        }
-    }
-
-    const context = vm.createContext({
-        console,
-        performance,
-        crypto,
-        TextEncoder,
-        TextDecoder,
-        URL,
-        URLSearchParams,
-        Response,
-        Request,
-        Headers,
-        ReadableStream,
-        FormData,
-        Blob,
-        File,
-        AbortController,
-        AbortSignal,
-        MessageChannel: TrackedMessageChannel,
-        queueMicrotask,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
-        btoa,
-        atob,
-        structuredClone,
-        addEventListener: (event: string, listener: (event: { data: unknown }) => void) => {
-            if (event === "message") listeners.push(listener)
-        },
-        parent: {
-            postMessage: (message: Record<string, unknown>) => {
-                messages.push(message)
-                wake?.()
-            },
-        },
-    })
-    context.globalThis = context
-    context.window = context
-    context.self = context
-
-    vm.runInContext(bundle, context)
-    const booted = await nextMessage("booted")
-    const send = (message: Record<string, unknown>) => {
-        for (const listener of listeners) listener({ data: message })
-    }
-    const close = async () => {
-        send({ type: "dispose" })
-        await new Promise((resolve) => setTimeout(resolve, 40))
-        for (const ch of channels) {
-            ch.port1.close()
-            ch.port2.close()
-        }
-    }
-    return { booted, send, nextMessage, messages, close, context }
-}
 
 test("public polls in the sandbox deliver persona vote changes to both bot APIs", async () => {
     const sandbox = await startSandboxVm(true)
@@ -1326,7 +1232,10 @@ export default defineBot({
             type: "run",
             runId: runSeq++,
             mode: "default",
-            code: `import { defineBot } from "@neontechspace/fluxerly"
+            code: `import { defineBot, permissionBits } from "@neontechspace/fluxerly"
+export const simulateWorld = {
+    botPermissions: permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory", "AddReactions", "ManageMessages"]),
+}
 let tracked: { id: string; channelId: string } | undefined
 export default defineBot({
     commands: {
@@ -1402,6 +1311,7 @@ export default defineBot({
         )[seedMsg.id]![0]!
         assert.equal(afterOwner.count, 2)
         assert.ok(afterOwner.actors?.includes("owner"))
+        assert.ok(!afterOwner.actors?.includes("dm"))
         assert.ok(!afterOwner.actors?.includes("moderator"))
 
         sandbox.send({
@@ -1514,8 +1424,8 @@ export default defineBot({
         assert.equal(typeof (stampedConsole.entry as { at?: unknown }).at, "number")
         assert.ok(Number.isFinite((stampedConsole.entry as { at: number }).at))
 
-        // Verify persona messages attach member for owner/moderator/member (omitted in DM), dm persona reacting in a
-        // guild channel preserves guild_id/member, failed react emits do not mutate world reactions, and
+        // Verify persona messages attach member for owner/moderator/member (omitted in DM), guild reactions
+        // preserve guild_id/member, failed react emits do not mutate world reactions, and
         // createTestBot({ world: true }) works without double-installing TestWorld routes
         sandbox.send({
             type: "run",
@@ -1576,7 +1486,7 @@ export default defineBot({
         assert.equal(dmInfo.data.guildId, null)
         assert.equal(dmInfo.data.hasMember, false)
 
-        // Reacting as "dm" persona on a guild channel message must keep guild_id and member
+        // The DM persona has no guild membership. Switching back to a guild member enables reactions
         sandbox.messages.length = 0
         sandbox.send({
             type: "react",
@@ -1588,7 +1498,17 @@ export default defineBot({
             persona: "dm",
         })
         const dmOnGuildReact = await sandbox.nextMessage("reactResult")
-        assert.equal(dmOnGuildReact.ok, true)
+        assert.equal(dmOnGuildReact.ok, false)
+        sandbox.send({
+            type: "react",
+            requestId: reqSeq++,
+            messageId: ownerInfo.id,
+            channelId: ownerInfo.channelId,
+            emoji: "🔥",
+            action: "add",
+            persona: "owner",
+        })
+        assert.equal((await sandbox.nextMessage("reactResult")).ok, true)
         const reactConsole = sandbox.messages.find(
             (item) => item.type === "console" && String((item.entry as { text?: string }).text).startsWith("reaction "),
         )
@@ -1596,8 +1516,8 @@ export default defineBot({
         const reactPayload = JSON.parse(
             String((reactConsole.entry as { text: string }).text).slice("reaction ".length),
         ) as { guildId: string | null; hasMember: boolean }
-        assert.ok(reactPayload.guildId, "DM persona reacting in a guild channel must include guild_id")
-        assert.equal(reactPayload.hasMember, true, "DM persona reacting in a guild channel must include member")
+        assert.ok(reactPayload.guildId)
+        assert.equal(reactPayload.hasMember, true)
 
         // Failed react emit must not mutate world reaction state
         sandbox.send({
@@ -1681,6 +1601,7 @@ const bot = createTestBot({
                     const sent = await reply("Keep me")
                     if (sent.isOk()) {
                         await client.messages.delete({ id: sent.value.id, channelId: "999999999999999999" })
+                        await client.messages.delete({ id: sent.value.id, channelId: rawWorld.dmChannel.id })
                     }
                 },
             },
@@ -1746,7 +1667,9 @@ export default bot`,
                 requests: { method: string; path: string; status?: number; responseBody?: string }[]
             }
         ).requests
-        const failedDeleteReq = badDeleteReqs.findLast((req) => req.method === "DELETE")
+        const [unknownChannel, failedDeleteReq] = badDeleteReqs.filter((req) => req.method === "DELETE").slice(-2)
+        assert.equal(unknownChannel?.status, 404)
+        assert.ok(unknownChannel?.responseBody?.includes("UNKNOWN_CHANNEL"))
         assert.equal(failedDeleteReq?.status, 404, `Expected 404 DELETE status, got: ${JSON.stringify(failedDeleteReq)}`)
         assert.ok(
             failedDeleteReq?.responseBody?.includes("UNKNOWN_MESSAGE"),
@@ -2213,6 +2136,8 @@ test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP arch
     assert.deepEqual(Object.keys(tsFiles).sort(), [
         ".env.example",
         ".gitignore",
+        "AGENTS.md",
+        "README.md",
         "bot.test.ts",
         "bot.ts",
         "package.json",
@@ -2229,9 +2154,11 @@ test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP arch
     assert.equal(tsPkg.type, "module")
     assert.equal(tsPkg.scripts.start, "node --env-file-if-exists=.env bot.ts")
     assert.equal(tsPkg.scripts.dev, "node --watch --env-file-if-exists=.env bot.ts")
+    assert.equal(tsPkg.scripts.playground, "fluxerly dev")
+    assert.equal(tsPkg.scripts.simulate, "fluxerly simulate")
     assert.equal(tsPkg.scripts.test, "node --test --test-timeout=30000 --test-force-exit")
     assert.equal(tsPkg.scripts.check, "tsc")
-    assert.equal(tsPkg.dependencies["@neontechspace/fluxerly"], "^1004.0.0")
+    assert.equal(tsPkg.dependencies["@neontechspace/fluxerly"], "1004.0.0")
     assert.equal(tsPkg.dependencies.effect, undefined)
     assert.equal(tsPkg.devDependencies["@types/node"], "^26.0.0")
     assert.equal(tsPkg.devDependencies.typescript, "^7.0.0")
@@ -2244,7 +2171,6 @@ test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP arch
     assert.match(tsFiles["bot.ts"]!, /export const bot = defineBot\(/)
     assert.match(tsFiles["bot.ts"]!, /if \(import\.meta\.main\)/)
     assert.match(tsFiles["bot.test.ts"]!, /import \{ bot \} from "\.\/bot\.ts"/)
-    assert.match(tsFiles["bot.test.ts"]!, /createTestBot\(\{ \.\.\.bot, world: true \}\)/)
     assert.equal(tsFiles[".env.example"], "FLUXER_BOT_TOKEN=\n")
     assert.equal(tsFiles[".gitignore"], "node_modules\n.env\n")
 
@@ -2270,7 +2196,7 @@ test("buildZipBytes and createStarterProjectFiles emit valid store-mode ZIP arch
         filename: "bot.js",
         sdkVersion: "1004.0.0",
     })
-    assert.deepEqual(Object.keys(jsFiles).sort(), [".env.example", ".gitignore", "bot.js", "bot.test.js", "package.json"])
+    assert.deepEqual(Object.keys(jsFiles).sort(), [".env.example", ".gitignore", "AGENTS.md", "README.md", "bot.js", "bot.test.js", "package.json"])
     const jsPkg = JSON.parse(jsFiles["package.json"]!) as {
         scripts: Record<string, string>
         devDependencies?: Record<string, string>
@@ -2469,11 +2395,13 @@ test("built playground and homepage markup keep valid ARIA roles, labels and foc
 function bundlePlaygroundCjs(): Promise<string> {
     return bundleIslandCjs(join(webRoot, "src/islands/Playground.tsx"), {
         external: ["./CodeEditor", "./ts-client"],
+        define: { "import.meta.env": "{}", "import.meta.glob": "exampleFiles" },
     })
 }
 
 interface PlaygroundHarnessOptions {
     readonly hash?: string
+    readonly beforeExampleLoad?: Promise<void>
     readonly download?: (blob: Blob) => void
     readonly timeout?: (milliseconds: number) => AbortSignal
     readonly fetch?: (
@@ -2602,6 +2530,17 @@ function mountPlaygroundHarness(
             globals: {
                 window: mockWindow,
                 document: mockDocument,
+                // Vite normally turns the examples into lazy raw imports
+                exampleFiles: (pattern: string) => {
+                    const cwd = join(webRoot, "src/islands")
+                    return Object.fromEntries(globSync(pattern, { cwd }).map((path) => [
+                        path.replaceAll("\\", "/"),
+                        async () => {
+                            await options.beforeExampleLoad
+                            return readFileSync(join(cwd, path), "utf8")
+                        },
+                    ]))
+                },
                 URL: class extends URL {
                     static override createObjectURL(blob: Blob) {
                         options.download?.(blob)
@@ -2687,6 +2626,29 @@ function mountPlaygroundHarness(
         unmount: hooks.unmount,
     }
 }
+
+test("the first run waits for a linked bot when its source arrives after the sandbox", async () => {
+    const source = Promise.withResolvers<void>()
+    const harness = mountPlaygroundHarness(await bundlePlaygroundCjs(), {}, {
+        hash: "#tickets-effect",
+        beforeExampleLoad: source.promise,
+    })
+    try {
+        await harness.settle()
+        await harness.emitSandboxMessage({ type: "booted", bootMs: 1, sdkVersion: "1.0.0" })
+        await harness.fireTimers(360)
+        const runs = () => harness.postedToSandbox.filter((msg) => msg.type === "run")
+        assert.equal(runs().length, 0)
+        source.resolve()
+        await harness.settle()
+        await harness.fireTimers(360)
+        assert.equal(runs().length, 1)
+        assert.equal(runs()[0]?.mode, "effect")
+        assert.equal(runs()[0]?.code, readFileSync(join(webRoot, "../sdk/examples/tickets/bot-effect.ts"), "utf8"))
+    } finally {
+        harness.unmount()
+    }
+})
 
 test("Playground keeps links paused across SDK switches, even after enabling auto-run", async () => {
     const source = await bundlePlaygroundCjs()

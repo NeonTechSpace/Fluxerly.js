@@ -52,6 +52,7 @@ class PlaygroundTsClient {
     private latestFileName = "bot.ts"
     private latestCode = ""
     private latestVersion = 1
+    private dirtyDoc = false
 
     private latestCompleteId = 0
     private latestHoverId = 0
@@ -310,11 +311,13 @@ class PlaygroundTsClient {
                         return
                     }
                     if (msg.fileName === this.latestFileName && msg.version === this.latestVersion) {
+                        this.dirtyDoc = false
                         for (const listener of this.diagnosticsListeners) {
                             listener(msg.fileName, msg.version, msg.diagnostics)
                         }
                     } else {
                         // User edited or switched presets while the worker booted; sync latest document now
+                        this.dirtyDoc = false
                         this.post({
                             type: "update",
                             fileName: this.latestFileName,
@@ -424,33 +427,40 @@ class PlaygroundTsClient {
         this.worker?.postMessage(message)
     }
 
+    private flushDocument(): void {
+        if (!this.dirtyDoc || this.status.state !== "ready") return
+        this.dirtyDoc = false
+        this.post({
+            type: "update",
+            fileName: this.latestFileName,
+            code: this.latestCode,
+            version: this.latestVersion,
+        })
+    }
+
     updateDocument(fileName: string, code: string, immediateDiagnostics = false): void {
         const changed = fileName !== this.latestFileName || code !== this.latestCode
         this.latestFileName = fileName
         this.latestCode = code
-        if (changed) this.latestVersion += 1
+        if (changed) {
+            this.latestVersion += 1
+            this.dirtyDoc = true
+        }
 
         if (this.status.state !== "ready") return
-        if (!changed && !immediateDiagnostics) return
-
-        if (changed) {
-            this.post({
-                type: "update",
-                fileName: this.latestFileName,
-                code: this.latestCode,
-                version: this.latestVersion,
-            })
-        }
+        if (!changed && !immediateDiagnostics && !this.dirtyDoc) return
 
         if (this.diagnosticsTimer !== undefined) {
             window.clearTimeout(this.diagnosticsTimer)
             this.diagnosticsTimer = undefined
         }
         if (immediateDiagnostics) {
+            this.flushDocument()
             this.requestDiagnosticsNow()
         } else {
             this.diagnosticsTimer = window.setTimeout(() => {
                 this.diagnosticsTimer = undefined
+                this.flushDocument()
                 this.requestDiagnosticsNow()
             }, 220)
         }
@@ -482,6 +492,7 @@ class PlaygroundTsClient {
         if (fileName !== this.latestFileName || code !== this.latestCode) {
             this.updateDocument(fileName, code, false)
         }
+        this.flushDocument()
         // Cancel any superseded completion promise immediately so CodeMirror never renders stale results
         for (const resolver of this.pendingCompletes.values()) resolver.resolve(null)
         this.pendingCompletes.clear()
@@ -515,6 +526,7 @@ class PlaygroundTsClient {
         if (fileName !== this.latestFileName || code !== this.latestCode) {
             this.updateDocument(fileName, code, false)
         }
+        this.flushDocument()
         for (const resolver of this.pendingHovers.values()) resolver.resolve(null)
         this.pendingHovers.clear()
 

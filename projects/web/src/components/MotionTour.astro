@@ -49,6 +49,9 @@ import { XIcon } from "../lib/icons-ssr"
         const catcher = tour.querySelector<HTMLElement>("[data-tour-catch]")!
         const card = tour.querySelector<HTMLElement>("[data-tour-card]")!
         const dismiss = tour.querySelector<HTMLButtonElement>("[data-tour-dismiss]")!
+        const playground = document.querySelector(".playground-shell")
+        const interaction = new AbortController()
+        let usingPlayground = false
         let open = false
         let done = false
         let timer = 0
@@ -64,6 +67,7 @@ import { XIcon } from "../lib/icons-ssr"
 
         const remember = () => {
             done = true
+            interaction.abort()
             try {
                 localStorage.setItem(seenKey, "1")
             } catch {
@@ -153,7 +157,7 @@ import { XIcon } from "../lib/icons-ssr"
         }
 
         const show = () => {
-            if (open || done) return
+            if (open || done || usingPlayground) return
             // Do not open the spotlight over an open modal dialog, wait until no dialog is open
             if (hasOpenDialog()) {
                 document.addEventListener("close", onDialogClose, true)
@@ -210,18 +214,27 @@ import { XIcon } from "../lib/icons-ssr"
             event.stopPropagation()
             close()
         })
-        const interaction = new AbortController()
-        let interacted = false
         let moveOrigin: [number, number] | null = null
 
         const arm = () => {
-            if (done || open || timer) return
+            if (done || open || timer || usingPlayground) return
             timer = window.setTimeout(show, openDelay)
         }
 
         const onInteract = (event: Event) => {
-            if (!event.isTrusted || interacted || done) return
+            if (!event.isTrusted || done) return
+            // A quick command can lose focus while sending. Keep the next tap free until the visitor
+            // interacts outside the Playground, even if a previous interaction armed the tip
+            if (playground && event.target instanceof Node && playground.contains(event.target)) {
+                if (!usingPlayground) {
+                    usingPlayground = true
+                    window.clearTimeout(timer)
+                    timer = 0
+                }
+                return
+            }
             if (event.type === "pointermove") {
+                if (usingPlayground || timer) return
                 const { clientX, clientY } = event as PointerEvent
                 // Browsers synthesize a pointermove at (0, 0) during layout with no real input, so require actual travel
                 if (!moveOrigin) {
@@ -230,8 +243,8 @@ import { XIcon } from "../lib/icons-ssr"
                 }
                 if (Math.hypot(clientX - moveOrigin[0], clientY - moveOrigin[1]) < 6) return
             }
-            interacted = true
-            interaction.abort()
+            usingPlayground = false
+            if (!playground) interaction.abort()
             if (document.readyState === "complete") arm()
             else window.addEventListener("load", arm, { once: true })
         }

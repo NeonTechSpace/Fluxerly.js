@@ -215,8 +215,11 @@ interface Disposable {
 interface AsyncDisposable {
     [Symbol.asyncDispose](): Promise<void>;
 }
+declare namespace NodeJS {
+    interface ProcessEnv { [key: string]: string | undefined }
+}
 interface SandboxProcess {
-    readonly env: Record<string, string | undefined>;
+    readonly env: NodeJS.ProcessEnv;
     exitCode?: number | string | null;
     uptime(): number;
 }

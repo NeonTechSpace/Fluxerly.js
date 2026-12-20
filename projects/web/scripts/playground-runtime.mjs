@@ -1,8 +1,8 @@
 // Bundles the real @neontechspace/fluxerly SDK, createTestBot and Sucrase into one browser-ready runtime script
 // for the isolated playground iframe. Zero external CDNs, zero server functions and zero modifications to SDK source
 import { createHash } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import { shareRuntimeStrings } from "./playground-runtime-strings.mjs"
@@ -20,6 +20,7 @@ const runtimeSrcDir = join(webRoot, "src/playground-runtime")
 const shimsRoot = join(runtimeSrcDir, "shims")
 const entryFile = join(runtimeSrcDir, "entry.ts")
 const runtimeScriptPath = fileURLToPath(import.meta.url)
+const clockPath = join(sdkRoot, "src/internal/simulation-clock.ts")
 const webTsconfigPath = join(webRoot, "tsconfig.json")
 
 const shimMap = new Map([
@@ -105,6 +106,8 @@ async function runtimeCacheKey(minify, targetSdkRoot, manifestRaw) {
     const inputs = await Promise.all([
         readFile(runtimeScriptPath),
         readFile(new URL("./playground-runtime-strings.mjs", import.meta.url)),
+        // The simulator clock is shared with the CLI, including when bundling an older hosted SDK
+        readFile(clockPath),
         readFile(webTsconfigPath),
         manifestRaw,
         hashFilesUnder(runtimeSrcDir),
@@ -294,20 +297,24 @@ export default function playgroundRuntime() {
                 })
             },
             "astro:server:setup": ({ server }) => {
-                server.watcher.on("change", (changedFile) => {
-                    const normalized = changedFile.replaceAll("\\", "/")
-                    if (normalized.includes("/playground-runtime/") || normalized.includes("/sdk/dist/")) {
-                        cachedDevBundlePromise = null
-                        cachedDevNightlyBundlePromise = null
-                    }
-                    if (
-                        normalized.includes("/playground-ts/") ||
-                        normalized.includes("/scripts/playground-ts-assets.mjs") ||
-                        normalized.includes("/sdk/dist/")
-                    ) {
-                        cachedDevTsAssetsPromise = null
-                    }
-                })
+                // Vite normally only watches the website. A clean SDK build can replace files
+                // entirely, and an external Nightly checkout can have any directory name.
+                const stable = [join(sdkRoot, "dist"), join(sdkRoot, "package.json")]
+                const nightly = nightlyDir() ? [resolve(nightlyDir(), "dist"), resolve(nightlyDir(), "package.json")] : []
+                const runtime = [runtimeSrcDir, clockPath, runtimeScriptPath, join(webRoot, "scripts/playground-runtime-strings.mjs"), webTsconfigPath]
+                const types = [join(webRoot, "src/playground-ts"), join(webRoot, "scripts/playground-ts-assets.mjs"), webTsconfigPath]
+                server.watcher.add([...new Set([...stable, ...nightly, ...runtime, ...types])])
+                const invalidate = (changedFile) => {
+                    const path = resolve(changedFile)
+                    const matches = (file) => path === file || path.startsWith(file + sep)
+                    const shared = runtime.some(matches)
+                    const stableChanged = stable.some(matches)
+                    const nightlyChanged = nightly.some(matches)
+                    if (shared || stableChanged) cachedDevBundlePromise = null
+                    if (shared || nightlyChanged) cachedDevNightlyBundlePromise = null
+                    if (stableChanged || nightlyChanged || types.some(matches)) cachedDevTsAssetsPromise = null
+                }
+                for (const event of ["add", "change", "unlink"]) server.watcher.on(event, invalidate)
                 server.middlewares.use(async (req, res, next) => {
                     const pathname = req.url?.split("?")[0]
                     if (!pathname?.startsWith("/playground/")) return next()
@@ -420,6 +427,38 @@ export default function playgroundRuntime() {
                     )
                 }
                 await Promise.all(writes)
+                // Inject modulepreload hints for Playground's critical island chunks so mobile browsers
+                // fetch them in parallel instead of discovering CodeMirror and React after hydration starts
+                const htmlPath = join(outDir, "index.html")
+                const astroDir = join(fileURLToPath(dir), "_astro")
+                try {
+                    let html = await readFile(htmlPath, "utf8")
+                    const astroFiles = await readdir(astroDir)
+                    const wanted = [
+                        /^Playground\.[^.]+\.js$/,
+                        /^client\.[^.]+\.js$/,
+                        /^react-shared\.[^.]+\.js$/,
+                        /^rolldown-runtime\.[^.]+\.js$/,
+                        /^preload-helper\.[^.]+\.js$/,
+                        /^starter-data\.[^.]+\.js$/,
+                    ]
+                    const existing = new Set(
+                        [...html.matchAll(/<link\b[^>]*rel="modulepreload"[^>]*href="([^"]+)"/gi)].map((m) => m[1]),
+                    )
+                    const tags = wanted
+                        .map((pattern) => astroFiles.find((file) => pattern.test(file)))
+                        .filter(Boolean)
+                        .map((file) => `/_astro/${file}`)
+                        .filter((href) => !existing.has(href))
+                        .map((href) => `<link rel="modulepreload" href="${href}">`)
+                        .join("")
+                    if (tags) {
+                        html = html.replace("</head>", `${tags}</head>`)
+                        await writeFile(htmlPath, html, "utf8")
+                    }
+                } catch {
+                    // Skip preload injection when index.html or _astro is absent in partial builds
+                }
             },
         },
     }

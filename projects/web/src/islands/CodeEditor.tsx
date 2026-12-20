@@ -18,7 +18,7 @@ import {
     tooltips,
 } from "@codemirror/view"
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
-import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language"
+import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting, syntaxTree } from "@codemirror/language"
 import { javascript } from "@codemirror/lang-javascript"
 import {
     autocompletion,
@@ -397,7 +397,7 @@ interface CodeEditorProps {
     readonly filename?: string
     readonly wordWrap?: boolean
     readonly runtimeErrorLine?: number | null
-    readonly onChange: (next: string) => void
+    readonly onChange: (next: string, syntaxTopNode?: ReturnType<typeof syntaxTree>["topNode"]) => void
     readonly onRunShortcut: () => void
     readonly onDiagnosticsChange?: (diagnostics: readonly TsDiagnostic[]) => void
     readonly jumpToOffset?: CodeEditorJumpTarget | null
@@ -424,6 +424,7 @@ export default function CodeEditor({
     const onDiagnosticsRef = useRef(onDiagnosticsChange)
     const filenameRef = useRef(filename)
     const lastSyncedFileRef = useRef(filename)
+    const lastEmittedValueRef = useRef(value)
     const valueRef = useRef(value)
     const wordWrapRef = useRef(wordWrap)
     const runtimeErrorLineRef = useRef(runtimeErrorLine)
@@ -690,7 +691,9 @@ export default function CodeEditor({
                     if (update.docChanged) {
                         tabReleased = false
                         const nextText = update.state.doc.toString()
-                        onChangeRef.current(nextText)
+                        lastEmittedValueRef.current = nextText
+                        const tree = syntaxTree(update.state)
+                        onChangeRef.current(nextText, tree.length === update.state.doc.length ? tree.topNode : undefined)
                         playgroundTsClient.updateDocument(filenameRef.current, nextText, false)
                     }
                 }),
@@ -754,9 +757,11 @@ export default function CodeEditor({
     useEffect(() => {
         const view = viewRef.current
         if (!view) return
-        const current = view.state.doc.toString()
         const fileChanged = filename !== lastSyncedFileRef.current
         lastSyncedFileRef.current = filename
+        if (!fileChanged && value === lastEmittedValueRef.current) return
+        const current = view.state.doc.toString()
+        lastEmittedValueRef.current = value
         if (current !== value) {
             view.dispatch({
                 changes: { from: 0, to: current.length, insert: value },

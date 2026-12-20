@@ -4,12 +4,9 @@
 // 3. Compiles and runs inside the real browser playground-runtime VM with zero errors
 // 4. Downloads as runnable Node tests against the local SDK
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
-import vm from "node:vm"
 import { authoredGuides } from "../scripts/docs/guide-files.mjs"
 import {
     encodePlaygroundShareSync,
@@ -18,10 +15,11 @@ import {
     javascriptTwin,
     playgroundDocsChannel,
 } from "../scripts/docs/remark-guides.mjs"
-import { bundlePlaygroundRuntime } from "../scripts/playground-runtime.mjs"
+import { runDownloads } from "./support/playground-downloads.ts"
+import { startSandboxVm } from "./support/playground-vm.ts"
 import { getPreset, playgroundPresets } from "../src/islands/playground-presets.ts"
 import { playgroundPrompts } from "../src/lib/playground-commands.ts"
-import { createStarterProjectFiles } from "../src/lib/playground-export.ts"
+import { createStarterProject, createStarterProjectFiles } from "../src/lib/playground-export.ts"
 import { decodeShareState, encodeShareState } from "../src/lib/playground-share.ts"
 
 const webRoot = resolve(import.meta.dirname, "..")
@@ -58,94 +56,6 @@ function collectAllTaggedGuideSnippets(): readonly ExtractedGuideSnippet[] {
         }
     }
     return collected
-}
-
-async function startSandboxVm() {
-    const bundle = await bundlePlaygroundRuntime({ minify: false })
-    const listeners: ((event: { data: unknown }) => void)[] = []
-    const messages: Record<string, unknown>[] = []
-    let wake: (() => void) | undefined
-
-    const nextMessage = (type: string, timeoutMs = 10_000): Promise<Record<string, unknown>> =>
-        new Promise((resolvePromise, reject) => {
-            const timer = setTimeout(() => {
-                wake = undefined
-                reject(new Error(`Timed out waiting for "${type}" (seen: ${messages.map((m) => String(m.type)).join(", ")})`))
-            }, timeoutMs)
-            const poll = () => {
-                const index = messages.findIndex((item) => item.type === type)
-                if (index >= 0) {
-                    clearTimeout(timer)
-                    wake = undefined
-                    resolvePromise(messages.splice(index, 1)[0]!)
-                    return true
-                }
-                return false
-            }
-            if (!poll()) wake = () => void poll()
-        })
-
-    const channels: MessageChannel[] = []
-    class TrackedMessageChannel extends MessageChannel {
-        constructor() {
-            super()
-            channels.push(this)
-        }
-    }
-
-    const context = vm.createContext({
-        console,
-        performance,
-        crypto,
-        TextEncoder,
-        TextDecoder,
-        URL,
-        URLSearchParams,
-        Response,
-        Request,
-        Headers,
-        FormData,
-        Blob,
-        File,
-        AbortController,
-        AbortSignal,
-        MessageChannel: TrackedMessageChannel,
-        queueMicrotask,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
-        btoa,
-        atob,
-        structuredClone,
-        addEventListener: (event: string, listener: (event: { data: unknown }) => void) => {
-            if (event === "message") listeners.push(listener)
-        },
-        parent: {
-            postMessage: (message: Record<string, unknown>) => {
-                messages.push(message)
-                wake?.()
-            },
-        },
-    })
-    context.globalThis = context
-    context.window = context
-    context.self = context
-
-    vm.runInContext(bundle, context)
-    await nextMessage("booted")
-    const send = (message: Record<string, unknown>) => {
-        for (const listener of listeners) listener({ data: message })
-    }
-    const close = async () => {
-        send({ type: "dispose" })
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 40))
-        for (const ch of channels) {
-            ch.port1.close()
-            ch.port2.close()
-        }
-    }
-    return { send, nextMessage, messages, close }
 }
 
 test("playground guide snippets encode cleanly for Stable and Nightly and strip meta in Markdown exports", async () => {
@@ -246,33 +156,6 @@ test("every playground-tagged guide snippet compiles and runs cleanly inside the
     }
 })
 
-// Share the installed SDK across isolated project folders. One Node process keeps imports cheap across both languages
-function runDownloads(projects: Map<string, Record<string, string>>, expectedFailures = 0) {
-    const root = mkdtempSync(join(tmpdir(), "fluxerly-guide-downloads-"))
-    try {
-        mkdirSync(join(root, "node_modules/@neontechspace"), { recursive: true })
-        symlinkSync(resolve(webRoot, "../sdk"), join(root, "node_modules/@neontechspace/fluxerly"), "junction")
-        symlinkSync(resolve(webRoot, "../sdk/node_modules/effect"), join(root, "node_modules/effect"), "junction")
-        for (const [name, files] of projects) {
-            const folder = join(root, name)
-            mkdirSync(folder)
-            for (const [file, contents] of Object.entries(files)) writeFileSync(join(folder, file), contents)
-        }
-        const { NODE_TEST_CONTEXT: _context, FLUXER_BOT_TOKEN: _token, ...env } = process.env
-        const result = spawnSync(process.execPath, [
-            "--import", new URL("../../scripts/no-fluxer-network.mjs", import.meta.url).href,
-            "--test", "--test-isolation=none", "--test-timeout=30000", "--test-force-exit", "--test-reporter=tap",
-        ], { cwd: root, env, encoding: "utf8", timeout: 60_000 })
-        if (result.error) throw result.error
-        const output = result.stdout + result.stderr
-        assert.equal(result.status, expectedFailures ? 1 : 0, output)
-        assert.ok(Number(/^# tests (\d+)/m.exec(output)?.[1]) >= projects.size, output)
-        assert.equal(Number(/^# fail (\d+)/m.exec(output)?.[1]), expectedFailures, output)
-    } finally {
-        rmSync(root, { force: true, recursive: true })
-    }
-}
-
 test("guide ZIPs run the authored tests or exercise the exported bot in JavaScript and TypeScript", () => {
     const downloads = new Map<string, Record<string, string>>()
     const changed = new Map<string, Record<string, string>>()
@@ -282,18 +165,20 @@ test("guide ZIPs run the authored tests or exercise the exported bot in JavaScri
             assert.ok(code)
             const filename = `bot.${ext}`
             const name = `${snippet.guide}-${snippet.line}-${ext}`
-            const files = createStarterProjectFiles({ code, mode: snippet.mode, filename })
+            const { files, scope } = createStarterProject({ code, mode: snippet.mode, filename })
             downloads.set(name, files)
             const testFile = files[`bot.test.${ext}`]
             assert.ok(testFile, name)
             const scripts = JSON.parse(files["package.json"]!).scripts
             assert.ok(scripts.test, name)
             if (/from\s+["']node:test["']/.test(code)) {
+                assert.equal(scope, "provided", name)
                 assert.equal(files[filename], undefined, name)
                 assert.equal(testFile.trim(), code.trim(), name)
                 assert.equal(scripts.start, undefined)
                 continue
             }
+            assert.equal(scope, "behavior", `${name} needs a test that exercises the bot`)
             const bot = files[filename]
             assert.ok(bot, name)
             // Change the bot after export, keeping its tests untouched. A reply with the wrong data must fail
@@ -330,10 +215,10 @@ test("the slowmode example checks both accounts and reads back an uncertain edit
     files["slowmode.test.ts"] = `import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
-import { bot } from "./bot.ts"
+import { bot, simulateWorld } from "./bot.ts"
 
 test("the sender and the bot both need ManageChannels", async () => {
-    for (const [persona, world] of [["member", true], ["owner", createTestWorld({ botPermissions: 0n })]] as const) {
+    for (const [persona, world] of [["member", createTestWorld(simulateWorld)], ["owner", createTestWorld({ botPermissions: 0n })]] as const) {
         await using client = createTestBot({ ...bot, world })
         await client.ready()
         const denied = await client.say("!slowmode 10", { persona })
@@ -344,7 +229,7 @@ test("the sender and the bot both need ManageChannels", async () => {
 })
 
 test("the owner sets and clears slowmode on the current channel", async () => {
-    await using client = createTestBot({ ...bot, world: true })
+    await using client = createTestBot({ ...bot, world: createTestWorld(simulateWorld) })
     await client.ready()
     for (const seconds of [10, 0]) {
         const turn = await client.turn("!slowmode " + seconds, { persona: "owner" })
@@ -357,7 +242,7 @@ test("the owner sets and clears slowmode on the current channel", async () => {
 
 test("a lost response confirms the change only when the channel matches", async () => {
     for (const seconds of [10, 0]) {
-        await using client = createTestBot({ ...bot, world: true })
+        await using client = createTestBot({ ...bot, world: createTestWorld(simulateWorld) })
         await client.ready()
         const edits = client.rest.respond("PATCH /channels/:id", () => {
             client.rest.respond("GET /channels/:id", { body: client.fixtures.channel({ rate_limit_per_user: seconds }) })

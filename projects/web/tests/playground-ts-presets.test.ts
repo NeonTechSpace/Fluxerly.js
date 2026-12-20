@@ -1,11 +1,85 @@
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import { promisify } from "node:util"
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib"
 import { selectPlaygroundNightly } from "../scripts/playground-channels.mjs"
-import { playgroundPresets } from "../src/islands/playground-presets.ts"
+import { starterTemplates } from "../../sdk/src/internal/starter-data.ts"
+import {
+    completeBotId,
+    completeBotPresets,
+    getPreset,
+    isCompleteBotPreset,
+    loadCompleteBotPreset,
+    loadCompleteBotTest,
+    playgroundPresets,
+} from "../src/islands/playground-presets.ts"
+import { playgroundPrompts } from "../src/lib/playground-commands.ts"
+import { decodeShareState, encodeShareState } from "../src/lib/playground-share.ts"
 import type { TsDiagnostic } from "../src/playground-ts/protocol.ts"
 import { startTsWorkerVm } from "./support/playground-ts-harness.ts"
+
+const exampleSource = (file: string) => readFile(new URL(`../../sdk/examples/${file}`, import.meta.url), "utf8")
+
+test("the complete bot links load each SDK variant, restore its shared code and pass the editor checks", async () => {
+    const guide = await readFile(new URL("../content/guides/examples.md", import.meta.url), "utf8")
+    const links = new Set([...guide.matchAll(/\(\/playground\/#([\w-]+)\)/g)].map((match) => match[1]!))
+    const expected = completeBotPresets.flatMap(({ id }) => starterTemplates.map((template) => completeBotId(id, template)))
+    assert.deepEqual(links, new Set(expected))
+    const harness = await startTsWorkerVm("bot.ts", "export {}")
+    let version = 1
+    for (const id of links) {
+        assert.ok(isCompleteBotPreset(id))
+        const preset = await loadCompleteBotPreset(id, exampleSource)
+        const { code, mode, filename } = preset
+        assert.equal(getPreset(id), preset)
+        assert.equal(mode, id.endsWith("-effect") ? "effect" : "default")
+        assert.equal(filename, id.endsWith("-js") ? "bot.js" : "bot.ts")
+        const file = mode === "effect" ? "bot-effect.ts" : filename
+        assert.equal(code, await exampleSource(`${preset.example}/${file}`))
+        const testFile = file.replace(/\.(ts|js)$/, ".test.$1")
+        assert.equal(await loadCompleteBotTest(id, exampleSource), await exampleSource(`${preset.example}/${testFile}`))
+        const share = { preset: id, code, mode, sdkChannel: "stable" } as const
+        const token = await encodeShareState(share)
+        assert.ok(token, id)
+        assert.deepEqual(await decodeShareState(token), share)
+
+        version++
+        harness.send({ type: "update", fileName: filename, code, version })
+        harness.send({ type: "diagnostics", id: version, fileName: filename, version })
+        const result = await harness.next<{ type: "diagnosticsResult"; id: number; diagnostics: TsDiagnostic[] }>(
+            (msg) => msg.type === "diagnosticsResult" && msg.id === version,
+        )
+        assert.deepEqual(result.diagnostics, [], id)
+    }
+})
+
+test("unknown shared preset paths never reach the SDK source loader", async () => {
+    let reads = 0
+    const read = async () => {
+        reads++
+        return ""
+    }
+    for (const id of ["../tickets", "tickets/test", "tickets-effect-js", "constructor"]) {
+        assert.equal(isCompleteBotPreset(id), false)
+        await assert.rejects(loadCompleteBotPreset(id, read))
+        await assert.rejects(loadCompleteBotTest(id, read))
+    }
+    assert.equal(reads, 0)
+})
+
+test("moderation prompts target the current simulated member and disappear on unrelated edits", async () => {
+    const preset = await loadCompleteBotPreset("moderation", exampleSource)
+    const mentions = (code: string, id?: string) =>
+        playgroundPrompts(code, preset, id).quickMessages.filter((message) => message.includes("<@"))
+    assert.deepEqual(mentions(preset.code), [])
+    for (const id of ["42", "84"]) {
+        const commands = mentions(preset.code, id)
+        assert.ok(commands.length > 0)
+        assert.ok(commands.every((message) => message.includes(`<@${id}>`)))
+    }
+    assert.deepEqual(mentions("export const bot = {}", "84"), [])
+})
 
 test("static TypeScript 6.0 Web Worker meets wire budgets and checks every non-Effect preset without loading Effect", async () => {
     const first = playgroundPresets[0]!

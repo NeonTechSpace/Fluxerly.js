@@ -1,5 +1,8 @@
 // Verified, runnable SDK presets executed on the real @neontechspace/fluxerly + createTestBot runtime
+import { starterBots, starterTemplates, starterTests, type StarterExample, type StarterTemplate } from "../../../sdk/src/internal/starter-data.ts"
 import type { SandboxMode } from "../playground-runtime/protocol"
+
+type CompleteBot = Exclude<StarterExample, "starter">
 
 export interface PlaygroundQuickPrompt {
     readonly message: string
@@ -9,6 +12,8 @@ export interface PlaygroundQuickPrompt {
 
 export interface PlaygroundPreset {
     readonly id: string
+    readonly example?: CompleteBot
+    readonly template?: StarterTemplate
     readonly label: string
     readonly guide: string
     readonly mode: SandboxMode
@@ -458,6 +463,97 @@ export default defineBot({
     },
 ]
 
+// Keep the full projects separate from short demos. Vite emits a lazy source chunk per file.
+// The tests load only when a project is downloaded, and neither file is imported as executable code.
+export const completeBotPresets = [
+    { id: "small-bot", label: "Small Bot" },
+    { id: "tickets", label: "Tickets" },
+    { id: "welcome", label: "Welcome" },
+    { id: "reaction-roles", label: "Reaction Roles" },
+    { id: "moderation", label: "Moderation" },
+] as const satisfies readonly { id: CompleteBot; label: string }[]
+
+const guides: Record<CompleteBot, string> = {
+    "small-bot": "Try !greet twice to see the cooldown, then switch to a moderator for !announce",
+    tickets: "Send !ticket as a member, switch to the new channel and send !close",
+    welcome: "Simulate a member joining to see their welcome card",
+    "reaction-roles": "React with ✅ to get the Notifications role, then remove the reaction to give it back",
+    moderation: "Try a command as a moderator and then as a member to compare permissions",
+}
+
+const prompts: Record<CompleteBot, readonly PlaygroundQuickPrompt[]> = {
+    "small-bot": [
+        { message: "!ping", hint: "Check that the bot is online" },
+        { message: "!greet Alex", hint: "Greet Alex once every five seconds" },
+        { message: "!announce Game night", hint: "Post an announcement as a moderator" },
+        { message: "!help", hint: "List all commands" },
+    ],
+    tickets: [
+        { message: "!ticket", hint: "Open a private support channel" },
+        { message: "!close", hint: "Close a ticket from inside its channel" },
+    ],
+    welcome: [],
+    "reaction-roles": [],
+    moderation: [{ message: "!clear 3", hint: "Delete up to three recent messages" }],
+}
+
+export function completeBotId(id: string, template: StarterTemplate): string {
+    return template === "ts" ? id : `${id}-${template}`
+}
+
+// Only known combinations can reach the source loader, including when restoring untrusted links
+const completeBots = new Map(
+    completeBotPresets.flatMap(({ id, label }) =>
+        starterTemplates.map((template) => [completeBotId(id, template), { example: id, label, template }] as const),
+    ),
+)
+const loaded = new Map<string, PlaygroundPreset>()
+
+export function isCompleteBotPreset(id: string): boolean {
+    return completeBots.has(id)
+}
+
+function completeBot(id: string) {
+    const preset = completeBots.get(id)
+    if (!preset) throw new Error("Unknown bot example")
+    return preset
+}
+
+function readSource(file: string): Promise<string> {
+    const sources = import.meta.glob<string>("../../../sdk/examples/{small-bot,tickets,welcome,reaction-roles,moderation}/bot*.{js,ts}", {
+        import: "default",
+        query: "?raw",
+    })
+    const read = sources[`../../../sdk/examples/${file}`]
+    if (!read) throw new Error(`The example file ${file} is missing`)
+    return read()
+}
+
+export async function loadCompleteBotPreset(id: string, read = readSource): Promise<PlaygroundPreset> {
+    const { example, label, template } = completeBot(id)
+    const code = await read(`${example}/${starterBots[template]}`)
+    const quickPrompts = prompts[example]
+    const preset: PlaygroundPreset = {
+        id,
+        example,
+        template,
+        label,
+        code,
+        filename: template === "js" ? "bot.js" : "bot.ts",
+        mode: template === "effect" ? "effect" : "default",
+        guide: guides[example],
+        quickPrompts,
+        quickMessages: quickPrompts.map((prompt) => prompt.message),
+    }
+    loaded.set(id, preset)
+    return preset
+}
+
+export async function loadCompleteBotTest(id: string, read = readSource): Promise<string> {
+    const { example, template } = completeBot(id)
+    return read(`${example}/${starterTests[template]}`)
+}
+
 export function getPreset(id: string | undefined): PlaygroundPreset {
-    return playgroundPresets.find((preset) => preset.id === id) ?? playgroundPresets[0]!
+    return loaded.get(id ?? "") ?? playgroundPresets.find((preset) => preset.id === id) ?? playgroundPresets[0]!
 }

@@ -9,7 +9,19 @@ import * as fluxerly from "../../../sdk/dist/index.js"
 import * as fluxerlyTesting from "../../../sdk/dist/testing.js"
 import * as fluxerlyEffect from "../../../sdk/dist/effect.js"
 import * as fluxerlyEffectTesting from "../../../sdk/dist/effect-testing.js"
+import { decodeMessage } from "../../../sdk/dist/internal/message.js"
+import { isTestWorld, testWorldOptionKeys } from "../../../sdk/dist/internal/testing/world.js"
+import { createSimulatedEffectClock } from "../../../sdk/src/internal/simulation-clock.ts"
+import {
+    personaKeys,
+    playgroundWorld,
+    requireChannel,
+    resolvePersona,
+    resolvePlaygroundSetup,
+    snapshotWorld,
+} from "./world"
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import * as Console from "effect/Console"
 import * as Context from "effect/Context"
 import * as Data from "effect/Data"
@@ -107,8 +119,6 @@ interface SandboxTestRest {
     ): { remove(): void }
 }
 
-const personaKeys: readonly SandboxPersona[] = ["owner", "moderator", "member", "dm"]
-
 interface RequestMeta {
     readonly status?: number
     readonly faultInjected: boolean
@@ -127,12 +137,12 @@ interface SandboxBotState {
     readonly requestMeta: WeakMap<object, RequestMeta>
     readonly trackedReactionMessageIds: Set<string>
     readonly polls: Map<string, NonNullable<fluxerlyTesting.WireMessage["poll"]>>
-    readonly usesEchoResponders: boolean
     readonly worldInstalledByHarness: boolean
     completedSeq: number
 }
 
 interface BotTurnDelta {
+    readonly inputId?: string
     readonly replies: readonly SandboxBotReply[]
     readonly edits: readonly SandboxMessageEdit[]
     readonly deletedIds: readonly string[]
@@ -140,6 +150,9 @@ interface BotTurnDelta {
 }
 
 type Interaction = Extract<ParentToSandboxMessage, { type: "react" | "vote" }>
+
+type BotAction = Extract<ParentToSandboxMessage, { type: "say" | "emit" | "clock" }>
+type BootSetup = Awaited<ReturnType<typeof resolvePlaygroundSetup>>
 
 interface ActiveBotHandle {
     readonly kind: "default" | "effect"
@@ -149,7 +162,7 @@ interface ActiveBotHandle {
     readonly state: SandboxBotState
     totalSendCount(): number
     handlerFailures(): number
-    say(content: string, persona: SandboxPersona): Promise<BotTurnDelta>
+    perform(action: BotAction): Promise<BotTurnDelta>
     interact(request: Interaction): Promise<BotTurnDelta>
     disconnect(): Promise<void>
     telemetry(): SandboxTelemetry
@@ -234,26 +247,50 @@ function emptyTelemetry(): SandboxTelemetry {
     }
 }
 
+const jsonPreviewCache = new WeakMap<object, string>()
+const jsonPrettyCache = new WeakMap<object, string | undefined>()
+const serializedLogCache = new WeakMap<object, SandboxLogEntry>()
+const serializedGatewayCache = new WeakMap<object, { readonly summary: string; readonly payload?: string }>()
+let lastCompiledSource: string | undefined
+let lastCompiledCode: string | undefined
+
 function safeJsonPreview(value: unknown): string | undefined {
     if (value === undefined) return undefined
+    if (typeof value === "object" && value !== null) {
+        const cached = jsonPreviewCache.get(value)
+        if (cached !== undefined) return cached
+    }
+    let result: string
     try {
         const text = JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item))
-        return text.length > 260 ? `${text.slice(0, 257)}...` : text
+        result = text.length > 260 ? `${text.slice(0, 257)}...` : text
     } catch {
-        return inspect(value, { depth: 2 })
+        result = inspect(value, { depth: 2 })
     }
+    if (typeof value === "object" && value !== null) jsonPreviewCache.set(value, result)
+    return result
 }
 
 function safeJsonPretty(value: unknown): string | undefined {
     if (value === undefined) return undefined
+    if (typeof value === "object" && value !== null && jsonPrettyCache.has(value)) {
+        return jsonPrettyCache.get(value)
+    }
+    let result: string | undefined
     try {
         const text = JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item), 2)
-        if (text === undefined) return undefined
-        return text.length > maxPrettyJsonChars ? `${text.slice(0, maxPrettyJsonChars - 16)}\n... (truncated)` : text
+        result =
+            text === undefined
+                ? undefined
+                : text.length > maxPrettyJsonChars
+                  ? `${text.slice(0, maxPrettyJsonChars - 16)}\n... (truncated)`
+                  : text
     } catch {
         const raw = inspect(value, { depth: 4 })
-        return raw.length > maxPrettyJsonChars ? `${raw.slice(0, maxPrettyJsonChars - 16)}\n... (truncated)` : raw
+        result = raw.length > maxPrettyJsonChars ? `${raw.slice(0, maxPrettyJsonChars - 16)}\n... (truncated)` : raw
     }
+    if (typeof value === "object" && value !== null) jsonPrettyCache.set(value, result)
+    return result
 }
 
 function normalizeMessageText(text: string): string {
@@ -291,11 +328,16 @@ function serializeEmbed(raw: unknown): SandboxEmbed | undefined {
 function snapshotMessageReactions(state: SandboxBotState, messageId: string): readonly SandboxReaction[] {
     const entries = state.world.reactions(messageId)
     if (entries.length === 0) return []
+    const channelId = state.world.messages.get(messageId)?.channel_id
+    const dm = channelId !== undefined && state.world.dmChannels.has(channelId)
     const list: SandboxReaction[] = []
     for (const entry of entries) {
         if (entry.count <= 0) continue
         const userSet = new Set(entry.userIds)
-        const actors = personaKeys.filter((personaName) => userSet.has(state.world.personas[personaName].user.id))
+        const actors = personaKeys.filter((persona) => {
+            const actor = state.world.personas[persona]
+            return actor && dm === (persona === "dm") && userSet.has(actor.user.id)
+        })
         const byUser = entry.userIds.some((id) => id !== state.world.botUser.id)
         list.push({
             emoji: entry.emoji,
@@ -323,7 +365,7 @@ function messagePoll(state: SandboxBotState, id: string): SandboxPoll | undefine
     const dm = state.world.dmChannels.has(message.channel_id)
     const votes: SandboxPoll["votes"] = {}
     for (const persona of personaKeys) {
-        if (dm !== (persona === "dm")) continue
+        if (!state.world.personas[persona] || dm !== (persona === "dm")) continue
         const ids = state.world.pollVotes?.(id, persona)
         if (ids?.length) votes[persona] = ids
     }
@@ -356,6 +398,15 @@ function serializeReply(
         ...(poll ? { poll } : {}),
         ...(reactions.length > 0 ? { reactions } : {}),
     }
+}
+
+function seededReplies(handle: ActiveBotHandle): readonly SandboxBotReply[] {
+    const { state, botName } = handle
+    const seeded = Array.from(state.world.messages.values()).slice(-80)
+    return seeded.map((message) => {
+        if (state.world.reactions(message.id).length) state.trackedReactionMessageIds.add(message.id)
+        return serializeReply(message, botName, state)
+    })
 }
 
 function serializeValidationErrors(raw: unknown): readonly SandboxValidationError[] | undefined {
@@ -436,11 +487,14 @@ function matchRestRequestLogs(
         })
     }
 
+    let firstUnused = 0
     const matchRestLog = (method: string, path: string, minLogIndex: number, expectedStatus?: number) => {
         const take = (
             predicate: (candidate: (typeof restRequestLogs)[number]) => boolean,
         ): (typeof restRequestLogs)[number] | undefined => {
-            for (const candidate of restRequestLogs) {
+            while (restRequestLogs[firstUnused]?.used) firstUnused++
+            for (let index = firstUnused; index < restRequestLogs.length; index++) {
+                const candidate = restRequestLogs[index]!
                 if (candidate.used) continue
                 if (candidate.logIndex < minLogIndex) continue
                 if (!predicate(candidate)) continue
@@ -517,6 +571,10 @@ function collectTelemetry(
 ): SandboxTelemetry {
     const rawLogs = source.logs()
     const logs: SandboxLogEntry[] = rawLogs.slice(-80).map((item) => {
+        if (typeof item === "object" && item !== null) {
+            const cached = serializedLogCache.get(item)
+            if (cached) return cached
+        }
         const entry = item as Record<string, unknown>
         const error =
             typeof entry.error === "object" && entry.error !== null
@@ -529,7 +587,7 @@ function collectTelemetry(
                   ? Date.parse(entry.time)
                   : Number.NaN
         const validationErrors = serializeValidationErrors(error?.validationErrors)
-        return {
+        const serialized: SandboxLogEntry = {
             time: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
             level: typeof entry.level === "string" ? entry.level : "info",
             category: typeof entry.category === "string" ? entry.category : "sdk",
@@ -547,11 +605,14 @@ function collectTelemetry(
             ...(typeof error?.retryAfterMs === "number" ? { errorRetryAfterMs: error.retryAfterMs } : {}),
             ...(validationErrors ? { errorValidationErrors: validationErrors } : {}),
         }
+        if (typeof item === "object" && item !== null) serializedLogCache.set(item, serialized)
+        return serialized
     })
 
     const allRequests = source.requests()
     const logMatches = matchRestRequestLogs(rawLogs, allRequests, state)
-    const mappedRequests: SandboxRestEntry[] = allRequests.map((item, idx) => {
+    const start = Math.max(0, allRequests.length - 80)
+    const requests: SandboxRestEntry[] = allRequests.slice(start).map((item, idx) => {
         const req = item as Record<string, unknown>
         const method = typeof req.method === "string" ? req.method : "GET"
         const path = typeof req.path === "string" ? req.path : "/"
@@ -559,7 +620,10 @@ function collectTelemetry(
         const meta = state?.requestMeta.get(req)
         const logMatch = logMatches.get(req)
         const autoMessage = !matched && (isMessageSendPath(method, path) || isMessageEditPath(method, path))
-        const status = meta?.status ?? logMatch?.status ?? (autoMessage ? 200 : !matched ? 404 : undefined)
+        const status =
+            typeof req.responseStatus === "number"
+                ? req.responseStatus
+                : (meta?.status ?? logMatch?.status ?? (autoMessage ? 200 : !matched ? 404 : undefined))
         const responseBody =
             meta?.responseBody ??
             (!matched && !autoMessage
@@ -567,7 +631,7 @@ function collectTelemetry(
                 : undefined)
         const body = safeJsonPretty(req.body)
         return {
-            index: idx + 1,
+            index: start + idx + 1,
             method,
             path,
             matched,
@@ -579,7 +643,6 @@ function collectTelemetry(
             ...(responseBody !== undefined ? { responseBody } : {}),
         }
     })
-    const requests = mappedRequests.slice(-80)
 
     const gateway: SandboxGatewayEntry[] = source
         .commands()
@@ -587,14 +650,22 @@ function collectTelemetry(
         .map((item, index) => {
             const cmd = item as Record<string, unknown>
             const op = typeof cmd.op === "number" ? cmd.op : -1
-            const payload = safeJsonPretty(cmd.d)
+            let cached = typeof item === "object" && item !== null ? serializedGatewayCache.get(item) : undefined
+            if (!cached) {
+                const payload = safeJsonPretty(cmd.d)
+                cached = {
+                    summary: safeJsonPreview(cmd.d) ?? "null",
+                    ...(payload !== undefined ? { payload } : {}),
+                }
+                if (typeof item === "object" && item !== null) serializedGatewayCache.set(item, cached)
+            }
             return {
                 index: index + 1,
                 op,
                 opName: gatewayOpNames[op] ?? `OP_${op}`,
                 shardId: typeof cmd.shardId === "number" ? cmd.shardId : null,
-                summary: safeJsonPreview(cmd.d) ?? "null",
-                ...(payload !== undefined ? { payload } : {}),
+                summary: cached.summary,
+                ...(cached.payload !== undefined ? { payload: cached.payload } : {}),
             }
         })
 
@@ -651,6 +722,7 @@ async function waitForGatewayRecovery(
         }
         await new Promise((resolve) => globalThis.setTimeout(resolve, 40))
     }
+    throw new Error("The gateway did not reconnect within four seconds")
 }
 
 async function waitForBotSettle(
@@ -704,9 +776,9 @@ async function waitForBotSettle(
                 lastKey = snap.key
                 quietTicks = 0
             }
-            pollTimer = globalThis.setTimeout(tick, 20)
+            pollTimer = globalThis.setTimeout(tick, snap.waitingOnCollector ? 8 : 20)
         }
-        pollTimer = globalThis.setTimeout(tick, 20)
+        pollTimer = globalThis.setTimeout(tick, 16)
     })
 
     // Prevent unhandled rejections if the collector pause resolves before a later teardown aborts idle
@@ -924,12 +996,11 @@ function wrapSandboxRest<R extends SandboxTestRest>(
                     const bodyText = resolved.body === undefined ? null : JSON.stringify(resolved.body)
                     const responseBody = resolved.body === undefined ? undefined : safeJsonPretty(resolved.body)
                     const sentMessage =
+                        !("outcome" in request) &&
                         isMessageSendPath(request.method, request.path) &&
                         status >= 200 &&
                         status < 300 &&
-                        typeof resolved.body === "object" &&
-                        resolved.body !== null &&
-                        typeof (resolved.body as { id?: unknown }).id === "string"
+                        decodeMessage(resolved.body)
                             ? (resolved.body as fluxerlyTesting.WireMessage)
                             : undefined
                     const extraMeta = {
@@ -986,12 +1057,7 @@ function wrapSandboxRest<R extends SandboxTestRest>(
 }
 
 const reactionMutationPathPattern = /^\/channels\/[^/]+\/messages\/([^/]+)\/reactions(?:\/|$)/
-const testWorldBrand = Symbol.for("fluxerly.testing.world")
-const supportedWorldOptionKeys = new Set(["fixtures", "guild", "botUser", "roles", "channels", "members", "messages"])
-
-function isTestWorldObject(value: unknown): value is fluxerlyTesting.TestWorld {
-    return typeof value === "object" && value !== null && (value as Record<symbol, unknown>)[testWorldBrand] === true
-}
+const supportedWorldOptionKeys = new Set(testWorldOptionKeys)
 
 function recordWorldHandled(state: SandboxBotState, event: fluxerlyTesting.TestWorldHandledEvent): void {
     const responseBody = event.body === undefined ? undefined : safeJsonPretty(event.body)
@@ -1040,15 +1106,15 @@ function prepareHarnessWorldOptions(rawOptions: Record<string, unknown> | undefi
 
     let realWorld: fluxerlyTesting.TestWorld
     if (rawWorld === true) {
-        realWorld = fluxerlyTesting.createTestWorld(botUserOverride === undefined ? {} : { botUser: botUserOverride })
-    } else if (isTestWorldObject(rawWorld)) {
+        realWorld = playgroundWorld(botUserOverride === undefined ? {} : { botUser: botUserOverride })
+    } else if (isTestWorld(rawWorld)) {
         realWorld = rawWorld
     } else if (typeof rawWorld === "object" && rawWorld !== null && !Array.isArray(rawWorld)) {
         const keys = Object.keys(rawWorld)
         if (keys.some((key) => !supportedWorldOptionKeys.has(key))) return undefined
         const worldOpts = rawWorld as fluxerlyTesting.TestWorldOptions
         try {
-            realWorld = fluxerlyTesting.createTestWorld({
+            realWorld = playgroundWorld({
                 ...worldOpts,
                 ...(botUserOverride !== undefined && worldOpts.botUser === undefined
                     ? { botUser: botUserOverride }
@@ -1071,7 +1137,6 @@ function prepareHarnessWorldOptions(rawOptions: Record<string, unknown> | undefi
         requestMeta: new WeakMap<object, RequestMeta>(),
         trackedReactionMessageIds: new Set<string>(),
         polls: new Map(),
-        usesEchoResponders: false,
         worldInstalledByHarness: true,
         completedSeq: 0,
     }
@@ -1115,20 +1180,16 @@ function findTrackedState(
     return undefined
 }
 
-function installDefaultSandboxFixtures(
-    target: {
-        readonly fixtures: DefaultTestBot["fixtures"]
-        readonly rest: SandboxTestRest
-        readonly world?: fluxerlyTesting.TestWorld
-        logs(): readonly unknown[]
-    },
-    options: { readonly installEchoResponders?: boolean } = {},
-): SandboxBotState {
+function installDefaultSandboxFixtures(target: {
+    readonly fixtures: DefaultTestBot["fixtures"]
+    readonly rest: SandboxTestRest
+    readonly world?: fluxerlyTesting.TestWorld
+    logs(): readonly unknown[]
+}): SandboxBotState {
     const requestMeta = new WeakMap<object, RequestMeta>()
     const trackedReactionMessageIds = new Set<string>()
     const worldInstalledByHarness = target.world !== undefined
-    const world = target.world ?? fluxerlyTesting.createTestWorld({ fixtures: target.fixtures })
-    const statefulMessages = options.installEchoResponders === true && !worldInstalledByHarness
+    const world = target.world ?? playgroundWorld({ fixtures: target.fixtures })
 
     const state: SandboxBotState = {
         rest: target.rest,
@@ -1136,7 +1197,6 @@ function installDefaultSandboxFixtures(
         requestMeta,
         trackedReactionMessageIds,
         polls: new Map(),
-        usesEchoResponders: statefulMessages,
         worldInstalledByHarness,
         completedSeq: 0,
     }
@@ -1147,7 +1207,7 @@ function installDefaultSandboxFixtures(
     // avoid double-installing the 21 routes on top of the harness's registrations
     if (!worldInstalledByHarness) {
         world.install(target.rest, {
-            statefulMessages,
+            statefulMessages: false,
             onHandled: (event) => recordWorldHandled(state, event),
         })
     }
@@ -1169,13 +1229,16 @@ function collectTurnDelta(
     for (const item of slice) {
         const req = item as Record<string, unknown>
         const meta = state.requestMeta.get(req)
-        const isHttpFailure = meta?.status !== undefined && (meta.status < 200 || meta.status >= 300)
-        if (meta?.sentMessage) {
-            replies.push(serializeReply(meta.sentMessage, botName, state, requestLogs?.get(req)?.requestId))
+        // Older SDKs only expose HTTP metadata through the installed world. Newer ones also confirm decoding
+        const confirmed = "outcome" in req
+        if (confirmed && req.outcome !== "success") continue
+        if (meta?.status !== undefined && (meta.status < 200 || meta.status >= 300)) continue
+        const sent = confirmed ? (req.sentMessage as fluxerlyTesting.WireMessage | undefined) : meta?.sentMessage
+        if (sent) {
+            replies.push(serializeReply(sent, botName, state, requestLogs?.get(req)?.requestId))
         } else if (
-            !state.usesEchoResponders &&
+            !confirmed &&
             !meta?.handled &&
-            !isHttpFailure &&
             fallbackReplies === undefined &&
             req.matched === false &&
             typeof req.method === "string" &&
@@ -1198,8 +1261,8 @@ function collectTurnDelta(
                 ),
             )
         }
-        if (meta?.editedMessage) {
-            const edited = meta.editedMessage
+        const edited = confirmed ? (req.editedMessage as fluxerlyTesting.WireMessage | undefined) : meta?.editedMessage
+        if (edited) {
             const embeds = Array.isArray(edited.embeds)
                 ? edited.embeds.map(serializeEmbed).filter((embed): embed is SandboxEmbed => embed !== undefined)
                 : []
@@ -1210,9 +1273,8 @@ function collectTurnDelta(
                 embeds,
             })
         } else if (
-            !state.usesEchoResponders &&
+            !confirmed &&
             !meta?.handled &&
-            !isHttpFailure &&
             typeof req.method === "string" &&
             typeof req.path === "string" &&
             isMessageEditPath(req.method, req.path)
@@ -1248,9 +1310,21 @@ function collectTurnDelta(
         if (meta?.deletedId) {
             deletedIds.push(meta.deletedId)
         } else if (
-            !state.usesEchoResponders &&
+            meta?.handled &&
+            req.method === "POST" &&
+            typeof req.path === "string" &&
+            /^\/channels\/[^/]+\/messages\/bulk-delete$/.test(req.path)
+        ) {
+            const ids = (req.body as { message_ids?: unknown } | undefined)?.message_ids
+            if (Array.isArray(ids)) {
+                for (const id of ids) {
+                    if (typeof id !== "string" || state.world.messages.has(id)) continue
+                    deletedIds.push(id)
+                    state.trackedReactionMessageIds.delete(id)
+                }
+            }
+        } else if (
             !meta?.handled &&
-            !isHttpFailure &&
             typeof req.method === "string" &&
             typeof req.path === "string" &&
             isMessageDeletePath(req.method, req.path)
@@ -1261,13 +1335,7 @@ function collectTurnDelta(
                 state.trackedReactionMessageIds.delete(messageId)
             }
         }
-        if (
-            !state.usesEchoResponders &&
-            !meta?.handled &&
-            !isHttpFailure &&
-            (req.method === "PUT" || req.method === "DELETE") &&
-            typeof req.path === "string"
-        ) {
+        if (!meta?.handled && (req.method === "PUT" || req.method === "DELETE") && typeof req.path === "string") {
             const match = reactionMutationPathPattern.exec(req.path)
             if (match?.[1]) state.trackedReactionMessageIds.add(match[1])
         }
@@ -1283,7 +1351,7 @@ function collectTurnDelta(
             if (!deletedIds.includes(id)) deletedIds.push(id)
         }
     }
-    const finalReplies = replies.length > 0 || state.usesEchoResponders ? replies : (fallbackReplies ?? [])
+    const finalReplies = replies.length > 0 ? replies : (fallbackReplies ?? [])
     return {
         replies: finalReplies,
         edits,
@@ -1299,13 +1367,21 @@ function stripMessageMemberFields(
     return rest
 }
 
-function buildPersonaMessageOverrides(state: SandboxBotState, persona: SandboxPersona): Record<string, unknown> {
-    const target = state.world.personas[persona] ?? state.world.personas.owner
+function buildPersonaMessageOverrides(
+    state: SandboxBotState,
+    persona: SandboxPersona,
+    channelId: string | undefined,
+    timedOut: (until: string) => boolean,
+): Record<string, unknown> {
+    const target = resolvePersona(state.world, persona)
+    const member = target.guildId ? state.world.members.get(target.user.id) : undefined
+    const id = channelId ?? target.channelId
+    requireChannel(state.world, persona, id, "send", timedOut)
     return {
         author: target.user,
-        channel_id: target.channelId,
+        channel_id: id,
         guild_id: target.guildId,
-        ...(target.member !== undefined ? { member: stripMessageMemberFields(target.member) } : {}),
+        ...(member ? { member: stripMessageMemberFields(member) } : {}),
     }
 }
 
@@ -1353,6 +1429,7 @@ function snapshotBotDiagnostics(bot: {
 interface SandboxTestBotLike {
     readonly client: {
         readonly state: string
+        readonly members: Pick<DefaultTestBot["client"]["members"], "timeoutState">
         diagnostics(): {
             readonly rest: {
                 readonly activeRequests: number
@@ -1388,6 +1465,9 @@ function createBotHandle(adapter: {
     readonly bot: SandboxTestBotLike
     readonly state: SandboxBotState
     readonly canSay: boolean
+    readonly emitMessages?: boolean
+    readonly manualClock?: boolean
+    advance?(ms: number): Promise<void>
     emit(type: string, payload: unknown): Promise<void> | void
     replay(events: readonly fluxerlyTesting.TestReplayEvent[]): Promise<void>
     idle(timeoutMs: number): Promise<void>
@@ -1400,9 +1480,43 @@ function createBotHandle(adapter: {
     ): Promise<readonly unknown[]>
 }): ActiveBotHandle {
     const { bot, state } = adapter
+    // Older SDKs compute timeout expiry on the wall clock, even when cooldowns use simulated time
+    const timedOut = (until: string) =>
+        typeof state.world.permissionsFor === "function"
+            ? bot.client.members.timeoutState({ communicationDisabledUntil: until }) === "active"
+            : Date.parse(until) > Date.now()
     const botName = bot.fixtures.botUser().username ?? "fluxerly-bot"
     const countSends = () => bot.requests().filter((req) => isMessageSendPath(req.method, req.path)).length
 
+    const deltaSince = (before: number) => {
+        const requests = bot.requests()
+        return collectTurnDelta(
+            requests.slice(before),
+            botName,
+            state,
+            matchRestRequestLogs(bot.logs(), requests, state),
+        )
+    }
+    let clockMs = 0
+    const advance = async (ms: number) => {
+        await adapter.advance?.(ms)
+        clockMs += ms
+    }
+    const settle = async () => {
+        if (!adapter.manualClock)
+            return waitForBotSettle(
+                () => adapter.idle(8_000),
+                () => snapshotBotDiagnostics(bot),
+            )
+        // With a manual clock, waiting for idle before advancing a rate-limit retry would deadlock
+        await advance(0)
+        for (let step = 0; step < 12; step++) {
+            const hold = bot.client.diagnostics().rest.rateLimitHold as { waitMs: number } | null
+            if (!hold) return
+            await advance(Math.max(1, hold.waitMs + 10))
+        }
+        throw new Error("The simulated bot reached its retry limit")
+    }
     return {
         kind: adapter.kind,
         botName,
@@ -1411,10 +1525,33 @@ function createBotHandle(adapter: {
         state,
         totalSendCount: countSends,
         handlerFailures: () => bot.counters().handlerFailures,
-        async say(content: string, persona: SandboxPersona) {
+        async perform(action) {
             const beforeReqs = bot.requests().length
-            const overrides = buildPersonaMessageOverrides(state, persona)
-            if (state.usesEchoResponders || !adapter.sayFallback) {
+            if (action.type === "clock") {
+                if (!adapter.advance) throw new Error("This bot uses a real clock")
+                if (!Number.isSafeInteger(action.ms) || action.ms <= 0 || action.ms > 86_400_000)
+                    throw new Error("Choose a clock jump between one millisecond and one day")
+                await advance(action.ms)
+                await settle()
+                return deltaSince(beforeReqs)
+            }
+            if (action.type === "emit") {
+                const actor = resolvePersona(state.world, action.persona ?? "member")
+                const member = state.world.members.get(actor.user.id)
+                if (
+                    action.event !== "GUILD_MEMBER_ADD" ||
+                    !member ||
+                    !actor.guildId ||
+                    state.world.bans.has(actor.user.id)
+                )
+                    throw new Error("Choose a community member to simulate joining")
+                await adapter.emit("GUILD_MEMBER_ADD", member)
+                await settle()
+                return deltaSince(beforeReqs)
+            }
+            const { content, persona = "owner", channelId } = action
+            const overrides = buildPersonaMessageOverrides(state, persona, channelId, timedOut)
+            if (adapter.emitMessages || !adapter.sayFallback) {
                 const rawMsg = bot.fixtures.message({ ...overrides, content: normalizeMessageText(content) })
                 const wireMsg =
                     rawMsg.guild_id === undefined
@@ -1425,13 +1562,8 @@ function createBotHandle(adapter: {
                         : rawMsg
                 state.world.messages.set(wireMsg.id, wireMsg)
                 await adapter.emit("MESSAGE_CREATE", wireMsg)
-                await waitForBotSettle(
-                    () => adapter.idle(8_000),
-                    () => snapshotBotDiagnostics(bot),
-                )
-                const allReqs = bot.requests()
-                const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
-                return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
+                await settle()
+                return { ...deltaSince(beforeReqs), inputId: wireMsg.id }
             }
             const beforeSendCount = countSends()
             const rawReplies = await adapter.sayFallback(content, overrides, persona)
@@ -1440,6 +1572,7 @@ function createBotHandle(adapter: {
             const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
             const sendRequests = slice.filter((req) => isMessageSendPath(req.method, req.path))
             const isFailedSend = (req: object | undefined, offset: number) => {
+                if (req && "outcome" in req) return req.outcome !== "success"
                 if (rejectedSendIndexes.has(beforeSendCount + offset)) return true
                 const status = req ? state.requestMeta.get(req)?.status : undefined
                 return status !== undefined && (status < 200 || status >= 300)
@@ -1448,37 +1581,49 @@ function createBotHandle(adapter: {
                 .filter((req, offset) => !isFailedSend(req, offset))
                 .map((req) => logMatches.get(req)?.requestId)
             const fallbackReplies = rawReplies
-                .filter((_message, offset) => !isFailedSend(sendRequests[offset], offset))
+                .filter(
+                    (_message, offset) =>
+                        rawReplies.length !== sendRequests.length || !isFailedSend(sendRequests[offset], offset),
+                )
                 .map((message, idx) => serializeReply(message, botName, state, acceptedSendRequestIds[idx]))
             return collectTurnDelta(slice, botName, state, logMatches, fallbackReplies)
         },
         async interact(request) {
             const beforeReqs = bot.requests().length
             const { messageId, persona = "owner" } = request
+            const target = resolvePersona(state.world, persona)
+            const storedMessage = state.world.messages.get(messageId)
+            const channelId = request.type === "react" ? request.channelId : undefined
+            if (channelId && storedMessage && channelId !== storedMessage.channel_id)
+                throw new Error("Choose a message from that channel")
+            const resolvedChannelId = storedMessage?.channel_id ?? channelId ?? target.channelId
+            requireChannel(
+                state.world,
+                persona,
+                resolvedChannelId,
+                request.type === "react" ? "react" : "read",
+                timedOut,
+            )
             if (request.type === "vote") {
                 const { answerIds } = request
                 const poll = state.polls.get(messageId)
                 if (!poll || poll.anonymous_voting || poll.results_visibility !== 0)
                     throw new Error("Voting is available on public polls")
                 const events = state.world.vote(messageId, answerIds, { persona })
-                await waitForBotSettle(
-                    () => state.world.syncGateway ? adapter.idle(8_000) : adapter.replay(events),
-                    () => snapshotBotDiagnostics(bot),
-                )
-                const requests = bot.requests()
-                const logs = matchRestRequestLogs(bot.logs(), requests, state)
-                return collectTurnDelta(requests.slice(beforeReqs), botName, state, logs)
+                if (state.world.syncGateway) await settle()
+                else
+                    await waitForBotSettle(
+                        () => adapter.replay(events),
+                        () => snapshotBotDiagnostics(bot),
+                    )
+                return deltaSince(beforeReqs)
             }
-            const { channelId, emoji, action } = request
-            const target = state.world.personas[persona] ?? state.world.personas.owner
-            const storedMessage = state.world.messages.get(messageId)
-            const resolvedChannelId = channelId ?? storedMessage?.channel_id ?? target.channelId
+            const { emoji, action } = request
             const inDm = state.world.dmChannels.has(resolvedChannelId)
             const resolvedGuildId = inDm
                 ? undefined
                 : (storedMessage?.guild_id ?? target.guildId ?? state.world.guild.id)
-            const resolvedMember =
-                resolvedGuildId === undefined ? undefined : (target.member ?? state.world.members.get(target.user.id))
+            const resolvedMember = resolvedGuildId === undefined ? undefined : state.world.members.get(target.user.id)
             const eventType = action === "add" ? "MESSAGE_REACTION_ADD" : "MESSAGE_REACTION_REMOVE"
             await adapter.emit(eventType, {
                 user_id: target.user.id,
@@ -1491,17 +1636,13 @@ function createBotHandle(adapter: {
             })
             state.trackedReactionMessageIds.add(messageId)
             state.world.recordReaction(messageId, emoji, target.user.id, action)
-            await waitForBotSettle(
-                () => adapter.idle(8_000),
-                () => snapshotBotDiagnostics(bot),
-            )
-            const allReqs = bot.requests()
-            const logMatches = matchRestRequestLogs(bot.logs(), allReqs, state)
-            return collectTurnDelta(allReqs.slice(beforeReqs), botName, state, logMatches)
+            await settle()
+            return deltaSince(beforeReqs)
         },
         async disconnect() {
             const before = bot.counters()
             await adapter.disconnect(4000)
+            if (adapter.manualClock) await advance(5_000)
             await waitForGatewayRecovery(
                 () => bot.client.state,
                 () => bot.counters(),
@@ -1511,7 +1652,7 @@ function createBotHandle(adapter: {
             await adapter.idle(5_000)
         },
         telemetry() {
-            return collectTelemetry(
+            const telemetry = collectTelemetry(
                 {
                     logs: () => bot.logs(),
                     requests: () => bot.requests(),
@@ -1520,6 +1661,7 @@ function createBotHandle(adapter: {
                 },
                 state,
             )
+            return { ...telemetry, world: snapshotWorld(state.world, !!adapter.advance, clockMs, timedOut) }
         },
         async dispose() {
             // Read failures so UnhandledTestFailuresError does not disrupt sandbox teardown
@@ -1531,13 +1673,15 @@ function createBotHandle(adapter: {
 
 const replayOptions = { skipIgnored: true, settleEach: false, timeoutMs: 8_000 }
 
-function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState): ActiveBotHandle {
-    const state = existingState ?? installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState, setup?: BootSetup): ActiveBotHandle {
+    const state = existingState ?? installDefaultSandboxFixtures(bot)
     return createBotHandle({
         kind: "default",
         bot,
         state,
         canSay: typeof bot.say === "function",
+        emitMessages: !!setup,
+        ...(setup?.clock && { manualClock: true, advance: (ms: number) => bot.advance(ms) }),
         emit: (type, payload) => {
             bot.emit(type, payload)
         },
@@ -1549,51 +1693,79 @@ function wrapDefaultTestBot(bot: DefaultTestBot, existingState?: SandboxBotState
         dispose: () => bot.shutdown(),
         sayFallback: (content, overrides, persona) =>
             state.worldInstalledByHarness
-                ? bot.say(content, { persona, timeoutMs: 8_000 })
+                ? bot.say(content, { persona, message: { channel_id: String(overrides.channel_id) }, timeoutMs: 8_000 })
                 : bot.say(content, { message: overrides, timeoutMs: 8_000 }),
     })
 }
 
-async function bootDefaultBot(
-    options: Record<string, unknown>,
-    trackedBots: DefaultTestBot[],
-): Promise<ActiveBotHandle> {
-    const bot = fluxerlyTesting.createTestBot<undefined>(withDebugLogging(options) as never)
-    const botState = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
-    trackedBots.push(bot)
-    await bot.ready()
-    return wrapDefaultTestBot(bot, botState)
+function prepareBot(setup: BootSetup) {
+    const prepared = prepareHarnessWorldOptions(setup.options)
+    if (!prepared) throw new Error("Cannot initialize the simulated community")
+    const options = withDebugLogging({
+        ...prepared.options,
+        ...(setup.clock ? { heartbeatIntervalMs: 86_400_000 } : {}),
+    })
+    return { ...prepared, options }
 }
 
-async function bootEffectBot(options: Record<string, unknown>): Promise<ActiveBotHandle> {
+async function bootDefaultBot(setup: BootSetup, trackedBots: DefaultTestBot[]): Promise<ActiveBotHandle> {
+    const prepared = prepareBot(setup)
+    const bot = fluxerlyTesting.createTestBot<undefined>({
+        ...prepared.options,
+        ...(setup.clock && { clock: "manual" }),
+    } as never)
+    trackedBots.push(bot)
+    prepared.bindLogs(() => bot.logs())
+    await setup.rest?.(prepared.state.rest, prepared.realWorld)
+    await bot.ready()
+    return wrapDefaultTestBot(bot, prepared.state, setup)
+}
+
+async function bootEffectBot(setup: BootSetup): Promise<ActiveBotHandle> {
     const scope = Scope.makeUnsafe()
+    const simClock = setup.clock ? createSimulatedEffectClock(Effect, Duration) : undefined
+    const run = <A>(task: Effect.Effect<A, unknown>) =>
+        Effect.runPromise(simClock ? Effect.provideService(task, Clock.Clock, simClock.clock) : task)
+    const dispose = async () => {
+        try {
+            await run(Scope.close(scope, Exit.void))
+        } finally {
+            simClock?.dispose()
+        }
+    }
     try {
-        const bot: fluxerlyEffectTesting.TestBot = await Effect.runPromise(
+        const prepared = prepareBot(setup)
+        const bot: fluxerlyEffectTesting.TestBot = await run(
             fluxerlyEffectTesting
-                .createTestBot<undefined>(withDebugLogging(options) as never)
+                .createTestBot<undefined>(prepared.options as never)
                 .pipe(Scope.provide(scope)) as unknown as Effect.Effect<fluxerlyEffectTesting.TestBot, unknown>,
         )
-        const state = installDefaultSandboxFixtures(bot, { installEchoResponders: true })
-        await Effect.runPromise(bot.ready())
+        prepared.bindLogs(() => bot.logs())
+        await setup.rest?.(prepared.state.rest, prepared.realWorld)
+        await run(bot.ready())
         return createBotHandle({
             kind: "effect",
             bot,
-            state,
+            state: prepared.state,
             canSay: true,
-            emit: (type, payload) => Effect.runPromise(bot.emit(type, payload)),
-            replay: (events) => Effect.runPromise(bot.replay(events, replayOptions)),
-            idle: (timeoutMs) => Effect.runPromise(bot.idle({ timeoutMs })),
-            disconnect: (code) => Effect.runPromise(bot.disconnect({ code })),
-            dispose: () => Effect.runPromise(Scope.close(scope, Exit.void)),
-            sayFallback: (content, overrides, persona) =>
-                Effect.runPromise(
-                    state.worldInstalledByHarness
-                        ? bot.say(content, { persona, timeoutMs: 8_000 })
-                        : bot.say(content, { message: overrides, timeoutMs: 8_000 }),
-                ),
+            emitMessages: true,
+            emit: (type, payload) => run(bot.emit(type, payload)),
+            replay: (events) => run(bot.replay(events, replayOptions)),
+            idle: (timeoutMs) => run(bot.idle({ timeoutMs })),
+            disconnect: (code) => run(bot.disconnect({ code })),
+            dispose,
+            ...(simClock && {
+                advance: (ms: number) =>
+                    simClock.advance(ms, () =>
+                        waitForBotSettle(
+                            () => run(bot.idle({ timeoutMs: 8_000 })),
+                            () => snapshotBotDiagnostics(bot),
+                        ),
+                    ),
+            }),
         })
     } catch (error) {
-        await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => {})
+        await dispose().catch(() => {})
         throw error
     }
 }
@@ -1664,10 +1836,16 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     let compiled: string
     const compileStart = performance.now()
     try {
-        compiled = transform(prepared, {
-            transforms: ["typescript", "imports"],
-            disableESTransforms: true,
-        }).code
+        if (lastCompiledSource === prepared && lastCompiledCode !== undefined) {
+            compiled = lastCompiledCode
+        } else {
+            compiled = transform(prepared, {
+                transforms: ["typescript", "imports"],
+                disableESTransforms: true,
+            }).code
+            lastCompiledSource = prepared
+            lastCompiledCode = compiled
+        }
         compileMs = Math.round((performance.now() - compileStart) * 10) / 10
     } catch (error) {
         compileMs = Math.round((performance.now() - compileStart) * 10) / 10
@@ -1729,7 +1907,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
             prepared.bindLogs(() => bot.logs())
             state = prepared.state
         } else {
-            state = installDefaultSandboxFixtures(bot, { installEchoResponders: false })
+            state = installDefaultSandboxFixtures(bot)
         }
         const wrapped = Object.freeze(
             Object.defineProperties(
@@ -1849,15 +2027,15 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
                 usedEffectImport ||
                 (!usedDefaultImport &&
                     (hasEffectSourceImport ? true : hasDefaultSourceImport ? false : mode === "effect"))
-            if (shouldBootEffect) {
-                nextHandle = await bootEffectBot(candidate)
-            } else {
-                nextHandle = await bootDefaultBot(candidate, trackedBots)
-            }
+            const setup = await resolvePlaygroundSetup(candidate, mod.exports)
+            nextHandle = shouldBootEffect ? await bootEffectBot(setup) : await bootDefaultBot(setup, trackedBots)
         } else if (capturedEffectRunBotOptions !== undefined) {
-            nextHandle = await bootEffectBot(capturedEffectRunBotOptions)
+            nextHandle = await bootEffectBot(await resolvePlaygroundSetup(capturedEffectRunBotOptions, mod.exports))
         } else if (capturedRunBotOptions !== undefined) {
-            nextHandle = await bootDefaultBot(capturedRunBotOptions, trackedBots)
+            nextHandle = await bootDefaultBot(
+                await resolvePlaygroundSetup(capturedRunBotOptions, mod.exports),
+                trackedBots,
+            )
         } else if (testsPassed === 0 && trackedBots.length > 0) {
             const lastBot = trackedBots[trackedBots.length - 1]!
             try {
@@ -1874,6 +2052,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
         }
 
         activeHandle = nextHandle
+        const replies = activeHandle ? seededReplies(activeHandle) : []
         const runMs = Math.round((performance.now() - execStart) * 10) / 10
         post({
             type: "runResult",
@@ -1882,6 +2061,7 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
             compileMs,
             runMs,
             interactive: Boolean(activeHandle?.canSay),
+            replies,
             botName: activeHandle?.botName ?? "fluxerly-bot",
             telemetry: activeHandle ? activeHandle.telemetry() : emptyTelemetry(),
         })
@@ -1909,7 +2089,8 @@ async function handleRun(runId: number, code: string, mode: SandboxMode): Promis
     }
 }
 
-async function handleSay(requestId: number, content: string, persona: SandboxPersona = "owner"): Promise<void> {
+async function handleAction(request: BotAction): Promise<void> {
+    const { requestId } = request
     const handle = activeHandle
     if (!handle) {
         post({
@@ -1930,7 +2111,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
     const start = performance.now()
     try {
         const failures = handle.handlerFailures()
-        const delta = await handle.say(content, persona)
+        const delta = await handle.perform(request)
         if (activeHandle !== handle) return
         const durationMs = Math.round((performance.now() - start) * 10) / 10
         post({
@@ -1941,6 +2122,7 @@ async function handleSay(requestId: number, content: string, persona: SandboxPer
             // while refusing to certify or replay that turn, even if an application error hook handled it
             handlerFailed: handle.handlerFailures() > failures,
             durationMs,
+            ...(delta.inputId && { inputId: delta.inputId }),
             replies: delta.replies,
             edits: delta.edits,
             deletedIds: delta.deletedIds,
@@ -1987,6 +2169,7 @@ async function handleInteraction(request: Interaction): Promise<void> {
     }
     const start = performance.now()
     try {
+        const failures = handle.handlerFailures()
         const delta = await handle.interact(request)
         if (activeHandle !== handle) return
         const durationMs = Math.round((performance.now() - start) * 10) / 10
@@ -1994,6 +2177,7 @@ async function handleInteraction(request: Interaction): Promise<void> {
             type,
             requestId,
             ok: true,
+            handlerFailed: handle.handlerFailures() > failures,
             durationMs,
             replies: delta.replies,
             edits: delta.edits,
@@ -2040,7 +2224,7 @@ async function handleFault(requestId: number, fault: SandboxFaultKind): Promise<
                 requestId,
                 ok: true,
                 fault,
-                note: "Dropped shard 0 with close code 4000. Fluxerly resumed the session cleanly",
+                note: "Dropped shard 0 with close code 4000. Fluxerly reconnected",
                 telemetry: handle.telemetry(),
             })
             return
@@ -2122,8 +2306,8 @@ globalThis.addEventListener("message", (event: MessageEvent<ParentToSandboxMessa
     if (!data || typeof data !== "object") return
     if (data.type === "run") {
         void handleRun(data.runId, data.code, data.mode)
-    } else if (data.type === "say") {
-        void handleSay(data.requestId, data.content, data.persona ?? "owner")
+    } else if (data.type === "say" || data.type === "emit" || data.type === "clock") {
+        void handleAction(data)
     } else if (data.type === "react" || data.type === "vote") {
         void handleInteraction(data)
     } else if (data.type === "fault") {

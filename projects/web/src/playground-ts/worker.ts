@@ -15,7 +15,7 @@ import type {
 interface VirtualFile {
     version: number
     text: string
-    snapshot: ts.IScriptSnapshot
+    snapshot?: ts.IScriptSnapshot
 }
 
 const rootDir = "/playground"
@@ -150,7 +150,6 @@ function setVirtualFile(filePath: string, text: string, version?: number): boole
     files.set(normalized, {
         version: nextVersion,
         text,
-        snapshot: ts.ScriptSnapshot.fromString(text),
     })
     if (!existing) indexPath(normalized)
     return true
@@ -197,7 +196,12 @@ function createService(): ts.LanguageService {
             const entry = files.get(normalizePath(fileName))
             return entry ? String(entry.version) : "0"
         },
-        getScriptSnapshot: (fileName) => files.get(normalizePath(fileName))?.snapshot,
+        getScriptSnapshot: (fileName) => {
+            const entry = files.get(normalizePath(fileName))
+            if (!entry) return undefined
+            entry.snapshot ??= ts.ScriptSnapshot.fromString(entry.text)
+            return entry.snapshot
+        },
         getCurrentDirectory: () => rootDir,
         getDefaultLibFileName: () => "/lib/lib.es2022.d.ts",
         fileExists: (fileName) => files.has(normalizePath(fileName)),
@@ -605,7 +609,6 @@ async function processMessage(message: MainToTsWorkerMessage, channelSeq: number
         activeFileName = nextFile
         const changed = setVirtualFile(activeFileName, message.code, message.version)
         if (changed || fileSwitched) projectVersion += 1
-        if (fileSwitched) resetModuleResolutionCache()
         if (importsEffect(message.code) && !effectLoaded) {
             await ensureEffectTypesLoaded(message.code, channelSeq)
         }

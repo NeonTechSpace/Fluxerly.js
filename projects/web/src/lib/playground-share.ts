@@ -6,13 +6,61 @@ const maxShareTokenChars = 65_536
 export const maxSharePayloadBytes = 65_536
 export const maxScenarioSteps = 32
 
+// Negative indexes point into initial messages (-1 is first), non-negative indexes trace
+// replies in delivery order and input:0 identifies the first message from a person
+export type ScenarioAction =
+    | { readonly type: "emit" }
+    | { readonly type: "clock"; readonly ms: number }
+    | { readonly type: "react"; readonly target: number; readonly emoji: string; readonly action: "add" | "remove" }
+    | { readonly type: "vote"; readonly target: number; readonly answerIds: readonly number[] }
+
+export interface ScenarioMessage {
+    readonly content?: string
+    readonly embeds?: readonly { readonly title?: string; readonly description?: string }[]
+    readonly poll?: {
+        readonly question: string
+        readonly answers: readonly string[]
+        readonly multiple: boolean
+        readonly counts: readonly number[]
+        readonly closed: boolean
+    }
+}
+
 export interface PlaygroundScenarioStep {
+    // No version means a legacy text-only share
+    readonly version?: 2
     readonly persona: string
     readonly content: string
-    readonly replies: readonly {
-        readonly content: string
-        readonly embeds?: readonly { readonly title?: string; readonly description?: string }[]
+    readonly action?: ScenarioAction
+    /** Omitted for the main channel, "dm" or "#name" otherwise */
+    readonly channel?: string
+    readonly replies: readonly (ScenarioMessage & { readonly content: string; readonly channel?: string })[]
+    readonly edits?: readonly (ScenarioMessage & { readonly target: number })[]
+    readonly deleted?: readonly (number | `input:${number}`)[]
+    readonly reactions?: readonly {
+        readonly target: number
+        readonly items: readonly { readonly emoji: string; readonly count: number; readonly byBot: boolean }[]
     }[]
+    readonly channels?: readonly {
+        readonly name: string
+        readonly viewers: readonly string[]
+        readonly writers: readonly string[]
+        readonly reactors?: readonly string[]
+        readonly removed?: true
+    }[]
+    readonly members?: readonly {
+        readonly persona: string
+        readonly roles: readonly string[]
+        readonly banned: boolean
+        readonly present: boolean
+    }[]
+}
+
+// Simple chat downloads can run on older releases. Server changes need confirmed delivery
+// records and per-persona permissions, introduced together in the testing helpers
+export function needsServerReplay(steps: readonly PlaygroundScenarioStep[]) {
+    return steps.some((step) => Boolean(step.action || step.channel || step.members || step.channels ||
+        step.deleted || step.edits || step.reactions || step.replies.some((reply) => reply.poll || reply.channel)))
 }
 
 export interface PlaygroundShareInput {
@@ -62,29 +110,93 @@ function validEmbed(value: unknown): boolean {
     )
 }
 
-function validReply(value: unknown): boolean {
-    return (
-        onlyKeys(value, ["content", "embeds"]) &&
-        safeText(value.content) &&
-        (value.embeds === undefined ||
-            (Array.isArray(value.embeds) && value.embeds.length <= 10 && value.embeds.every(validEmbed)))
-    )
+function list(value: unknown, limit: number, valid: (item: unknown) => boolean): value is unknown[] {
+    return Array.isArray(value) && value.length <= limit && value.every(valid)
+}
+
+const aPerson = (value: unknown) => value === "owner" || value === "moderator" || value === "member"
+const persona = (value: unknown) => aPerson(value) || value === "outsider" || value === "dm"
+const boundedInt = (value: unknown, min: number, max: number): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max
+const reference = (value: unknown) => boundedInt(value, -128, maxScenarioSteps * 16 - 1)
+const safeName = (value: unknown): value is string =>
+    safeText(value) && value.length > 0 && value.length <= 256 && !/\p{Cc}/u.test(value)
+const destination = (value: unknown) =>
+    value === undefined || value === "dm" || (safeName(value) && value.startsWith("#") && value.length > 1)
+
+function validAction(value: unknown): boolean {
+    if (!onlyKeys(value, ["type", "target", "emoji", "action", "ms", "answerIds"])) return false
+    switch (value.type) {
+        case "emit":
+            return onlyKeys(value, ["type"])
+        case "clock":
+            return onlyKeys(value, ["type", "ms"]) && boundedInt(value.ms, 1, 86_400_000)
+        case "react":
+            return onlyKeys(value, ["type", "target", "emoji", "action"]) && reference(value.target) &&
+                safeName(value.emoji) && (value.action === "add" || value.action === "remove")
+        case "vote":
+            return onlyKeys(value, ["type", "target", "answerIds"]) && reference(value.target) &&
+                list(value.answerIds, 10, (id) => boundedInt(id, 1, 10)) && new Set(value.answerIds).size === value.answerIds.length
+        default:
+            return false
+    }
+}
+
+function validPoll(value: unknown): boolean {
+    return onlyKeys(value, ["question", "answers", "multiple", "closed", "counts"]) &&
+        safeText(value.question) && typeof value.multiple === "boolean" && typeof value.closed === "boolean" &&
+        list(value.answers, 10, safeText) && value.answers.length >= 2 &&
+        list(value.counts, 10, (n) => boundedInt(n, 0, 1_000_000)) && value.answers.length === value.counts.length
+}
+
+function validMessage(value: Record<string, unknown>): boolean {
+    return (value.embeds === undefined || list(value.embeds, 10, validEmbed)) &&
+        (value.poll === undefined || validPoll(value.poll))
+}
+
+function validChanges(value: Record<string, unknown>): boolean {
+    return (value.edits === undefined || list(value.edits, 32, (item) =>
+        onlyKeys(item, ["target", "content", "embeds", "poll"]) && reference(item.target) &&
+        (item.content === undefined || safeText(item.content)) && validMessage(item) &&
+        (item.content !== undefined || item.embeds !== undefined || item.poll !== undefined))) &&
+        (value.deleted === undefined || list(value.deleted, 32, (item) => reference(item) ||
+            (typeof item === "string" && /^input:(?:0|[1-9]\d?)$/.test(item)))) &&
+        (value.reactions === undefined || list(value.reactions, 32, (item) =>
+            onlyKeys(item, ["target", "items"]) && reference(item.target) &&
+            list(item.items, 32, (entry) => onlyKeys(entry, ["emoji", "count", "byBot"]) &&
+                safeName(entry.emoji) && boundedInt(entry.count, 1, 1_000_000) && typeof entry.byBot === "boolean"))) &&
+        (value.channels === undefined || list(value.channels, 32, (ch) =>
+            onlyKeys(ch, ["name", "viewers", "writers", "reactors", "removed"]) && safeName(ch.name) &&
+            list(ch.viewers, 5, persona) && list(ch.writers, 5, persona) &&
+            (ch.reactors === undefined || list(ch.reactors, 5, persona)) && (ch.removed === undefined || ch.removed === true))) &&
+        (value.members === undefined || list(value.members, 5, (m) =>
+            onlyKeys(m, ["persona", "roles", "banned", "present"]) && persona(m.persona) &&
+            typeof m.banned === "boolean" && typeof m.present === "boolean" && list(m.roles, 64, safeName)))
 }
 
 export function isScenarioStep(value: unknown): value is PlaygroundScenarioStep {
-    return (
-        onlyKeys(value, ["persona", "content", "replies"]) &&
-        (value.persona === "owner" || value.persona === "moderator" || value.persona === "member") &&
-        safeText(value.content) &&
-        value.content.trim() !== "" &&
-        Array.isArray(value.replies) &&
-        value.replies.length <= 16 &&
-        value.replies.every(validReply)
-    )
+    if (!onlyKeys(value, ["version", "persona", "content", "channel", "action", "replies", "edits", "deleted", "reactions", "members", "channels"])) return false
+    const legacy = value.version === undefined
+    if (legacy && (!onlyKeys(value, ["persona", "content", "replies"]) || !aPerson(value.persona))) return false
+    if (!legacy && (value.version !== 2 || !persona(value.persona) || !destination(value.channel) ||
+        (value.action !== undefined && !validAction(value.action)) || !validChanges(value))) return false
+    return safeText(value.content) && value.content.trim() !== "" &&
+        list(value.replies, 16, (reply) => onlyKeys(reply, legacy ? ["content", "embeds"] : ["content", "embeds", "channel", "poll"]) &&
+            safeText(reply.content) && destination(reply.channel) && validMessage(reply))
 }
 
-function isScenario(value: unknown): value is readonly PlaygroundScenarioStep[] {
-    return Array.isArray(value) && value.length > 0 && value.length <= maxScenarioSteps && value.every(isScenarioStep)
+export function isScenario(value: unknown): value is readonly PlaygroundScenarioStep[] {
+    if (!Array.isArray(value) || !value.length || value.length > maxScenarioSteps) return false
+    let delivered = 0
+    let inputs = 0
+    return value.every((step) => {
+        if (!isScenarioStep(step)) return false
+        if (step.action && "target" in step.action && step.action.target >= delivered) return false
+        if (!step.action) inputs++
+        delivered += step.replies.length
+        return !step.deleted?.some((index) => typeof index === "number" ? index >= delivered : Number(index.slice(6)) >= inputs) &&
+            !step.edits?.some(({ target }) => target >= delivered) && !step.reactions?.some(({ target }) => target >= delivered)
+    })
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -149,7 +261,7 @@ export function parseSharePayload(value: unknown): PlaygroundShareState | null {
 }
 
 export async function encodeShareState(payload: PlaygroundShareInput): Promise<string | null> {
-    if (containsPlaygroundSecret(payload.code) || (payload.scenario !== undefined && !isScenario(payload.scenario))) {
+    if (containsPlaygroundSecret(payload.preset) || containsPlaygroundSecret(payload.code) || (payload.scenario !== undefined && !isScenario(payload.scenario))) {
         return null
     }
     const normalized = {

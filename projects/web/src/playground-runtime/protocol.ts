@@ -5,7 +5,32 @@ export type SandboxMode = "default" | "effect"
 
 export type SandboxFaultKind = "429" | "403" | "disconnect"
 
-export type SandboxPersona = "owner" | "moderator" | "member" | "dm"
+export type SandboxPersona = "owner" | "moderator" | "member" | "dm" | "outsider"
+
+export interface SandboxWorld {
+    readonly guildId: string
+    readonly channelId: string
+    readonly dmChannelId: string
+    readonly channels: readonly {
+        readonly id: string
+        readonly name: string
+        readonly viewers: readonly SandboxPersona[]
+        readonly writers: readonly SandboxPersona[]
+        readonly reactors?: readonly SandboxPersona[]
+    }[]
+    readonly members: readonly {
+        readonly id: string
+        readonly name: string
+        readonly persona: SandboxPersona
+        readonly roles: readonly string[]
+    }[]
+    readonly roles: readonly { readonly id: string; readonly name: string }[]
+    readonly botPermissions: readonly string[]
+    readonly clockAvailable: boolean
+    readonly clockMs: number
+    readonly serverReplay?: boolean
+    readonly bans: readonly string[]
+}
 
 export interface SandboxConsoleEntry {
     readonly id: number
@@ -116,6 +141,7 @@ export interface SandboxCounters {
 }
 
 export interface SandboxTelemetry {
+    readonly world?: SandboxWorld
     readonly logs: readonly SandboxLogEntry[]
     readonly requests: readonly SandboxRestEntry[]
     readonly gateway: readonly SandboxGatewayEntry[]
@@ -140,7 +166,19 @@ export type ParentToSandboxMessage =
           readonly type: "say"
           readonly requestId: number
           readonly content: string
+          readonly channelId?: string
           readonly persona?: SandboxPersona
+      }
+    | {
+          readonly type: "emit"
+          readonly requestId: number
+          readonly event: "GUILD_MEMBER_ADD"
+          readonly persona?: SandboxPersona
+      }
+    | {
+          readonly type: "clock"
+          readonly requestId: number
+          readonly ms: number
       }
     | {
           readonly type: "vote"
@@ -196,11 +234,13 @@ export type SandboxToParentMessage =
           readonly runMs: number
           readonly interactive: boolean
           readonly botName: string
+          readonly replies?: readonly SandboxBotReply[]
           readonly telemetry: SandboxTelemetry
           readonly error?: SandboxErrorPayload
       }
     | {
           readonly type: "sayResult"
+          readonly inputId?: string
           readonly handlerFailed?: boolean
           readonly requestId: number
           readonly ok: boolean
@@ -215,6 +255,7 @@ export type SandboxToParentMessage =
       }
     | {
           readonly type: "reactResult" | "voteResult"
+          readonly handlerFailed?: boolean
           readonly requestId: number
           readonly ok: boolean
           readonly durationMs: number

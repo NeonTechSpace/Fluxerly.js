@@ -1,5 +1,6 @@
 // Zero-backend, isolated browser SDK sandbox running the real @neontechspace/fluxerly SDK + createTestBot
 // inside a sandbox="allow-scripts" iframe (opaque origin, connect-src 'none') communicating strictly via postMessage
+import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import {
     useCallback,
     useEffect,
@@ -33,18 +34,13 @@ import {
 import { getExperience, subscribeExperience } from "../lib/experience"
 import { playgroundPrompts } from "../lib/playground-commands"
 import {
-    createStarterProjectFiles,
-    downloadStarterFile,
-    downloadStarterZip,
-    toRunnableBot,
-} from "../lib/playground-export"
-import {
     containsPlaygroundSecret,
     decodeShareState,
     encodeShareState,
+    needsServerReplay,
     type PlaygroundScenarioStep,
 } from "../lib/playground-share"
-import { appendTurn, emptyRecording, recordTurn, repliesMatch } from "../lib/playground-replay"
+import { appendTurn, describeStep, emptyRecording, ReplayRecorder, turnsMatch } from "../lib/playground-replay"
 import {
     clampSplit,
     defaultSplitPct,
@@ -83,7 +79,17 @@ import type {
 import CodeEditor, { type CodeEditorJumpTarget } from "./CodeEditor"
 import type { TsChannel, TsDiagnostic } from "../playground-ts/protocol"
 import { playgroundTsClient, type TsClientStatus } from "./ts-client"
-import { getPreset, playgroundPresets, type PlaygroundPreset, type PlaygroundQuickPrompt } from "./playground-presets"
+import {
+    getPreset,
+    isCompleteBotPreset,
+    loadCompleteBotPreset,
+    loadCompleteBotTest,
+    playgroundPresets,
+    type PlaygroundPreset,
+    type PlaygroundQuickPrompt,
+} from "./playground-presets"
+import { channelView, describeWorldChanges, personaLabels, type ServerAction } from "../lib/playground-world"
+import { CompleteBotPicker, WorldBar, WorldInspector } from "./PlaygroundWorld"
 import {
     PlaygroundInspector,
     type InspectorAnimateFloor,
@@ -101,6 +107,7 @@ import {
 } from "./PlaygroundRenderers"
 import "./playground.css"
 import "./playground-replay.css"
+import "./playground-world.css"
 
 type InspectorTab = Exclude<RightTab, "channel">
 type MobilePane = "code" | "channel" | "inspector"
@@ -114,19 +121,35 @@ interface ReplayReport {
     readonly mismatch?: { readonly expected: PlaygroundScenarioStep; readonly actual: PlaygroundScenarioStep }
 }
 
-function ScenarioReplies({ replies }: Pick<PlaygroundScenarioStep, "replies">) {
-    if (!replies.length) return <div>No reply</div>
-    return replies.map((reply, index) => (
-        <div className="pg-replay-reply" key={index}>
-            {reply.content || (!reply.embeds?.length && "Empty reply")}
-            {reply.embeds?.map((embed, i) => (
-                <div className="pg-replay-embed" key={i}>
-                    <strong>{embed.title ?? "Embed"}</strong>
-                    {embed.description !== undefined && <div>{embed.description}</div>}
-                </div>
-            ))}
-        </div>
-    ))
+function ScenarioReplies({ replies, edits, deleted, reactions, members, channels }: PlaygroundScenarioStep) {
+    const empty = !replies.length && !edits?.length && !deleted?.length && !reactions?.length && !members?.length && !channels?.length
+    return <>
+        {empty && <div>No reply</div>}
+        {replies.map((reply, index) => (
+            <div className="pg-replay-reply" key={index}>
+                {reply.channel && <strong>{reply.channel} · </strong>}
+                {reply.content || (!reply.embeds?.length && !reply.poll && "Empty reply")}
+                {reply.embeds?.map((embed, i) => (
+                    <div className="pg-replay-embed" key={i}>
+                        <strong>{embed.title ?? "Embed"}</strong>
+                        {embed.description !== undefined && <div>{embed.description}</div>}
+                    </div>
+                ))}
+                {reply.poll && <div>{reply.poll.question} · {reply.poll.answers.join(", ")}</div>}
+            </div>
+        ))}
+        {channels?.map(({ name, removed, viewers, writers, reactors }, i) => (
+            <div key={i}>
+                #{name} · {removed ? "Removed" : "Visible to " + (viewers.join(", ") || "nobody")}
+                {viewers.length !== writers.length && <div>Can send · {writers.join(", ") || "Nobody"}</div>}
+                {reactors && viewers.length !== reactors.length && <div>Can react · {reactors.join(", ") || "Nobody"}</div>}
+            </div>
+        ))}
+        {members?.map((member) => <div key={member.persona}>{member.persona} · {member.banned ? "Banned" : !member.present ? "Removed" : member.roles.join(", ") || "No roles"}</div>)}
+        {edits?.map((edit, i) => <div key={i}>Updated · {edit.content ?? edit.poll?.counts.join(", ") ?? edit.embeds?.[0]?.title}</div>)}
+        {deleted?.length ? <div>Deleted messages · {deleted.length}</div> : null}
+        {reactions?.map((reaction) => <div key={reaction.target}>Reactions · {reaction.items.map((item) => item.emoji + " " + item.count).join(", ") || "None"}</div>)}
+    </>
 }
 
 const rightTabs: readonly RightTab[] = ["channel", "logs", "rest", "gateway"]
@@ -149,16 +172,28 @@ const emptyTelemetry: SandboxTelemetry = {
     },
 }
 
-const runtimeScriptPromises = new Map<string, Promise<string>>()
+type PlaygroundPreboot = {
+    readonly url: string
+    readonly frame: HTMLIFrameElement
+    readonly bufferPromise: Promise<ArrayBuffer>
+    getBooted(): Extract<SandboxToParentMessage, { type: "booted" }> | null
+    getShellReady(): boolean
+    hasSentInit(): boolean
+    detach(): void
+    dispose(): void
+}
+
+type RuntimeAsset =
+    | { readonly kind: "buffer"; readonly buffer: ArrayBuffer }
+    | { readonly kind: "text"; readonly text: string }
+
+const runtimeAssetPromises = new Map<string, Promise<RuntimeAsset>>()
 const maxChatItems = 120
 const runTimeoutMs = 8_000
 const maxHistoryItems = 40
 
-const personaLabels: Readonly<Record<SandboxPersona, string>> = {
-    owner: "Owner",
-    moderator: "Moderator",
-    member: "Member",
-    dm: "DM",
+function initialPersona(preset: PlaygroundPreset): SandboxPersona {
+    return preset.example && preset.example !== "moderation" ? "member" : "owner"
 }
 
 function toArmedFault(fault: SandboxFaultKind | null | undefined): ArmedFaultKind | null {
@@ -181,7 +216,7 @@ function runtimeUrlForChannel(
         : (urls.stableRuntimeUrl || "/playground/runtime.js")
 }
 
-async function fetchRuntime(url: string): Promise<string> {
+async function fetchRuntimeAsset(url: string): Promise<RuntimeAsset> {
     const hashed = hashedRuntimeUrlPattern.test(url)
     const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
         ? AbortSignal.timeout(20_000)
@@ -189,17 +224,20 @@ async function fetchRuntime(url: string): Promise<string> {
     // The CDN negotiates compression. Only unhashed development URLs need revalidation.
     const response = await fetch(url, { signal, cache: hashed ? "default" : "no-cache" })
     if (!response.ok) throw new Error(`Could not load playground runtime (HTTP ${response.status})`)
-    return response.text()
+    if (typeof response.arrayBuffer === "function") {
+        return { kind: "buffer", buffer: await response.arrayBuffer() }
+    }
+    return { kind: "text", text: await response.text() }
 }
 
-function loadRuntimeScript(url: string): Promise<string> {
-    let pending = runtimeScriptPromises.get(url)
+function loadRuntimeAsset(url: string): Promise<RuntimeAsset> {
+    let pending = runtimeAssetPromises.get(url)
     if (!pending) {
-        pending = fetchRuntime(url).catch((error: unknown) => {
-            runtimeScriptPromises.delete(url)
+        pending = fetchRuntimeAsset(url).catch((error: unknown) => {
+            runtimeAssetPromises.delete(url)
             throw error
         })
-        runtimeScriptPromises.set(url, pending)
+        runtimeAssetPromises.set(url, pending)
     }
     return pending
 }
@@ -291,8 +329,13 @@ export default function Playground({
     const nightlyWrapRef = useRef<HTMLSpanElement>(null)
 
     const [presetId, setPresetId] = useState<string>(playgroundPresets[0]!.id)
+    const [loadingPreset, setLoadingPreset] = useState("")
+    const presetRequestRef = useRef(0)
+    const [presetError, setPresetError] = useState(false)
     const [mode, setMode] = useState<SandboxMode>(playgroundPresets[0]!.mode)
     const [code, setCode] = useState<string>(playgroundPresets[0]!.code)
+    const syntaxTopNodeRef = useRef<{ readonly code: string; readonly node: Parameters<typeof playgroundPrompts>[3] } | null>(null)
+    const stablePromptsRef = useRef<{ readonly quickMessages: readonly string[]; readonly quickPrompts?: readonly PlaygroundQuickPrompt[] } | null>(null)
     const [autoRun, setAutoRun] = useState(true)
     const [wordWrap, setWordWrap] = useState(false)
     const [splitPct, setSplitPct] = useState(defaultSplitPct)
@@ -305,9 +348,16 @@ export default function Playground({
         inspector: false,
     })
     const splitRef = useRef<HTMLDivElement>(null)
+    const editorHandleRef = useRef<HTMLDivElement>(null)
+    const inspectorHandleRef = useRef<HTMLDivElement>(null)
 
     const [iframeSrcDoc, setIframeSrcDoc] = useState<string | null>(null)
     const [iframeKey, setIframeKey] = useState(0)
+    const adoptedPrebootRef = useRef<PlaygroundPreboot | null>(null)
+    const cachedRuntimeBufferRef = useRef<ArrayBuffer | null>(null)
+    const shellReadyRef = useRef(false)
+    const shellInitSentRef = useRef(false)
+    const runtimeModeRef = useRef<"buffer" | "text" | null>(null)
     const [bootState, setBootState] = useState<"loading" | "ready" | "error">("loading")
     const [bootError, setBootError] = useState<string | null>(null)
     const [sdkVersion, setSdkVersion] = useState<string>("")
@@ -325,6 +375,10 @@ export default function Playground({
     const [chat, setChat] = useState<ChatItem[]>([])
     const [draft, setDraft] = useState("")
     const [persona, setPersona] = useState<SandboxPersona>("owner")
+    const [channelId, setChannelId] = useState<string>()
+    const [worldOpen, setWorldOpen] = useState(false)
+    const [zipNote, setZipNote] = useState("")
+    const [zipBusy, setZipBusy] = useState(false)
     const [sending, setSending] = useState(false)
     const [armedFault, setArmedFault] = useState<ArmedFaultKind | null>(null)
     const [faultMenuOpen, setFaultMenuOpen] = useState(false)
@@ -380,13 +434,14 @@ export default function Playground({
     const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "ready" | "too-large">("idle")
     const [shareOpen, setShareOpen] = useState(false)
     const [moreShareActions, setMoreShareActions] = useState(false)
+    const recorder = useRef(new ReplayRecorder())
     const [recording, setRecording] = useState(emptyRecording)
     const [savedScenario, setSavedScenario] = useState<readonly PlaygroundScenarioStep[]>()
     const [savedCode, setSavedCode] = useState<string>()
     const [replayReport, setReplayReport] = useState<ReplayReport | null>(null)
     const replayRef = useRef<{ readonly steps: readonly PlaygroundScenarioStep[]; index: number } | null>(null)
     const scenario = savedScenario ?? recording.steps
-    const secretInCode = useMemo(() => containsPlaygroundSecret(code), [code])
+    const secretInCode = useMemo(() => (shareOpen ? containsPlaygroundSecret(code) : false), [shareOpen, code])
     const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle")
     const [downloadStatus, setDownloadStatus] = useState<"idle" | "downloaded" | "failed">("idle")
     const [zipStatus, setZipStatus] = useState<"idle" | "downloaded" | "failed" | "tests-downloaded" | "tests-failed">("idle")
@@ -459,6 +514,8 @@ export default function Playground({
     const rateLimitWaitsRef = useRef(0)
     const pendingSayRef = useRef<{
         readonly persona: SandboxPersona
+        readonly chatId?: number
+        readonly action?: ServerAction
         readonly content: string
         readonly beforeWaits: number
         readonly beforeLastReqIndex: number
@@ -581,6 +638,21 @@ export default function Playground({
         setChat((previous) => [...previous, ...items].slice(-maxChatItems))
     }, [])
 
+    const reportWorldChanges = useCallback(
+        (next: SandboxTelemetry, failed?: boolean) => {
+            const changes = describeWorldChanges(telemetryRef.current.world, next.world)
+            const items: ChatItem[] = changes.map((text) => ({
+                id: chatSeqRef.current++, kind: "system", text, channelId: next.world?.channelId,
+            }))
+            if (failed) {
+                items.push({ id: chatSeqRef.current++, kind: "error", text: "Bot handler failed. Open Logs for details" })
+            }
+            if (items.length) appendChat(items)
+            return items.length > 0
+        },
+        [appendChat],
+    )
+
     const closeFaultMenu = useCallback((restoreFocus = false) => {
         const focusInside = Boolean(faultMenuRef.current?.contains(document.activeElement))
         setFaultMenuOpen(false)
@@ -590,12 +662,74 @@ export default function Playground({
     }, [])
 
     const activePreset: PlaygroundPreset = getPreset(presetId)
-    const { quickMessages, quickPrompts } = useMemo(() => playgroundPrompts(code, activePreset), [code, activePreset])
+    const world = telemetry.world
+    const memberId = world?.members.find((member) => member.persona === "member")?.id
+    const destination = channelView(world, channelId, persona)
+    const inTicket = world?.channels.some((room) => room.id === destination.id && room.name.startsWith("ticket-"))
+    const { quickMessages, quickPrompts } = useMemo(() => {
+        const preParsed = syntaxTopNodeRef.current?.code === code ? syntaxTopNodeRef.current.node : undefined
+        const prompts = playgroundPrompts(code, activePreset, memberId, preParsed)
+        const next: { readonly quickMessages: readonly string[]; readonly quickPrompts?: readonly PlaygroundQuickPrompt[] } =
+            activePreset.example === "tickets" && code === activePreset.code
+                ? (() => {
+                      const command = inTicket ? "!close" : "!ticket"
+                      return {
+                          quickMessages: [command],
+                          quickPrompts: prompts.quickPrompts?.filter((prompt) => prompt.message === command),
+                      }
+                  })()
+                : prompts
+        // Preserve object references across edits whose derived commands did not change so PlaygroundChatList stays memoized
+        const prev = stablePromptsRef.current
+        if (
+            prev &&
+            prev.quickMessages.length === next.quickMessages.length &&
+            prev.quickMessages.every((msg, idx) => msg === next.quickMessages[idx]) &&
+            (prev.quickPrompts?.length ?? 0) === (next.quickPrompts?.length ?? 0) &&
+            (prev.quickPrompts ?? []).every(
+                (item, idx) =>
+                    item.message === next.quickPrompts?.[idx]?.message &&
+                    item.hint === next.quickPrompts?.[idx]?.hint &&
+                    item.fault === next.quickPrompts?.[idx]?.fault,
+            )
+        ) {
+            return prev
+        }
+        stablePromptsRef.current = next
+        return next
+    }, [code, activePreset, memberId, inTicket])
+    const visibleChat = useMemo(() => {
+        if (!world) return chat
+        if (!destination.readable) return []
+        return chat.filter((item) => item.channelId === undefined || item.channelId === destination.id)
+    }, [chat, world, destination.readable, destination.id])
+    const showWorld = worldOpen && world !== undefined && interactive
+    const canSend = interactive && destination.writable && !showWorld
+    const canInteract = interactive && destination.readable && !showWorld
+    const showJoin = activePreset.example === "welcome" || activePreset.example === "small-bot"
     const hasEditsFromPreset = code !== activePreset.code
     const isDirty = lastRan !== null && (lastRan.code !== code || lastRan.mode !== mode)
     const staleConversation = scenario.length > 0 && (savedScenario ? savedCode !== code : isDirty)
     const activeInspectorView: RightTab = wideTriPane ? inspectorTab : rightTab
-    const channelVisible = wideTriPane || (rightTab === "channel" && (!singlePane || mobilePane === "channel"))
+    const channelVisible = !showWorld && (wideTriPane || (rightTab === "channel" && (!singlePane || mobilePane === "channel")))
+    useEffect(() => {
+        setDraft("")
+        sentHistoryRef.current = []
+        savedDraftRef.current = ""
+        historyIndexRef.current = -1
+        lastScrolledChatIdRef.current = 0
+        chatScrollTopRef.current = null
+    }, [destination.id, persona])
+    useEffect(() => {
+        if (!world || !interactive || running) return
+        if (channelId && !world.channels.some((room) => room.id === channelId)) {
+            setChannelId(undefined)
+            setDraft("")
+        }
+        if (persona === "outsider" && !world.members.some((member) => member.persona === "outsider")) {
+            setPersona("member")
+        }
+    }, [world, channelId, persona, interactive, running])
     const logsVisible = wideTriPane
         ? inspectorTab === "logs"
         : rightTab === "logs" && (!singlePane || mobilePane === "inspector")
@@ -841,18 +975,37 @@ export default function Playground({
     // Shared snippets stay paused until an explicit Run or Replay, even when the SDK channel changes
     useEffect(() => {
         let active = true
+        const request = ++presetRequestRef.current
         const hash = window.location.hash
-        if (hash.startsWith("#s=")) {
-            void decodeShareState(hash.slice(3)).then((decoded) => {
-                if (!active) return
+        const resolvePreset = async (id: string) => {
+            if (!isCompleteBotPreset(id)) return playgroundPresets.find((item) => item.id === id)
+            setLoadingPreset(id)
+            try {
+                return await loadCompleteBotPreset(id)
+            } catch (error) {
+                if (active && request === presetRequestRef.current) {
+                    console.error("Could not load the complete bot", error)
+                    setPresetError(true)
+                }
+                return undefined
+            } finally {
+                if (active && request === presetRequestRef.current) setLoadingPreset("")
+            }
+        }
+        const restore = async () => {
+            if (hash.startsWith("#s=")) {
+                const decoded = await decodeShareState(hash.slice(3))
+                if (!active || request !== presetRequestRef.current) return
+                const matchedPreset = decoded?.preset ? await resolvePreset(decoded.preset) : undefined
+                if (!active || request !== presetRequestRef.current) return
                 setAutoRun(false)
                 setSharedPendingRun(true)
                 sharedPendingRunRef.current = true
                 setInteractive(false)
                 if (decoded !== null) {
-                    const matchedPreset = decoded.preset ? getPreset(decoded.preset) : undefined
                     if (matchedPreset) {
                         setPresetId(matchedPreset.id)
+                        setPersona(initialPersona(matchedPreset))
                     }
                     if (decoded.mode === "default" || decoded.mode === "effect") {
                         setMode(decoded.mode)
@@ -885,14 +1038,12 @@ export default function Playground({
                     setShareOpen(true)
                     setReplayReport({ failed: true, message: "This link is invalid, unsupported or too large" })
                 }
-                hashSettledRef.current = true
-                setHashSettled(true)
-            })
-        } else {
-            if (hash.length > 1) {
-                const matched = playgroundPresets.find((item) => item.id === hash.slice(1))
+            } else if (hash.length > 1) {
+                const matched = await resolvePreset(hash.slice(1))
+                if (!active || request !== presetRequestRef.current) return
                 if (matched) {
                     setPresetId(matched.id)
+                    setPersona(initialPersona(matched))
                     setMode(matched.mode)
                     setCode(matched.code)
                     latestModeRef.current = matched.mode
@@ -902,22 +1053,39 @@ export default function Playground({
             hashSettledRef.current = true
             setHashSettled(true)
         }
+        void restore()
         return () => {
             active = false
         }
     }, [nightlyVersion])
 
-    const hasDeferredInitialBootRef = useRef(false)
+    const getSandboxWindow = useCallback(
+        () => adoptedPrebootRef.current?.frame.contentWindow ?? iframeRef.current?.contentWindow ?? null,
+        [],
+    )
+
+    const sendRuntimeBufferToShell = useCallback(() => {
+        const buffer = cachedRuntimeBufferRef.current
+        const target = getSandboxWindow()
+        if (shellInitSentRef.current || !shellReadyRef.current || !buffer || !target) return
+        shellInitSentRef.current = true
+        const copy = buffer.slice(0)
+        target.postMessage({ type: "initRuntime", buffer: copy }, "*", [copy])
+    }, [getSandboxWindow])
 
     // Lazily fetch only the selected channel's pre-bundled browser SDK runtime (Stable by default, Nightly only on click).
-    // Defer initial mount fetch past first paint via requestAnimationFrame so FCP/LCP stay unblocked while auto-boot stays seamless
+    // Adopt the page's pre-booted shell iframe when available so Worker startup overlaps React/CodeMirror hydration,
+    // or transfer the ArrayBuffer zero-copy into a tiny opaque-origin shell iframe
     useEffect(() => {
         let cancelled = false
-        let bootFrame: number | undefined
         activeSayIdRef.current = 0
         activeReactIdRef.current = 0
         activeFaultIdRef.current = 0
         implicitFaultIdsRef.current.clear()
+        cachedRuntimeBufferRef.current = null
+        shellReadyRef.current = false
+        shellInitSentRef.current = false
+        runtimeModeRef.current = null
         setIframeSrcDoc(null)
         setBootState("loading")
         setBootError(null)
@@ -932,44 +1100,81 @@ export default function Playground({
         setLatestBotReplyId(null)
 
         const runtimeUrl = runtimeUrlForChannel(sdkChannel, { stableRuntimeUrl, nightlyRuntimeUrl })
-        const startFetch = () => {
-            loadRuntimeScript(runtimeUrl)
-                .then((script) => {
-                    if (!cancelled) {
-                        setIframeSrcDoc(buildSandboxSrcDoc(script))
-                        setIframeKey((key) => key + 1)
-                    }
-                })
-                .catch((error: unknown) => {
-                    if (!cancelled) {
-                        setBootState("error")
-                        setBootError(error instanceof Error ? error.message : String(error))
-                    }
-                })
+        const globalPreboot =
+            typeof window !== "undefined"
+                ? (window as unknown as { __pgPreboot?: PlaygroundPreboot }).__pgPreboot
+                : undefined
+
+        if (globalPreboot && globalPreboot.url === runtimeUrl && runtimeReloadSeq === 0) {
+            adoptedPrebootRef.current = globalPreboot
+            runtimeModeRef.current = "buffer"
+            shellReadyRef.current = globalPreboot.getShellReady()
+            shellInitSentRef.current = globalPreboot.hasSentInit()
+            globalPreboot.detach()
+            globalPreboot.bufferPromise.then(
+                (buffer) => {
+                    if (cancelled) return
+                    // A failed preload must leave Reset free to fetch a fresh copy
+                    runtimeAssetPromises.set(runtimeUrl, Promise.resolve({ kind: "buffer", buffer }))
+                    cachedRuntimeBufferRef.current = buffer
+                    sendRuntimeBufferToShell()
+                },
+                (error: unknown) => {
+                    if (cancelled) return
+                    adoptedPrebootRef.current = null
+                    globalPreboot.dispose()
+                    setBootState("error")
+                    setBootError(error instanceof Error ? error.message : String(error))
+                },
+            )
+            const booted = globalPreboot.getBooted()
+            if (booted) {
+                setBootState("ready")
+                setBootError(null)
+                setSdkVersion(booted.sdkVersion)
+            }
+            return () => {
+                cancelled = true
+                if (adoptedPrebootRef.current === globalPreboot) {
+                    adoptedPrebootRef.current = null
+                    globalPreboot.dispose()
+                }
+            }
         }
 
-        const deferForFirstPaint =
-            !hasDeferredInitialBootRef.current &&
-            runtimeReloadSeq === 0 &&
-            typeof window !== "undefined" &&
-            typeof window.requestAnimationFrame === "function"
-        hasDeferredInitialBootRef.current = true
-        if (deferForFirstPaint) {
-            bootFrame = window.requestAnimationFrame(() => {
-                bootFrame = undefined
-                if (!cancelled) startFetch()
-            })
-        } else {
-            startFetch()
+        if (adoptedPrebootRef.current) {
+            adoptedPrebootRef.current.dispose()
+            adoptedPrebootRef.current = null
+        } else if (globalPreboot) {
+            globalPreboot.dispose()
         }
+
+        loadRuntimeAsset(runtimeUrl)
+            .then((asset) => {
+                if (cancelled) return
+                runtimeModeRef.current = asset.kind
+                if (asset.kind === "buffer") {
+                    cachedRuntimeBufferRef.current = asset.buffer
+                    shellReadyRef.current = false
+                    shellInitSentRef.current = false
+                    setIframeSrcDoc(sandboxShellSrcDoc)
+                    setIframeKey((key) => key + 1)
+                    return
+                }
+                setIframeSrcDoc(buildSandboxSrcDoc(asset.text))
+                setIframeKey((key) => key + 1)
+            })
+            .catch((error: unknown) => {
+                if (!cancelled) {
+                    setBootState("error")
+                    setBootError(error instanceof Error ? error.message : String(error))
+                }
+            })
 
         return () => {
             cancelled = true
-            if (bootFrame !== undefined && typeof window.cancelAnimationFrame === "function") {
-                window.cancelAnimationFrame(bootFrame)
-            }
         }
-    }, [sdkChannel, runtimeReloadSeq, stableRuntimeUrl, nightlyRuntimeUrl])
+    }, [sdkChannel, runtimeReloadSeq, stableRuntimeUrl, nightlyRuntimeUrl, sendRuntimeBufferToShell])
 
     useEffect(() => {
         if (!nightlyInfoOpen) return
@@ -1035,8 +1240,9 @@ export default function Playground({
     )
 
     const postToSandbox = useCallback((message: ParentToSandboxMessage) => {
-        iframeRef.current?.contentWindow?.postMessage(message, "*")
-    }, [])
+        recorder.current.post(message)
+        getSandboxWindow()?.postMessage(message, "*")
+    }, [getSandboxWindow])
 
     const snapInspectorFloorForTab = useCallback((tab: InspectorTab) => {
         const currentTel = telemetryRef.current
@@ -1247,6 +1453,9 @@ export default function Playground({
             setSandboxTimedOut(false)
             setSending(false)
             setRunning(true)
+            setChannelId(undefined)
+            setWorldOpen(false)
+            setInteractive(false)
             setRunError(null)
             setArmedFault(null)
             setFaultMenuOpen(false)
@@ -1317,11 +1526,13 @@ export default function Playground({
     )
 
     const postSay = useCallback(
-        (content: string, sender: SandboxPersona, faultWas: ArmedFaultKind | null) => {
+        (content: string, sender: SandboxPersona, faultWas: ArmedFaultKind | null, destination?: string) => {
             const requestId = ++reqSeqRef.current
+            const chatId = chatSeqRef.current++
             activeSayIdRef.current = requestId
             pendingSayRef.current = {
                 content,
+                chatId,
                 persona: sender,
                 beforeWaits: rateLimitWaitsRef.current,
                 beforeLastReqIndex: lastReqIndexRef.current,
@@ -1330,10 +1541,34 @@ export default function Playground({
             const author = sender === "owner" ? "you" : `you · ${personaLabels[sender]}`
             setSending(true)
             emitSignal("send")
-            appendChat([{ id: chatSeqRef.current++, kind: "user", author, text: content }])
-            postToSandbox({ type: "say", requestId, content, persona: sender })
+            const world = telemetryRef.current.world
+            const target = sender === "dm" ? world?.dmChannelId : destination ?? world?.channelId
+            appendChat([{ id: chatId, kind: "user", author, text: content, channelId: target }])
+            postToSandbox({ type: "say", requestId, content, persona: sender, ...(destination && sender !== "dm" ? { channelId: destination } : {}) })
         },
         [appendChat, emitSignal, postToSandbox],
+    )
+
+    const postEvent = useCallback(
+        (action: ServerAction, sender: SandboxPersona) => {
+            const requestId = ++reqSeqRef.current
+            activeSayIdRef.current = requestId
+            const content = action.type === "clock"
+                ? `Advanced bot timers by ${action.ms / 60_000} min`
+                : `${personaLabels[sender]} joined the server`
+            pendingSayRef.current = {
+                action,
+                content,
+                persona: sender,
+                beforeWaits: rateLimitWaitsRef.current,
+                beforeLastReqIndex: lastReqIndexRef.current,
+                faultWas: armedFault,
+            }
+            setSending(true)
+            emitSignal("send")
+            postToSandbox(action.type === "emit" ? { ...action, requestId, persona: sender } : { ...action, requestId })
+        },
+        [armedFault, emitSignal, postToSandbox],
     )
 
     const advanceReplay = useCallback(
@@ -1342,27 +1577,65 @@ export default function Playground({
             if (!replay) return
             clearRunWatchdog()
             const next = replay.steps[++replay.index]
-            if (failure || !next) {
+            const request = next && !failure ? recorder.current.request(next, reqSeqRef.current + 1) : undefined
+            if (typeof request === "string") failure = { failed: true, message: request }
+            if (!request || typeof request === "string") {
                 replayRef.current = null
                 setRunning(false)
                 setInteractive(true)
                 if (!failure) setSavedCode(lastRanRef.current?.code)
-                setReplayReport(failure ?? { matched: true, message: "All replies matched" })
+                setReplayReport(failure ?? { matched: true, message: "All steps matched" })
                 return
             }
-            setReplayReport({ message: `Replaying message ${replay.index + 1} of ${replay.steps.length}` })
-            postSay(next.content, next.persona as SandboxPersona, null)
+            setReplayReport({ message: `Replaying step ${replay.index + 1} of ${replay.steps.length}` })
+            const actor = "persona" in request ? request.persona ?? "owner" : "owner"
+            if (request.type !== "clock") setPersona(actor)
+            if (request.type === "say" || request.type === "react") setChannelId(request.channelId)
+            if (request.type === "say") postSay(request.content, actor, null, request.channelId)
+            else if (request.type === "emit" || request.type === "clock") postEvent(request, actor)
+            else {
+                setSending(true)
+                activeReactIdRef.current = ++reqSeqRef.current
+                pendingReactRef.current = {
+                    beforeWaits: rateLimitWaitsRef.current,
+                    beforeLastReqIndex: lastReqIndexRef.current,
+                }
+                postToSandbox(request)
+            }
             watchRun(runSeqRef.current)
         },
-        [clearRunWatchdog, postSay, watchRun],
+        [clearRunWatchdog, postEvent, postSay, postToSandbox, watchRun],
     )
+
+    const finishStep = useCallback((turn: PlaygroundScenarioStep | string) => {
+        setRecording((previous) => appendTurn(previous, turn))
+        const replay = replayRef.current
+        if (!replay) return
+        const expected = replay.steps[replay.index]!
+        const step = `Step ${replay.index + 1}`
+        if (typeof turn === "string") advanceReplay({ failed: true, message: `${step} failed. ${turn}` })
+        else if (!turnsMatch(expected, turn)) {
+            advanceReplay({
+                failed: true,
+                message: `${step} returned different results`,
+                mismatch: { expected, actual: turn },
+            })
+        } else advanceReplay()
+    }, [advanceReplay])
 
     // Listen to postMessage events coming exclusively from our own sandbox iframe window
     useEffect(() => {
-        const onMessage = (event: MessageEvent<SandboxToParentMessage>) => {
-            if (event.source !== iframeRef.current?.contentWindow) return
+        const onMessage = (event: MessageEvent<SandboxToParentMessage | { readonly type: "shellReady" }>) => {
+            const activeWindow = getSandboxWindow()
+            if (!activeWindow || event.source !== activeWindow) return
             const data = event.data
             if (!data || typeof data !== "object") return
+
+            if (data.type === "shellReady") {
+                shellReadyRef.current = true
+                sendRuntimeBufferToShell()
+                return
+            }
 
             if (data.type === "booted") {
                 clearRunWatchdog()
@@ -1423,7 +1696,12 @@ export default function Playground({
                 setCompileMs(data.compileMs)
                 setRunMs(data.runMs)
                 setTelemetry(data.telemetry)
+                telemetryRef.current = data.telemetry
                 setRunError(data.error ?? null)
+                if (data.ok && data.replies?.length) {
+                    applyChatTurnUpdates(data.replies, undefined, undefined, undefined, { durationMs: data.runMs })
+                }
+                recorder.current.start(data)
                 if (replayRef.current) {
                     if (data.ok && data.interactive) {
                         advanceReplay()
@@ -1452,19 +1730,29 @@ export default function Playground({
                 setSending(false)
                 setTelemetry(data.telemetry)
                 const pending = pendingSayRef.current
+                if (pending.chatId !== undefined && data.inputId) {
+                    // Reconcile the optimistic user row before applying a bulk delete in this same turn
+                    setChat((items) => items.map((item) =>
+                        item.id === pending.chatId ? { ...item, messageId: data.inputId } : item,
+                    ))
+                }
+                if (data.ok && pending.action) {
+                    appendChat([{ id: chatSeqRef.current++, kind: "system", text: pending.content }])
+                }
                 const retried = data.telemetry.counters.rateLimitWaits > pending.beforeWaits
                 const nextArmedFault = toArmedFault(data.armedFault)
                 setArmedFault(nextArmedFault)
 
                 const newRequests = data.telemetry.requests.filter((req) => req.index > pending.beforeLastReqIndex)
-                const turn = recordTurn(pending, data, newRequests.some((request) => request.faultInjected))
-                setRecording((previous) => appendTurn(previous, turn))
+                const turn = recorder.current.finish(data, !!pending.faultWas || newRequests.some((request) => request.faultInjected))
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
                 const hasReactionMutation = newRequests.some(
                     (req) =>
                         (req.method === "PUT" || req.method === "DELETE") && /\/reactions(?:\/|\?|$)/.test(req.path),
                 )
                 const hasReactions = Boolean(data.reactions && Object.keys(data.reactions).length > 0)
+                const reported = reportWorldChanges(data.telemetry, data.ok && data.handlerFailed && !pending.faultWas)
+                telemetryRef.current = data.telemetry
 
                 if (!data.ok && data.error) {
                     emitSignal("error")
@@ -1511,7 +1799,7 @@ export default function Playground({
                             ...(latestRequestId !== undefined ? { requestId: latestRequestId } : {}),
                         },
                     ])
-                } else if (hasReactionMutation) {
+                } else if (hasReactionMutation || reported || pending.action) {
                     emitSignal(retried ? "retry" : "reply")
                     applyChatTurnUpdates(data.replies, data.edits, data.deletedIds, data.reactions, {
                         durationMs: data.durationMs,
@@ -1529,22 +1817,7 @@ export default function Playground({
                         },
                     ])
                 }
-                const replay = replayRef.current
-                if (replay) {
-                    const expected = replay.steps[replay.index]!
-                    const step = `Message ${replay.index + 1}`
-                    if (typeof turn === "string") {
-                        advanceReplay({ failed: true, message: `${step} failed. ${turn}` })
-                    } else if (!repliesMatch(expected.replies, turn.replies)) {
-                        advanceReplay({
-                            failed: true,
-                            message: `${step} returned different replies`,
-                            mismatch: { expected, actual: turn },
-                        })
-                    } else {
-                        advanceReplay()
-                    }
-                }
+                finishStep(turn)
                 if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
@@ -1552,7 +1825,7 @@ export default function Playground({
             }
 
             if (data.type === "reactResult" || data.type === "voteResult") {
-                if (data.requestId !== activeReactIdRef.current) return
+                if (!activeReactIdRef.current || data.requestId !== activeReactIdRef.current) return
                 activeReactIdRef.current = 0
                 setSending(false)
                 setTelemetry(data.telemetry)
@@ -1561,7 +1834,10 @@ export default function Playground({
                 const newRequests = data.telemetry.requests.filter(
                     (req) => req.index > pendingReactRef.current.beforeLastReqIndex,
                 )
+                const turn = recorder.current.finish(data, newRequests.some((request) => request.faultInjected))
                 const latestRequestId = [...newRequests].reverse().find((req) => req.requestId !== undefined)?.requestId
+                reportWorldChanges(data.telemetry, data.ok && data.handlerFailed)
+                telemetryRef.current = data.telemetry
                 if (!data.ok && data.error) {
                     emitSignal("error")
                     if (data.edits.length || data.deletedIds.length || Object.keys(data.reactions).length > 0) {
@@ -1581,6 +1857,7 @@ export default function Playground({
                     if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                         setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                     }
+                    finishStep(turn)
                     return
                 }
                 emitSignal(!data.ok ? "error" : retried ? "retry" : "reply")
@@ -1591,6 +1868,7 @@ export default function Playground({
                 if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
+                finishStep(turn)
                 return
             }
 
@@ -1626,7 +1904,7 @@ export default function Playground({
 
         window.addEventListener("message", onMessage)
         return () => window.removeEventListener("message", onMessage)
-    }, [advanceReplay, appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, startRun])
+    }, [advanceReplay, appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, finishStep, getSandboxWindow, reportWorldChanges, sendRuntimeBufferToShell, startRun])
 
     // Run once after mount if sandbox booted before URL hash check settled (and no shared snippet awaits explicit Run)
     useEffect(() => {
@@ -1645,7 +1923,7 @@ export default function Playground({
     }, [code, mode, autoRun, bootState, hashSettled, sharedPendingRun, triggerRun])
 
     useEffect(() => {
-        if (chat.length === 0 && !sending) {
+        if (visibleChat.length === 0 && !sending) {
             lastScrolledChatIdRef.current = 0
             chatScrollTopRef.current = null
             wasChannelVisibleRef.current = channelVisible
@@ -1657,7 +1935,7 @@ export default function Playground({
         }
         const wasVisible = wasChannelVisibleRef.current
         wasChannelVisibleRef.current = true
-        const latestId = chat.at(-1)?.id ?? 0
+        const latestId = visibleChat.at(-1)?.id ?? 0
         const log = chatLogRef.current
         if ((!sending || activeReactIdRef.current !== 0) && latestId === lastScrolledChatIdRef.current) {
             if (!wasVisible && log) {
@@ -1670,7 +1948,7 @@ export default function Playground({
             log.scrollTop = log.scrollHeight
             chatScrollTopRef.current = log.scrollHeight
         }
-    }, [channelVisible, chat, sending])
+    }, [channelVisible, visibleChat, sending])
 
     const jumpToRequest = useCallback(
         (requestId: number, destination: "rest" | "logs") => {
@@ -1742,10 +2020,10 @@ export default function Playground({
     const clearChat = useCallback(() => {
         setTryCascadeSeq(null)
         chatScrollTopRef.current = null
-        setChat([])
+        setChat((items) => items.filter((item) => item.channelId !== undefined && item.channelId !== destination.id))
         setLatestBotReplyId(null)
         chatInputRef.current?.focus()
-    }, [])
+    }, [destination.id])
 
     const handleTryCascadeEnd = useCallback((seq: number) => {
         setTryCascadeSeq((current) => (current === seq ? null : current))
@@ -1866,11 +2144,16 @@ export default function Playground({
         const isWide = wideTriPaneRef.current
         const startEdge = wideSplitPctRef.current + wideMidPctRef.current
         const rect = container.getBoundingClientRect()
-        const updateFromX = (clientX: number) => {
+        let pendingX: number | null = null
+        let rafId: number | undefined
+        const applyDomFromX = (clientX: number) => {
             if (rect.width <= 0) return
             const pointerPct = ((clientX - rect.left - 5) / rect.width) * 100
             if (!isWide) {
-                applyTwoPaneSplit(pointerPct, false)
+                const clamped = clampSplit(pointerPct)
+                splitPctRef.current = clamped
+                container.style.setProperty("--pg-split-left", `${clamped}%`)
+                handle.setAttribute("aria-valuenow", String(Math.round(clamped)))
                 return
             }
             const nextWide = clampSplit(pointerPct, minTriPanePct, maxWideSplitPct)
@@ -1879,14 +2162,41 @@ export default function Playground({
                 minTriPanePct,
                 Math.max(minTriPanePct, maxTriCombinedPct - nextWide),
             )
-            applyTriSplit(nextWide, nextMid, false)
+            wideSplitPctRef.current = nextWide
+            wideMidPctRef.current = nextMid
+            container.style.setProperty("--pg-split-wide", `${nextWide}%`)
+            container.style.setProperty("--pg-split-mid", `${nextMid}%`)
+            handle.setAttribute("aria-valuenow", String(Math.round(nextWide)))
+            if (inspectorHandleRef.current) {
+                inspectorHandleRef.current.setAttribute("aria-valuenow", String(Math.round(nextMid)))
+                inspectorHandleRef.current.setAttribute("aria-valuemax", String(Math.round(maxTriCombinedPct - nextWide)))
+            }
         }
-        updateFromX(event.clientX)
+        applyDomFromX(event.clientX)
         let stopped = false
-        const onMove = (moveEvent: PointerEvent) => updateFromX(moveEvent.clientX)
+        const onMove = (moveEvent: PointerEvent) => {
+            pendingX = moveEvent.clientX
+            if (rafId !== undefined) return
+            rafId = window.requestAnimationFrame(() => {
+                rafId = undefined
+                if (!stopped && pendingX !== null) {
+                    const x = pendingX
+                    pendingX = null
+                    applyDomFromX(x)
+                }
+            })
+        }
         const onStop = () => {
             if (stopped) return
             stopped = true
+            if (rafId !== undefined) {
+                window.cancelAnimationFrame(rafId)
+                rafId = undefined
+            }
+            if (pendingX !== null) {
+                applyDomFromX(pendingX)
+                pendingX = null
+            }
             dragCleanupRef.current = null
             setResizingHandle(null)
             window.removeEventListener("pointermove", onMove)
@@ -1894,8 +2204,8 @@ export default function Playground({
             window.removeEventListener("pointercancel", onStop)
             window.removeEventListener("blur", onStop)
             handle.removeEventListener("lostpointercapture", onStop)
-            if (isWide) persistTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
-            else persistTwoPaneSplit(splitPctRef.current)
+            if (isWide) saveTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
+            else saveTwoPaneSplit(splitPctRef.current)
         }
         dragCleanupRef.current = onStop
         window.addEventListener("pointermove", onMove)
@@ -1958,7 +2268,9 @@ export default function Playground({
         setResizingHandle("inspector")
         const startWide = wideSplitPctRef.current
         const rect = container.getBoundingClientRect()
-        const updateFromX = (clientX: number) => {
+        let pendingX: number | null = null
+        let rafId: number | undefined
+        const applyDomFromX = (clientX: number) => {
             if (rect.width <= 0) return
             const pointerPct = ((clientX - rect.left - 15) / rect.width) * 100
             // Keep the editor width anchored while resizing Channel vs Inspector, matching keyboard bounds
@@ -1968,14 +2280,35 @@ export default function Playground({
                 minTriPanePct,
                 Math.max(minTriPanePct, maxTriCombinedPct - startWide),
             )
-            applyTriSplit(startWide, nextMid, false)
+            wideMidPctRef.current = nextMid
+            container.style.setProperty("--pg-split-mid", `${nextMid}%`)
+            handle.setAttribute("aria-valuenow", String(Math.round(nextMid)))
         }
-        updateFromX(event.clientX)
+        applyDomFromX(event.clientX)
         let stopped = false
-        const onMove = (moveEvent: PointerEvent) => updateFromX(moveEvent.clientX)
+        const onMove = (moveEvent: PointerEvent) => {
+            pendingX = moveEvent.clientX
+            if (rafId !== undefined) return
+            rafId = window.requestAnimationFrame(() => {
+                rafId = undefined
+                if (!stopped && pendingX !== null) {
+                    const x = pendingX
+                    pendingX = null
+                    applyDomFromX(x)
+                }
+            })
+        }
         const onStop = () => {
             if (stopped) return
             stopped = true
+            if (rafId !== undefined) {
+                window.cancelAnimationFrame(rafId)
+                rafId = undefined
+            }
+            if (pendingX !== null) {
+                applyDomFromX(pendingX)
+                pendingX = null
+            }
             dragCleanupRef.current = null
             setResizingHandle(null)
             window.removeEventListener("pointermove", onMove)
@@ -1983,7 +2316,7 @@ export default function Playground({
             window.removeEventListener("pointercancel", onStop)
             window.removeEventListener("blur", onStop)
             handle.removeEventListener("lostpointercapture", onStop)
-            persistTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
+            saveTriSplit(wideSplitPctRef.current, wideMidPctRef.current)
         }
         dragCleanupRef.current = onStop
         window.addEventListener("pointermove", onMove)
@@ -2010,6 +2343,13 @@ export default function Playground({
     }
 
     const selectPreset = (preset: PlaygroundPreset) => {
+        presetRequestRef.current += 1
+        setLoadingPreset("")
+        setPresetError(false)
+        setZipNote("")
+        setHashSettled(true)
+        hashSettledRef.current = true
+        setPersona(initialPersona(preset))
         setSavedScenario(undefined)
         clearConversation()
         if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
@@ -2044,7 +2384,50 @@ export default function Playground({
         triggerRun(preset.code, preset.mode, true)
     }
 
+    const selectCompleteBot = async (id: string) => {
+        const request = ++presetRequestRef.current
+        setPresetError(false)
+        setLoadingPreset(id)
+        try {
+            const preset = await loadCompleteBotPreset(id)
+            if (request === presetRequestRef.current) selectPreset(preset)
+        } catch (error) {
+            if (request !== presetRequestRef.current) return
+            console.error("Could not load the complete bot", error)
+            setLoadingPreset("")
+            setPresetError(true)
+            setHashSettled(true)
+            hashSettledRef.current = true
+        }
+    }
+
+    const changeCode = useCallback((value: string, syntaxTopNode?: Parameters<typeof playgroundPrompts>[3]) => {
+        // A pending lazy import must never replace work started in the meantime
+        if (value === latestCodeRef.current) return
+        syntaxTopNodeRef.current = syntaxTopNode ? { code: value, node: syntaxTopNode } : null
+        if (loadingPreset || !hashSettledRef.current) {
+            presetRequestRef.current += 1
+            setLoadingPreset("")
+            hashSettledRef.current = true
+            setHashSettled(true)
+        }
+        setZipNote("")
+        setCode(value)
+    }, [loadingPreset])
+
+    const simulateEvent = (action: ServerAction) => {
+        if (!interactive || sending || running || (action.type === "emit" && persona === "dm")) return
+        setWorldOpen(false)
+        postEvent(action, persona)
+    }
+
     const resetSandbox = () => {
+        presetRequestRef.current += 1
+        setLoadingPreset("")
+        setPresetError(false)
+        setZipNote("")
+        setHashSettled(true)
+        hashSettledRef.current = true
         setSavedScenario(undefined)
         clearConversation()
         clearRunWatchdog()
@@ -2059,6 +2442,7 @@ export default function Playground({
             }, 380)
         }
         const preset = getPreset(presetId)
+        setPersona(initialPersona(preset))
         setMode(preset.mode)
         setCode(preset.code)
         setDraft("")
@@ -2090,9 +2474,13 @@ export default function Playground({
         setLastRan(null)
         pendingRestartRunRef.current = { code: preset.code, mode: preset.mode }
         setBootState("loading")
-        if (!iframeSrcDoc) {
+        if (!iframeSrcDoc && !adoptedPrebootRef.current) {
             setRuntimeReloadSeq((previous) => previous + 1)
+        } else if (runtimeModeRef.current === "buffer" && shellReadyRef.current && getSandboxWindow()) {
+            postToSandbox({ type: "restart" })
         } else {
+            shellReadyRef.current = false
+            shellInitSentRef.current = false
             setIframeKey((previous) => previous + 1)
         }
     }
@@ -2117,35 +2505,63 @@ export default function Playground({
         copyCodeTimerRef.current = window.setTimeout(() => setCopyStatus("idle"), 2000)
     }
 
-    const downloadCurrentBot = () => {
+    const downloadCurrentBot = async () => {
         if (downloadTimerRef.current !== undefined) window.clearTimeout(downloadTimerRef.current)
-        const runnable = toRunnableBot(code, mode)
-        const ok = downloadStarterFile(activePreset.filename, runnable)
+        const request = presetRequestRef.current
+        let ok = false
+        try {
+            const { downloadStarterFile, toRunnableBot } = await import("../lib/playground-export")
+            if (request !== presetRequestRef.current) return
+            ok = downloadStarterFile(activePreset.filename, toRunnableBot(code, mode))
+        } catch (error) {
+            console.error("Could not download the bot", error)
+        }
         setDownloadStatus(ok ? "downloaded" : "failed")
         announceStatus(ok ? `Downloaded ${activePreset.filename}` : `Could not download ${activePreset.filename}`)
         downloadTimerRef.current = window.setTimeout(() => setDownloadStatus("idle"), 2000)
     }
 
-    const downloadCurrentStarterZip = (steps?: readonly PlaygroundScenarioStep[]) => {
+    const downloadCurrentStarterZip = async (steps?: readonly PlaygroundScenarioStep[]) => {
+        if (zipBusy) return
+        if (containsPlaygroundSecret(code)) {
+            setZipNote("Remove possible credentials from the code before downloading a project")
+            return
+        }
+        setZipNote("")
+        setZipBusy(true)
         if (zipTimerRef.current !== undefined) window.clearTimeout(zipTimerRef.current)
         const activeSdkVersion = sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion) || undefined
         const archiveName = `fluxerly-${activePreset.id}-starter.zip`
+        const request = presetRequestRef.current
         let ok = false
         try {
-            const files = createStarterProjectFiles({
+            const [{ createStarterProject, downloadStarterZip }, exampleTest] = await Promise.all([
+                import("../lib/playground-export"),
+                activePreset.example ? loadCompleteBotTest(activePreset.id) : undefined,
+            ])
+            if (request !== presetRequestRef.current) return
+            const { files, scope } = createStarterProject({
                 code,
                 mode,
                 filename: activePreset.filename,
                 sdkVersion: activeSdkVersion,
                 scenario: steps,
+                example: activePreset.example,
+                exampleTest,
             })
             if (steps && !((files["bot.ts"] && files["bot.test.ts"]) || (files["bot.js"] && files["bot.test.js"]))) {
                 setReplayReport({ failed: true, message: "Test export needs an exported bot configuration" })
             } else {
                 ok = downloadStarterZip(archiveName, files)
+                if (ok && scope === "startup") setZipNote("This test checks startup only. Record a conversation for a behavior test")
+                if (ok && scope === "none") setZipNote("This project has no generated test. Export a bot configuration to enable testing")
             }
-        } catch {
-            setReplayReport({ failed: true, message: "The starter ZIP could not be created" })
+        } catch (error) {
+            if (request !== presetRequestRef.current) return
+            console.error("Could not create the starter ZIP", error)
+            setZipNote("The starter ZIP could not be created. Check the code and try again")
+        } finally {
+            setZipBusy(false)
         }
         setZipStatus(steps ? (ok ? "tests-downloaded" : "tests-failed") : ok ? "downloaded" : "failed")
         announceStatus(ok ? `Downloaded ${archiveName}` : `Could not download ${archiveName}`)
@@ -2155,7 +2571,7 @@ export default function Playground({
     const sendChat = useCallback(
         (text: string, faultOverride?: "429" | "403") => {
             const trimmed = text.trim()
-            if (!trimmed || !interactive || sending || running) return
+            if (!trimmed || !canSend || sending || running) return
             const history = sentHistoryRef.current
             if (history.at(-1) !== trimmed) {
                 sentHistoryRef.current = [...history.slice(-(maxHistoryItems - 1)), trimmed]
@@ -2170,9 +2586,9 @@ export default function Playground({
                 postToSandbox({ type: "fault", requestId: faultRequestId, fault: faultOverride })
             }
 
-            postSay(trimmed, persona, faultOverride ?? armedFault)
+            postSay(trimmed, persona, faultOverride ?? armedFault, channelId)
         },
-        [armedFault, interactive, persona, postSay, postToSandbox, running, sending],
+        [armedFault, canSend, channelId, persona, postSay, postToSandbox, running, sending],
     )
 
     const tryPrompt = useCallback(
@@ -2183,9 +2599,8 @@ export default function Playground({
     )
 
     const beginInteraction = useCallback(
-        (item: ChatItem, kind: "polls" | "reactions") => {
-            if (!item.messageId || !interactive || sending || running || item.deleted || replayRef.current) return
-            setRecording((previous) => appendTurn(previous, `Replay does not support ${kind}`))
+        (item: ChatItem) => {
+            if (!item.messageId || !canInteract || sending || running || item.deleted || replayRef.current) return
             setSending(true)
             const requestId = ++reqSeqRef.current
             activeReactIdRef.current = requestId
@@ -2196,12 +2611,12 @@ export default function Playground({
             emitSignal("send")
             return { requestId, messageId: item.messageId, persona }
         },
-        [emitSignal, interactive, persona, running, sending],
+        [emitSignal, canInteract, persona, running, sending],
     )
 
     const vote = useCallback(
         (item: ChatItem, answerIds: readonly number[]) => {
-            const target = beginInteraction(item, "polls")
+            const target = beginInteraction(item)
             if (target) postToSandbox({ type: "vote", ...target, answerIds })
         },
         [beginInteraction, postToSandbox],
@@ -2209,7 +2624,8 @@ export default function Playground({
 
     const toggleReaction = useCallback(
         (item: ChatItem, reaction: SandboxReaction) => {
-            const target = beginInteraction(item, "reactions")
+            if (!destination.canReact && !hasPersonaReacted(reaction, persona)) return
+            const target = beginInteraction(item)
             if (!target) return
             postToSandbox({
                 type: "react",
@@ -2219,7 +2635,7 @@ export default function Playground({
                 action: hasPersonaReacted(reaction, target.persona) ? "remove" : "add",
             })
         },
-        [beginInteraction, postToSandbox],
+        [beginInteraction, destination.canReact, persona, postToSandbox],
     )
 
     const onChatSubmit = (event: { preventDefault(): void }) => {
@@ -2312,26 +2728,29 @@ export default function Playground({
     }
 
     const diagnosticRows = useMemo(() => {
+        if (!problemsOpen || tsDiagnostics.length === 0) return []
         return tsDiagnostics.map((diag, index) => {
             const loc = offsetToLineCol(code, diag.from)
             return { diag, index, line: loc.line, column: loc.column }
         })
-    }, [code, tsDiagnostics])
+    }, [code, problemsOpen, tsDiagnostics])
 
     const showDirtyStatus =
         !autoRun && isDirty && !running && !runError && !bootError && bootState === "ready" && !sharedPendingRun
 
     const statusTone =
-        bootState === "error" || runError
-            ? "error"
-            : showDirtyStatus
-              ? "dirty"
-              : running || bootState === "loading" || sharedPendingRun
-                ? "busy"
-                : "ok"
+        loadingPreset
+            ? "busy"
+            : bootState === "error" || runError
+              ? "error"
+              : showDirtyStatus
+                ? "dirty"
+                : running || bootState === "loading" || sharedPendingRun
+                  ? "busy"
+                  : "ok"
     const statusLabel =
-        bootState === "loading"
-            ? "Booting"
+        loadingPreset || bootState === "loading"
+            ? (loadingPreset ? "Loading" : "Booting")
             : bootState === "error"
               ? "Boot Error"
               : running
@@ -2345,6 +2764,24 @@ export default function Playground({
                       : interactive
                         ? "Ready"
                         : "Finished"
+
+    const messageHint = !interactive
+        ? sharedPendingRun
+            ? "Review the shared snippet and click Run to connect"
+            : bootState === "loading"
+              ? "Booting isolated sandbox runtime"
+              : runError
+                ? "Fix code error above to reconnect"
+                : "Export a defineBot config and click Run to chat"
+        : !destination.readable
+          ? "No channel access"
+          : !destination.writable
+            ? "Read-only channel"
+            : narrowViewport
+              ? "Message"
+              : quickMessages[0]
+                ? `Send a message (try ${quickMessages[0]})`
+                : "Send a message"
 
     const shareButtonText =
         shareStatus === "copied"
@@ -2605,7 +3042,7 @@ export default function Playground({
 
             <header className="pg-head">
                 <h1 className="page-title" id="page-title">
-                    <span className="hi">Fluxerly</span> SDK Sandbox
+                    <span className="hi">Fluxerly</span> Playground
                 </h1>
                 <div className="pg-channel-bar">
                     {!narrowViewport && (
@@ -2727,9 +3164,11 @@ export default function Playground({
             <div className="pg-workbench" data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}>
                 <div className="pg-toolbar">
                     <div className="pg-presets-group">
-                        <span className="pg-presets-label" aria-hidden="true">
-                            Examples
-                        </span>
+                        <CompleteBotPicker
+                            selected={loadingPreset || (activePreset.example ? presetId : "")}
+                            loading={Boolean(loadingPreset)}
+                            onSelect={(id) => void selectCompleteBot(id)}
+                        />
                         <div className="pg-presets" role="group" aria-label="SDK Examples">
                             {playgroundPresets.map((preset) => (
                                 <button
@@ -2754,7 +3193,7 @@ export default function Playground({
                         >
                             <span className="pg-dot" aria-hidden="true" />
                             <span className="pg-status-text">{statusLabel}</span>
-                            {compileMs !== null && runMs !== null && !running && !runError && !showDirtyStatus && (
+                            {compileMs !== null && runMs !== null && !loadingPreset && !running && !runError && !showDirtyStatus && (
                                 <span className="pg-timing">
                                     <span className="pg-timing-sep" aria-hidden="true">
                                         ·
@@ -2768,7 +3207,7 @@ export default function Playground({
                             type="button"
                             className="pg-btn pg-btn-primary"
                             data-dirty={showDirtyStatus ? "true" : undefined}
-                            disabled={(bootState !== "ready" && !sandboxTimedOut) || running}
+                            disabled={(bootState !== "ready" && !sandboxTimedOut) || running || !hashSettled || !!loadingPreset}
                             onClick={() => triggerRun()}
                         >
                             {runSweepSeq !== null && (
@@ -2841,6 +3280,19 @@ export default function Playground({
                     )}
                 </div>
 
+                {(zipNote || presetError) && (
+                    <div className="pg-world-note" role="status">
+                        {presetError ? "Could not load this bot. Select it again to retry" : zipNote}
+                        <button
+                            type="button"
+                            className="pg-head-btn"
+                            aria-label="Dismiss Message"
+                            onClick={() => { setPresetError(false); setZipNote("") }}
+                        >
+                            <XIcon size={16} aria-hidden="true" />
+                        </button>
+                    </div>
+                )}
                 <section id={`${baseId}-share`} className="pg-replay" hidden={!shareOpen} aria-label="Share and Replay">
                     <div className="pg-replay-actions">
                         {scenario.length > 0 && (
@@ -2901,8 +3353,8 @@ export default function Playground({
                                 <button
                                     type="button"
                                     className="pg-btn pg-btn-subtle"
-                                    disabled={secretInCode || staleConversation || sending || running}
-                                    onClick={() => downloadCurrentStarterZip(scenario)}
+                                    disabled={secretInCode || staleConversation || sending || running || zipBusy || !!loadingPreset}
+                                    onClick={() => void downloadCurrentStarterZip(scenario)}
                                 >
                                     <FileZipIcon size={15} weight="bold" aria-hidden="true" />
                                     {zipStatus === "tests-downloaded"
@@ -2929,13 +3381,16 @@ export default function Playground({
                     </div>
                     {staleConversation && <p role="alert">Code changed. Replay to check these replies before sharing or downloading tests</p>}
                     {secretInCode && <p role="alert">Remove possible credentials from the code before sharing</p>}
+                    {world?.serverReplay === false && needsServerReplay(scenario) && (
+                        <p>These downloaded tests need a newer SDK with TestWorld.permissionsFor. Replay still works here</p>
+                    )}
                     {!savedScenario && recording.blocked ? (
                         <p role="alert">{recording.blocked}. Run the bot again to start a new conversation</p>
                     ) : scenario.length > 0 ? (
                         <>
                             <p>
                                 {sharedPendingRun && "Review the code before replaying or running downloaded tests. "}
-                                Links include code, senders, messages, replies and embed titles and descriptions.
+                                Conversation links include code, simulated DMs, actions, replies, channel access and role changes.
                                 Check for secrets before sharing
                             </p>
                             <details>
@@ -2946,15 +3401,15 @@ export default function Playground({
                                     {scenario.map((step, index) => (
                                         <li key={index}>
                                             <strong>{personaLabels[step.persona as SandboxPersona]}</strong>{" "}
-                                            {step.content}
-                                            <ScenarioReplies replies={step.replies} />
+                                            {describeStep(step)}
+                                            <ScenarioReplies {...step} />
                                         </li>
                                     ))}
                                 </ol>
                             </details>
                         </>
                     ) : (
-                        <p>Send a message as Owner, Moderator or Member to share a conversation or download its tests</p>
+                        <p>Try a message or server action to share this session or download its tests</p>
                     )}
                     {replayReport?.failed && (
                         <div role="status" data-failed={replayReport.failed}>
@@ -2963,15 +3418,15 @@ export default function Playground({
                                 <div className="pg-replay-diff">
                                     <div className="pg-replay-input">
                                         {personaLabels[replayReport.mismatch.expected.persona as SandboxPersona]}{" "}
-                                        {replayReport.mismatch.expected.content}
+                                        {describeStep(replayReport.mismatch.expected)}
                                     </div>
                                     <div>
                                         <strong>Expected</strong>
-                                        <ScenarioReplies replies={replayReport.mismatch.expected.replies} />
+                                        <ScenarioReplies {...replayReport.mismatch.expected} />
                                     </div>
                                     <div>
                                         <strong>Actual</strong>
-                                        <ScenarioReplies replies={replayReport.mismatch.actual.replies} />
+                                        <ScenarioReplies {...replayReport.mismatch.actual} />
                                     </div>
                                 </div>
                             )}
@@ -3101,7 +3556,8 @@ export default function Playground({
                                 type="button"
                                 className="pg-head-btn"
                                 data-error={downloadStatus === "failed" ? "true" : undefined}
-                                onClick={downloadCurrentBot}
+                                disabled={!!loadingPreset || !hashSettled}
+                                onClick={() => void downloadCurrentBot()}
                                 aria-label={
                                     downloadStatus === "downloaded"
                                         ? `Saved ${activePreset.filename}`
@@ -3134,7 +3590,8 @@ export default function Playground({
                                 type="button"
                                 className="pg-head-btn"
                                 data-error={zipStatus === "failed" ? "true" : undefined}
-                                onClick={() => downloadCurrentStarterZip()}
+                                disabled={zipBusy || !!loadingPreset || !hashSettled}
+                                onClick={() => void downloadCurrentStarterZip()}
                                 aria-label={
                                     zipStatus === "downloaded"
                                         ? "Saved Starter (.zip)"
@@ -3192,8 +3649,8 @@ export default function Playground({
                             filename={activePreset.filename}
                             wordWrap={wordWrap}
                             runtimeErrorLine={!bootError ? (runError?.line ?? null) : null}
-                            onChange={setCode}
-                            onRunShortcut={() => triggerRun()}
+                            onChange={changeCode}
+                            onRunShortcut={() => { if (!loadingPreset && hashSettled) triggerRun() }}
                             onDiagnosticsChange={setTsDiagnostics}
                             jumpToOffset={jumpTarget}
                         />
@@ -3278,6 +3735,7 @@ export default function Playground({
 
                 {!singlePane && (
                     <div
+                        ref={editorHandleRef}
                         className="pg-split-handle pg-split-handle-editor"
                         role="separator"
                         aria-orientation="vertical"
@@ -3355,10 +3813,10 @@ export default function Playground({
                                 <button
                                     type="button"
                                     className="pg-head-btn"
-                                    data-empty={chat.length === 0 ? "true" : undefined}
-                                    disabled={chat.length === 0}
-                                    tabIndex={chat.length === 0 ? -1 : undefined}
-                                    aria-hidden={chat.length === 0 || undefined}
+                                    data-empty={!visibleChat.length || showWorld ? "true" : undefined}
+                                    disabled={!visibleChat.length || showWorld}
+                                    tabIndex={!visibleChat.length || showWorld ? -1 : undefined}
+                                    aria-hidden={!visibleChat.length || showWorld || undefined}
                                     onClick={clearChat}
                                     aria-label="Clear Chat"
                                     title="Clear Chat"
@@ -3475,9 +3933,27 @@ export default function Playground({
                         aria-labelledby={channelHasTab ? `${baseId}-tab-channel` : undefined}
                         hidden={!wideTriPane && rightTab !== "channel"}
                     >
+                        {world && interactive && (
+                            <WorldBar
+                                id={`${baseId}-world`}
+                                world={world}
+                                open={showWorld}
+                                persona={persona}
+                                channelId={destination.id}
+                                disabled={sending || running}
+                                onChannel={(id) => {
+                                    setChannelId(id)
+                                    setWorldOpen(false)
+                                }}
+                                onAction={simulateEvent}
+                                onToggle={() => setWorldOpen((open) => !open)}
+                            />
+                        )}
+                        {world && showWorld && <WorldInspector id={`${baseId}-world`} world={world} persona={persona} />}
                         <div
                             ref={chatLogRef}
                             className="pg-chat-log"
+                            hidden={showWorld}
                             role="region"
                             aria-label="Simulated Channel Messages"
                             tabIndex={0}
@@ -3486,36 +3962,47 @@ export default function Playground({
                                 if (channelVisible) chatScrollTopRef.current = event.currentTarget.scrollTop
                             }}
                         >
-                            <PlaygroundChatList
-                                chat={chat}
-                                sending={sending}
-                                interactive={interactive}
-                                running={running}
-                                still={still}
-                                singlePane={singlePane}
-                                bootState={bootState}
-                                bootError={bootError}
-                                runError={runError}
-                                sharedPendingRun={sharedPendingRun}
-                                hasCompletedRun={lastRan !== null}
-                                presetGuide={activePreset.guide}
-                                presetLabel={activePreset.label}
-                                presetFilename={activePreset.filename}
-                                quickPrompts={quickPrompts}
-                                tryCascadeSeq={tryCascadeSeq}
-                                persona={persona}
-                                latestBotReplyId={latestBotReplyId}
-                                minAnimateChatId={minAnimateChatId}
-                                onOpenConsoleLogs={openConsoleLogs}
-                                onJumpToRequest={jumpToRequest}
-                                onToggleReaction={toggleReaction}
-                                onVote={vote}
-                                onTryPrompt={tryPrompt}
-                                onTryCascadeEnd={handleTryCascadeEnd}
-                            />
+                            {interactive && !destination.readable ? (
+                                <p className="pg-empty pg-world-denied">
+                                    {personaLabels[persona]} cannot see this channel. Switch members or choose another channel
+                                </p>
+                            ) : interactive && !destination.writable && !visibleChat.length ? (
+                                <p className="pg-empty">This channel is read only for {personaLabels[persona]}</p>
+                            ) : (
+                                <PlaygroundChatList
+                                    chat={visibleChat}
+                                    world={world}
+                                    sending={sending}
+                                    interactive={canInteract}
+                                    canReact={destination.canReact}
+                                    running={running}
+                                    still={still}
+                                    singlePane={singlePane}
+                                    channelVisible={channelVisible}
+                                    bootState={bootState}
+                                    bootError={bootError}
+                                    runError={runError}
+                                    sharedPendingRun={sharedPendingRun}
+                                    hasCompletedRun={lastRan !== null}
+                                    presetGuide={activePreset.guide}
+                                    presetLabel={activePreset.label}
+                                    presetFilename={activePreset.filename}
+                                    quickPrompts={quickPrompts}
+                                    tryCascadeSeq={tryCascadeSeq}
+                                    persona={persona}
+                                    latestBotReplyId={latestBotReplyId}
+                                    minAnimateChatId={minAnimateChatId}
+                                    onOpenConsoleLogs={openConsoleLogs}
+                                    onJumpToRequest={jumpToRequest}
+                                    onToggleReaction={toggleReaction}
+                                    onVote={vote}
+                                    onTryPrompt={tryPrompt}
+                                    onTryCascadeEnd={handleTryCascadeEnd}
+                                />
+                            )}
                         </div>
 
-                        <div className="pg-quick-bar">
+                        <div className="pg-quick-bar" hidden={showWorld}>
                             <div
                                 ref={quickRowRef}
                                 className="pg-quick-row"
@@ -3523,12 +4010,22 @@ export default function Playground({
                                 aria-label="Quick Test Messages"
                                 onScroll={syncQuickOverflow}
                             >
+                                {showJoin && (
+                                    <button
+                                        type="button"
+                                        className="pg-quick-chip"
+                                        disabled={!interactive || sending || running || persona === "dm"}
+                                        onClick={() => simulateEvent({ type: "emit", event: "GUILD_MEMBER_ADD" })}
+                                    >
+                                        Member Joined
+                                    </button>
+                                )}
                                 {quickMessages.map((sample) => (
                                     <button
                                         key={sample}
                                         type="button"
                                         className="pg-quick-chip"
-                                        disabled={!interactive || sending || running}
+                                        disabled={!canSend || sending || running}
                                         onClick={(event) => {
                                             if (event.shiftKey) {
                                                 setDraft(sample)
@@ -3548,12 +4045,15 @@ export default function Playground({
                                     className="pg-persona-select"
                                     value={persona}
                                     aria-label="Send Message As"
-                                    disabled={!interactive || running}
+                                    disabled={!interactive || sending || running}
                                     onChange={(event) => setPersona(event.target.value as SandboxPersona)}
                                 >
                                     <option value="owner">As: Owner</option>
                                     <option value="moderator">As: Moderator</option>
                                     <option value="member">As: Member</option>
+                                    {world?.members.some((item) => item.persona === "outsider") && (
+                                        <option value="outsider">Other Member</option>
+                                    )}
                                     <option value="dm">As: DM</option>
                                 </select>
                             </label>
@@ -3578,7 +4078,7 @@ export default function Playground({
                             </div>
                         )}
 
-                        <form className="pg-composer" onSubmit={onChatSubmit}>
+                        <form className="pg-composer" onSubmit={onChatSubmit} hidden={showWorld}>
                             <label className="sr-only" htmlFor={`${baseId}-chat`}>
                                 Message to send to the running bot
                             </label>
@@ -3588,20 +4088,8 @@ export default function Playground({
                                 type="text"
                                 className="pg-input"
                                 value={draft}
-                                disabled={!interactive}
-                                placeholder={
-                                    interactive
-                                        ? quickMessages[0]
-                                            ? `Send a message (try ${quickMessages[0]})`
-                                            : "Send a message"
-                                        : sharedPendingRun
-                                          ? "Review the shared snippet and click Run to connect"
-                                          : bootState === "loading"
-                                            ? "Booting isolated sandbox runtime"
-                                            : runError
-                                              ? "Fix code error above to reconnect"
-                                              : "Export a defineBot config and click Run to chat"
-                                }
+                                disabled={!canSend}
+                                placeholder={messageHint}
                                 onChange={(event) => {
                                     historyIndexRef.current = -1
                                     setDraft(event.target.value)
@@ -3612,7 +4100,7 @@ export default function Playground({
                             <button
                                 type="submit"
                                 className="pg-btn pg-btn-subtle"
-                                disabled={!interactive || sending || running || !draft.trim()}
+                                disabled={!canSend || sending || running || !draft.trim()}
                             >
                                 <PaperPlaneTiltIcon size={16} weight="fill" aria-hidden="true" />
                                 Send
@@ -3668,6 +4156,7 @@ export default function Playground({
                 {wideTriPane && (
                     <>
                         <div
+                            ref={inspectorHandleRef}
                             className="pg-split-handle pg-split-handle-inspector"
                             role="separator"
                             aria-orientation="vertical"

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import { readFileSync } from "node:fs"
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { registerHooks } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -973,6 +974,39 @@ test("guideNav memoizes getCollection lookups once while computing per-page curr
         hooks.deregister()
         delete globalThis.__testGetCollection
     }
+})
+
+test("the dev Playground picks up SDK rebuilds outside the website root without a server restart", async (t) => {
+    const external = await mkdtemp(join(tmpdir(), "playground-external-"))
+    const previous = process.env.PLAYGROUND_NIGHTLY_SDK_DIR
+    t.after(async () => {
+        if (previous === undefined) delete process.env.PLAYGROUND_NIGHTLY_SDK_DIR
+        else process.env.PLAYGROUND_NIGHTLY_SDK_DIR = previous
+        await rm(external, { recursive: true, force: true })
+    })
+    process.env.PLAYGROUND_NIGHTLY_SDK_DIR = external
+    const dist = join(external, "dist")
+    const sdk = fileURLToPath(new URL("../../sdk/", import.meta.url))
+    await symlink(join(sdk, "dist"), dist, "junction")
+    const { imports } = JSON.parse(await readFile(join(sdk, "package.json"), "utf8"))
+    const watched = new Set()
+    const watcher = Object.assign(new EventEmitter(), { add(files) { for (const file of files) watched.add(file) } })
+    let middleware
+    playgroundRuntime().hooks["astro:server:setup"]({
+        server: { watcher, middlewares: { use(handler) { middleware = handler } } },
+    })
+    assert.ok(watched.has(join(sdk, "dist")) && watched.has(dist))
+    const packageFile = join(external, "package.json")
+    const runtime = async () => {
+        let body
+        await middleware({ url: "/playground/runtime-nightly.js" }, { setHeader() {}, end(text) { body = text } }, assert.fail)
+        return body
+    }
+    await writeFile(packageFile, JSON.stringify({ imports, type: "module", version: "1.0.0-before-rebuild" }))
+    assert.ok((await runtime()).includes("1.0.0-before-rebuild"))
+    await writeFile(packageFile, JSON.stringify({ imports, type: "module", version: "1.0.0-after-rebuild" }))
+    watcher.emit("add", join(dist, "index.js"))
+    assert.ok((await runtime()).includes("1.0.0-after-rebuild"))
 })
 
 test("playgroundRuntime skips bundling when DOCS_SKIP_PLAYGROUND=1", async () => {

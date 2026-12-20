@@ -1,7 +1,17 @@
 // Pure export helpers turning browser sandbox defineBot configs into standalone runnable Node.js bot files and starter ZIP archives
+import {
+    starterEnvTemplate,
+    starterScripts,
+    starterTestSource,
+    starterTsconfig,
+    type StarterExample,
+} from "../../../sdk/src/internal/starter-data.ts"
 import type { SandboxMode } from "../playground-runtime/protocol"
 import { playgroundCommands, splitInlineBot } from "./playground-commands.ts"
-import type { PlaygroundScenarioStep } from "./playground-share.ts"
+import { replayTest } from "./playground-scenario-test.ts"
+import { containsPlaygroundSecret, isScenario, needsServerReplay, type PlaygroundScenarioStep } from "./playground-share.ts"
+
+declare const __FLUXERLY_ZIP_GUIDANCE__: Readonly<Record<string, string>>
 
 const standaloneCallPattern = /\b(?:runBot|createTestBot|createTestClient)\s*\(/
 const identPattern = "[A-Za-z_$][A-Za-z0-9_$]*"
@@ -20,7 +30,9 @@ const effectNamespaceImportPattern = /(?:^|[;\r\n])[ \t]*import\s+\*\s+as\s+Effe
 const exportDefaultDefineBotPattern = /^([ \t]*)export\s+default\s+defineBot\s*\(/m
 const exportDefaultObjectPattern = /^([ \t]*)export\s+default\s+(?=\{)/m
 const exportNamedDefineBotPattern = /^([ \t]*)export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*defineBot\s*\(/m
-const exportNamedBotObjectPattern = /^([ \t]*)export\s+const\s+(bot)\s*=\s*(?=\{)/m
+// Complete examples also export the result of a factory, such as makeBot(process.env)
+const exportNamedBotPattern = /^([ \t]*)export\s+const\s+(bot)\s*=\s*(?:makeBot\s*\(|\{)/m
+const guardedLaunch = /\bif\s*\(\s*import\.meta\.main\s*\)\s*\{?\s*(?:await\s+)?(?:Effect\.runPromise(?:Exit)?\s*\(\s*)?runBot\s*\(/
 
 const regexLeadKeywords = new Set([
     "return",
@@ -594,9 +606,13 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
     const pkg = useEffect ? "@neontechspace/fluxerly/effect" : "@neontechspace/fluxerly"
     const inline = hasNamedBinding(code, pkg, "runBot", codeNoCommentsOrStrings) && splitInlineBot(code)
     if (!inline && standaloneCallPattern.test(codeNoCommentsOrStrings)) {
+        // Importing an unguarded launcher in an offline test could connect the real bot
+        if (standaloneCallPattern.test(codeNoCommentsOrStrings.replace(guardedLaunch, ""))) {
+            return { code, binding: undefined, useEffect }
+        }
         const existingNamed =
             exportNamedDefineBotPattern.exec(codeNoCommentsOrStrings) ??
-            exportNamedBotObjectPattern.exec(codeNoCommentsOrStrings)
+            exportNamedBotPattern.exec(codeNoCommentsOrStrings)
         return { code, binding: existingNamed?.[2], useEffect }
     }
 
@@ -621,7 +637,7 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
     } else {
         const namedMatch =
             exportNamedDefineBotPattern.exec(codeNoCommentsOrStrings) ??
-            exportNamedBotObjectPattern.exec(codeNoCommentsOrStrings)
+            exportNamedBotPattern.exec(codeNoCommentsOrStrings)
         if (!namedMatch) return { code, binding: undefined, useEffect }
         binding = namedMatch[2]!
         transformed = code
@@ -639,7 +655,11 @@ function transformToRunnableBot(code: string, mode: SandboxMode): RunnableTransf
         }
     }
 
-    const trimmed = transformed.trimEnd()
+    // Both local simulators discover a named "bot" or the default export
+    const alias = binding !== "bot" && !/\bexport\s*(?:const\s+bot\b|\{[^}]*\bbot\s*[,}])/.test(codeNoCommentsOrStrings)
+        ? `\n\nexport { ${binding} as bot }`
+        : ""
+    const trimmed = transformed.trimEnd() + alias
     const launch = inline ? inline.launch : ["token: process.env.FLUXER_BOT_TOKEN"]
     if (useEffect && !launch.some((option) => /^processSignals\b/.test(option))) launch.push("processSignals: true")
     const indent = useEffect ? "            " : "        "
@@ -791,6 +811,8 @@ export interface StarterProjectOptions {
     readonly sdkVersion?: string
     readonly effectVersion?: string
     readonly scenario?: readonly PlaygroundScenarioStep[]
+    readonly example?: StarterExample
+    readonly exampleTest?: string
 }
 
 function formatDependencyRange(version: string | undefined, fallback: string): string {
@@ -798,53 +820,6 @@ function formatDependencyRange(version: string | undefined, fallback: string): s
     if (!trimmed) return fallback
     if (/^[~^<>=\s]/.test(trimmed) || trimmed.includes("-")) return trimmed
     return `^${trimmed}`
-}
-
-const starterTsconfig = `${JSON.stringify(
-    {
-        compilerOptions: {
-            target: "ES2024",
-            module: "NodeNext",
-            types: ["node"],
-            strict: true,
-            noEmit: true,
-            allowImportingTsExtensions: true,
-            verbatimModuleSyntax: true,
-            erasableSyntaxOnly: true,
-        },
-    },
-    null,
-    4,
-)}\n`
-
-function replayTest(scenario: readonly PlaygroundScenarioStep[], wait: string) {
-    const steps = scenario.map(({ persona, content, replies }) => ({
-        persona,
-        content,
-        replies: replies.map(({ content, embeds = [] }) => ({ content, embeds })),
-    }))
-    return `const steps = ${JSON.stringify(steps, null, 4)}
-
-for (const step of steps) {
-    const replies = ${wait} testBot.say(step.content, { persona: step.persona })
-    assert.deepEqual(testBot.failures(), [])
-    assert.equal(testBot.counters().handlerFailures, 0)
-    for (const reply of replies) assert.equal(reply.channel_id, testBot.world?.channel.id)
-    assert.deepEqual(
-        replies.map(({ content, embeds }) => ({
-            content,
-            embeds: embeds.map((embed) => {
-                assert.ok(embed && typeof embed === "object")
-                return {
-                    ...("title" in embed && { title: embed.title }),
-                    ...("description" in embed && { description: embed.description }),
-                }
-            }),
-        })),
-        step.replies,
-        step.content,
-    )
-}`
 }
 
 function commandTest(code: string, wait: string) {
@@ -856,6 +831,7 @@ function commandTest(code: string, wait: string) {
             `const ${replies} = ${wait} testBot.say(${JSON.stringify(message)})`,
             "assert.deepEqual(testBot.failures(), [])",
             "assert.equal(testBot.counters().handlerFailures, 0)",
+            `for (const reply of ${replies}) assert.equal(reply.channel_id, world.channel.id)`,
         ]
         if (includes) {
             lines.push(`assert.ok(${replies}.some((reply) => reply.content.includes(${JSON.stringify(includes)})))`)
@@ -879,26 +855,75 @@ function commandTest(code: string, wait: string) {
     return checks.join("\n\n")
 }
 
+// Older SDK versions gave simulated bots administrator access by default
+const previewRole = `enforcePermissions: true,
+    botPermissions: permissionBits.from([
+        "ViewChannel", "SendMessages", "ReadMessageHistory", "AddReactions", "EmbedLinks", "AttachFiles", "SendPolls",
+    ]),`
+
+// The hooks run only when the developer runs the downloaded test. Exporting code in
+// the parent page must never evaluate it, including projects received in a share link
+function fixtureSetup(isJs: boolean): string {
+    return `async function offlineSetup() {
+    const hooks${isJs ? "" : ": Record<string, unknown>"} = entry
+    const make = (options${isJs ? "" : ": TestWorldOptions"} = {}) => createTestWorld({
+        ${previewRole.replaceAll("\n", "\n    ")}
+        ...options,
+        ...(hooks.simulateWorld !== undefined || typeof hooks.configureSimulate === "function"
+            ? { personas: { outsider: {}, ...options.personas } }
+            : {}),
+    })
+    const makeWorld = (seed${isJs ? "" : ": unknown"}) => {
+        if (seed && typeof seed === "object" && "install" in seed) return seed${isJs ? "" : " as TestWorld"}
+        return make((seed ?? {})${isJs ? "" : " as TestWorldOptions"})
+    }
+    const seed = hooks.simulateWorld ?? ("world" in bot ? bot.world : undefined)
+    let world = makeWorld(typeof seed === "function" ? await seed({ createTestWorld: make }) : seed)
+    const configure = hooks.configureSimulate
+    const settings = typeof configure === "function" ? await configure({ world, createTestWorld: make, preserved: false }) : undefined
+    if (settings?.world) world = makeWorld(settings.world)
+    else if (settings && typeof settings === "object" && !settings.bot && !settings.rest) world = makeWorld(settings)
+    const options = (settings?.bot ?? bot)${isJs ? "" : " as typeof bot"}
+    return { world, options, install: settings?.rest }
+}
+
+`
+}
+
 function starterTestContent(
     botFile: string,
     binding: string,
     useEffect: boolean,
     options: StarterProjectOptions,
-): string {
+) {
+    const isJs = botFile.endsWith(".js")
     const importClause = binding === "bot" ? "{ bot }" : `{ ${binding} as bot }`
     const wait = useEffect ? "yield*" : "await"
     const replay = options.scenario?.length ? options.scenario : undefined
-    const checks = replay ? replayTest(replay, wait) : commandTest(options.code, wait)
+    const clock = replay?.some((step) => step.action?.type === "clock")
+    const checks = replay ? replayTest(replay, wait, isJs) : commandTest(options.code, wait)
     const title = replay
         ? "the bot replays the conversation"
         : checks
           ? "the bot answers its commands"
-          : "the bot starts"
+          : "the bot starts (startup only, no command or event was checked)"
+    const hooks = /\b(?:simulateWorld\b|configureSimulate\b|world\s*:)/.test(stripJsSource(options.code, true))
+    const create = useEffect ? "const testBot = yield*" : "await using testBot ="
+    const setup = hooks
+        ? `const { world, options, install } = ${useEffect ? "yield* Effect.promise(offlineSetup)" : "await offlineSetup()"}`
+        : `const world = createTestWorld({\n    ${previewRole}\n})`
+    const clockOptions = clock ? `, ${useEffect ? "" : 'clock: "manual", '}heartbeatIntervalMs: 86_400_000` : ""
     const body = [
-        `${useEffect ? "const testBot = yield*" : "await using testBot ="} createTestBot({ ...bot, world: true })`,
+        setup,
+        `${create} createTestBot({ ...${hooks ? "options" : "bot"}, world${clockOptions} })`,
+        ...(hooks ? [
+            useEffect
+                ? 'if (typeof install === "function") yield* Effect.promise(async () => install(testBot.rest, world))'
+                : 'if (typeof install === "function") await install(testBot.rest, world)',
+        ] : []),
         `${wait} testBot.ready()`,
         "",
-        checks || "assert.deepEqual(testBot.failures(), [])",
+        checks || "assert.deepEqual(testBot.failures(), [])\nassert.equal(testBot.counters().handlerFailures, 0)",
     ]
         .join("\n")
         .replace(/^(.+)/gm, useEffect ? "                $1" : "    $1")
@@ -908,47 +933,89 @@ function starterTestContent(
             Effect.gen(function* () {
 ${body}
             }),
-        ),
+        )${clock ? ".pipe(Effect.provide(TestClock.layer()))" : ""},
     )`
         : body
-    return `import assert from "node:assert/strict"
+    const contents = `import assert from "node:assert/strict"
 import { test } from "node:test"
-${useEffect ? 'import { Effect } from "effect"\n' : ""}import { createTestBot } from "@neontechspace/fluxerly${useEffect ? "/effect" : ""}/testing"
+import { permissionBits } from "@neontechspace/fluxerly${useEffect ? "/effect" : ""}"
+${useEffect ? 'import { Effect } from "effect"\n' : ""}${useEffect && clock ? 'import { TestClock } from "effect/testing"\n' : ""}import { createTestBot, createTestWorld${hooks && !isJs ? ", type TestWorld, type TestWorldOptions" : ""} } from "@neontechspace/fluxerly${useEffect ? "/effect" : ""}/testing"
 import ${importClause} from "./${botFile}"
-
-// The in-memory Fluxer needs no token or network
+${hooks ? `import * as entry from "./${botFile}"\n` : ""}
+${hooks ? fixtureSetup(isJs) : ""}// The in-memory Fluxer needs no token or network
 test("${title}", async () => {
 ${run}
 })
 `
+    return { contents, hasChecks: Boolean(checks) }
 }
 
-/** Build a ready-to-run local Fluxerly starter project matching `fluxerly init` conventions */
-export function createStarterProjectFiles(options: StarterProjectOptions): Record<string, string> {
+type TestScope = "provided" | "none" | "startup" | "behavior"
+
+function projectReadme(scope: TestScope, botFile: string, { example, scenario }: StarterProjectOptions): string {
+    const typecheck = botFile.endsWith(".ts") ? ["- Run `npm run check` to check TypeScript"] : []
+    const intro = [
+        "# Fluxerly.js Playground",
+        "",
+        "Review the downloaded code first. Use Node.js 26.13 or newer and run `npm install` in this folder to install the dependencies",
+        "",
+        "## Offline",
+        "",
+    ]
+    if (scope === "none") {
+        return [...intro, "No testable bot export was found. Export a bot configuration and record a conversation in the Playground to include a test", ""].join("\n")
+    }
+    const offline = [
+        scope === "startup"
+            ? "- Run `npm test` to check startup only. Record a conversation in the Playground to check actual replies"
+            : "- Run `npm test` to run the included tests",
+        ...typecheck,
+    ]
+    if (scope === "provided") return [...intro, ...offline, ""].join("\n")
+    return [
+        ...intro,
+        ...offline,
+        ...(scenario && needsServerReplay(scenario)
+            ? ["- Advanced replay needs an SDK with `TestWorld.permissionsFor` and `TestRequest.sentMessage`. Update Fluxerly if the installed version lacks these checks"]
+            : []),
+        "- Run `npm run playground` for a local preview or `npm run simulate` for a terminal session",
+        ...(example ? ["- The original example tests stay with edited bots. Check any differences against the intended behavior"] : []),
+        "",
+        "## Connect to Fluxer",
+        "",
+        "Only live use needs a bot token. Copy `.env.example` to `.env` and fill in the required settings. Keep the token private",
+        "",
+        `Check permissions with \`npx --no fluxerly invite <applicationId> --from ${botFile}\` using the real application ID`,
+        "",
+        "Run `npm start` to connect the bot. The `npm run dev` command also connects and restarts the bot after edits",
+        "",
+    ].join("\n")
+}
+
+/** Build an offline project and tell the UI exactly what the archive tests */
+export function createStarterProject(options: StarterProjectOptions): { files: Record<string, string>; scope: TestScope } {
+    if (containsPlaygroundSecret(options.code) || (options.scenario?.length && !isScenario(options.scenario))) {
+        throw new Error("Remove credentials and check the recorded conversation before exporting")
+    }
     const isJs = Boolean(options.filename && /\.(?:m?js)$/i.test(options.filename))
     const botFile = isJs ? "bot.js" : "bot.ts"
     const testFile = isJs ? "bot.test.js" : "bot.test.ts"
     const runnable = transformToRunnableBot(options.code, options.mode)
     const botSource = runnable.code.endsWith("\n") ? runnable.code : `${runnable.code}\n`
-
-    const scripts: Record<string, string> = {}
-    if (!runnable.testOnly) {
-        scripts.start = `node --env-file-if-exists=.env ${botFile}`
-        scripts.dev = `node --watch --env-file-if-exists=.env ${botFile}`
-    }
-    if (runnable.testOnly || runnable.binding) scripts.test = "node --test --test-timeout=30000 --test-force-exit"
-    if (!isJs) scripts.check = "tsc"
-
+    const scripts = starterScripts(botFile)
+    const sdkVersion = options.sdkVersion?.trim() || "latest"
     const dependencies: Record<string, string> = {
-        "@neontechspace/fluxerly": formatDependencyRange(options.sdkVersion, "latest"),
+        "@neontechspace/fluxerly": sdkVersion,
         ...(runnable.useEffect ? { effect: formatDependencyRange(options.effectVersion, "^4.1.2") } : {}),
     }
-
     const pkg = `${JSON.stringify(
         {
             private: true,
             type: "module",
-            scripts,
+            scripts: runnable.binding ? scripts : {
+                ...(runnable.testOnly ? { test: scripts.test } : {}),
+                ...(!isJs ? { check: scripts.check } : {}),
+            },
             dependencies,
             ...(isJs
                 ? {}
@@ -962,16 +1029,36 @@ export function createStarterProjectFiles(options: StarterProjectOptions): Recor
         null,
         2,
     )}\n`
-
+    const guidance = typeof __FLUXERLY_ZIP_GUIDANCE__ === "undefined" ? undefined : __FLUXERLY_ZIP_GUIDANCE__[sdkVersion]
     const files: Record<string, string> = {
         "package.json": pkg,
         ...(isJs ? {} : { "tsconfig.json": starterTsconfig }),
         [runnable.testOnly ? testFile : botFile]: botSource,
         ".gitignore": "node_modules\n.env\n",
+        "AGENTS.md": `# Agent instructions\n\n${guidance ?? "Run `npx --no fluxerly agents` after installing the SDK to load this version’s rules"}\n`,
     }
-    if (!runnable.testOnly) files[".env.example"] = "FLUXER_BOT_TOKEN=\n"
-    if (runnable.binding) files[testFile] = starterTestContent(botFile, runnable.binding, runnable.useEffect, options)
-    return files
+
+    let scope: TestScope = runnable.testOnly ? "provided" : "none"
+    if (runnable.binding) {
+        files[".env.example"] = starterEnvTemplate(options.example ?? "starter")
+        const shipped = options.example && runnable.binding === "bot" && options.exampleTest
+        if (shipped) {
+            files[testFile] = starterTestSource(shipped, isJs ? "js" : runnable.useEffect ? "effect" : "ts")
+            scope = "behavior"
+        }
+        if (!shipped || options.scenario?.length) {
+            const test = starterTestContent(botFile, runnable.binding, runnable.useEffect, options)
+            files[shipped ? `replay.test.${isJs ? "js" : "ts"}` : testFile] = test.contents
+            scope = test.hasChecks ? "behavior" : "startup"
+        }
+    }
+    files["README.md"] = projectReadme(scope, botFile, options)
+    return { files, scope }
+}
+
+/** Build a ready-to-run local Fluxerly starter project matching `fluxerly init` conventions */
+export function createStarterProjectFiles(options: StarterProjectOptions): Record<string, string> {
+    return createStarterProject(options).files
 }
 
 function triggerBlobDownload(filename: string, blob: Blob): boolean {
