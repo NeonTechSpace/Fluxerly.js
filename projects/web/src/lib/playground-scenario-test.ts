@@ -1,7 +1,10 @@
 import { isScenario, needsServerReplay, type PlaygroundScenarioStep, type ScenarioMessage } from "./playground-share.ts"
 
-// Only emit the helpers a downloaded test uses. Scenario values are data, never source
-const literal = (value: unknown) => JSON.stringify(value)
+// JSON leaves Unicode line and paragraph separators intact. Escape them before
+// indenting the generated test so the formatter cannot insert spaces inside a value
+export function literal(value: unknown): string {
+    return JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
+}
 
 function checkMessage(actual: string, expected: ScenarioMessage, isReply: boolean): string[] {
     const lines: string[] = []

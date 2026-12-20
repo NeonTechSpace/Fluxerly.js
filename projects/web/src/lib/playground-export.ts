@@ -8,7 +8,7 @@ import {
 } from "../../../sdk/src/internal/starter-data.ts"
 import type { SandboxMode } from "../playground-runtime/protocol"
 import { playgroundCommands, splitInlineBot } from "./playground-commands.ts"
-import { replayTest } from "./playground-scenario-test.ts"
+import { literal, replayTest } from "./playground-scenario-test.ts"
 import { containsPlaygroundSecret, isScenario, needsServerReplay, type PlaygroundScenarioStep } from "./playground-share.ts"
 
 declare const __FLUXERLY_ZIP_GUIDANCE__: Readonly<Record<string, string>>
@@ -828,26 +828,26 @@ function commandTest(code: string, wait: string) {
         if (content === undefined && !includes && !embed && !poll) continue
         const replies = `replies${checks.length + 1}`
         const lines = [
-            `const ${replies} = ${wait} testBot.say(${JSON.stringify(message)})`,
+            `const ${replies} = ${wait} testBot.say(${literal(message)})`,
             "assert.deepEqual(testBot.failures(), [])",
             "assert.equal(testBot.counters().handlerFailures, 0)",
             `for (const reply of ${replies}) assert.equal(reply.channel_id, world.channel.id)`,
         ]
         if (includes) {
-            lines.push(`assert.ok(${replies}.some((reply) => reply.content.includes(${JSON.stringify(includes)})))`)
+            lines.push(`assert.ok(${replies}.some((reply) => reply.content.includes(${literal(includes)})))`)
         } else if (content !== undefined) {
-            lines.push(`assert.deepEqual(${replies}.map((reply) => reply.content), [${JSON.stringify(content)}])`)
+            lines.push(`assert.deepEqual(${replies}.map((reply) => reply.content), [${literal(content)}])`)
         }
         if (embed) {
-            lines.push(`assert.partialDeepStrictEqual(${replies}[0]?.embeds, [${JSON.stringify(embed)}])`)
+            lines.push(`assert.partialDeepStrictEqual(${replies}[0]?.embeds, [${literal(embed)}])`)
         }
         if (poll) {
             const name = `poll${checks.length + 1}`
             lines.push(
                 `assert.ok(${replies}[0])`,
                 `const ${name} = testBot.world?.messages.get(${replies}[0].id)?.poll`,
-                `assert.equal(${name}?.question.text, ${JSON.stringify(poll.question)})`,
-                `assert.deepEqual(${name}?.answers.map((answer) => answer.poll_media.text), ${JSON.stringify(poll.answers)})`,
+                `assert.equal(${name}?.question.text, ${literal(poll.question)})`,
+                `assert.deepEqual(${name}?.answers.map((answer) => answer.poll_media.text), ${literal(poll.answers)})`,
             )
         }
         checks.push(lines.join("\n"))

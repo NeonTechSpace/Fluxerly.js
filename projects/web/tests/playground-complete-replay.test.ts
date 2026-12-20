@@ -28,7 +28,7 @@ export default defineBot({
                 description: "Edit a reply",
                 execute: async ({ client, message }) => {
                     const sent = orThrow(await client.messages.send(message.channelId, "Before"))
-                    orThrow(await client.messages.edit(sent, "After"))
+                    orThrow(await client.messages.edit(sent, "After\\u2028a line\\u2029a paragraph with \\"quotes\\""))
                 },
             },
         },
@@ -110,7 +110,7 @@ test("private tickets, seeded role reactions, join events, time and public votes
                 assert.deepEqual(scenario[1]?.edits?.[0]?.poll?.counts, [0, 1])
                 await act({ type: "say", persona: "dm", content: "!update", requestId: 3 })
                 assert.equal(scenario[2]?.replies[0]?.channel, "dm")
-                assert.equal(scenario[2]?.edits?.[0]?.content, "After")
+                assert.equal(scenario[2]?.edits?.[0]?.content, "After\u2028a line\u2029a paragraph with \"quotes\"")
                 mutate = (source) => source.replace("Saturday", "Sunday")
             }
             const token = await encodeShareState({ preset: example, mode, code, scenario })
