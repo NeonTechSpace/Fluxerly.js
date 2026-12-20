@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
-import { bot } from "./bot.js"
+import { bot, simulateWorld } from "./bot.js"
 
 const kicks = (testBot) => testBot.requests().filter((request) => request.method === "DELETE")
 
@@ -18,9 +18,9 @@ function addRankedMember(world, roleName, position) {
 test("!kick removes the member with the reason and confirms", async () => {
     // The example logs failures through onError, so the test collects them to check that nothing failed
     const reported = []
-    const world = createTestWorld()
+    const world = createTestWorld(simulateWorld)
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond(`DELETE /guilds/${world.guild.id}/members/:user`, {})
+
     await testBot.ready()
     const target = world.personas.member.user.id
 
@@ -28,6 +28,7 @@ test("!kick removes the member with the reason and confirms", async () => {
     const replies = await testBot.say(`!kick <@${target}> spam`, { persona: "moderator" })
     // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
     assert.deepEqual(testBot.failures(), [])
+    assert.equal(world.members.has(target), false)
     assert.deepEqual(reported, [])
     const [kick] = kicks(testBot)
     assert.equal(kick?.path, `/guilds/${world.guild.id}/members/${target}`)
@@ -40,9 +41,9 @@ test("!kick removes the member with the reason and confirms", async () => {
 
 test("!kick needs the KickMembers permission", async () => {
     const reported = []
-    const world = createTestWorld()
+    const world = createTestWorld(simulateWorld)
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond(`DELETE /guilds/${world.guild.id}/members/:user`, {})
+
     await testBot.ready()
     const target = addRankedMember(world, "Guests", 0)
 
@@ -55,13 +56,13 @@ test("!kick needs the KickMembers permission", async () => {
 
 test("!kick refuses a member who ranks at or above the moderator", async () => {
     const reported = []
-    const world = createTestWorld()
+    const world = createTestWorld(simulateWorld)
     // Raise the Bot role above SeniorMod so only the moderator (position 2) is outranked
     const botRoleId = world.botMember.roles[0]
     world.roles.set(botRoleId, { ...world.roles.get(botRoleId), position: 10 })
     const seniorMod = addRankedMember(world, "SeniorMod", 5)
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond(`DELETE /guilds/${world.guild.id}/members/:user`, {})
+
     await testBot.ready()
 
     const replies = await testBot.say(`!kick <@${seniorMod}>`, { persona: "moderator" })
@@ -76,11 +77,11 @@ test("!kick refuses a member who ranks at or above the moderator", async () => {
 
 test("!kick refuses a member who ranks at or above the bot", async () => {
     const reported = []
-    const world = createTestWorld()
+    const world = createTestWorld(simulateWorld)
     // The community owner outranks everyone, while the seeded Bot role at position 3 ranks below Admins at position 20
     const admin = addRankedMember(world, "Admins", 20)
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond(`DELETE /guilds/${world.guild.id}/members/:user`, {})
+
     await testBot.ready()
 
     const replies = await testBot.say(`!kick <@${admin}>`, { persona: "owner" })
@@ -91,4 +92,18 @@ test("!kick refuses a member who ranks at or above the bot", async () => {
         replies.map((message) => message.content),
         ["That member ranks at or above the bot"],
     )
+})
+
+test("!ban blocks the member and confirms", async () => {
+    const reported = []
+    const world = createTestWorld(simulateWorld)
+    const target = world.personas.member.user.id
+
+    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    await testBot.ready()
+    const replies = await testBot.say(`!ban <@${target}> spam`, { persona: "moderator" })
+    assert.deepEqual(testBot.failures(), [])
+    assert.deepEqual(reported, [])
+    assert.equal(world.bans.has(target), true)
+    assert.equal(replies[0]?.content, `Banned <@${target}>`)
 })

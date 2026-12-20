@@ -1,37 +1,20 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import { createTestBot, type TestBot } from "@neontechspace/fluxerly/effect/testing"
+import { createTestWorld, createTestBot, type TestBot } from "@neontechspace/fluxerly/effect/testing"
+import { simulateWorld, configureSimulate } from "./bot-effect.ts"
 
-// The example reads ROLE_EMOJI when it loads, so the test sets it before importing the bot, whatever the shell sets
-process.env.ROLE_EMOJI = "✅"
-const { bot } = await import("./bot-effect.ts")
-
+// The role message and opt-in role come from the offline setup in configureSimulate
 const messageId = "100"
+const roleId = "101"
 
-// The example logs failures through onError, so a test bot collects them instead, to check that nothing failed
-const createReportingBot = (reported: string[]) =>
-    createTestBot({ ...bot, onError: (report) => Effect.sync(() => void reported.push(report.describe())) })
-
-// Setup reads the channel, the community, the bot's own membership and the roles, then reacts to the message. The
-// bot's role ranks above the opt-in role, as setup requires
-function answerSetup(testBot: TestBot) {
-    const { fixtures, rest } = testBot
-    const { guild, channel } = fixtures.ids
-    const botRole = fixtures.role({ name: "Bot", position: 2 })
-    const optInRole = fixtures.role({ name: "Notifications", position: 1 })
-    process.env.ROLE_CHANNEL_ID = channel
-    process.env.ROLE_MESSAGE_ID = messageId
-    process.env.ROLE_ID = optInRole.id
-    rest.respond(`GET /channels/${channel}`, { body: fixtures.channel() })
-    rest.respond(`GET /guilds/${guild}`, { body: fixtures.guild() })
-    rest.respond(`GET /guilds/${guild}/members/@me`, {
-        body: fixtures.member({ user: fixtures.botUser(), roles: [botRole.id] }),
+function createReportingBot(reported: string[], world = createTestWorld(simulateWorld)) {
+    const { bot } = configureSimulate({ world })
+    return createTestBot({
+        ...bot,
+        world,
+        onError: (report) => Effect.sync(() => void reported.push(report.describe())),
     })
-    rest.respond(`GET /guilds/${guild}/roles`, { body: [fixtures.role({ id: guild }), botRole, optInRole] })
-    rest.respond(`PUT /channels/${channel}/messages/${messageId}/reactions/:emoji/@me`, {})
-    rest.respond("/guilds/:guild/members/:user/roles/:role", {})
-    return optInRole.id
 }
 
 // A reaction event as Fluxer sends it, by default the default author's ✅ on the role message
@@ -53,28 +36,26 @@ const roleChanges = (testBot: TestBot) =>
         .map((request) => `${request.method} ${request.path}`)
 
 test("reacting grants the role and removing the reaction takes it back", async () => {
+    const world = createTestWorld(simulateWorld)
+    const userId = world.personas.member.user.id
     const reported: string[] = []
-    // Effect.scoped shuts the test bot down once the conversation ends
-    const { member, changes, failures } = await Effect.runPromise(
+    await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createReportingBot(reported)
-                const roleId = answerSetup(testBot)
+                const testBot = yield* createReportingBot(reported, world)
                 yield* testBot.ready()
-                yield* testBot.emit("MESSAGE_REACTION_ADD", reaction(testBot))
-                yield* testBot.idle()
-                yield* testBot.emit("MESSAGE_REACTION_REMOVE", reaction(testBot))
-                yield* testBot.idle()
-                const { guild, user } = testBot.fixtures.ids
-                const member = `/guilds/${guild}/members/${user}/roles/${roleId}`
-                return { member, changes: roleChanges(testBot), failures: testBot.failures() }
+                assert.ok(world.reactions(messageId).some((entry) => entry.byBot && entry.emoji === "✅"))
+                yield* testBot.react(messageId, "✅", { persona: "member" })
+                assert.equal(world.members.get(userId)?.roles.includes(roleId), true)
+                yield* testBot.react(messageId, "✅", { persona: "member", action: "remove" })
+                assert.equal(world.members.get(userId)?.roles.includes(roleId), false)
+                assert.deepEqual(testBot.failures(), [])
+                assert.deepEqual(reported, [])
+                const member = `/guilds/${world.guild.id}/members/${userId}/roles/${roleId}`
+                assert.deepEqual(roleChanges(testBot), [`PUT ${member}`, `DELETE ${member}`])
             }),
         ),
     )
-
-    assert.deepEqual(failures, [])
-    assert.deepEqual(reported, [])
-    assert.deepEqual(changes, [`PUT ${member}`, `DELETE ${member}`])
 })
 
 test("other emoji and the bot's own reaction change no role", async () => {
@@ -83,7 +64,6 @@ test("other emoji and the bot's own reaction change no role", async () => {
         Effect.scoped(
             Effect.gen(function* () {
                 const testBot = yield* createReportingBot(reported)
-                answerSetup(testBot)
                 yield* testBot.ready()
                 yield* testBot.emit("MESSAGE_REACTION_ADD", reaction(testBot, { emoji: "🎉" }))
                 yield* testBot.emit("MESSAGE_REACTION_ADD", reaction(testBot, { userId: testBot.fixtures.ids.bot }))
@@ -115,15 +95,15 @@ const turns = (count = 50) =>
     })
 
 test("a member who takes the reaction back while their add waits behind another member's ends without the role", async () => {
+    const world = createTestWorld(simulateWorld)
     const reported: string[] = []
     const { member, changes, failures } = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const testBot = yield* createReportingBot(reported)
-                const roleId = answerSetup(testBot)
+                const testBot = yield* createReportingBot(reported, world)
                 yield* testBot.ready()
                 const { guild, user: first } = testBot.fixtures.ids
-                const second = "900000000000000001"
+                const second = world.personas.member.user.id
                 const firstAdd = held()
                 testBot.rest.respond(`PUT /guilds/${guild}/members/${first}/roles/${roleId}`, firstAdd.answer)
 
@@ -142,6 +122,7 @@ test("a member who takes the reaction back while their add waits behind another 
 
     assert.deepEqual(failures, [])
     assert.deepEqual(reported, [])
+    assert.equal(world.members.get(world.personas.member.user.id)?.roles.includes(roleId), false)
     assert.equal(
         changes.findLast((change) => change.endsWith(member)),
         `DELETE ${member}`,
@@ -156,7 +137,6 @@ test("a removal waits for the member's own add in flight to finish", async () =>
         Effect.scoped(
             Effect.gen(function* () {
                 const testBot = yield* createReportingBot(reported)
-                const roleId = answerSetup(testBot)
                 yield* testBot.ready()
                 const { guild, user } = testBot.fixtures.ids
                 const member = `/guilds/${guild}/members/${user}/roles/${roleId}`

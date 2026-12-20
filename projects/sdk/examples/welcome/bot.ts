@@ -1,4 +1,4 @@
-import { builders, defineBot, format, orThrow, runBot } from "@neontechspace/fluxerly"
+import { builders, defineBot, format, orThrow, permissionBits, runBot } from "@neontechspace/fluxerly"
 import type { TestWorld } from "@neontechspace/fluxerly/testing"
 
 function makeBot(settings: NodeJS.ProcessEnv) {
@@ -42,9 +42,18 @@ function makeBot(settings: NodeJS.ProcessEnv) {
 
 export const bot = makeBot(process.env)
 
+// The invite scanner leaves role assignment off unless the invite includes --permissions ManageRoles
+export const optionalBotPermissions = { WELCOME_ROLE_ID: ["ManageRoles"] }
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory", "EmbedLinks"]),
+}
+
 // Only the offline simulator and its exported tests use these fixtures
-export function configureSimulate({ world }: { world: TestWorld }) {
-    return { bot: makeBot({ WELCOME_CHANNEL_ID: world.channel.id }) }
+export function configureSimulate({ world, starterRoleId }: { world: TestWorld; starterRoleId?: string | undefined }) {
+    return { bot: makeBot({ WELCOME_CHANNEL_ID: world.channel.id, WELCOME_ROLE_ID: starterRoleId }) }
 }
 
 // Running this file starts the bot, while importing it from a test does not.

@@ -82,13 +82,13 @@ export function installPing(client: Client) {
 
 ## Run the complete bot
 
-This is the bot that `fluxerly init --template effect` writes. Save it as `bot.ts` and start it with `node --env-file=.env bot.ts`, using the `.env` file from the [quick start](/docs/quick-start/). The `defineBot` function holds the bot's options and returns them unchanged, keeping the types of command arguments and the services that handlers require. The runner registers the commands before it connects
+In a project generated with `fluxerly init --template effect`, run `npm test` and `npm run playground` to try this bot without a token. The `defineBot` function keeps the types of command arguments and the services that handlers require. The runner registers the commands before it connects
 
 ```ts playground=effect
 {{starter:bot-effect.ts}}
 ```
 
-Send `!ping` and expect `Pong!`. Press Ctrl+C to stop the bot. The SDK interrupts it and waits for its cleanup
+Send `!ping` and expect `Pong!`. For a live connection, follow [Connect a generated bot](/docs/quick-start/#connect-a-generated-bot). For a manual setup, save the code as `bot.ts` and run `node --env-file=.env bot.ts`. Press Ctrl+C to stop the bot. The SDK interrupts it and waits for its cleanup
 
 The last line passes the options and the token to `runBot` and runs that program with `Effect.runPromiseExit`, which resolves with the program's outcome, called an Exit, instead of rejecting. The line runs only when Node.js runs the file, so a test can import `bot` without starting it, as the [Effect application testing guide](/docs/effect-application-testing/#test-a-runbot-bot-against-an-in-memory-fluxer) shows
 

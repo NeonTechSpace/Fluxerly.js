@@ -1,32 +1,15 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createTestBot, type TestBot } from "@neontechspace/fluxerly/testing"
+import { createTestWorld, createTestBot, type TestBot } from "@neontechspace/fluxerly/testing"
+import { simulateWorld, configureSimulate } from "./bot.ts"
 
-// The example reads ROLE_EMOJI when it loads, so the test sets it before importing the bot, whatever the shell sets
-process.env.ROLE_EMOJI = "✅"
-const { bot } = await import("./bot.ts")
-
+// The role message and opt-in role come from the offline setup in configureSimulate
 const messageId = "100"
+const roleId = "101"
 
-// Setup reads the channel, the community, the bot's own membership and the roles, then reacts to the message. The
-// bot's role ranks above the opt-in role, as setup requires
-function answerSetup(testBot: TestBot) {
-    const { fixtures, rest } = testBot
-    const { guild, channel } = fixtures.ids
-    const botRole = fixtures.role({ name: "Bot", position: 2 })
-    const optInRole = fixtures.role({ name: "Notifications", position: 1 })
-    process.env.ROLE_CHANNEL_ID = channel
-    process.env.ROLE_MESSAGE_ID = messageId
-    process.env.ROLE_ID = optInRole.id
-    rest.respond(`GET /channels/${channel}`, { body: fixtures.channel() })
-    rest.respond(`GET /guilds/${guild}`, { body: fixtures.guild() })
-    rest.respond(`GET /guilds/${guild}/members/@me`, {
-        body: fixtures.member({ user: fixtures.botUser(), roles: [botRole.id] }),
-    })
-    rest.respond(`GET /guilds/${guild}/roles`, { body: [fixtures.role({ id: guild }), botRole, optInRole] })
-    rest.respond(`PUT /channels/${channel}/messages/${messageId}/reactions/:emoji/@me`, {})
-    rest.respond("/guilds/:guild/members/:user/roles/:role", {})
-    return optInRole.id
+function createReportingBot(reported: string[], world = createTestWorld(simulateWorld)) {
+    const { bot } = configureSimulate({ world })
+    return createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
 }
 
 // A reaction event as Fluxer sends it, by default the default author's ✅ on the role message
@@ -48,27 +31,26 @@ const roleChanges = (testBot: TestBot) =>
         .map((request) => `${request.method} ${request.path}`)
 
 test("reacting grants the role and removing the reaction takes it back", async () => {
-    // The example logs failures through onError, so the test collects them to check that nothing failed
+    const world = createTestWorld(simulateWorld)
+    const userId = world.personas.member.user.id
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const roleId = answerSetup(testBot)
-    await testBot.ready()
 
-    testBot.emit("MESSAGE_REACTION_ADD", reaction(testBot))
-    await testBot.idle()
-    testBot.emit("MESSAGE_REACTION_REMOVE", reaction(testBot))
-    await testBot.idle()
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
+    await using testBot = createReportingBot(reported, world)
+    await testBot.ready()
+    assert.ok(world.reactions(messageId).some((entry) => entry.byBot && entry.emoji === "✅"))
+    await testBot.react(messageId, "✅", { persona: "member" })
+    assert.equal(world.members.get(userId)?.roles.includes(roleId), true)
+    await testBot.react(messageId, "✅", { persona: "member", action: "remove" })
+    assert.equal(world.members.get(userId)?.roles.includes(roleId), false)
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
-    const member = `/guilds/${testBot.fixtures.ids.guild}/members/${testBot.fixtures.ids.user}/roles/${roleId}`
+    const member = `/guilds/${world.guild.id}/members/${userId}/roles/${roleId}`
     assert.deepEqual(roleChanges(testBot), [`PUT ${member}`, `DELETE ${member}`])
 })
 
 test("other emoji and the bot's own reaction change no role", async () => {
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    answerSetup(testBot)
+    await using testBot = createReportingBot(reported)
     await testBot.ready()
 
     testBot.emit("MESSAGE_REACTION_ADD", reaction(testBot, { emoji: "🎉" }))
@@ -95,12 +77,12 @@ async function turns(count = 50) {
 }
 
 test("a member who takes the reaction back while their add waits behind another member's ends without the role", async () => {
+    const world = createTestWorld(simulateWorld)
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const roleId = answerSetup(testBot)
+    await using testBot = createReportingBot(reported, world)
     await testBot.ready()
     const { guild, user: first } = testBot.fixtures.ids
-    const second = "900000000000000001"
+    const second = world.personas.member.user.id
     const firstAdd = held()
     testBot.rest.respond(`PUT /guilds/${guild}/members/${first}/roles/${roleId}`, firstAdd.answer)
 
@@ -113,6 +95,7 @@ test("a member who takes the reaction back while their add waits behind another 
     await testBot.idle()
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
+    assert.equal(world.members.get(world.personas.member.user.id)?.roles.includes(roleId), false)
     const member = `/guilds/${guild}/members/${second}/roles/${roleId}`
     assert.equal(
         roleChanges(testBot).findLast((change) => change.endsWith(member)),
@@ -122,8 +105,7 @@ test("a member who takes the reaction back while their add waits behind another 
 
 test("a removal waits for the member's own add in flight to finish", async () => {
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const roleId = answerSetup(testBot)
+    await using testBot = createReportingBot(reported)
     await testBot.ready()
     const { guild, user } = testBot.fixtures.ids
     const member = `/guilds/${guild}/members/${user}/roles/${roleId}`

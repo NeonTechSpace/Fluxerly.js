@@ -1,4 +1,4 @@
-import { defineBot, orThrow, runBot } from "@neontechspace/fluxerly"
+import { defineBot, orThrow, permissionBits, runBot } from "@neontechspace/fluxerly"
 
 function makeBot(settings) {
     function requiredEnv(name) {
@@ -39,6 +39,18 @@ function makeBot(settings) {
 }
 
 export const bot = makeBot(process.env)
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from([
+        "ViewChannel",
+        "SendMessages",
+        "ReadMessageHistory",
+        "ManageRoles",
+        "AddReactions",
+    ]),
+}
 
 // Only the offline simulator and its exported tests use these fixtures
 export function configureSimulate({ world }) {

@@ -1,5 +1,5 @@
 import { Data, Effect } from "effect"
-import { defineBot, runBot } from "@neontechspace/fluxerly/effect"
+import { defineBot, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 import type { TestWorld } from "@neontechspace/fluxerly/effect/testing"
 
 // A missing or wrong setting fails setup, which stops the bot at startup with this message
@@ -49,6 +49,18 @@ function makeBot(settings: NodeJS.ProcessEnv) {
 }
 
 export const bot = makeBot(process.env)
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from([
+        "ViewChannel",
+        "SendMessages",
+        "ReadMessageHistory",
+        "ManageRoles",
+        "AddReactions",
+    ]),
+}
 
 // Only the offline simulator and its exported tests use these fixtures
 export function configureSimulate({ world }: { world: TestWorld }) {

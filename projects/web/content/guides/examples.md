@@ -1,12 +1,14 @@
 ---
 title: Example bots
 navTitle: Examples
-description: Small, complete bots for moderation, reaction roles, welcomes and tickets, ready to copy and run
+description: Try complete Fluxer bots for tickets, moderation, welcomes and reaction roles in the Playground. Download a project with its tests
 search:
     - ticket system
+    - complete Playground bots
+    - download bot project with tests
 ---
 
-Each example on this page is one complete file shaped like the [quick start](/docs/quick-start/)'s bot: It exports its options as `bot` with `defineBot` and passes them to `runBot` when Node.js runs the file. Copy it, set a few environment variables and run it. Every example logs failures in full and stops cleanly on Ctrl+C
+Each example runs in a simulated community in the Playground without a token or a Fluxer account. Download the project to keep the code and run its tests locally. Only a live bot needs the settings listed below
 
 Start with the [small bot](/docs/small-bot/) for a guided tour of commands, arguments, embeds, events, guards and cooldowns in one file. The examples below each solve one common task
 
@@ -18,11 +20,15 @@ Scaffold any example straight into a ready-to-run folder with `fluxerly init` us
 npx @neontechspace/fluxerly init my-bot --example moderation
 ```
 
-To try an example in the browser first, open a preset in the [Playground](/playground/) and download a runnable ZIP starter straight from the editor. Locally, any example also runs interactively offline against a seeded community with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) before adding a token
+Try the small bot in [JavaScript](/playground/#small-bot-js), [TypeScript](/playground/#small-bot) or [Effect](/playground/#small-bot-effect). Send `!ping`, then send `!greet Alex` twice to see the cooldown
+
+After installing the project dependencies, run [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) to try the same commands in a terminal. The local browser preview runs with [`fluxerly dev`](/docs/cli/)
 
 To set up a project by hand instead, follow the [quick start](/docs/quick-start/) (a folder with `"type": "module"` in `package.json` and the SDK installed) and save the example as `bot.js`, or as `bot.ts` to keep the TypeScript version, which Node.js 26 runs directly
 
-Each example's folder on GitHub also holds its own test, `bot.test.js` or `bot.test.ts`, which `fluxerly init --example` copies automatically. It runs the example without a token or a network, as [Testing a bot](/docs/testing/) shows. Examples with required variables read them in `setup`, so their tests set them before calling `ready()`
+Each example exports its settings as `bot` and starts a live connection only when Node.js runs the file directly. Its test imports those settings and runs the example without a token or a network, as [Testing a bot](/docs/testing/) shows
+
+### Connect a live bot
 
 Put the token and the example's other variables in a `.env` file, one `KEY=value` line each, and keep that file out of version control
 
@@ -76,6 +82,8 @@ Some examples also change roles or members. Fluxer allows that only when the bot
 
 ## Moderation commands
 
+Try moderation in [JavaScript](/playground/#moderation-js), [TypeScript](/playground/#moderation) or [Effect](/playground/#moderation-effect). Switch between a moderator and a member to compare who can use `!clear`
+
 Five prefix commands for moderators:
 
 - `!timeout @member 10m reason` stops a member from talking for 1 minute to 7 days
@@ -108,6 +116,8 @@ The `!clear` command previews the exact messages first and then deletes only tho
 
 ## Reaction roles
 
+Try reaction roles in [JavaScript](/playground/#reaction-roles-js), [TypeScript](/playground/#reaction-roles) or [Effect](/playground/#reaction-roles-effect). Add and remove the check mark reaction to see the member's role change
+
 Members react to one existing message to receive an opt-in role, and remove their reaction to give it back. At startup, the bot checks that it ranks above the role and adds the emoji to the message itself, so members can see which one to use
 
 - Variables: `FLUXER_BOT_TOKEN`, `ROLE_CHANNEL_ID` and `ROLE_MESSAGE_ID` for the message, `ROLE_ID` for the role, and an optional `ROLE_EMOJI`, a Unicode emoji that defaults to ✅
@@ -130,6 +140,8 @@ Configure only a role that members may give themselves. The bot sees only reacti
 
 ## Welcome messages
 
+Try a welcome in [JavaScript](/playground/#welcome-js), [TypeScript](/playground/#welcome) or [Effect](/playground/#welcome-effect). Simulate a member joining to see the welcome card
+
 The bot greets each new member in a configured channel with a mention and an embed, and can also give every new member a starter role. It ignores joins in other communities and joining bots
 
 - Variables: `FLUXER_BOT_TOKEN`, `WELCOME_CHANNEL_ID`, and an optional `WELCOME_ROLE_ID` for the starter role
@@ -151,6 +163,8 @@ The bot greets each new member in a configured channel with a mention and an emb
 A welcome message that was sent but whose role grant failed stays posted, and the failure is logged. See [the source on GitHub](https://github.com/NeonTechSpace/Fluxerly.js/tree/main/projects/sdk/examples/welcome) and [events and collectors](/docs/events-and-collectors/) for more about member and community events
 
 ## Support tickets
+
+Try tickets in [JavaScript](/playground/#tickets-js), [TypeScript](/playground/#tickets) or [Effect](/playground/#tickets-effect). Send `!ticket` as a member, switch to the new channel and send `!close`
 
 A member sends `!ticket` to open a private channel visible to them, the staff role, the bot, the community owner and members with `Administrator`. Anyone in that channel sends `!close` to delete it. Each member has at most one open ticket, and a [cooldown](/docs/glossary/#cooldown) allows one `!ticket` per member per minute
 

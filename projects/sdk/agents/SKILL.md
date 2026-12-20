@@ -29,7 +29,8 @@ pnpm dlx @neontechspace/fluxerly init --template ts --dir my-bot
 Run offline project verification, code lookup, local playground, opt-in credential verification, offline bot simulation, redacted triage, agent instruction sync and invite URL generation:
 
 ```sh
-pnpm exec fluxerly doctor --dir my-bot --json --strict
+pnpm exec fluxerly doctor --dir my-bot --offline --json --strict
+pnpm exec fluxerly audit --dir my-bot --json
 pnpm exec fluxerly codes rest.rejected --json
 pnpm exec fluxerly dev bot.ts
 pnpm exec fluxerly verify --dir my-bot
@@ -55,7 +56,7 @@ Keep `FLUXER_BOT_TOKEN` in `.env` (never in code, logs or commits) and start wit
 4. Read the bot token from `process.env.FLUXER_BOT_TOKEN` and never hardcode or log it
 5. Use only methods declared in `node_modules/@neontechspace/fluxerly/dist/api/default/*.d.ts` (or `dist/api/effect/*.d.ts` and the subpath declarations)
 6. Test every bot behavior with `createTestBot` and `createTestWorld` from `@neontechspace/fluxerly/testing` (or `createTestBot`, `runTestBot` and `createTestWorld` from `@neontechspace/fluxerly/effect/testing`) before running live
-7. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly codes`, `fluxerly doctor --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
+7. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly codes`, `fluxerly doctor --offline --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
 
 ## Patterns that do not exist in Fluxerly
 
@@ -157,7 +158,10 @@ test("commands answer as expected", async () => {
 
 - Stateful `TestWorld`: Supports role/channel/member/overwrite/pin/ban/thread CRUD routes, synthetic `auditLogs`, multi-guild seeding (`guilds`, `addGuild`, `getGuild`), `enforcePermissions`, `enforceCapabilities`, `syncGateway`, default opcode 8 member chunking and frozen `snapshot()` assertions
 - Controls: `createTestWorld`, `createDryRunTransport`, `runTestBot` (Effect), `ready()`, `say(content, { persona })`, `turn(content, { persona })`, `react(target, emoji, { persona })`, `emit()`, `fixtures` and `fixtures.decoded` (`createModelFixtures`), `rest.respond()`, `rest.respondOnce()`, `rest.hold()`, `gateway.onCommand()`, `waitForHandled()`, `replay()`, `requests()` (`file.bytes()` / `file.text()`), `commands()`, `logs()`, `counters()`, `failures()`, `idle()`, `disconnect()` and `clock: "manual"` with `advance(ms)`
-- Run `fluxerly simulate bot.ts --script session.sim --strict --json` to distinguish delivered replies, rejected attempts and invalid steps. Keep the report private. A low-level `say()` result alone can include a rejected send
+- Run `fluxerly simulate bot.ts --script session.sim --strict --json` to distinguish delivered replies, rejected attempts and invalid steps. Keep the report private. Only run scripts from trusted projects
+- Check the result of each action. A rejected send or an unreadable response contributes no confirmed reply to `say()`, `react()` or `turn()`. Inspect `requests()` for attempts and their outcomes. Check `failures()` and errors handled by `onError` separately
+- Test worlds enforce permissions with a non-administrator bot by default. Set `botPermissions` for the intended role. Check access with `world.permissionsFor(persona, channelId)` for the requester, staff and an unrelated ordinary member before closing a private channel
+- Run `fluxerly audit --json` for static setup and permission checks. Pass `--script session.sim` only for trusted projects to include simulation. Check that the scenario exercised the intended actions and verify the resulting state. Use `fluxerly doctor --launch` separately to check required settings before connecting
 - Test polls with `world.vote(message.id, [1], { persona: "member" })`. Bots cannot vote. Hidden results can omit both answer and voter IDs
 - Interactive local testing: Run `fluxerly dev bot.ts` for a local hot-reload visual playground and REST cost profiler, or `fluxerly simulate bot.ts` for an offline REPL with `:clock`, `:reload` and `:export`
 - Run tests with a timeout and forced exit: `node --test --test-timeout=30000 --test-force-exit`
@@ -231,7 +235,7 @@ First codes to search for in logs:
 
 Offline diagnostics and catalogues:
 
-- CLI: `fluxerly codes [query] [--kind errors|logs|reasons|all] [--json]`, `fluxerly doctor --json --strict`, `fluxerly triage --print`, `fluxerly triage --json`, `fluxerly triage --log - --print` and `fluxerly triage --run "..." --timeout 60s`
+- CLI: `fluxerly codes [query] [--kind errors|logs|reasons|all] [--json]`, `fluxerly doctor --offline --json --strict`, `fluxerly triage --print`, `fluxerly triage --json`, `fluxerly triage --log - --print` and `fluxerly triage --run "..." --timeout 60s`
 - Online catalogue: https://fluxerly.neontechspace.com/docs/codes/
 
 ## Effect entry point

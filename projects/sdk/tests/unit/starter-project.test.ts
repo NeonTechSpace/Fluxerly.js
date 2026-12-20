@@ -60,6 +60,8 @@ test.each(starters)(
         expect(manifest.scripts.start.split(" ")).toEqual(["node", expect.stringMatching(/^--env-file/), bot])
         // The dev script restarts the same bot file with the same .env after each saved change
         expect(manifest.scripts.dev).toBe(`node --watch --env-file-if-exists=.env ${bot}`)
+        expect(manifest.scripts.playground).toBe("fluxerly dev")
+        expect(manifest.scripts.simulate).toBe("fluxerly simulate")
         // Node.js has no default test timeout, and without forcing the exit a timed-out test keeps the process running
         expect(manifest.scripts.test).toBe("node --test --test-timeout=30000 --test-force-exit")
         // Node.js removes types without checking them, so only a TypeScript starter has a script that runs the compiler

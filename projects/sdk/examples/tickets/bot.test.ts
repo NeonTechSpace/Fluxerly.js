@@ -1,104 +1,95 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Permissions } from "@neontechspace/fluxerly"
-import { createTestBot, createTestWorld, type TestBot } from "@neontechspace/fluxerly/testing"
-import { bot } from "./bot.ts"
+import { orThrow, Permissions } from "@neontechspace/fluxerly"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+import { configureSimulate, simulateWorld } from "./bot.ts"
 
-// Setup reads the category and the staff role from these variables
-const categoryId = "100"
-const staffRoleId = "200"
-process.env.TICKET_CATEGORY_ID = categoryId
-process.env.TICKET_STAFF_ROLE_ID = staffRoleId
-
-// The seeded world already answers channel reads, so only channel creation needs a responder
-function answerChannelCreate(testBot: TestBot) {
-    const { fixtures, rest } = testBot
-    return rest.respond(`POST /guilds/${fixtures.ids.guild}/channels`, (request) => ({
-        body: fixtures.channel({ ...(request.body as object), id: fixtures.nextId() }),
-    }))
-}
-
-test("!ticket opens a channel that only the member, the staff and the bot can see", async () => {
-    // The example logs failures through onError, so the test collects them to check that nothing failed
+test("!ticket opens a private channel that staff can close", async () => {
+    const world = createTestWorld(simulateWorld)
+    const { bot } = configureSimulate({ world })
     const reported: string[] = []
-    const world = createTestWorld()
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    const created = answerChannelCreate(testBot)
     await testBot.ready()
-    const { guild, user, bot: botId } = world.fixtures.ids
 
-    const replies = await testBot.say("!ticket")
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
+    // The owner always has access. Use two ordinary members to exercise the channel overrides
+    const replies = await testBot.say("!ticket", { persona: "member" })
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
-    const [request] = created.requests()
-    // Request bodies are JSON in Fluxer's wire shape, where overwrite type 0 is a role and 1 a member
-    const channel = request?.body as { name: string; parent_id: string; permission_overwrites: unknown[] }
-    assert.equal(channel.name, `ticket-${user}`)
-    assert.equal(channel.parent_id, categoryId)
-    // The everyone role, whose ID is the community's, may not view the channel. The staff, the member and the bot may
-    const access = String(Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory)
-    assert.deepEqual(channel.permission_overwrites, [
-        { id: guild, type: 0, allow: "0", deny: String(Permissions.ViewChannel) },
-        { id: staffRoleId, type: 0, allow: access, deny: "0" },
-        { id: user, type: 1, allow: access, deny: "0" },
-        { id: botId, type: 1, allow: access, deny: "0" },
-    ])
-    // The bot greets the member in the new channel, then replies where the member asked
     assert.equal(replies.length, 2)
-    assert.match(replies[1]?.content ?? "", /^Ticket opened: <#\d+>$/)
-})
+    const channelId = replies[0]!.channel_id
+    const channel = world.channels.get(channelId)
+    const { member, moderator, outsider } = world.personas
+    assert.equal(channel?.name, `ticket-${member.user.id}`)
+    assert.equal(channel?.parent_id, "100")
+    assert.equal(replies[1]?.channel_id, world.channel.id)
+    assert.equal(replies[1]?.content, `Ticket opened: <#${channelId}>`)
 
-test("!ticket points to a ticket that is already open", async () => {
-    const reported: string[] = []
-    const world = createTestWorld()
-    const open = world.fixtures.channel({
-        id: world.fixtures.nextId(),
-        name: `ticket-${world.fixtures.ids.user}`,
-        parent_id: categoryId,
-    })
-    world.channels.set(open.id, open)
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    const created = answerChannelCreate(testBot)
-    await testBot.ready()
+    const access = Permissions.ViewChannel | Permissions.SendMessages | Permissions.ReadMessageHistory
+    // A public allow or a grant to another role must fail even if our outsider lacks that role
+    assert.deepEqual(channel?.permission_overwrites, [
+        { id: world.guild.id, type: 0, allow: "0", deny: String(Permissions.ViewChannel) },
+        { id: moderator.member?.roles[0], type: 0, allow: String(access), deny: "0" },
+        { id: member.user.id, type: 1, allow: String(access), deny: "0" },
+        { id: world.botUser.id, type: 1, allow: String(access), deny: "0" },
+    ])
+    for (const userId of [member.user.id, moderator.user.id, world.botUser.id, outsider!.user.id]) {
+        const bits = orThrow(await testBot.client.permissions.fetch({ guildId: world.guild.id, channelId, userId }))
+        if (userId === outsider!.user.id)
+            assert.equal(bits & Permissions.ViewChannel, 0n, "Another member can see the ticket")
+        else assert.equal(bits & access, access)
+    }
 
-    const replies = await testBot.say("!ticket")
+    // A ticket name outside the category or another channel inside it must never be enough to delete it
+    for (const other of [
+        world.fixtures.channel({ id: world.fixtures.nextId(), name: "ticket-123" }),
+        world.fixtures.channel({ id: world.fixtures.nextId(), name: "staff", parent_id: "100" }),
+    ]) {
+        world.channels.set(other.id, other)
+        const refused = await testBot.say("!close", { persona: "moderator", message: { channel_id: other.id } })
+        assert.deepEqual(
+            refused.map((message) => message.content),
+            ["Send !close inside a ticket channel"],
+        )
+        assert.equal(world.channels.has(other.id), true)
+    }
+    await testBot.say("!close", { persona: "moderator", message: { channel_id: channelId } })
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
-    assert.deepEqual(created.requests(), [])
-    assert.deepEqual(
-        replies.map((message) => message.content),
-        [`A ticket is already open: <#${open.id}>`],
-    )
-})
-
-test("!close deletes only ticket channels", async () => {
-    const reported: string[] = []
-    const world = createTestWorld()
-    const ticket = world.fixtures.channel({
-        id: world.fixtures.nextId(),
-        name: `ticket-${world.fixtures.ids.user}`,
-        parent_id: categoryId,
-    })
-    world.channels.set(ticket.id, ticket)
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond(`DELETE /channels/${ticket.id}`, {})
-    await testBot.ready()
-
-    // The default channel is not in the ticket category, so it stays
-    const refused = await testBot.say("!close")
-    await testBot.say("!close", { message: { channel_id: ticket.id } })
-    assert.deepEqual(testBot.failures(), [])
-    assert.deepEqual(reported, [])
-    assert.deepEqual(
-        refused.map((message) => message.content),
-        ["Send !close inside a ticket channel"],
-    )
+    assert.equal(world.channels.has(channelId), false)
+    assert.equal(world.channels.has(world.channel.id), true)
     assert.deepEqual(
         testBot
             .requests()
             .filter((request) => request.method === "DELETE")
             .map((request) => request.path),
-        [`/channels/${ticket.id}`],
+        [`/channels/${channelId}`],
+    )
+})
+
+test("!ticket points to a ticket that is already open", async () => {
+    const world = createTestWorld(simulateWorld)
+    const { bot } = configureSimulate({ world })
+    const open = world.fixtures.channel({
+        id: world.fixtures.nextId(),
+        name: `ticket-${world.personas.member.user.id}`,
+        parent_id: "100",
+    })
+    world.channels.set(open.id, open)
+    const reported: string[] = []
+    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    await testBot.ready()
+
+    const replies = await testBot.say("!ticket", { persona: "member" })
+    assert.deepEqual(testBot.failures(), [])
+    assert.deepEqual(reported, [])
+    assert.equal(
+        testBot
+            .requests()
+            .some((request) => request.method === "POST" && request.path === `/guilds/${world.guild.id}/channels`),
+        false,
+    )
+    assert.deepEqual(
+        replies.map((message) => message.content),
+        [`A ticket is already open: <#${open.id}>`],
     )
 })

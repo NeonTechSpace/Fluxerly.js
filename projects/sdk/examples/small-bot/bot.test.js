@@ -1,12 +1,22 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createTestBot } from "@neontechspace/fluxerly/testing"
-import { bot } from "./bot.js"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+import { configureSimulate, simulateWorld } from "./bot.js"
+
+// Run the same offline setup as the simulator and collect failures that the bot usually logs
+function createReportingBot(reported, world = createTestWorld(simulateWorld)) {
+    const { bot } = configureSimulate({ world })
+    return createTestBot({
+        ...bot,
+        world,
+        clock: "manual",
+        onError: (report) => void reported.push(report.describe()),
+    })
+}
 
 test("!ping and !greet reply", async () => {
-    // The example logs failures through onError, so the test collects them to check that nothing failed
     const reported = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
+    await using testBot = createReportingBot(reported)
     await testBot.ready()
 
     const ping = await testBot.say("!ping")
@@ -28,11 +38,7 @@ test("!ping and !greet reply", async () => {
 test("!greet waits for its five-second cooldown", async () => {
     const reported = []
     // The manual clock moves only when the test advances it, so the cooldown ends without waiting five seconds
-    await using testBot = createTestBot({
-        ...bot,
-        clock: "manual",
-        onError: (report) => void reported.push(report.describe()),
-    })
+    await using testBot = createReportingBot(reported)
     await testBot.ready()
 
     await testBot.say("!greet Ada")
@@ -50,21 +56,33 @@ test("!greet waits for its five-second cooldown", async () => {
     )
 })
 
-test("!announce needs the ManageMessages permission", async () => {
+test("!announce posts a card for moderators and denies ordinary members", async () => {
     const reported = []
-    await using testBot = createTestBot({ ...bot, onError: (report) => void reported.push(report.describe()) })
-    const { fixtures, rest } = testBot
-    const { guild, channel, user, bot: botId } = fixtures.ids
-    // The guard reads the community, the author's membership, the roles and the channel. Another account owns the
-    // community and nobody has a permission, so the guard denies the command
-    rest.respond(`GET /guilds/${guild}`, { body: fixtures.guild({ owner_id: botId }) })
-    rest.respond(`GET /guilds/${guild}/members/${user}`, { body: fixtures.member() })
-    rest.respond(`GET /guilds/${guild}/roles`, { body: [fixtures.role({ id: guild, permissions: "0" })] })
-    rest.respond(`GET /channels/${channel}`, { body: fixtures.channel() })
-    await testBot.ready()
 
-    const replies = await testBot.say("!announce The server moves on Friday")
+    await using testBot = createReportingBot(reported)
+    await testBot.ready()
+    const denied = await testBot.say("!announce The server moves on Friday", { persona: "member" })
+    const allowed = await testBot.say("!announce The server moves on Friday", { persona: "moderator" })
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
-    assert.ok(replies.every((message) => message.embeds === undefined || message.embeds.length === 0))
+    assert.ok(denied.every((message) => message.embeds.length === 0))
+    assert.partialDeepStrictEqual(allowed[0]?.embeds[0], {
+        title: "Announcement",
+        description: "The server moves on Friday",
+    })
+})
+
+test("a new member receives a welcome in the simulated channel", async () => {
+    const world = createTestWorld(simulateWorld)
+    const reported = []
+    const newcomer = world.personas.member
+    await using testBot = createReportingBot(reported, world)
+    await testBot.ready()
+    testBot.emit("GUILD_MEMBER_ADD", newcomer.member)
+    await testBot.idle()
+    assert.deepEqual(testBot.failures(), [])
+    assert.deepEqual(reported, [])
+    const [welcome] = world.messages.values()
+    assert.equal(welcome?.channel_id, world.channel.id)
+    assert.equal(welcome?.content, `Welcome, <@${newcomer.user.id}>!`)
 })

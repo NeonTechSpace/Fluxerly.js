@@ -77,6 +77,19 @@ function makeBot(settings) {
 
 export const bot = makeBot(process.env)
 
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from([
+        "ViewChannel",
+        "SendMessages",
+        "ReadMessageHistory",
+        "ManageChannels",
+        "ManageRoles",
+    ]),
+    personas: { outsider: {} },
+}
+
 // Only the offline simulator and its exported tests use these fixtures
 export function configureSimulate({ world }) {
     const category = world.fixtures.channel({ id: "100", name: "Tickets", type: ChannelType.Category })

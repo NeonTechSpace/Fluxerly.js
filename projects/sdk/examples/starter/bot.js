@@ -1,4 +1,4 @@
-import { defineBot, runBot } from "@neontechspace/fluxerly"
+import { defineBot, permissionBits, runBot } from "@neontechspace/fluxerly"
 
 // The bot's options without its token, so its test can run them through createTestBot without a token or a network
 export const bot = defineBot({
@@ -10,6 +10,12 @@ export const bot = defineBot({
         },
     },
 })
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"]),
+}
 
 // Running this file starts the bot, while importing it from a test does not.
 // A failure that stops the bot, such as a rejected token, is logged and sets a failing exit code

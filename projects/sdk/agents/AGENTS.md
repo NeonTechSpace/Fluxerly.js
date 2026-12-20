@@ -16,7 +16,7 @@ Paths starting with `node_modules/@neontechspace/fluxerly/` point into the insta
 5. The SDK is ESM-only and requires Node.js 26.13 or newer with `"type": "module"` in `package.json`
 6. Use only methods declared in the installed type files, even when another method name seems likely, and report a missing method instead of inventing one
 7. Test default API bots with `createTestBot` and `createTestWorld` from `@neontechspace/fluxerly/testing` and Effect bots with `createTestBot`, `runTestBot` and `createTestWorld` from `@neontechspace/fluxerly/effect/testing`. Neither needs a token or network
-8. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly codes`, `fluxerly doctor --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
+8. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly codes`, `fluxerly doctor --offline --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
 
 <!-- fluxerly-rules:end -->
 
@@ -25,7 +25,7 @@ Paths starting with `node_modules/@neontechspace/fluxerly/` point into the insta
 This is `node_modules/@neontechspace/fluxerly/examples/starter/bot.js`, which `fluxerly init` writes. The same folder also holds `bot.ts` and the native Effect starter `bot-effect.ts`
 
 ```js
-import { defineBot, runBot } from "@neontechspace/fluxerly"
+import { defineBot, permissionBits, runBot } from "@neontechspace/fluxerly"
 
 // The bot's options without its token, so its test can run them through createTestBot without a token or a network
 export const bot = defineBot({
@@ -37,6 +37,12 @@ export const bot = defineBot({
         },
     },
 })
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from(["ViewChannel", "SendMessages", "ReadMessageHistory"]),
+}
 
 // Running this file starts the bot, while importing it from a test does not.
 // A failure that stops the bot, such as a rejected token, is logged and sets a failing exit code
@@ -195,7 +201,8 @@ Offline CLI diagnostics and code catalogues:
 
 ```sh
 pnpm exec fluxerly codes rest.rejected --json
-pnpm exec fluxerly doctor --json --strict
+pnpm exec fluxerly doctor --offline --json --strict
+pnpm exec fluxerly audit --json
 pnpm exec fluxerly triage --print
 pnpm exec fluxerly triage --json
 cat bot.log | pnpm exec fluxerly triage --log - --print
@@ -210,7 +217,10 @@ pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 - Test `runBot` bots with `createTestBot(bot)` from `@neontechspace/fluxerly/testing` (or `createTestBot` / `runTestBot` from `@neontechspace/fluxerly/effect/testing`), direct clients with `createTestClient`, read-only dry runs with `createDryRunTransport` and stateful multi-guild/persona suites with `createTestWorld(options?)`
 - Upgraded `TestWorld`: Supports stateful CRUD routes (roles, channels, overwrites, pins, members, bans, threads), synthetic `auditLogs`, multi-guild seeding (`guilds`, `addGuild`, `getGuild`), `enforcePermissions`, `enforceCapabilities`, `syncGateway`, default opcode 8 member chunking and frozen `snapshot()` assertions
 - Harness controls: `test.client`, `ready()`, `say(content, { persona })`, `turn(content, { persona })` (structured summary of replies, edits, deletions, reactions, role changes, channel edits, bans and kicks), `react(target, emoji, { persona })`, `emit(type, payload)`, `fixtures` and `fixtures.decoded` (`createModelFixtures`), `rest.respond(matcher, response)`, `rest.respondOnce(matcher, response)`, `rest.hold(matcher)`, `gateway.onCommand(matcher, handler)`, `waitForHandled(event, options?)`, `replay(events, options?)`, `requests()` (with `file.bytes()` and `file.text()`), `commands()`, `logs()`, `counters()`, `failures()`, `idle()` and `disconnect()`
-- Run `fluxerly simulate bot.ts --script session.sim --strict --json` to distinguish delivered replies, rejected attempts and invalid steps. Keep the report private. A low-level `say()` result alone can include a rejected send
+- Run `fluxerly simulate bot.ts --script session.sim --strict --json` to distinguish delivered replies, rejected attempts and invalid steps. Keep the report private. Only run scripts from trusted projects
+- Check the result of each action. A rejected send or an unreadable response contributes no confirmed reply to `say()`, `react()` or `turn()`. Inspect `requests()` for attempts and their outcomes. Check `failures()` and errors handled by `onError` separately
+- Test worlds enforce permissions with a non-administrator bot by default. Set `botPermissions` for the intended role. Check access with `world.permissionsFor(persona, channelId)` for the requester, staff and an unrelated ordinary member before closing a private channel
+- Run `fluxerly audit --json` for static setup and permission checks. Pass `--script session.sim` only for trusted projects to include simulation. Check that the scenario exercised the intended actions and verify the resulting state. Use `fluxerly doctor --launch` separately to check required settings before connecting
 - Test polls with `world.vote(message.id, [1], { persona: "member" })`. Bots cannot vote. Hidden results can omit both answer and voter IDs
 - Interactive local testing: Run `fluxerly dev [entry]` for a local hot-reload visual playground and REST cost profiler on `127.0.0.1`, or `fluxerly simulate [entry]` for an offline terminal REPL with `:clock`, `:reload` and `:export [file]` to emit runnable `node:test` suites
 - Message sends and edits without a `rest.respond` fixture receive an echoed message. Wait for requests with `route.next()` and for quiet work with `idle()` instead of sleeping
@@ -280,10 +290,11 @@ Installed `fluxerly` CLI commands:
 
 - **Init** (`fluxerly init [dir]`): Scaffold a runnable bot project without replacing existing files, with interactive template and example selection (`--template js|ts|effect`, `--example starter|small-bot|moderation|reaction-roles|tickets|welcome`, `--dir <folder>`, `--pm npm|pnpm|bun`, `--no-install`)
 - **Agents** (`fluxerly agents`): Sync, check or print agent rules and tool-specific instruction files (`--dir <folder>`, `--target agents|skill|cursor|claude|gemini|copilot|all`, `--check`, `--print`)
-- **Doctor** (`fluxerly doctor`): Run offline static checks (monorepo-aware across ancestor `node_modules` and `tsconfig.json` `extends`) on Node.js, ESM, TypeScript 7, `@types/node`, Effect, `AGENTS.md`, `.gitignore` and `.env` without printing secrets (`--dir <folder>`, `--json`, `--strict`)
+- **Audit** (`fluxerly audit [entry] --json`): Check test setup and local invite permissions without credentials. Pass `--script <file>` to run a trusted bot locally and include a strict simulation report
+- **Doctor** (`fluxerly doctor`): Run offline static checks (monorepo-aware across ancestor `node_modules` and `tsconfig.json` `extends`) on Node.js, ESM, TypeScript 7, `@types/node`, Effect, `AGENTS.md`, `.gitignore` and `.env` without printing secrets (`--dir <folder>`, `--json`, `--strict`). Choose `--offline` to skip credentials or `--launch` to check required settings
 - **Verify** (`fluxerly verify`): Run one opt-in read-only credential and gateway discovery check using `FLUXER_BOT_TOKEN` (`--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json`)
 - **Simulate** (`fluxerly simulate [entry]`): Run a bot in an offline terminal simulator with `:clock`, `:reload` and `:export [file]` to emit runnable `node:test` suites (`--dir <folder>`, `--mode auto|default|effect`, `--persona owner|moderator|member|dm`, `--script <file>`, `--strict`, `--json`, `--export <file>`, `--debug`)
 - **Dev** (`fluxerly dev [entry]`): Start a local hot-reload visual playground and REST cost profiler on `127.0.0.1` (`--dir <folder>`, `--port <number>`, `--mode auto|default|effect`, `--persona owner|moderator|member|dm`, `--debug`, `--no-open`)
 - **Codes** (`fluxerly codes [query]`): Look up SDK error codes, operation reasons and log codes offline (`--kind errors|logs|reasons|all`, `--json`)
 - **Triage** (`fluxerly triage [problem]`): Investigate a bot or SDK issue with a coding agent or emit a redacted triage brief (`--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`)
-- **Invite** (`fluxerly invite <applicationId>`): Build a Fluxer bot installation URL offline from permission names, a decimal bitfield or least-privilege inspection of a bot file (`--permissions <value>`, `--from <file>`, `--instance <url>`)
+- **Invite** (`fluxerly invite <applicationId>`): Build a Fluxer bot installation URL offline from permission names, a decimal bitfield or least-privilege inspection of a bot and local imports (`--permissions <value>`, `--from <file>`, `--instance <url>`). Omit the application ID for `--from bot.ts --check --json`

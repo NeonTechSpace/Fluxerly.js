@@ -10,14 +10,18 @@
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { newAgentsFile, writeAgentsSection, type AgentsPackageManager } from "./agents-section.js"
+import {
+    starterBots,
+    starterEnvTemplate,
+    starterScripts,
+    starterTests,
+    starterTestSource,
+    starterTsconfig,
+    type StarterExample,
+    type StarterTemplate,
+} from "./starter-data.js"
 
-/** The starters init writes, in the order the prompt offers them */
-export const starterTemplates = ["js", "ts", "effect"] as const
-export type StarterTemplate = (typeof starterTemplates)[number]
-
-/** The shipped example projects init can scaffold */
-export const starterExamples = ["starter", "small-bot", "moderation", "reaction-roles", "tickets", "welcome"] as const
-export type StarterExample = (typeof starterExamples)[number]
+export { starterExamples, starterTemplates, type StarterExample, type StarterTemplate } from "./starter-data.js"
 
 /** Optional package manager and example selection for writeStarterProject */
 export interface StarterWriteOptions {
@@ -39,121 +43,23 @@ export class StarterConflictError extends Error {
 // Each example ships bot.js, bot.ts and bot-effect.ts in examples/<name>, read from the installed package so init
 // writes the same bots the documentation shows. Each bot exports its options without the token, so its test can run
 // them through createTestBot without a token or a network
-const starterBots = { js: "bot.js", ts: "bot.ts", effect: "bot-effect.ts" } satisfies Record<StarterTemplate, string>
-const starterTests = {
-    js: "bot.test.js",
-    ts: "bot.test.ts",
-    effect: "bot-effect.test.ts",
-} satisfies Record<StarterTemplate, string>
-
 const starterBot = (packageRoot: string, example: StarterExample, template: StarterTemplate) =>
     readFileSync(join(packageRoot, "examples", example, starterBots[template]), "utf8")
 
-const defaultTest = (botFile: string) => `import assert from "node:assert/strict"
-import { test } from "node:test"
-import { createTestBot } from "@neontechspace/fluxerly/testing"
-import { bot } from "./${botFile}"
-
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the bot answers !ping with Pong! and ignores other messages", async () => {
-    await using testBot = createTestBot(bot)
-    await testBot.ready()
-
-    // The say method sends a message as a user and returns the messages the bot sent in response
-    const replies = await testBot.say("!ping")
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
-    assert.deepEqual(testBot.failures(), [])
-    assert.deepEqual(replies.map((message) => message.content), ["Pong!"])
-    assert.deepEqual(await testBot.say("hello"), [])
-})
-`
-
-const effectTest = `import assert from "node:assert/strict"
-import { test } from "node:test"
-import { Effect } from "effect"
-import { createTestBot } from "@neontechspace/fluxerly/effect/testing"
-import { bot } from "./bot.ts"
-
-// createTestBot runs the bot against an in-memory Fluxer, so no token or network is needed
-test("the bot answers !ping with Pong! and ignores other messages", async () => {
-    // Effect.scoped shuts the test bot down once the conversation ends
-    const { ping, hello } = await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const testBot = yield* createTestBot(bot)
-                yield* testBot.ready()
-                // The say method sends a message as a user and returns the messages the bot sent in response
-                return { ping: yield* testBot.say("!ping"), hello: yield* testBot.say("hello") }
-            }),
-        ),
-    )
-
-    assert.deepEqual(ping.map((message) => message.content), ["Pong!"])
-    assert.deepEqual(hello, [])
-})
-`
-
-// Node.js runs .ts files directly by removing their types, so the scripts need no build step. Removing types checks
-// nothing, so a TypeScript starter also gets a check script that runs the compiler.
-// The dev script restarts the bot when a file changes. Node.js stops the running bot with SIGTERM and waits for it to
-// exit, and runBot then closes the connection with code 1000, which ends the Fluxer session instead of leaving it open.
-// The test script ends a test that never settles: The timeout fails the test, and only forcing the exit stops the process
 const packageJson = (botFile: string) =>
     `${JSON.stringify(
         {
             private: true,
             type: "module",
-            scripts: {
-                start: `node --env-file-if-exists=.env ${botFile}`,
-                dev: `node --watch --env-file-if-exists=.env ${botFile}`,
-                test: "node --test --test-timeout=30000 --test-force-exit",
-                ...(botFile.endsWith(".ts") ? { check: "tsc" } : {}),
-            },
+            scripts: starterScripts(botFile),
         },
         null,
         2,
     )}\n`
 
-// TypeScript only checks the code, for editors and the check script. The last three settings keep it in a form Node.js
-// can run directly
-const tsconfig = `${JSON.stringify(
-    {
-        compilerOptions: {
-            target: "ES2024",
-            module: "NodeNext",
-            types: ["node"],
-            strict: true,
-            noEmit: true,
-            allowImportingTsExtensions: true,
-            verbatimModuleSyntax: true,
-            erasableSyntaxOnly: true,
-        },
-    },
-    null,
-    4,
-)}\n`
-
 function starterTest(packageRoot: string, example: StarterExample, template: StarterTemplate): string {
     const shippedPath = join(packageRoot, "examples", example, starterTests[template])
-    if (existsSync(shippedPath)) {
-        const source = readFileSync(shippedPath, "utf8")
-        return template === "effect" ? source.replace(/(["'])\.\/bot-effect\.ts\1/g, "$1./bot.ts$1") : source
-    }
-    if (template === "js") return defaultTest("bot.js")
-    return template === "ts" ? defaultTest("bot.ts") : effectTest
-}
-
-const exampleEnvLines: Readonly<Record<StarterExample, readonly string[]>> = {
-    starter: ["FLUXER_BOT_TOKEN="],
-    "small-bot": ["FLUXER_BOT_TOKEN=", "# WELCOME_CHANNEL_ID="],
-    moderation: ["FLUXER_BOT_TOKEN="],
-    tickets: ["FLUXER_BOT_TOKEN=", "TICKET_CATEGORY_ID=", "TICKET_STAFF_ROLE_ID="],
-    welcome: ["FLUXER_BOT_TOKEN=", "WELCOME_CHANNEL_ID=", "# WELCOME_ROLE_ID="],
-    "reaction-roles": ["FLUXER_BOT_TOKEN=", "ROLE_CHANNEL_ID=", "ROLE_MESSAGE_ID=", "ROLE_ID=", "# ROLE_EMOJI=✅"],
-}
-
-function starterEnvTemplate(example: StarterExample): string {
-    return `${exampleEnvLines[example].join("\n")}\n`
+    return starterTestSource(readFileSync(shippedPath, "utf8"), template)
 }
 
 /** The files init writes for a template and example, in the order it reports them */
@@ -180,7 +86,7 @@ function starterFiles(
         ])
     return new Map([
         ["package.json", packageJson("bot.ts")],
-        ["tsconfig.json", tsconfig],
+        ["tsconfig.json", starterTsconfig],
         ["bot.ts", starterBot(packageRoot, example, template)],
         ["bot.test.ts", starterTest(packageRoot, example, template)],
         ...shared(),

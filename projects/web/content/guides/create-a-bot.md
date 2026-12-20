@@ -4,7 +4,7 @@ navTitle: Create a bot
 description: Create the application, copy its token and invite the bot to a community
 ---
 
-A Fluxer bot is an application with its own bot account. This page creates the application, keeps its token private and adds the bot to a community, which is what the API calls a [guild](/docs/glossary/#guild). The [quick start](/docs/quick-start/) then makes the bot answer its first command
+To try a command without a Fluxer account, start with the [Playground](/playground/#commands) or [test a bot locally](/docs/quick-start/#test-locally). To run a live bot, create a Fluxer application, save its token and invite the bot to a community, which the API calls a [guild](/docs/glossary/#guild)
 
 ## What is needed
 
@@ -40,7 +40,9 @@ A token has the form `<application_id>.<secret>`, so the part before the dot is 
 
 ## 3. Invite the bot to a community
 
-An invite link opens Fluxer's page for adding the bot to a community. The quick start needs three [permissions](/docs/guilds-and-permissions/):
+An invite link opens Fluxer's page for adding the bot to a community. A bot that opens tickets or manages roles needs more access than a ping bot. For a generated project, run [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) with the public application ID and `--from bot.ts` or `--from bot.js`. Review the estimated permissions before approving the invite
+
+The default quick start needs three [permissions](/docs/guilds-and-permissions/):
 
 - `ViewChannel`, to see the channel where a command is typed
 - `SendMessages`, to reply

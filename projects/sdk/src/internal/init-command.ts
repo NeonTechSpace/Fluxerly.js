@@ -21,6 +21,7 @@ import {
     type CliStreamLike,
     type CliTheme,
 } from "./cli-theme.js"
+import { starterSettings } from "./starter-data.js"
 import {
     StarterConflictError,
     starterExamples,
@@ -576,20 +577,27 @@ function nextSteps(
     const { run, check, watch, cli } = managers[manager]
     const cmd = (text: string) => (theme.capabilities.color === "none" ? text : theme.cyanLight(text))
     const guideLink = theme.capabilities.color === "none" ? createBotGuide : theme.cyan(createBotGuide)
-    const exampleInputs: Partial<Record<StarterExample, string>> = {
+    const exampleInputs: Record<StarterExample, string> = {
         welcome: ":emit GUILD_MEMBER_ADD",
         tickets: "!ticket",
         "reaction-roles": ":react 100 ✅",
         starter: "!ping",
+        "small-bot": "!greet Ada",
+        moderation: "!clear 1",
     }
-    const exampleInput = exampleInputs[example]
+    const botFile = template === "js" ? "bot.js" : "bot.ts"
+    const required = starterSettings[example].required.join(", ")
+    const roleHint =
+        example === "welcome"
+            ? `\n   With WELCOME_ROLE_ID, add ${cmd("--permissions ManageRoles")} to the invite command`
+            : ""
     const steps = [
         ...(install
             ? [[`Install ${installed[template]}:`, ...install.map((args) => `   ${cmd(args.join(" "))}`)].join("\n")]
             : []),
-        `Test and explore offline without a token or IDs: ${cmd(`${run} test`)}, ${cmd(`${cli} simulate`)} or ${cmd(`${cli} dev`)}${exampleInput ? `\n   Try ${cmd(exampleInput)} in the simulator` : ""}`,
+        `Test offline without a token or IDs: ${cmd(`${run} test`)}\n   Explore in a browser with ${cmd(`${manager} run playground`)} or run ${cmd(`${manager} run simulate`)} and try ${cmd(exampleInputs[example])}`,
         ...(template === "js" ? [] : [`Check the types: ${cmd(check)}`]),
-        `For a live bot, set FLUXER_BOT_TOKEN and any required IDs in .env, build an invite link with ${cmd(`${cli} invite <applicationId>`)}, and verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
+        `For a live bot, set ${required} in .env\n   Check the settings with ${cmd(`${cli} doctor --launch`)}\n   Build an invite with ${cmd(`${cli} invite <applicationId> --from ${botFile}`)}${roleHint}\n   Verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
         `Start the bot: ${cmd(`${run} start`)}\n   While changing the bot, ${cmd(watch)} restarts it after each saved change`,
     ]
     const heading = theme.capabilities.color === "none" ? "Next steps:" : theme.bold(theme.violet("Next steps:"))

@@ -1,41 +1,55 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { Permissions } from "@neontechspace/fluxerly"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
-import { bot } from "./bot.js"
+import { configureSimulate, simulateWorld } from "./bot.js"
 
-const starterRoleId = "100"
+for (const assignRole of [false, true]) {
+    const mode = assignRole ? "and assigns the starter role" : "without a role grant"
+    test(`a new member receives the welcome card ${mode}`, async () => {
+        const world = createTestWorld({
+            ...simulateWorld,
+            botPermissions: simulateWorld.botPermissions | (assignRole ? Permissions.ManageRoles : 0n),
+        })
+        const role = world.fixtures.role({ id: "100", name: "Newcomers", position: 1 })
+        world.roles.set(role.id, role)
+        const { bot } = configureSimulate({ world, starterRoleId: assignRole ? role.id : undefined })
+        const reported = []
+        await using testBot = createTestBot({
+            ...bot,
+            world,
+            onError: (report) => void reported.push(report.describe()),
+        })
+        await testBot.ready()
 
-test("a new member is welcomed with a mention and receives the starter role", async () => {
-    // The example logs failures through onError, so the test collects them to check that nothing failed
-    const reported = []
-    const world = createTestWorld()
-    process.env.WELCOME_CHANNEL_ID = world.channel.id
-    process.env.WELCOME_ROLE_ID = starterRoleId
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
-    testBot.rest.respond("PUT /guilds/:guild/members/:user/roles/:role", {})
-    await testBot.ready()
-    const newcomer = world.fixtures.user({ id: world.fixtures.nextId(), username: "newcomer" })
-
-    testBot.emit("GUILD_MEMBER_ADD", world.fixtures.member({ user: newcomer }))
-    await testBot.idle()
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
-    assert.deepEqual(testBot.failures(), [])
-    assert.deepEqual(reported, [])
-    const [welcome, grant] = testBot.requests().filter((request) => request.method !== "GET")
-    assert.equal(welcome?.path, `/channels/${world.channel.id}/messages`)
-    // Request bodies are JSON in Fluxer's wire shape
-    const message = welcome?.body
-    assert.equal(message.content, `Welcome, <@${newcomer.id}>!`)
-    // Only the new member is notified
-    assert.deepEqual(message.allowed_mentions.users, [newcomer.id])
-    assert.equal(grant?.path, `/guilds/${world.guild.id}/members/${newcomer.id}/roles/${starterRoleId}`)
-})
+        const newcomer = world.personas.member
+        testBot.emit("GUILD_MEMBER_ADD", newcomer.member)
+        await testBot.idle()
+        assert.deepEqual(testBot.failures(), [])
+        assert.deepEqual(reported, [])
+        const sent = testBot.requests().filter((request) => request.method !== "GET")
+        const [welcome, grant] = sent
+        assert.equal(sent.length, assignRole ? 2 : 1)
+        assert.equal(welcome?.path, `/channels/${world.channel.id}/messages`)
+        // Only the new member should be notified
+        const message = welcome?.body
+        assert.deepEqual(message.allowed_mentions.users, [newcomer.user.id])
+        const [card] = world.messages.values()
+        assert.equal(card?.content, `Welcome, <@${newcomer.user.id}>!`)
+        assert.partialDeepStrictEqual(card?.embeds[0], {
+            title: "Welcome!",
+            description: "Read the rules, pick a nickname and say hello",
+        })
+        if (assignRole)
+            assert.equal(grant?.path, `/guilds/${world.guild.id}/members/${newcomer.user.id}/roles/${role.id}`)
+        assert.equal(world.members.get(newcomer.user.id)?.roles.includes(role.id), assignRole)
+    })
+}
 
 test("joining bots and joins in other communities get no welcome", async () => {
+    const world = createTestWorld(simulateWorld)
+    const { bot } = configureSimulate({ world })
     const reported = []
-    const world = createTestWorld()
-    process.env.WELCOME_CHANNEL_ID = world.channel.id
-    process.env.WELCOME_ROLE_ID = starterRoleId
     await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
     await testBot.ready()
 

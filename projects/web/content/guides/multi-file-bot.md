@@ -206,7 +206,13 @@ Run the test suite with a timeout and forced exit so an unsettled wait fails pro
 node --test --test-timeout=10000 --test-force-exit
 ```
 
-To try the same multi-file bot interactively in a terminal without connecting to Fluxer, launch the offline simulator against `bot.ts` (or `src/bot.ts` in the nested layout):
+Check setup and [invite permissions](/docs/cli/#build-an-installation-url-with-invite) across the bot's local imports before running it. Use `src/bot.ts` for the nested layout
+
+```command
+{"kind":"exec","command":"fluxerly audit bot.ts"}
+```
+
+To try the same multi-file bot in a terminal without connecting to Fluxer, launch the offline simulator
 
 ```sh
 npx --no fluxerly simulate bot.ts

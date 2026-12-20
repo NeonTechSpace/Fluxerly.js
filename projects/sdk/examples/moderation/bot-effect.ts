@@ -1,7 +1,7 @@
 // In a server that requires two-factor authentication for moderation, Fluxer refuses these commands with
 // HTTP 400 unless the account that owns the bot's application has two-factor authentication enabled
 import { Effect } from "effect"
-import { defineBot, describeError, format, guards, runBot } from "@neontechspace/fluxerly/effect"
+import { defineBot, describeError, format, guards, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 
 export const bot = defineBot({
     onError: (report) => Effect.logError(report.describe()),
@@ -104,6 +104,20 @@ export const bot = defineBot({
         },
     },
 })
+
+// Only the offline tests and simulators use this role
+export const simulateWorld = {
+    enforcePermissions: true,
+    botPermissions: permissionBits.from([
+        "ViewChannel",
+        "SendMessages",
+        "ReadMessageHistory",
+        "KickMembers",
+        "BanMembers",
+        "ModerateMembers",
+        "ManageMessages",
+    ]),
+}
 
 // Running this file starts the bot, while importing it from a test does not.
 // A failure that stops the bot, such as a rejected token, is logged and sets a failing exit code

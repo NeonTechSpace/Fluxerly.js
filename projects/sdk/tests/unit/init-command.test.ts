@@ -1,9 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { afterEach, expect, test } from "vitest"
+import { permissionBits } from "../../src/helpers.js"
+import { starterSettings } from "../../src/internal/starter-data.js"
 import { stripAnsi, visibleLength } from "../../src/internal/cli-theme.js"
 import {
     detectPackageManager,
@@ -373,6 +384,8 @@ test.each(
         expectedInstall(manager, template).map((command) => ({ ...command, cwd: result.project })),
     )
     expect(result.printed).toContain(`${scripts[manager]} test`)
+    expect(result.printed).toContain(`${manager} run playground`)
+    expect(result.printed).toContain(`${manager} run simulate`)
     expect(result.printed).toContain(`${scripts[manager]} start`)
     expect(result.printed).toContain(devScripts[manager])
     // Only a TypeScript starter has the check script, which a manager runs only through its run command
@@ -540,7 +553,13 @@ test.each(
         (["js", "ts", "effect"] as const).map((template) => [example, template] as const),
     ),
 )("--example %s with --template %s copies the shipped bot and matching test file", async (example, template) => {
-    const { outcome, project, errors } = await init(["--example", example, "--template", template, "--no-install"])
+    const { outcome, project, errors, printed } = await init([
+        "--example",
+        example,
+        "--template",
+        template,
+        "--no-install",
+    ])
     expect(outcome).toBe(0)
     expect(errors).toBe("")
     const botName = template === "js" ? "bot.js" : "bot.ts"
@@ -552,13 +571,31 @@ test.each(
     const writtenTest = readFileSync(join(project, testName), "utf8")
     expect(writtenTest).toContain(`./${botName}`)
     expect(writtenTest).not.toContain("./bot-effect.ts")
-    if (example !== "starter") {
-        const sourceTestFile = template === "effect" ? "bot-effect.test.ts" : testName
-        const expectedTest = readFileSync(join(sdk, "examples", example, sourceTestFile), "utf8").replace(
-            /(["'])\.\/bot-effect\.ts\1/g,
-            "$1./bot.ts$1",
-        )
-        expect(writtenTest).toBe(expectedTest)
+    const sourceTestFile = template === "effect" ? "bot-effect.test.ts" : testName
+    const expectedTest = readFileSync(join(sdk, "examples", example, sourceTestFile), "utf8").replace(
+        /(["'])\.\/bot-effect\.ts\1/g,
+        "$1./bot.ts$1",
+    )
+    expect(writtenTest).toBe(expectedTest)
+    expect(printed).toContain(`invite <applicationId> --from ${botName}`)
+    const { required, permissions } = starterSettings[example]
+    for (const key of required) expect(printed).toContain(key)
+    const env = readFileSync(join(project, ".env.example"), "utf8")
+    expect(env.split("\n").filter((line) => line && !line.startsWith("#"))).toEqual(required.map((name) => `${name}=`))
+
+    // Load the written bot against source even when the SDK has not been built
+    if (template === "effect") symlinkSync(join(sdk, "node_modules"), join(project, "node_modules"), "junction")
+    const entry = join(project, botName)
+    const source = readFileSync(entry, "utf8")
+        .replaceAll('"@neontechspace/fluxerly"', JSON.stringify(pathToFileURL(join(sdk, "src/index.ts")).href))
+        .replaceAll('"@neontechspace/fluxerly/effect"', JSON.stringify(pathToFileURL(join(sdk, "src/effect.ts")).href))
+    writeFileSync(entry, source)
+    const { simulateWorld, optionalBotPermissions } = await import(pathToFileURL(entry).href)
+    expect(simulateWorld).toMatchObject({ enforcePermissions: true, botPermissions: permissionBits.from(permissions) })
+    expect(permissionBits.hasAny(simulateWorld.botPermissions, ["Administrator"])).toBe(false)
+    if (example === "welcome") {
+        expect(optionalBotPermissions).toEqual({ WELCOME_ROLE_ID: ["ManageRoles"] })
+        expect(printed).toContain("--permissions ManageRoles")
     }
 })
 
@@ -659,6 +696,5 @@ test("init warns on Node below 26.13 without blocking scaffolding, detects exist
     expect(out).toContain("pnpm exec fluxerly agents --target all")
     expect(out).toContain("pnpm exec fluxerly invite")
     expect(out).toContain("pnpm exec fluxerly verify")
-    expect(out).toContain("pnpm exec fluxerly simulate")
-    expect(out).toContain("pnpm exec fluxerly dev")
+    expect(out).toContain("pnpm exec fluxerly doctor --launch")
 })

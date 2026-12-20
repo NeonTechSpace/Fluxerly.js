@@ -16,7 +16,9 @@ Save this as `bot.js`, or `bot.ts` for TypeScript, in the quick start's folder. 
 
 ## Run it
 
-Start the bot with the `.env` file from the [quick start](/docs/quick-start/), or with the project's start script:
+Select **Open in Playground**, then **Run** and **Events** → **Member Joined**. The simulation uses its default channel for the greeting. In the [terminal simulator](/docs/cli/#simulate-a-bot-offline-with-simulate), send `:emit GUILD_MEMBER_ADD` to try the same action
+
+For a live connection, start the bot with the `.env` file from the [quick start](/docs/quick-start/) or use the project's start script
 
 ```command
 {"kind":"run","command":"node --env-file=.env bot.js"}
@@ -29,7 +31,7 @@ FLUXER_BOT_TOKEN=paste-the-token-here
 WELCOME_CHANNEL_ID=paste-the-channel-id-here
 ```
 
-Without `WELCOME_CHANNEL_ID`, the bot prints a note at startup and runs everything else. Then try it in a channel the bot can read and reply to:
+Without `WELCOME_CHANNEL_ID`, the live bot prints a note at startup and runs everything else. Try the commands in a channel the bot can read and reply to
 
 - Send `!help` to list the commands
 - Send `!ping` to get **Pong!**

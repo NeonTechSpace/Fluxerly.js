@@ -5,24 +5,17 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { agentsSection, AgentsSectionError, between, end, start } from "./agents-template.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 
-const start = "<!-- fluxerly:start -->"
-const end = "<!-- fluxerly:end -->"
-const rulesStart = "<!-- fluxerly-rules:start -->"
-const rulesEnd = "<!-- fluxerly-rules:end -->"
+export { AgentsSectionError }
 
 /** Outcome of one run, with the notes to print for the user */
 export interface AgentsSectionResult {
     readonly status: "created" | "added" | "updated" | "current"
     readonly file: string
     readonly notes: readonly string[]
-}
-
-/** Thrown when AGENTS.md or the packaged guide cannot be updated safely, so no file was changed */
-export class AgentsSectionError extends Error {
-    override readonly name = "AgentsSectionError"
 }
 
 /** A package manager that can install and run the SDK */
@@ -40,32 +33,6 @@ function localAgentsCommand(project: string, manager: AgentsPackageManager = "np
         pnpm: "pnpm exec fluxerly agents",
         bun: "bunx --no-install fluxerly agents",
     }[manager]
-}
-
-function between(text: string, open: string, close: string, where: string) {
-    const first = text.indexOf(open)
-    const last = text.indexOf(close)
-    if (first < 0 && last < 0) return undefined
-    if (first < 0 || last < first || text.indexOf(open, first + 1) >= 0 || text.indexOf(close, last + 1) >= 0)
-        throw new AgentsSectionError(`${where} must contain exactly one ${open} followed by one ${close}`)
-    return { first, last: last + close.length, inner: text.slice(first + open.length, last) }
-}
-
-/** Build the section for one SDK version from the rules in the packaged agent guide */
-function agentsSection(guide: string, version: string, command: string) {
-    const rules = between(guide, rulesStart, rulesEnd, "The packaged agent guide")
-    if (!rules) throw new AgentsSectionError("The packaged agent guide has no rules section")
-    return [
-        start,
-        "## Fluxerly",
-        "",
-        `These rules come from @neontechspace/fluxerly ${version}. When \`node_modules/@neontechspace/fluxerly/package.json\` shows another version, run \`${command}\` to refresh this section`,
-        "",
-        "Read `node_modules/@neontechspace/fluxerly/agents/AGENTS.md` for the complete guide before writing code with the SDK. Its task map names the declaration file for each common task",
-        "",
-        rules.inner.trim(),
-        end,
-    ].join("\n")
 }
 
 /** The section for `project` built from the installed package at `packageRoot` */
