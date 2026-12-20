@@ -1,5 +1,5 @@
 /**
- * Runs `fluxerly doctor [--dir <folder>] [--json] [--strict]`: An offline environment and project verifier for
+ * Runs `fluxerly doctor [--dir <folder>] [--json] [--strict] [--offline | --launch]`: A project verifier for
  * Fluxerly bots. Checks Node.js version, ESM module setup, installed SDK/TypeScript/Effect versions, tsconfig.json,
  * static imports, agent instructions, .gitignore protection and .env key presence and permissions without exposing
  * secret values or contacting Fluxer
@@ -64,6 +64,7 @@ export interface ProjectFacts {
 }
 
 export interface DoctorInspectOptions {
+    readonly mode?: "offline" | "launch"
     readonly readEnvFile?: boolean
     readonly env?: Readonly<Record<string, string | undefined>>
     readonly platform?: NodeJS.Platform
@@ -627,6 +628,44 @@ export function readDotEnvToken(project: string): DotEnvTokenResult {
 
 function readEnvFileTokenState(project: string): EnvFileTokenState {
     return readDotEnvToken(project).state
+}
+
+// Starter templates use blank assignments for required settings, comments for optional ones.
+// Only report setting names. In particular, never put a token or a user-supplied ID into a diagnostic.
+function launchSettings(project: string, env: Readonly<Record<string, string | undefined>>): DoctorCheck[] {
+    const required = new Set(["FLUXER_BOT_TOKEN"])
+    const settings = new Map<string, string>()
+    for (const file of [".env.example", ".env"]) {
+        const path = join(project, file)
+        if (!existsSync(path)) continue
+        let text: string
+        try {
+            text = readFileSync(path, "utf8")
+        } catch {
+            // allow-silent: Report the filename without including the file contents or the OS error
+            return [{ id: "launch-settings", status: "fail", message: `Cannot read ${file} for launch checks` }]
+        }
+        for (const line of text.split(/\r?\n/)) {
+            const entry = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(.*)$/.exec(line)
+            if (!entry) continue
+            const key = entry[1]!
+            const value = parseDotEnvValue(entry[2]!)
+            if (file === ".env") settings.set(key, value)
+            else if (!value) required.add(key)
+        }
+    }
+    const checks: DoctorCheck[] = []
+    for (const key of required) {
+        const value = (env[key] ?? settings.get(key))?.trim()
+        const id = key === "FLUXER_BOT_TOKEN" ? "env-token" : `launch-${key}`
+        if (!value) checks.push({ id, status: "fail", message: `Set ${key} before starting the bot` })
+        else if (key === "FLUXER_BOT_TOKEN" && /^(?:bot|bearer)\s+/i.test(value))
+            checks.push({ id, status: "fail", message: "Use the raw FLUXER_BOT_TOKEN without an authorization prefix" })
+        else if (key.endsWith("_ID") && !/^[1-9]\d*$/.test(value))
+            checks.push({ id, status: "fail", message: `Set ${key} to a positive decimal ID` })
+        else checks.push({ id, status: "pass", message: `${key} is set` })
+    }
+    return checks
 }
 
 function readShellTokenState(
@@ -1997,7 +2036,11 @@ export function inspectProject(
     checks.push(...checkSourceImports(project, sourceFiles, manifest, peerRange))
     checks.push(...checkAgents(project, packageRoot, installedSdkDir))
     checks.push(checkGitignore(project))
-    checks.push(...checkEnvToken(project, options))
+    if (options?.mode) {
+        if (options.mode === "launch") checks.push(...launchSettings(project, options.env ?? process.env))
+        const permissions = checkEnvPermissions(project, options.platform ?? process.platform)
+        if (permissions) checks.push(permissions)
+    } else checks.push(...checkEnvToken(project, options))
 
     return { ok: checks.every((check) => check.status !== "fail"), checks }
 }
@@ -2135,11 +2178,18 @@ function groupChecksBySection(
     ).filter((section) => section.checks.length > 0)
 }
 
-function parseDoctorArguments(
-    args: readonly string[],
-): { readonly asJson: boolean; readonly strict: boolean; readonly dir?: string } | "help" | { readonly error: string } {
+function parseDoctorArguments(args: readonly string[]):
+    | {
+          readonly asJson: boolean
+          readonly strict: boolean
+          readonly dir: string | undefined
+          readonly mode: DoctorInspectOptions["mode"]
+      }
+    | "help"
+    | { readonly error: string } {
     let asJson = false
     let strict = false
+    let mode: DoctorInspectOptions["mode"]
     let dir: string | undefined
     for (let index = 0; index < args.length; index += 1) {
         const arg = args[index] ?? ""
@@ -2153,6 +2203,10 @@ function parseDoctorArguments(
             if (inlineValue !== undefined) return { error: "The --strict option does not take a value" }
             if (strict) return { error: "The --strict option was passed more than once" }
             strict = true
+        } else if (flag === "--offline" || flag === "--launch") {
+            if (inlineValue !== undefined) return { error: `The ${flag} option does not take a value` }
+            if (mode !== undefined) return { error: "Choose only one of --offline and --launch" }
+            mode = flag === "--offline" ? "offline" : "launch"
         } else if (flag === "--dir") {
             if (dir !== undefined) return { error: "The --dir option was passed more than once" }
             const { value, nextIndex } = readOptionValue(args, index, inlineValue)
@@ -2164,7 +2218,7 @@ function parseDoctorArguments(
             return { error: `Unknown argument "${arg}" for doctor` }
         }
     }
-    return dir === undefined ? { asJson, strict } : { asJson, strict, dir }
+    return { asJson, strict, dir, mode }
 }
 
 function writePlainDoctorReport(
@@ -2252,7 +2306,40 @@ function validateTargetDirectory(targetProject: string): string | undefined {
     return undefined
 }
 
-/** Run `fluxerly doctor [--dir <folder>] [--json] [--strict]` and return its exit code, "help" or "usage" */
+/** Shared strictness and version reporting for doctor and the offline audit */
+export function projectReport(
+    targetProject: string,
+    environment: DoctorEnvironment,
+    strict: boolean,
+    mode?: DoctorInspectOptions["mode"],
+): DoctorJsonReport {
+    const nodeVersion = environment.nodeVersion ?? process.versions.node
+    const report = inspectProject(targetProject, environment.packageRoot, nodeVersion, {
+        ...(mode === undefined ? {} : { mode }),
+        ...(environment.env === undefined ? {} : { env: environment.env }),
+        ...(environment.platform === undefined ? {} : { platform: environment.platform }),
+    })
+    const summary = summarizeChecks(report.checks)
+    const ok = summary.fail === 0 && (!strict || summary.warn === 0)
+    const sdkManifest = readJson(join(environment.packageRoot, "package.json"))
+    const cliVersion = typeof sdkManifest?.version === "string" ? sdkManifest.version : undefined
+
+    const installedSdkVersion = installedPackageVersion(targetProject, "@neontechspace/fluxerly")
+    return {
+        schemaVersion: 1,
+        ok,
+        summary,
+        versions: {
+            cli: cliVersion ?? null,
+            installedSdk: installedSdkVersion ?? null,
+            node: nodeVersion,
+            pinnedFluxerCommit,
+        },
+        checks: report.checks,
+    }
+}
+
+/** Run `fluxerly doctor` and return its exit code, "help" or "usage" */
 export function runDoctor(args: readonly string[], environment: DoctorEnvironment): 0 | 1 | "usage" | "help" {
     const writeError = createCliErrorWriter(environment.errorOutput, {
         env: environment.env,
@@ -2265,7 +2352,7 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
         writeError(parsed.error)
         return "usage"
     }
-    const { asJson, strict, dir } = parsed
+    const { asJson, strict, dir, mode } = parsed
     const targetProject =
         dir !== undefined ? (isAbsolute(dir) ? dir : resolve(environment.project, dir)) : environment.project
     if (dir !== undefined) {
@@ -2276,47 +2363,26 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
         }
     }
 
-    const nodeVersion = environment.nodeVersion ?? process.versions.node
-    const report = inspectProject(targetProject, environment.packageRoot, nodeVersion, {
-        ...(environment.env === undefined ? {} : { env: environment.env }),
-        ...(environment.platform === undefined ? {} : { platform: environment.platform }),
-    })
-    const summary = summarizeChecks(report.checks)
-    const ok = summary.fail === 0 && (!strict || summary.warn === 0)
-    const sdkManifest = readJson(join(environment.packageRoot, "package.json"))
-    const cliVersion = typeof sdkManifest?.version === "string" ? sdkManifest.version : undefined
-
+    const payload = projectReport(targetProject, environment, strict, mode)
+    const { summary, ok } = payload
     if (asJson) {
-        const installedSdkVersion = installedPackageVersion(targetProject, "@neontechspace/fluxerly")
-        const payload: DoctorJsonReport = {
-            schemaVersion: 1,
-            ok,
-            summary,
-            versions: {
-                cli: cliVersion ?? null,
-                installedSdk: installedSdkVersion ?? null,
-                node: nodeVersion,
-                pinnedFluxerCommit,
-            },
-            checks: report.checks,
-        }
         environment.output.write(`${JSON.stringify(payload, null, 2)}\n`)
         return ok ? 0 : 1
     }
 
     const theme = createCliTheme(environment.output, { env: environment.env, platform: environment.platform })
     if (theme.capabilities.color === "none") {
-        writePlainDoctorReport(environment.output, report.checks, summary, strict)
+        writePlainDoctorReport(environment.output, payload.checks, summary, strict)
         return ok ? 0 : 1
     }
 
     writeTtyDoctorReport({
         output: environment.output,
         theme,
-        checks: report.checks,
+        checks: payload.checks,
         summary,
         strict,
-        cliVersion,
+        cliVersion: payload.versions.cli ?? undefined,
         targetProject,
         home: environment.homedir ?? homedir(),
     })

@@ -1,20 +1,25 @@
 ---
 title: Use the Fluxerly CLI
 navTitle: CLI
-description: Scaffold bots, check setup offline, verify tokens, simulate or hot-reload locally, look up error codes, triage failures, build invites and sync agent rules
+description: Run fluxerly audit --json to check setup and invite permissions offline. Use fluxerly doctor --launch to find missing settings before connecting
 search:
     - fluxerly doctor
+    - fluxerly audit
+    - audit --json
     - fluxerly verify
     - fluxerly simulate
     - fluxerly dev
     - fluxerly codes
     - fluxerly triage
     - fluxerly invite
+    - invite --check
     - fluxerly agents
     - command line
 ---
 
-The `@neontechspace/fluxerly` package ships the `fluxerly` CLI with subcommands for scaffolding, checking, verifying, simulating, hot-reload development, error code lookup, triage, invites and agent rules (`init`, `doctor`, `verify`, `simulate`, `dev`, `codes`, `triage`, `invite` and `agents`). Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands run even on Node.js older than 26.13 so version mismatches report cleanly instead of crashing on load
+The `@neontechspace/fluxerly` package includes the `fluxerly` CLI. Start with `init`, check the project with `audit` and try the bot with `simulate` in a terminal or `dev` in a browser. All four work without a bot token
+
+Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands run even on Node.js older than 26.13 so version mismatches report cleanly
 
 Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm. The [CLI tools feature overview](/cli/) summarizes each subcommand with example terminal output
 
@@ -42,7 +47,7 @@ When run on Node.js older than 26.13, `init` still writes the project files and 
 Check project setup offline without printing secrets or contacting Fluxer. The `doctor` command verifies Node.js, ESM, `tsconfig.json` (catching legacy `moduleResolution` values such as `node`, `node10` or `classic`), TypeScript 7, `@types/node`, Effect peer range and local or hoisted `node_modules` drift. It also flags forbidden `require()` calls, deep `/dist/` or `/src/` imports, stale agent rule files, `.gitignore` gaps and unsafe `.env` token prefixes or file permissions (`chmod 600 .env`):
 
 ```command
-{"kind":"exec","command":"fluxerly doctor"}
+{"kind":"exec","command":"fluxerly doctor --offline --strict"}
 ```
 
 Available options:
@@ -50,6 +55,22 @@ Available options:
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--json`: Prints structured JSON check results (`schemaVersion`, `ok`, `summary`, `versions`, `checks`) for scripts or CI
 - `--strict`: Exits non-zero when warnings or failures are found
+- `--offline`: Skips credential checks so a project can pass without a token. File permission checks still apply to an existing `.env`
+- `--launch`: Requires `FLUXER_BOT_TOKEN` and values for blank, uncommented settings in `.env.example`. Names ending in `_ID` require decimal IDs
+
+Choose either `--offline` or `--launch`. Both run locally. Only `verify` checks a token against Fluxer
+
+## Check a project with audit
+
+Run the strict offline setup checks and inspect [invite permissions](/docs/cli/#build-an-installation-url-with-invite) together. The default check reads the source without running the bot
+
+```command
+{"kind":"exec","command":"fluxerly audit --json"}
+```
+
+Pass an entry such as `bot.ts` if automatic detection picks the wrong file. Use `--dir <folder>` to check another project. Review any gaps between the permissions the bot declares and those its code appears to use
+
+For a trusted project, add `--script session.sim` to also [simulate a recorded set of steps](/docs/cli/#run-a-script). Simulation executes local code, including imports. The SDK supplies a fake Fluxer server, but application code can still access files, the network and environment variables
 
 ## Verify credentials on demand with verify
 
@@ -70,7 +91,7 @@ Available options:
 
 ## Simulate a bot offline with simulate
 
-Boot a bot entry file interactively against a seeded in-memory `TestWorld` with no token, network or Fluxer account:
+Run a trusted bot against an in-memory `TestWorld` without a token or Fluxer account. Generated projects also provide `npm run simulate`
 
 ```command
 {"kind":"exec","command":"fluxerly simulate"}
@@ -78,29 +99,41 @@ Boot a bot entry file interactively against a seeded in-memory `TestWorld` with 
 
 Type a message to send it as the active persona. Only delivered replies get a message ID. For example, after `:fault 403`, the starter's `!ping` shows one attempt and zero deliveries. After `:fault 429`, the retry delivers one reply. The `:react last` command always targets the last delivered reply
 
-The generated examples use local fixtures in `simulate`, `dev` and exported tests. Live startup still requires the settings in `.env`
+Generated examples supply local roles, channels and permission settings for `simulate`, `dev` and exported tests. Live startup still requires the settings in `.env`. Without an explicit `simulateWorld` or `bot.world`, the simulator estimates bot permissions from the source as `invite --from` does
 
 - In **Welcome**, `:emit GUILD_MEMBER_ADD` sends a join event for the seeded member
-- In **Tickets**, `!ticket` opens a channel. After `:clock +1m`, another `!ticket` finds the open channel
+- In **Tickets**, send `!ticket` as a member, then check [who can access the new channel](/docs/cli/#run-a-script)
 - In **Reaction roles**, `:react 100 ✅` requests the notification role and `:react 100 ✅ remove` removes it
 
 ### Run a Script
 
-Save one message or command per line in `session.sim`. Empty lines and lines starting with `#` are ignored
+Save one message or command per line in `session.sim`. Empty lines and lines starting with `#` are ignored. This **Tickets** session opens a private channel, lists channels visible to a different member and closes the ticket as a moderator
+
+```text
+:persona member
+!ticket
+:channel last
+:persona outsider
+:channel
+:persona moderator
+:channel last
+!close
+```
 
 ```command
 {"kind":"exec","command":"fluxerly simulate --script session.sim --strict --json --export session.test.ts"}
 ```
 
-An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
+Check the recorded channel access. The requester and moderator should see the ticket. The outsider should have no access. An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
 
-Both `--export` and `:export` refuse to overwrite existing files. The exported test imports the bot module and repeats the session's `simulateWorld` and `configureSimulate` setup, including REST fixtures
+Both `--export` and `:export` refuse to overwrite existing files. The exported test imports the bot and repeats its setup, including `simulateWorld`, `configureSimulate` and REST fixtures. It checks recorded effects such as reply destinations, channel access and role changes. Review those expectations before keeping the test. A recording can reproduce a bug just as easily as the intended behavior
 
-In strict mode, a one-shot HTTP fault can explain one matching failure in the step where it fired. The check still fails for a separate handler error or when multiple requests return the same failure status and the cause is ambiguous
+In strict mode, a one-shot HTTP fault can explain one matching failure in the step where it fired. The check still fails for a separate handler error or when multiple requests return the same failure status and the cause is ambiguous. A simulated HTTP 500 after a write can leave delivery unknown. Strict mode and the exported test reject an unconfirmed write even when the fault was intentional
 
 ### Simulator Commands
 
-- `:persona <owner|moderator|member|dm>` (or `:as`): Switches the speaking persona
+- `:persona <name>` (or `:as`): Switches to `owner`, `moderator`, `member`, `dm` or a custom persona in the world
+- `:channel [name|#name|id|last|default]`: Lists visible text channels, switches by name or ID, selects the last visible one or returns to the persona's default
 - `:react <id|last> <emoji> [add|remove]`: Emits a reaction add or remove event on a message
 - `:emit <TYPE> [json]`: Emits a custom gateway dispatch into the bot
 - `:fault <status> [METHOD /path]` and `:fault <disconnect|clear>`: Injects a one-shot HTTP fault (default `POST /channels/:id/messages`) or gateway disconnect, or clears active faults
@@ -108,7 +141,7 @@ In strict mode, a one-shot HTTP fault can explain one matching failure in the st
 - `:reload [fresh]` reads the bot and its relative ES module imports from disk while keeping the current `TestWorld`. The `fresh` option resets the world
 - `:rest [n]` and `:logs [n]`: Prints the most recent recorded REST requests or SDK log records
 - `:world` and `:reset`: Inspects seeded IDs or resets the simulated community
-- `:export [file]` prints a standalone `node:test` file that checks delivered replies. Supplying a filename saves it to disk instead
+- `:export [file]` prints a `node:test` file that checks the recorded session. Supplying a filename saves it to disk instead
 - `:help` and `:quit` (or `:exit`): Lists REPL commands or exits cleanly
 
 Available options:
@@ -118,20 +151,22 @@ Available options:
 - `--mode auto|default|effect`: Chooses default or Effect test execution mode (default `auto`)
 - `--persona owner|moderator|member|dm`: Sets the initial speaking persona
 - `--script <file>`: Replays lines from a script file non-interactively instead of opening a prompt
-- `--strict`: Exits with code 1 on invalid steps or unexpected bot failures, including failures reported to the bot's `onError` hook
-- `--json`: Prints one JSON report for a script or piped commands. It includes `schemaVersion`, `ok`, `mode`, `summary`, `steps`, `failures` and `errors`. Each step separates send `attempts` from `delivered` messages and records the HTTP requests. Each failure marks whether it was `expected`
+- `--strict`: Exits with code 1 on invalid steps, unexpected failures, observed capability violations or unconfirmed writes. Handling a failure with `onError` does not hide it from this check
+- `--json`: Prints one report for a script or piped commands. Check `permissions.complete` for gaps in permission inspection and `permissions.enforced` for enforcement. Each step separates `attempts` from `delivered` messages and reports the channel, effects, operations, cost warnings and capability violations. Each failure marks whether it was `expected`
 - `--export <file>` saves the session as a new `node:test` file on exit
 - `--debug`: Lowers the simulated client's log level to debug so `:logs` captures Debug records as well
 
 ## Develop interactively with dev
 
-The local playground and REST cost profiler run on `127.0.0.1` with a seeded in-memory `TestWorld`. Edits to the bot or its helpers in the entry folder reload the bot and its relative ES module imports. Installed packages stay loaded
+Open the local Playground on `127.0.0.1` for a trusted bot. In generated projects, `npm run playground` starts this simulator. The separate `npm run dev` script starts the live bot
 
 ```command
 {"kind":"exec","command":"fluxerly dev"}
 ```
 
-The browser UI exposes persona switching, fault injection, simulated clock controls, live REST, gateway and log timelines, one-click `node:test` export and per-turn REST cost warnings for excessive requests, duplicate `GET` reads and N+1 request loops
+Switch personas and channels, simulate a member joining, add or remove a reaction and inspect polls. For a custom gateway event, enter its name and JSON payload. The world view shows permissions. Chat reflects edits and deletions. Use the REST, gateway and log timelines to diagnose a missing reply, repeated reads or a separate request per member
+
+Saving the bot or a local helper reloads the code. The community state survives edits unless the initial world settings change. If a world factory reads a changed value from an imported file, use Reset to apply the new starting state. Export a `node:test` file first. A reset reloads the files, starts a new world and clears the recording
 
 Available options:
 
@@ -183,23 +218,29 @@ For manual diagnosis steps without an agent, see [troubleshooting](/docs/trouble
 
 ## Build an installation URL with invite
 
-Generate a Fluxer bot installation URL offline from a decimal application ID, validating every permission name locally:
+Check a bot's permissions before requesting an invite. No application ID is needed when using `--from` with `--check` or `--json`
 
 ```command
-{"kind":"exec","command":"fluxerly invite 1234567890123456789 --permissions ViewChannel,SendMessages,ReadMessageHistory"}
+{"kind":"exec","command":"fluxerly invite --from bot.ts --check --json"}
 ```
 
 Available options:
 
 - `--permissions <value>`: Accepts comma-separated permission names or a decimal bitfield
-- `--from <file>`: Inspects a JavaScript or TypeScript bot file offline to compute least-privilege permissions from declared `capabilities`, `requireBotPermissions` guards or inferred SDK calls without executing the file
+- `--from <file>`: Reads local JavaScript and TypeScript files, including imports and re-exports, without running them. Checks [`defineCapabilities` declarations](/docs/production-patterns/#declare-capabilities-and-audit-guilds-with-preflight), `requireBotPermissions` guards and SDK calls
+- `--check`: Requires `--from`. Fails if inspection is incomplete or a declaration omits a required permission
+- `--json`: Reports declared, inferred, missing and optional permissions, a decimal bitfield, warnings and the URL when available
 - `--instance <url>`: Targets a [self-hosted Fluxer instance](/docs/self-hosted/) origin instead of hosted Fluxer
 
-For example, derive permissions directly from a bot entry file:
+Declare a manifest separately from `defineBot`, for example `export const caps = defineCapabilities({ basePermissions: ["ViewChannel", "SendMessages", "ReadMessageHistory"] })`. Dynamic calls and installed dependencies can hide required permissions. Review the estimate and test the bot with [permission checks](/docs/testing/#seed-a-stateful-community-with-createtestworld) before granting access
+
+To generate the invite, replace the example number with the decimal application ID and choose the entry file (`bot.js` for JavaScript)
 
 ```command
 {"kind":"exec","command":"fluxerly invite 1234567890123456789 --from bot.ts"}
 ```
+
+The **Welcome** example declares `ManageRoles` as optional in `optionalBotPermissions`. The check does not read `.env`. When `WELCOME_ROLE_ID` is set, add `--permissions ManageRoles` to the invite command
 
 See [create a bot](/docs/create-a-bot/#3-invite-the-bot-to-a-community) for application setup and community authorization steps
 

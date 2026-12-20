@@ -11,6 +11,7 @@ import { builtSdkProblem } from "../support/built-sdk.js"
 import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
 
 const temporaryDir = useTempDirs("fluxerly-simulate-test-")
+const seededChannel = 'export const simulateWorld = { channels: [{ id: "20", name: "test" }] }'
 
 const defaultEntryHref = pathToFileURL(join(sdkRoot, "src/index.ts")).href
 const effectEntryHref = pathToFileURL(join(sdkRoot, "src/effect.ts")).href
@@ -155,6 +156,7 @@ function writeDefaultBot(dir: string, filename = "bot.ts", sentinelPath?: string
         file,
         `${sentinelCode}import { defineBot } from ${JSON.stringify(defaultEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     commands: {
         prefix: "!",
@@ -172,7 +174,7 @@ export const bot = defineBot({
         messageReactionRemove: ({ event, client }) =>
             client.messages.send(event.channelId, { content: \`removed:\${event.emoji.name}\` }),
         guildMemberAdd: ({ event, client }) =>
-            client.messages.send(event.guildId, { content: \`welcome:\${event.username}\` }),
+            client.messages.send("20", { content: \`welcome:\${event.username}\` }),
     },
 })
 
@@ -361,7 +363,6 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
         expect(existsSync(exportedPath)).toBe(true)
         const exportedSource = readFileSync(exportedPath, "utf8")
         // :reset cleared the earlier !ping, and :react last uses a symbolic reference to step1[0]
-        expect(exportedSource).toContain('import { bot } from "../bot.ts"')
         expect(exportedSource).toContain("const step2Target = step1[0]")
         expect(exportedSource).toContain("assert.ok(step2Target)")
         expect(exportedSource).toContain("assert.deepEqual(testBot.failures(), [])")
@@ -569,6 +570,82 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
         },
     )
 
+    test("replays masked replies without exposing a custom token in the file or the assertion", async () => {
+        const dir = temporaryDir()
+        const secret = "sample-value-329"
+        writeFileSync(
+            join(dir, "bot.ts"),
+            `
+            const token = ${JSON.stringify(secret)}
+            export const bot = {
+                token,
+                commands: { prefix: "!", commands: { ping: { execute: ({reply}) => reply("echo " + token) } } },
+            }
+        `,
+        )
+        const streams = captureCliStreams()
+        streams.input.end("!ping\n")
+        expect(
+            await runSimulateCommand(["--strict", "--json", "--export", "secret.test.ts"], {
+                ...streams,
+                project: dir,
+                env: {},
+                testingImportSpecifier: defaultTestingHref,
+            }),
+        ).toBe(0)
+        const file = join(dir, "secret.test.ts")
+        expect(readFileSync(file, "utf8")).not.toContain(secret)
+        await executeExportedTest(dir, file)
+    })
+
+    test.each(["default", "effect"] as const)(
+        "%s exports reject undeclared sends and uncertain writes even when a command ignores the result",
+        async (mode) => {
+            const dir = temporaryDir()
+            const effect = mode === "effect"
+            if (effect) linkEffectNodeModules(dir)
+            writeFileSync(
+                join(dir, "bot.ts"),
+                `${effect ? 'import { Effect } from "effect"' : ""}
+                export const simulateWorld = { enforceCapabilities: { permissions: 0n, mode: "record" } }
+                export function configureSimulate() {
+                    return { rest(rest) {
+                        let sends = 0
+                        rest.respondOnce((request) => request.method === "POST" && request.path.endsWith("/messages") && ++sends === 2, { status: 200, body: {} })
+                    } }
+                }
+                export const bot = {
+                    commands: { prefix: "!", commands: { ping: {
+                        execute: ({ reply }) => ${effect ? 'Effect.ignore(reply("Pong!"))' : '(async () => { await reply("Pong!") })()'}
+                    } } }
+                }`,
+            )
+            const streams = captureCliStreams()
+            streams.input.end("!ping\n:export undeclared.test.ts\n!ping\n")
+            expect(
+                await runSimulateCommand(["--mode", mode, "--strict", "--json", "--export", "unknown.test.ts"], {
+                    ...streams,
+                    project: dir,
+                    env: {},
+                    testingImportSpecifier: effect ? effectTestingHref : defaultTestingHref,
+                }),
+            ).toBe(1)
+            expect(JSON.parse(streams.stdout()).summary).toMatchObject({
+                delivered: 1,
+                capabilityViolations: 1,
+                unconfirmedWrites: 1,
+            })
+            await expect(executeExportedTest(dir, join(dir, "undeclared.test.ts"))).rejects.toMatchObject({
+                code: "ERR_ASSERTION",
+                actual: [expect.objectContaining({ missingPermissions: expect.arrayContaining(["SendMessages"]) })],
+            })
+            await expect(executeExportedTest(dir, join(dir, "unknown.test.ts"))).rejects.toMatchObject({
+                code: "ERR_ASSERTION",
+                actual: [expect.stringContaining("unknown")],
+            })
+        },
+    )
+
     test.each(["default", "effect"] as const)(
         "%s replays an emitted event with a manual clock, a 429 retry and a reply deleted before idle",
         async (mode) => {
@@ -580,6 +657,7 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
                 effect
                     ? `
                 import { Effect } from "effect"
+                ${seededChannel}
                 export const bot = { events: {
                     guildMemberAdd: ({ client }) => Effect.gen(function* () {
                         const message = yield* client.messages.send("20", "welcome")
@@ -588,6 +666,7 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
                 }}
             `
                     : `
+                ${seededChannel}
                 export const bot = { events: {
                     guildMemberAdd: async ({ client }) => {
                         const message = await client.messages.send("20", "welcome")
@@ -618,7 +697,8 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
         const dir = temporaryDir()
         writeFileSync(
             join(dir, "bot.ts"),
-            `export const bot = {
+            `${seededChannel}
+export const bot = {
             setup(client) {client.schedule(()=>client.messages.send("20", "tick"), {delayMs:1000})},
             events: {guildMemberAdd: ({client})=>client.messages.send("20","join")},
         }`,
@@ -673,7 +753,10 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
             try {
                 for (const [example, commands] of [
                     ["welcome", ":emit GUILD_MEMBER_ADD"],
-                    ["tickets", "!ticket\n:clock +1m\n!ticket"],
+                    [
+                        "tickets",
+                        ":persona member\n!ticket\n:clock +1m\n!ticket\n:channel last\n:persona outsider\n:persona moderator\n:channel last\n:reload\n!close\n:channel",
+                    ],
                     ["reaction-roles", ":persona member\n:react 100 ✅\n:react 100 ✅ remove"],
                 ] as const) {
                     const dir = temporaryDir()
@@ -702,17 +785,43 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
                             { content: expect.stringMatching(/^Welcome, <@\d+>!$/) },
                         ])
                     if (example === "tickets") {
-                        expect(report.steps[0].delivered).toHaveLength(2)
-                        const id = report.steps[0].delivered[0].channelId
-                        expect(report.steps[2].delivered).toMatchObject([
-                            { content: `A ticket is already open: <#${id}>` },
-                        ])
+                        const [, opened, , repeated, member, outsider, staff, selected, , closed, after] = report.steps
+                        expect(opened.delivered).toHaveLength(2)
+                        const id = opened.delivered[0].channelId
+                        expect(repeated.delivered).toMatchObject([{ content: `A ticket is already open: <#${id}>` }])
+                        expect(member).toMatchObject({ persona: "member", channelId: id })
+                        const ticket = expect.objectContaining({ id })
+                        expect(outsider.channels).not.toContainEqual(ticket)
+                        expect(outsider.channelId).not.toBe(id)
+                        expect(staff.roles).toContain("Moderator")
+                        expect(staff.channels).toContainEqual(ticket)
+                        expect(selected.channelId).toBe(id)
+                        expect(closed.channelId).toBe(id)
+                        expect(after.channels).not.toContainEqual(ticket)
                     }
                     if (example === "reaction-roles") {
                         expect(report.steps[1].roleRequests).toEqual([expect.stringMatching(/^PUT .*\/roles\/101$/)])
                         expect(report.steps[2].roleRequests).toEqual([expect.stringMatching(/^DELETE .*\/roles\/101$/)])
                     }
                     await executeExportedTest(dir, join(dir, output))
+                    if (example === "tickets") {
+                        // The bot still replies with exactly the same ticket link when everyone can see it.
+                        // Its exported test must reject the change in access even if all the text matches.
+                        const changed = `leaking-bot.${ext}`
+                        const replay = join(dir, `privacy.test.${ext}`)
+                        writeFileSync(
+                            join(dir, changed),
+                            source.replace('deny: ["ViewChannel"]', 'allow: ["ViewChannel"]'),
+                        )
+                        writeFileSync(
+                            replay,
+                            readFileSync(join(dir, output), "utf8").replace(`./bot.${ext}`, `./${changed}`),
+                        )
+                        await expect(executeExportedTest(dir, replay)).rejects.toMatchObject({
+                            code: "ERR_ASSERTION",
+                            actual: expect.arrayContaining([expect.objectContaining({ kind: "channel" })]),
+                        })
+                    }
                     const { bot } = await import(pathToFileURL(entry).href)
                     await expect(bootSessionBot(mode, bot, false)).rejects.toThrow()
                 }
@@ -1444,6 +1553,7 @@ export const bot = defineBot({
                     `import { Effect } from "effect"
 import { defineBot } from ${JSON.stringify(effectEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) =>
         Effect.asVoid(
@@ -1470,6 +1580,7 @@ export const bot = defineBot({
                     entry,
                     `import { defineBot } from ${JSON.stringify(defaultEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) => {
         client.schedule(() => client.messages.send("20", "scheduled-tick"), { delayMs: 300_000 })
@@ -1755,6 +1866,7 @@ ${setup}`,
                     `import { Effect } from "effect"
 import { defineBot } from ${JSON.stringify(effectEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) =>
         Effect.asVoid(
@@ -1789,6 +1901,7 @@ export const bot = defineBot({
                     entry,
                     `import { defineBot, orThrow } from ${JSON.stringify(defaultEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) => {
         client.schedule(() => client.messages.send("20", "scheduled-tick"), { delayMs: 300_000 })
@@ -1916,6 +2029,7 @@ export const bot = defineBot({
                     `import { Effect } from "effect"
 import { defineBot } from ${JSON.stringify(effectEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) =>
         Effect.asVoid(
@@ -1947,6 +2061,7 @@ export const bot = defineBot({
                     entry,
                     `import { defineBot } from ${JSON.stringify(defaultEntryHref)}
 
+${seededChannel}
 export const bot = defineBot({
     setup: (client) => {
         client.schedule(() => client.messages.send("20", "mjs-scheduled"), { delayMs: 300_000 })

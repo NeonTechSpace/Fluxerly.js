@@ -5,13 +5,24 @@
  */
 import { spawn } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { watch, type FSWatcher } from "node:fs"
-import { basename, dirname, extname, resolve } from "node:path"
+import { statSync, watch, type FSWatcher } from "node:fs"
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers"
+import { isDeepStrictEqual } from "node:util"
+import { Permissions } from "#sdk/guilds"
+import { permissionBits } from "#sdk/helpers"
 import { describeError } from "#sdk/error-tools"
 import type { LogRecord } from "#sdk/logging"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import { devTokenHeader, renderDevHtml } from "./dev-html.js"
+import {
+    normalizeRestRoute,
+    profileRestTurn,
+    stableQueryKey,
+    type RestCostWarning,
+    type RestTurnProfile,
+} from "./rest-profile.js"
 import { maskDetails, maskPayload, maskText } from "./masking.js"
 import {
     bootSessionBot,
@@ -19,7 +30,7 @@ import {
     detectMode,
     formatDurationMs,
     formatLogDetails,
-    loadBotModule,
+    simulationChannels,
     maxClockJumpMs,
     parseDurationMs,
     parseFaultSpec,
@@ -27,6 +38,7 @@ import {
     resolveEntryFile,
     waitForDisconnectRecovery,
     buildFaultResponse,
+    type LoadedBotModule,
     type SimulateBotAdapter,
     type SimulateModeOption,
 } from "./simulate-command.js"
@@ -35,15 +47,27 @@ import {
     inferSimulateExportSyntax,
     relativeBotImportPath,
     recordedRequests,
+    recordedEffects,
+    recordedChannelRef,
     type SimulateBotExportKind,
     type SimulateMode,
     type SimulateReactionTargetRecord,
     type SimulateRecordedStep,
 } from "./simulate-export.js"
 import type { WireMessage } from "./testing/fixtures.js"
-import type { TestPersonaName, TestRequest } from "./testing/types.js"
-import { isTestPersonaName, testPersonaNames } from "./testing/world.js"
+import type { TestPersonaName, TestRequest, TestWorld } from "./testing/types.js"
+import {
+    computeWorldMemberPermissions,
+    hasAllPermissions,
+    isWorldPersonaTimedOut,
+} from "./testing/world-permissions.js"
+import { replayReferences, type ReplayReference } from "./replay-references.js"
+import { SimulationReport } from "./simulate-report.js"
+import { simulationCanView, simulationPermissions } from "./simulation-world.js"
+import { isTestPersonaName } from "./testing/world.js"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "./transport/coordinator-server.js"
+
+export { normalizeRestRoute, profileRestTurn, type RestTurnProfile } from "./rest-profile.js"
 
 const defaultDevHost = "127.0.0.1"
 const defaultDevPort = 4317
@@ -57,9 +81,7 @@ const maxReplyRefs = 500
 const maxEmittedDispatches = 300
 const maxRouteTotals = 200
 const maxSseClients = 32
-const excessiveRequestThreshold = 5
 const watchedExtensions = new Set([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json"])
-const devTokenHeader = "x-fluxerly-dev-token"
 const ignoredWatchSegments = /(?:^|\/)(?:node_modules|\.git|dist|build|coverage|\.fluxerly)(?:\/|$)/
 const devSecurityHeaders: Readonly<Record<string, string>> = {
     "x-frame-options": "DENY",
@@ -100,24 +122,6 @@ export interface DevEnvironment {
     readonly watchDebounceMs?: number
 }
 
-/** One REST cost warning flagged for a single simulated user turn */
-export interface RestCostWarning {
-    readonly kind: "excessive_requests" | "duplicate_get" | "n_plus_one"
-    readonly message: string
-    readonly count: number
-    readonly route?: string
-}
-
-/** REST cost analysis captured for one simulated turn */
-export interface RestTurnProfile {
-    readonly turnId: number
-    readonly trigger: string
-    readonly totalRequests: number
-    readonly byRoute: readonly { readonly route: string; readonly count: number }[]
-    readonly warnings: readonly RestCostWarning[]
-    readonly timestamp: string
-}
-
 /** Concrete JSON-safe embed view sent to the browser UI */
 interface DevEmbedView {
     readonly title: string | null
@@ -132,6 +136,7 @@ interface DevReactionView {
     readonly emoji: string
     readonly count: number
     readonly byBot: boolean
+    readonly mine: boolean
     readonly userIds: readonly string[]
 }
 
@@ -145,6 +150,11 @@ interface DevTimelineMessage {
     readonly content: string
     readonly embeds: readonly DevEmbedView[]
     readonly reactions: readonly DevReactionView[]
+    readonly poll?: {
+        readonly question: string
+        readonly closed: boolean
+        readonly answers: readonly { readonly text: string; readonly count: number | null }[]
+    }
     readonly timestamp: string
     readonly turnRestCount: number | null
     readonly turnWarnings: readonly RestCostWarning[]
@@ -156,6 +166,8 @@ interface DevRequestView {
     readonly path: string
     readonly template: string
     readonly matched: boolean
+    readonly responseStatus: number | null
+    readonly outcome: string | null
     readonly bodyPreview: string | null
 }
 
@@ -175,14 +187,21 @@ interface DevLogView {
     readonly details: readonly string[]
 }
 
-interface DevStateSnapshot {
+export interface DevStateSnapshot {
     readonly entry: string
     readonly entryName: string
     readonly mode: SimulateMode
     readonly botState: string
-    readonly persona: TestPersonaName
+    readonly persona: string
+    readonly channelId: string | null
+    readonly canSend: boolean
+    readonly canAddReaction: boolean
+    readonly canRemoveReaction: boolean
+    readonly replyChannels: readonly string[]
     readonly personas: readonly {
-        readonly name: TestPersonaName
+        readonly name: string
+        readonly roles: readonly string[]
+        readonly canView: boolean
         readonly username: string
         readonly scope: string
     }[]
@@ -194,6 +213,11 @@ interface DevStateSnapshot {
         readonly channels: readonly { readonly id: string; readonly name: string }[]
         readonly dmChannelId: string
         readonly roles: readonly string[]
+        readonly botPermissions: readonly string[]
+        readonly permissionsSource: string
+        readonly permissionsEnforced: boolean
+        readonly permissionsComplete: boolean
+        readonly warnings: readonly string[]
         readonly messageCount: number
     }
     readonly activeFault: string | null
@@ -373,99 +397,6 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, limit: number): v
     map.set(key, value)
 }
 
-function escapeHtml(text: string): string {
-    return text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;")
-}
-
-/** Normalize concrete Fluxer snowflake segments in a REST path to `:id` templates for cost profiling */
-export function normalizeRestRoute(path: string): string {
-    return path
-        .split("/")
-        .map((segment) => (/^\d+$/.test(segment) ? ":id" : segment))
-        .join("/")
-}
-
-function stableQueryKey(query: Readonly<Record<string, string>>, secrets: readonly string[] = []): string {
-    const entries = Object.entries(query).sort(([left], [right]) => left.localeCompare(right))
-    if (entries.length === 0) return ""
-    return maskText(`?${entries.map(([key, value]) => `${key}=${value}`).join("&")}`, secrets)
-}
-
-/** Analyze one turn's REST requests and flag excessive calls, duplicate GETs or N+1 query patterns */
-export function profileRestTurn(
-    turnId: number,
-    trigger: string,
-    requests: readonly TestRequest[],
-    options: string | { readonly timestamp?: string; readonly secrets?: readonly string[] } = {},
-): RestTurnProfile {
-    const timestamp = typeof options === "string" ? options : (options.timestamp ?? new Date().toISOString())
-    const secrets = typeof options === "string" ? [] : (options.secrets ?? [])
-    const routeCounts = new Map<string, number>()
-    const exactGetCounts = new Map<string, number>()
-    const getTemplateDistinct = new Map<string, Set<string>>()
-
-    for (const request of requests) {
-        const maskedPath = maskText(request.path, secrets)
-        const template = `${request.method} ${normalizeRestRoute(maskedPath)}`
-        routeCounts.set(template, (routeCounts.get(template) ?? 0) + 1)
-        if (request.method === "GET") {
-            const concrete = `${maskedPath}${stableQueryKey(request.query, secrets)}`
-            const exactKey = `GET ${concrete}`
-            exactGetCounts.set(exactKey, (exactGetCounts.get(exactKey) ?? 0) + 1)
-            const seen = getTemplateDistinct.get(template) ?? new Set<string>()
-            seen.add(concrete)
-            getTemplateDistinct.set(template, seen)
-        }
-    }
-
-    const warnings: RestCostWarning[] = []
-    if (requests.length >= excessiveRequestThreshold) {
-        warnings.push({
-            kind: "excessive_requests",
-            count: requests.length,
-            message: `Turn triggered ${requests.length} REST requests (threshold ${excessiveRequestThreshold}). Consider caching or batching reads`,
-        })
-    }
-    for (const [exactKey, count] of exactGetCounts) {
-        if (count >= 2) {
-            warnings.push({
-                kind: "duplicate_get",
-                count,
-                route: exactKey,
-                message: `Repeated identical request ${exactKey} (${count} times in one turn). Consider preferCache or getOrFetch`,
-            })
-        }
-    }
-    for (const [template, distinctPaths] of getTemplateDistinct) {
-        if (distinctPaths.size >= 3) {
-            warnings.push({
-                kind: "n_plus_one",
-                count: distinctPaths.size,
-                route: template,
-                message: `Possible N+1 pattern on ${template} (${distinctPaths.size} distinct requests in one turn). Consider enabling cache or batching`,
-            })
-        }
-    }
-
-    const byRoute = [...routeCounts.entries()]
-        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
-        .map(([route, count]) => ({ route, count }))
-
-    return {
-        turnId,
-        trigger: maskText(trigger, secrets),
-        totalRequests: requests.length,
-        byRoute,
-        warnings,
-        timestamp,
-    }
-}
-
 function countRawHeader(rawHeaders: readonly string[], name: string): number {
     let count = 0
     for (let index = 0; index < rawHeaders.length; index += 2) {
@@ -541,6 +472,8 @@ function asRequestView(request: TestRequest, index: number, secrets: readonly st
         path: `${maskedPath}${stableQueryKey(request.query, secrets)}`,
         template: normalizeRestRoute(maskedPath),
         matched: request.matched,
+        responseStatus: request.responseStatus ?? null,
+        outcome: request.outcome ?? null,
         bodyPreview: request.body === undefined ? null : maskPayload(request.body, secrets),
     }
 }
@@ -578,7 +511,6 @@ interface DevTimelineEntry {
     readonly persona: string | null
     readonly channelId: string | null
     readonly content: string
-    readonly embeds: readonly DevEmbedView[]
     readonly timestamp: string
     readonly turnRestCount: number | null
     readonly turnWarnings: readonly RestCostWarning[]
@@ -586,11 +518,16 @@ interface DevTimelineEntry {
 
 interface DevRuntimeState {
     bot: SimulateBotAdapter
+    report: SimulationReport
+    references: ReplayReference[]
+    priorRequests: DevRequestView[]
+    replyChannels: readonly string[]
     loadedModule: Record<string, unknown>
     botOptions: Readonly<Record<string, unknown>>
     botExportKind: SimulateBotExportKind
     mode: SimulateMode
-    persona: TestPersonaName
+    persona: string
+    channelId: string | undefined
     stepSeq: number
     faultSeq: number
     turnSeq: number
@@ -601,8 +538,10 @@ interface DevRuntimeState {
     readonly replyRefs: Map<string, { readonly stepVar: string; readonly index: number }>
     readonly steps: SimulateRecordedStep[]
     readonly failureCodes: string[]
+    readonly failureStatuses: (number | null)[]
     seenFailures: number
     readonly timeline: DevTimelineEntry[]
+    historySecrets: readonly string[]
     readonly emittedDispatches: DevGatewayView[]
     readonly profilerTurns: RestTurnProfile[]
     readonly routeTotals: Map<string, number>
@@ -626,7 +565,6 @@ function recordBotReplies(
     profile?: RestTurnProfile,
 ): void {
     const timestamp = new Date().toISOString()
-    const secrets = configuredSecrets(state.botOptions)
     for (let index = 0; index < replies.length; index++) {
         const reply = replies[index]!
         if (stepVar) setBoundedMap(state.replyRefs, reply.id, { stepVar, index }, maxReplyRefs)
@@ -635,11 +573,10 @@ function recordBotReplies(
             {
                 id: reply.id,
                 kind: "bot",
-                author: `@${state.bot.world.botUser.username}`,
+                author: maskText(`@${state.bot.world.botUser.username}`, state.historySecrets),
                 persona: null,
                 channelId: reply.channel_id,
-                content: maskText(reply.content, secrets),
-                embeds: reply.embeds.map((embed) => asEmbedView(embed, secrets)),
+                content: "",
                 timestamp,
                 turnRestCount: profile && index === replies.length - 1 ? profile.totalRequests : null,
                 turnWarnings: profile && index === replies.length - 1 ? profile.warnings : [],
@@ -651,7 +588,10 @@ function recordBotReplies(
 
 function showSeededMessages(state: DevRuntimeState) {
     const { world } = state.bot
-    const seeded = [...world.messages.values()].filter((message) => message.author.id === world.botUser.id)
+    const shown = new Set(state.timeline.map((entry) => entry.id))
+    const seeded = [...world.messages.values()].filter(
+        (message) => message.author.id === world.botUser.id && !shown.has(message.id),
+    )
     recordBotReplies(state, seeded.slice(-maxTimelineEntries))
 }
 
@@ -662,7 +602,13 @@ function recordDevDelivery(
     profile: RestTurnProfile,
 ) {
     const requests = state.bot.requests()
-    const { attempts, roleRequests } = recordedRequests(requests.slice(requests.length - profile.totalRequests))
+    const recent = requests.slice(requests.length - profile.totalRequests)
+    const { attempts, roleRequests } = recordedRequests(recent)
+    const effects = recordedEffects(state.bot.world, recent, replies, {
+        previousRequests: state.references,
+        secrets: state.historySecrets,
+    })
+    state.references.push(...replayReferences(recent))
     if (attempts !== replies.length) {
         pushBounded(
             state.timeline,
@@ -673,7 +619,6 @@ function recordDevDelivery(
                 persona: null,
                 channelId: null,
                 content: `Message sends: ${attempts} attempted, ${replies.length} delivered`,
-                embeds: [],
                 timestamp: new Date().toISOString(),
                 turnRestCount: null,
                 turnWarnings: [],
@@ -682,8 +627,17 @@ function recordDevDelivery(
         )
     }
     recordBotReplies(state, replies, stepVar, profile)
-    const secrets = configuredSecrets(state.botOptions)
-    return { attempts, roleRequests, replies: replies.map((reply) => maskText(reply.content, secrets)) }
+    state.replyChannels = [
+        ...new Set(
+            replies.filter((message) => state.bot.world.messages.has(message.id)).map((message) => message.channel_id),
+        ),
+    ]
+    return {
+        attempts,
+        roleRequests,
+        replies: replies.map((reply) => maskText(reply.content, state.historySecrets)),
+        effects,
+    }
 }
 
 function recordTurnProfile(options: {
@@ -725,15 +679,114 @@ function syncFailureCodes(state: DevRuntimeState): readonly LogRecord[] {
     if (all.length <= state.seenFailures) return []
     const fresh = all.slice(state.seenFailures)
     state.seenFailures = all.length
-    for (const record of fresh) pushBounded(state.failureCodes, record.code, maxFailureCodes)
+    for (const record of fresh) {
+        pushBounded(state.failureCodes, record.code, maxFailureCodes)
+        const status = record.error?.details?.status
+        pushBounded(state.failureStatuses, typeof status === "number" ? status : null, maxFailureCodes)
+    }
     return fresh
+}
+
+// Only the live chat follows edits and deletes. The immutable recording retains deliveries for replay.
+function chatMessages(state: DevRuntimeState, channelId: string | null): DevTimelineMessage[] {
+    const { world } = state.bot
+    const secrets = state.historySecrets
+    const userId = world.personas[state.persona]!.user.id
+    const messages: DevTimelineMessage[] = []
+    for (let i = state.timeline.length - 1; i >= 0 && messages.length < 150; i--) {
+        const entry = state.timeline[i]!
+        if (entry.kind === "system") {
+            messages.push({ ...entry, reactions: [], embeds: [] })
+            continue
+        }
+        const current = world.messages.get(entry.id)
+        if (!current || current.channel_id !== channelId) continue
+        const poll = current.poll
+        const counts = poll?.results?.answer_counts
+        messages.push({
+            ...entry,
+            channelId,
+            content: maskText(current.content, secrets),
+            embeds: current.embeds.map((item) => asEmbedView(item, secrets)),
+            ...(poll
+                ? {
+                      poll: {
+                          question: maskText(poll.question.text, secrets),
+                          closed: poll.results?.is_finalized === true,
+                          answers: poll.answers.map((answer) => ({
+                              text: maskText(answer.poll_media.text, secrets),
+                              count: counts ? (counts.find((item) => item.id === answer.answer_id)?.count ?? 0) : null,
+                          })),
+                      },
+                  }
+                : {}),
+            reactions: world.reactions(entry.id).map((reaction) => ({
+                emoji: maskText(reaction.emoji, secrets),
+                count: reaction.count,
+                byBot: reaction.byBot,
+                mine: reaction.userIds.includes(userId),
+                userIds: [...reaction.userIds],
+            })),
+        })
+    }
+    return messages.reverse()
+}
+
+function selectedChannel(
+    world: TestWorld,
+    persona: string,
+    selected: string | undefined,
+    channels = simulationChannels(world, persona),
+): string | null {
+    if (selected && channels.some((channel) => channel.id === selected)) return selected
+    const home = world.personas[persona]!.channelId
+    return channels.find((channel) => channel.id === home)?.id ?? channels[0]?.id ?? null
+}
+
+function botPermissions(world: TestWorld, channelId: string | null, guildId: string) {
+    if (channelId && world.dmChannels.has(channelId)) return []
+    const guild = world.getGuild(guildId)
+    if (!guild) return []
+    const channel = channelId ? guild.channels.get(channelId) : undefined
+    const member = guild.members.get(world.botUser.id)
+    if (!member) return []
+    const bits = computeWorldMemberPermissions({
+        guild: guild.guild,
+        member,
+        roles: guild.roles,
+        ...(channel ? { channel } : {}),
+    })
+    return permissionBits.inspect(bits).names
+}
+
+function actorPermissions(bot: SimulateBotAdapter, persona: string, channelId: string | null) {
+    const now = bot.clockOffsetMs() + (bot.clockMode === "manual" ? 0 : Date.now())
+    const bits =
+        channelId !== null && !isWorldPersonaTimedOut(bot.world, persona, now)
+            ? bot.world.permissionsFor(persona, channelId)
+            : 0n
+    const history = Permissions.ViewChannel | Permissions.ReadMessageHistory
+    return {
+        canSend: hasAllPermissions(bits, Permissions.ViewChannel | Permissions.SendMessages),
+        canAddReaction: hasAllPermissions(bits, history | Permissions.AddReactions),
+        canRemoveReaction: hasAllPermissions(bits, history),
+    }
+}
+
+function recentRequests(state: DevRuntimeState) {
+    const current = state.bot.requests().slice(-150)
+    const previous = state.priorRequests.slice(Math.max(0, state.priorRequests.length + current.length - 150))
+    return [
+        ...previous,
+        ...current.map((request, index) => asRequestView(request, previous.length + index + 1, state.historySecrets)),
+    ]
 }
 
 function buildSnapshot(entryPath: string, state: DevRuntimeState): DevStateSnapshot {
     const { world } = state.bot
     const fault = checkActiveFault(state)
     const offset = state.bot.clockOffsetMs()
-    const secrets = configuredSecrets(state.botOptions)
+    const secrets = state.historySecrets
     const commands: DevGatewayView[] = state.bot.commands().map((command) => ({
         kind: "command",
         label: `OP ${command.op}${command.shardId === null ? "" : ` (shard ${command.shardId})`}`,
@@ -741,18 +794,20 @@ function buildSnapshot(entryPath: string, state: DevRuntimeState): DevStateSnaps
         timestamp: "",
     }))
     const gateway: DevGatewayView[] = [...commands, ...state.emittedDispatches].slice(-120)
-    const messages: DevTimelineMessage[] = state.timeline.slice(-150).map((entry) => ({
-        ...entry,
-        reactions:
-            entry.kind === "system"
-                ? []
-                : world.reactions(entry.id).map((reaction) => ({
-                      emoji: reaction.emoji,
-                      count: reaction.count,
-                      byBot: reaction.byBot,
-                      userIds: [...reaction.userIds],
-                  })),
+    // An application onError callback consumes reports before they reach TestBot.failures().
+    const handled = state.report.failures.slice(-100).map((failure): DevLogView => ({
+        code: failure.code,
+        category: "application",
+        level: "error",
+        time: "",
+        message: failure.message,
+        details: [failure.errorCode, failure.status?.toString()].filter((item): item is string => !!item),
     }))
+    const guild = world.getGuild(world.personas[state.persona]!.guildId ?? world.guild.id) ?? world
+    const channels = simulationChannels(world, state.persona)
+    const channelId = selectedChannel(world, state.persona, state.channelId, channels)
+    const messages = chatMessages(state, channelId)
+    const mask = (text: string) => maskText(text, state.historySecrets)
     const routeTotals = [...state.routeTotals.entries()]
         .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
         .map(([route, count]) => ({ route, count }))
@@ -762,22 +817,41 @@ function buildSnapshot(entryPath: string, state: DevRuntimeState): DevStateSnaps
         mode: state.mode,
         botState: state.bot.state(),
         persona: state.persona,
-        personas: testPersonaNames.map((name) => {
-            const persona = world.personas[name]
+        channelId,
+        ...actorPermissions(state.bot, state.persona, channelId),
+        replyChannels: channels
+            .filter((c) => c.id !== channelId && state.replyChannels.includes(c.id))
+            .map((c) => c.id),
+        personas: Object.entries(world.personas).map(([name, persona]) => {
+            const home = persona.guildId ? world.getGuild(persona.guildId) : undefined
+            const member = home?.members.get(persona.user.id)
             return {
                 name,
-                username: persona.user.username,
-                scope: persona.guildId === undefined ? `dm:${persona.channelId}` : `#${world.channel.name}`,
+                username: mask(persona.user.username),
+                scope: persona.guildId === undefined ? "Direct messages" : mask(home?.guild.name ?? persona.guildId),
+                roles: (member?.roles ?? []).map((roleId) => mask(home?.roles.get(roleId)?.name ?? roleId)),
+                canView: channelId !== null && simulationCanView(world, name, channelId),
             }
         }),
         world: {
-            guildName: world.guild.name,
-            guildId: world.guild.id,
-            botUsername: world.botUser.username,
+            guildName: mask(guild.guild.name),
+            guildId: guild.guild.id,
+            botUsername: mask(world.botUser.username),
             botId: world.botUser.id,
-            channels: [...world.channels.values()].map((channel) => ({ id: channel.id, name: channel.name })),
+            channels: channels.map(({ id, name }) => ({ id, name: mask(name) })),
             dmChannelId: world.dmChannel.id,
-            roles: [...world.roles.values()].map((role) => role.name),
+            roles: [...guild.roles.values()].map((role) => mask(role.name)),
+            botPermissions: botPermissions(world, channelId, guild.guild.id),
+            permissionsSource: state.bot.permissions.source,
+            permissionsEnforced: state.bot.permissions.enforced,
+            permissionsComplete: state.bot.permissions.complete,
+            warnings: [
+                ...state.bot.permissions.warnings.map(mask),
+                ...world
+                    .capabilityViolations()
+                    .slice(-10)
+                    .map((v) => mask(`${v.method} ${v.path} needs ${v.missingPermissions.join(", ")}`)),
+            ],
             messageCount: world.messages.size,
         },
         activeFault: fault?.label ?? null,
@@ -787,19 +861,19 @@ function buildSnapshot(entryPath: string, state: DevRuntimeState): DevStateSnaps
         lastReloadAt: state.lastReloadAt,
         lastReloadError: state.lastReloadError,
         messages,
-        requests: state.bot
-            .requests()
-            .slice(-150)
-            .map((req, idx) => asRequestView(req, idx + 1, secrets)),
+        requests: recentRequests(state),
         gateway,
         logs: state.bot
             .logs()
             .slice(-150)
             .map((record) => asLogView(record, secrets)),
-        failures: state.bot
-            .failures()
-            .slice(-100)
-            .map((record) => asLogView(record, secrets)),
+        failures: [
+            ...state.bot
+                .failures()
+                .slice(-100)
+                .map((record) => asLogView(record, secrets)),
+            ...handled,
+        ],
         profiler: {
             totalRequests: state.totalProfiledRequests,
             totalTurns: state.turnSeq,
@@ -842,403 +916,6 @@ function sendErrorJson(response: ServerResponse, status: number, error: string, 
     sendJson(response, status, JSON.stringify(body))
 }
 
-function renderDevHtml(entryName: string, devToken: string): string {
-    const safeTitle = escapeHtml(entryName)
-    return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fluxerly Dev: ${safeTitle}</title>
-<style>
-:root{
-  --bg:#070a26;--bg-elev:#0c1133;--surface:#111842;--surface-2:#172054;--border:#25306b;
-  --text:#eef2ff;--muted:#9aa5ce;--cyan:#46e3ef;--violet:#a57cff;--gold:#ecc46e;
-  --ok:#7fe3a6;--err:#ff8f9c;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --sans:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px}
-button,input,textarea{font:inherit;color:inherit}
-.app{display:grid;grid-template-rows:52px 1fr;height:100vh;overflow:hidden}
-header{display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:var(--bg-elev);border-bottom:1px solid var(--border);gap:12px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.01em}
-.brand-mark{color:var(--cyan);font-size:18px}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;border:1px solid var(--border);background:var(--surface)}
-.pill.ok{border-color:rgba(127,227,166,.45);color:var(--ok)}
-.pill.warn{border-color:rgba(236,196,110,.5);color:var(--gold)}
-.pill.err{border-color:rgba(255,143,156,.5);color:var(--err)}
-.pill.cyan{border-color:rgba(70,227,239,.45);color:var(--cyan)}
-.actions{display:flex;align-items:center;gap:8px}
-.btn{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 11px;cursor:pointer;transition:border-color .15s,background .15s}
-.btn:hover{border-color:var(--cyan);background:var(--surface-2)}
-.btn.primary{background:linear-gradient(135deg,rgba(70,227,239,.22),rgba(165,124,255,.22));border-color:rgba(70,227,239,.55);color:var(--text);font-weight:600}
-.btn.active{border-color:var(--cyan);background:rgba(70,227,239,.16);color:var(--cyan)}
-.btn.danger{border-color:rgba(255,143,156,.45);color:var(--err)}
-.btn.small{padding:3px 8px;font-size:12px;border-radius:6px}
-main{display:grid;grid-template-columns:250px minmax(360px,1fr) 410px;min-height:0}
-aside,.chat,.inspector{display:flex;flex-direction:column;min-height:0}
-aside{background:var(--bg-elev);border-right:1px solid var(--border);padding:14px;gap:16px;overflow-y:auto}
-.panel-title{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px}
-.stack{display:flex;flex-direction:column;gap:6px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.persona-btn{text-align:left;display:flex;flex-direction:column;gap:2px;padding:8px 10px}
-.persona-sub{font-size:11px;color:var(--muted);font-family:var(--mono)}
-.world-kv{font-size:12px;color:var(--muted);line-height:1.55}
-.world-kv strong{color:var(--text);font-weight:600}
-.chat{background:var(--bg);border-right:1px solid var(--border)}
-.banner{padding:9px 14px;font-size:12px;border-bottom:1px solid var(--border);display:none;align-items:center;justify-content:space-between;gap:10px}
-.banner.show{display:flex}
-.banner.err{background:rgba(255,143,156,.12);color:var(--err)}
-.banner.warn{background:rgba(236,196,110,.12);color:var(--gold)}
-.timeline{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
-.empty{margin:auto;text-align:center;color:var(--muted);max-width:340px;line-height:1.6}
-.msg{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
-.msg.bot{border-color:rgba(70,227,239,.3)}
-.msg.system{background:transparent;border-style:dashed;color:var(--muted);font-size:12px;padding:7px 10px}
-.msg-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
-.msg-author{font-weight:600;color:var(--cyan)}
-.msg.user .msg-author{color:var(--violet)}
-.msg-meta{color:var(--muted);font-family:var(--mono);font-size:11px;display:flex;align-items:center;gap:8px}
-.msg-body{white-space:pre-wrap;word-break:break-word;line-height:1.45}
-.embed{border-left:3px solid var(--cyan);background:var(--bg-elev);border-radius:6px;padding:8px 10px;margin-top:4px;display:flex;flex-direction:column;gap:4px}
-.embed-title{font-weight:600}
-.embed-desc{color:var(--muted);font-size:13px;white-space:pre-wrap}
-.embed-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;margin-top:4px}
-.embed-field-name{font-size:11px;color:var(--muted);font-weight:600}
-.embed-footer{font-size:11px;color:var(--muted);margin-top:4px}
-.reactions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;align-items:center}
-.rx{background:var(--bg-elev);border:1px solid var(--border);border-radius:999px;padding:2px 8px;font-size:12px;cursor:pointer}
-.rx:hover{border-color:var(--cyan)}
-.msg-warn{margin-top:4px;padding:6px 8px;border-radius:6px;background:rgba(236,196,110,.12);border:1px solid rgba(236,196,110,.35);color:var(--gold);font-size:12px}
-.composer{display:flex;gap:8px;padding:12px;background:var(--bg-elev);border-top:1px solid var(--border);align-items:center}
-.composer input{flex:1;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:9px 12px;outline:none}
-.composer input:focus{border-color:var(--cyan)}
-.inspector{background:var(--bg-elev)}
-.tabs{display:flex;border-bottom:1px solid var(--border);padding:0 10px;gap:4px}
-.tab{background:transparent;border:none;border-bottom:2px solid transparent;padding:11px 10px;cursor:pointer;color:var(--muted);font-weight:600;font-size:13px}
-.tab.active{color:var(--cyan);border-bottom-color:var(--cyan)}
-.tab-panel{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-family:var(--mono);font-size:12px;word-break:break-word}
-.card.warn{border-color:rgba(236,196,110,.45)}
-.card.err{border-color:rgba(255,143,156,.5)}
-.card-sub{color:var(--muted);font-size:11px;margin-top:4px;white-space:pre-wrap}
-.stat-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:4px}
-.stat{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px;text-align:center}
-.stat-val{font-size:18px;font-weight:700;color:var(--cyan)}
-.stat-lbl{font-size:11px;color:var(--muted)}
-.modal-backdrop{position:fixed;inset:0;background:rgba(4,6,20,.75);display:none;align-items:center;justify-content:center;padding:24px;z-index:20}
-.modal-backdrop.open{display:flex}
-.modal{background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;width:min(820px,96vw);max-height:85vh;display:flex;flex-direction:column;overflow:hidden}
-.modal-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}
-.modal pre{margin:0;padding:16px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.5;background:var(--bg);color:var(--text);flex:1}
-@media (max-width:1024px){main{grid-template-columns:220px 1fr}.inspector{display:none}}
-</style>
-</head>
-<body>
-<div class="app">
-  <header>
-    <div class="brand">
-      <span class="brand-mark">&#8776;</span>
-      <span>Fluxerly Dev</span>
-      <span class="pill cyan" id="entryPill">${safeTitle}</span>
-      <span class="pill" id="modePill">auto</span>
-      <span class="pill ok" id="reloadPill">Live</span>
-    </div>
-    <div class="actions">
-      <button class="btn small" id="reloadBtn" type="button">Reload</button>
-      <button class="btn small" id="resetBtn" type="button">Reset</button>
-      <button class="btn small primary" id="exportBtn" type="button">Export node:test</button>
-    </div>
-  </header>
-  <main>
-    <aside>
-      <div>
-        <h2 class="panel-title">Persona</h2>
-        <div class="stack" id="personaList"></div>
-      </div>
-      <div>
-        <h2 class="panel-title">Fault injection</h2>
-        <div class="grid2">
-          <button class="btn small" data-fault="429" type="button">429</button>
-          <button class="btn small" data-fault="403" type="button">403</button>
-          <button class="btn small" data-fault="disconnect" type="button">Disconnect</button>
-          <button class="btn small" data-fault="clear" type="button">Clear</button>
-        </div>
-        <div style="margin-top:6px;font-size:12px;color:var(--muted)" id="faultStatus">Active fault: none</div>
-      </div>
-      <div>
-        <h2 class="panel-title">Simulated clock</h2>
-        <div class="grid2">
-          <button class="btn small" data-clock="+30s" type="button">+30s</button>
-          <button class="btn small" data-clock="+5m" type="button">+5m</button>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:6px">
-          <input id="customClock" placeholder="+1h" style="flex:1;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px">
-          <button class="btn small" id="customClockBtn" type="button">Jump</button>
-        </div>
-        <div style="margin-top:6px;font-size:12px;color:var(--muted)" id="clockStatus">Offset: +0ms</div>
-      </div>
-      <div>
-        <h2 class="panel-title">TestWorld</h2>
-        <div class="world-kv" id="worldInfo"></div>
-      </div>
-    </aside>
-    <section class="chat">
-      <div class="banner err" id="reloadBanner"></div>
-      <div class="banner warn" id="profilerBanner"></div>
-      <div class="timeline" id="timeline"></div>
-      <form class="composer" id="composerForm">
-        <span class="pill cyan" id="activePersonaBadge">owner</span>
-        <input id="messageInput" autocomplete="off" placeholder="Send a message to the bot (for example !ping)">
-        <button class="btn primary" type="submit">Send</button>
-      </form>
-    </section>
-    <section class="inspector">
-      <div class="tabs">
-        <button class="tab active" data-tab="rest" type="button">REST</button>
-        <button class="tab" data-tab="gateway" type="button">Gateway</button>
-        <button class="tab" data-tab="logs" type="button">Logs</button>
-      </div>
-      <div class="tab-panel" id="inspectorBody"></div>
-    </section>
-  </main>
-</div>
-<div class="modal-backdrop" id="exportModal">
-  <div class="modal">
-    <div class="modal-head">
-      <strong id="exportFilename">session.test.ts</strong>
-      <div class="actions">
-        <button class="btn small" id="copyExportBtn" type="button">Copy</button>
-        <button class="btn small primary" id="downloadExportBtn" type="button">Download</button>
-        <button class="btn small" id="closeExportBtn" type="button">Close</button>
-      </div>
-    </div>
-    <pre id="exportCode"></pre>
-  </div>
-</div>
-<script>
-const DEV_TOKEN = ${JSON.stringify(devToken)};
-const state = { snapshot: null, tab: "rest", history: [], historyIdx: -1, exportData: null };
-const el = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-
-async function postJson(path, body) {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: { "content-type": "application/json", "${devTokenHeader}": DEV_TOKEN },
-    body: JSON.stringify(body),
-  });
-  return res.json();
-}
-
-function renderPersonas(snap) {
-  el("personaList").innerHTML = snap.personas.map((p) => {
-    const active = p.name === snap.persona ? " active" : "";
-    return '<button class="btn persona-btn' + active + '" data-persona="' + esc(p.name) + '" type="button">'
-      + '<span>' + esc(p.name) + '</span>'
-      + '<span class="persona-sub">@' + esc(p.username) + ' · ' + esc(p.scope) + '</span>'
-      + '</button>';
-  }).join("");
-  el("activePersonaBadge").textContent = snap.persona;
-}
-
-function renderEmbed(embed) {
-  const border = embed.color !== null ? "#" + embed.color.toString(16).padStart(6, "0") : "var(--cyan)";
-  const fields = embed.fields.length ? '<div class="embed-fields">' + embed.fields.map((f) =>
-    '<div><div class="embed-field-name">' + esc(f.name) + '</div><div>' + esc(f.value) + '</div></div>'
-  ).join("") + '</div>' : "";
-  return '<div class="embed" style="border-left-color:' + border + '">'
-    + (embed.title ? '<div class="embed-title">' + esc(embed.title) + '</div>' : "")
-    + (embed.description ? '<div class="embed-desc">' + esc(embed.description) + '</div>' : "")
-    + fields
-    + (embed.footer ? '<div class="embed-footer">' + esc(embed.footer) + '</div>' : "")
-    + '</div>';
-}
-
-function renderTimeline(snap) {
-  const box = el("timeline");
-  if (!snap.messages.length) {
-    box.innerHTML = '<div class="empty">Send a message below to talk to your bot offline. Edits to <strong>' + esc(snap.entryName) + '</strong> hot-reload automatically while keeping TestWorld state.</div>';
-    return;
-  }
-  box.innerHTML = snap.messages.map((m) => {
-    if (m.kind === "system") return '<div class="msg system">' + esc(m.content) + '</div>';
-    const embeds = m.embeds.map(renderEmbed).join("");
-    const rxPills = m.reactions.map((r) =>
-      '<button class="rx" data-rx-id="' + esc(m.id) + '" data-rx-emoji="' + esc(r.emoji) + '" type="button">' + esc(r.emoji) + ' ' + r.count + '</button>'
-    ).join("");
-    const existingRx = new Set(m.reactions.map((r) => r.emoji));
-    const quickRx = m.kind === "bot"
-      ? ["👍","✅","❌"].filter((em) => !existingRx.has(em)).map((em) => '<button class="rx" data-rx-id="' + esc(m.id) + '" data-rx-emoji="' + em + '" type="button">' + em + '</button>').join("")
-      : "";
-    const restBadge = m.turnRestCount !== null
-      ? '<span class="pill ' + (m.turnWarnings.length ? 'warn' : 'ok') + '">' + m.turnRestCount + ' REST</span>'
-      : "";
-    const warns = m.turnWarnings.map((w) => '<div class="msg-warn">' + esc(w.message) + '</div>').join("");
-    return '<div class="msg ' + esc(m.kind) + '">'
-      + '<div class="msg-head"><span class="msg-author">' + esc(m.author) + '</span>'
-      + '<span class="msg-meta">' + restBadge + '<span>' + esc(m.id) + '</span></span></div>'
-      + '<div class="msg-body">' + esc(m.content || (m.embeds.length ? "" : "(empty message)")) + '</div>'
-      + embeds
-      + '<div class="reactions">' + rxPills + quickRx + '</div>'
-      + warns
-      + '</div>';
-  }).join("");
-  box.scrollTop = box.scrollHeight;
-}
-
-function renderInspector(snap) {
-  const body = el("inspectorBody");
-  if (state.tab === "rest") {
-    const p = snap.profiler;
-    const stats = '<div class="stat-row">'
-      + '<div class="stat"><div class="stat-val">' + p.totalRequests + '</div><div class="stat-lbl">REST calls</div></div>'
-      + '<div class="stat"><div class="stat-val">' + p.totalTurns + '</div><div class="stat-lbl">Turns</div></div>'
-      + '<div class="stat"><div class="stat-val" style="color:' + (p.totalWarnings ? 'var(--gold)' : 'var(--ok)') + '">' + p.totalWarnings + '</div><div class="stat-lbl">Cost warnings</div></div>'
-      + '</div>';
-    const turnCards = p.recentTurns.filter((t) => t.warnings.length > 0).map((t) =>
-      '<div class="card warn"><strong>Turn #' + t.turnId + ' (' + esc(t.trigger) + ') · ' + t.totalRequests + ' REST</strong>'
-      + t.warnings.map((w) => '<div class="card-sub">' + esc(w.message) + '</div>').join("")
-      + '</div>'
-    ).join("");
-    const reqCards = [...snap.requests].reverse().map((r) =>
-      '<div class="card"><div><strong>' + esc(r.method) + '</strong> ' + esc(r.path) + ' <span style="color:var(--muted)">(' + (r.matched ? "matched" : "unmatched") + ')</span></div>'
-      + (r.bodyPreview ? '<div class="card-sub">' + esc(r.bodyPreview) + '</div>' : "")
-      + '</div>'
-    ).join("") || '<div class="card">No HTTP requests recorded yet</div>';
-    body.innerHTML = stats + turnCards + reqCards;
-    return;
-  }
-  if (state.tab === "gateway") {
-    body.innerHTML = [...snap.gateway].reverse().map((g) =>
-      '<div class="card"><div><strong>[' + esc(g.kind) + ']</strong> ' + esc(g.label) + '</div>'
-      + '<div class="card-sub">' + esc(g.payloadPreview) + '</div></div>'
-    ).join("") || '<div class="card">No gateway traffic recorded yet</div>';
-    return;
-  }
-  body.innerHTML = [...snap.logs].reverse().map((l) => {
-    const cls = l.level === "error" || l.level === "fatal" ? " err" : l.level === "warn" ? " warn" : "";
-    const details = l.details.length ? '<div class="card-sub">' + l.details.map(esc).join("\\n") + '</div>' : "";
-    return '<div class="card' + cls + '"><div><strong>[' + esc(l.level) + ']</strong> ' + esc(l.code) + '</div>'
-      + '<div class="card-sub">' + esc(l.message) + '</div>' + details + '</div>';
-  }).join("") || '<div class="card">No log records captured yet</div>';
-}
-
-function render(snap) {
-  state.snapshot = snap;
-  el("entryPill").textContent = snap.entryName;
-  el("modePill").textContent = snap.mode + " mode";
-  const rp = el("reloadPill");
-  if (snap.lastReloadError) {
-    rp.className = "pill err";
-    rp.textContent = "Reload error";
-    el("reloadBanner").textContent = "Hot reload failed (previous bot kept running): " + snap.lastReloadError;
-    el("reloadBanner").classList.add("show");
-  } else {
-    rp.className = "pill ok";
-    rp.textContent = snap.reloadCount > 0 ? "Reloaded #" + snap.reloadCount : "Live";
-    el("reloadBanner").classList.remove("show");
-  }
-  const latestWarnTurn = snap.profiler.recentTurns.find((t) => t.warnings.length > 0);
-  if (latestWarnTurn) {
-    el("profilerBanner").textContent = "REST profiler: " + latestWarnTurn.warnings[0].message;
-    el("profilerBanner").classList.add("show");
-  } else {
-    el("profilerBanner").classList.remove("show");
-  }
-  el("faultStatus").textContent = "Active fault: " + (snap.activeFault || "none");
-  el("clockStatus").textContent = "Offset: " + snap.clockOffsetLabel;
-  el("worldInfo").innerHTML = '<div><strong>' + esc(snap.world.guildName) + '</strong> (' + esc(snap.world.guildId) + ')</div>'
-    + '<div>Bot: @' + esc(snap.world.botUsername) + '</div>'
-    + '<div>Channels: ' + snap.world.channels.map((c) => '#' + esc(c.name)).join(', ') + '</div>'
-    + '<div>Messages: ' + snap.world.messageCount + ' · State: ' + esc(snap.botState) + '</div>';
-  renderPersonas(snap);
-  renderTimeline(snap);
-  renderInspector(snap);
-}
-
-el("personaList").addEventListener("click", (ev) => {
-  const btn = ev.target.closest("[data-persona]");
-  if (btn) postJson("/api/persona", { persona: btn.dataset.persona });
-});
-document.querySelectorAll("[data-fault]").forEach((btn) => {
-  btn.addEventListener("click", () => postJson("/api/fault", { action: btn.dataset.fault }));
-});
-document.querySelectorAll("[data-clock]").forEach((btn) => {
-  btn.addEventListener("click", () => postJson("/api/clock", { duration: btn.dataset.clock }));
-});
-el("customClockBtn").addEventListener("click", () => {
-  const val = el("customClock").value.trim();
-  if (val) { postJson("/api/clock", { duration: val }); el("customClock").value = ""; }
-});
-el("reloadBtn").addEventListener("click", () => postJson("/api/reload", {}));
-el("resetBtn").addEventListener("click", () => postJson("/api/reset", {}));
-el("timeline").addEventListener("click", (ev) => {
-  const btn = ev.target.closest("[data-rx-id]");
-  if (btn) postJson("/api/react", { messageId: btn.dataset.rxId, emoji: btn.dataset.rxEmoji });
-});
-document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    btn.classList.add("active");
-    state.tab = btn.dataset.tab;
-    if (state.snapshot) renderInspector(state.snapshot);
-  });
-});
-el("composerForm").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const input = el("messageInput");
-  const text = input.value.trim();
-  if (!text) return;
-  state.history.push(text);
-  state.historyIdx = state.history.length;
-  input.value = "";
-  await postJson("/api/say", { content: text });
-});
-el("messageInput").addEventListener("keydown", (ev) => {
-  if (ev.key === "ArrowUp" && state.history.length) {
-    ev.preventDefault();
-    state.historyIdx = Math.max(0, state.historyIdx - 1);
-    el("messageInput").value = state.history[state.historyIdx] || "";
-  } else if (ev.key === "ArrowDown" && state.history.length) {
-    ev.preventDefault();
-    state.historyIdx = Math.min(state.history.length, state.historyIdx + 1);
-    el("messageInput").value = state.history[state.historyIdx] || "";
-  }
-});
-el("exportBtn").addEventListener("click", async () => {
-  const data = await (await fetch("/api/export")).json();
-  state.exportData = data;
-  el("exportFilename").textContent = data.filename;
-  el("exportCode").textContent = data.source;
-  el("exportModal").classList.add("open");
-});
-el("closeExportBtn").addEventListener("click", () => el("exportModal").classList.remove("open"));
-el("copyExportBtn").addEventListener("click", async () => {
-  if (state.exportData && navigator.clipboard) await navigator.clipboard.writeText(state.exportData.source);
-});
-el("downloadExportBtn").addEventListener("click", () => {
-  if (!state.exportData) return;
-  const blob = new Blob([state.exportData.source], { type: "text/plain" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = state.exportData.filename;
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-
-const events = new EventSource("/api/events");
-events.addEventListener("snapshot", (ev) => render(JSON.parse(ev.data)));
-events.addEventListener("update", (ev) => render(JSON.parse(ev.data)));
-events.addEventListener("reload", (ev) => render(JSON.parse(ev.data)));
-fetch("/api/state").then((r) => r.json()).then(render);
-</script>
-</body>
-</html>
-`
-}
-
 function shouldReloadForFile(filename: string): boolean {
     const normalized = filename.replaceAll("\\", "/")
     if (
@@ -1252,6 +929,17 @@ function shouldReloadForFile(filename: string): boolean {
     return watchedExtensions.has(extname(normalized).toLowerCase())
 }
 
+// Native watch notifications may arrive after an explicit Reload already loaded the same edit.
+function fileRevision(file: string) {
+    try {
+        const stat = statSync(file, { bigint: true, throwIfNoEntry: false })
+        return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}` : "missing"
+    } catch {
+        // allow-silent: A temporarily inaccessible file should still trigger a reload
+        return undefined
+    }
+}
+
 function createDirectoryWatcher(dir: string, onChange: (filename: string) => void): FSWatcher | undefined {
     const listener = (_event: string, filename: string | Buffer | null) => {
         if (filename === null) return
@@ -1259,16 +947,31 @@ function createDirectoryWatcher(dir: string, onChange: (filename: string) => voi
         if (shouldReloadForFile(text)) onChange(text)
     }
     try {
-        return watch(dir, { recursive: true }, listener)
+        return watch(dir, listener)
     } catch {
-        // allow-silent: Fall back to non-recursive watch when the platform does not support recursive fs.watch
-        try {
-            return watch(dir, { recursive: false }, listener)
-        } catch {
-            // allow-silent: Dev server remains functional with manual Reload even if fs.watch is unavailable
-            return undefined
-        }
+        // allow-silent: Manual Reload remains available on filesystems without watch support
+        return undefined
     }
+}
+
+function needsFreshWorld(
+    state: DevRuntimeState,
+    { module: loaded, options }: LoadedBotModule,
+    entry: string,
+    project: string,
+) {
+    const before = state.loadedModule.simulateWorld ?? state.botOptions.world
+    const after = loaded.simulateWorld ?? options.world
+    // Factories can close over imported values. Reset can always rebuild one from the latest files.
+    const comparable = (value: unknown) => (typeof value === "function" ? String(value) : value)
+    if (
+        !isDeepStrictEqual(comparable(before), comparable(after)) ||
+        comparable(state.loadedModule.configureSimulate) !== comparable(loaded.configureSimulate)
+    )
+        return true
+    if (state.bot.permissions.source === "world") return false
+    const next = simulationPermissions(entry, project)
+    return state.bot.permissions.bits !== next.bits || state.bot.permissions.source !== next.source
 }
 
 /** Run `fluxerly dev [entry]` and resolve its exit code (0 or 1), "help" or "usage" */
@@ -1303,16 +1006,34 @@ export async function runDevCommand(
         return 1
     }
 
-    const loaded = await loadBotModule(resolvedEntry)
+    const watchedFiles = new Map([[resolvedEntry, fileRevision(resolvedEntry)]])
+    const watchers = new Map<string, FSWatcher>()
+    let watching = false
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined
+    const trackFile = (file: string) => {
+        const path = relative(targetDir, file)
+        if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path) || !shouldReloadForFile(path)) return
+        if (!watchedFiles.has(file)) watchedFiles.set(file, fileRevision(file))
+        if (watching) watchDirectory(dirname(file))
+    }
+    using reloader = createBotReloader(resolvedEntry, trackFile, targetDir)
+    const loaded = await reloader.reload()
     if ("error" in loaded) {
         writeError(loaded.error, loaded.hint)
         return 1
     }
 
     const initialMode = detectMode(resolvedEntry, parsed.mode, loaded.options)
+    const report = new SimulationReport()
+    report.setBot(initialMode, loaded.options)
     let initialBot: SimulateBotAdapter
     try {
-        initialBot = await bootSessionBot(initialMode, loaded.options, parsed.debug, { loadedModule: loaded.module })
+        initialBot = await bootSessionBot(initialMode, loaded.options, parsed.debug, {
+            loadedModule: loaded.module,
+            report,
+            entryPath: resolvedEntry,
+            targetDir,
+        })
     } catch (error) {
         writeError(`Failed to start dev bot: ${maskText(describeError(error), configuredSecrets(loaded.options))}`)
         return 1
@@ -1320,11 +1041,17 @@ export async function runDevCommand(
 
     const state: DevRuntimeState = {
         bot: initialBot,
+        report,
+        references: replayReferences(initialBot.requests()),
+        priorRequests: [],
+        replyChannels: [],
         loadedModule: loaded.module,
         botOptions: loaded.options,
         botExportKind: loaded.exportKind,
         mode: initialMode,
         persona: parsed.persona,
+        channelId: undefined,
+        historySecrets: configuredSecrets(loaded.options),
         stepSeq: 0,
         faultSeq: 0,
         turnSeq: 0,
@@ -1335,6 +1062,7 @@ export async function runDevCommand(
         replyRefs: new Map(),
         steps: [],
         failureCodes: [],
+        failureStatuses: [],
         seenFailures: 0,
         timeline: [],
         emittedDispatches: [],
@@ -1356,9 +1084,9 @@ export async function runDevCommand(
         return next
     }
 
-    const broadcast = (eventName: "update" | "reload"): void => {
+    const broadcast = (eventName: "update" | "reload", snapshot?: DevStateSnapshot): void => {
         if (sseClients.size === 0) return
-        const payload = JSON.stringify(buildSnapshot(resolvedEntry, state))
+        const payload = JSON.stringify(snapshot ?? buildSnapshot(resolvedEntry, state))
         const frame = `event: ${eventName}\ndata: ${payload}\n\n`
         for (const client of Array.from(sseClients)) {
             if (client.writableEnded || client.destroyed) {
@@ -1374,11 +1102,20 @@ export async function runDevCommand(
         }
     }
 
-    using reloader = createBotReloader(resolvedEntry)
-    const performReload = (fresh = false): Promise<{ readonly ok: boolean; readonly error?: string }> =>
-        serialize(async () => {
+    // Publish and return the same completed turn before another queued action can change the world.
+    const publishSnapshot = () => {
+        const snapshot = buildSnapshot(resolvedEntry, state)
+        broadcast("update", snapshot)
+        return snapshot
+    }
+
+    const performReload = (reset = false): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+        if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+        debounceTimer = undefined
+        return serialize(async () => {
             if (shutdownController.signal.aborted) return { ok: false, error: "Dev server is shutting down" }
             const secrets = configuredSecrets(state.botOptions)
+            for (const file of watchedFiles.keys()) watchedFiles.set(file, fileRevision(file))
             const reloaded = await reloader.reload()
             if (shutdownController.signal.aborted) return { ok: false, error: "Dev server is shutting down" }
             if ("error" in reloaded) {
@@ -1390,10 +1127,16 @@ export async function runDevCommand(
             }
             const nextMode = detectMode(resolvedEntry, parsed.mode, reloaded.options)
             const nextSecrets = configuredSecrets(reloaded.options)
+            const fresh = reset || needsFreshWorld(state, reloaded, resolvedEntry, targetDir)
+            const nextReport = new SimulationReport()
+            nextReport.setBot(nextMode, reloaded.options)
             let nextBot: SimulateBotAdapter
             try {
                 nextBot = await bootSessionBot(nextMode, reloaded.options, parsed.debug, {
                     loadedModule: reloaded.module,
+                    report: nextReport,
+                    entryPath: resolvedEntry,
+                    targetDir,
                     ...(fresh ? {} : { preserved: state.bot }),
                 })
             } catch (error) {
@@ -1416,36 +1159,52 @@ export async function runDevCommand(
                 state.activeFault = undefined
             }
             const previousBot = state.bot
+            state.priorRequests = fresh ? [] : recentRequests(state)
+            state.replyChannels = []
             state.bot = nextBot
+            state.report = nextReport
             state.loadedModule = reloaded.module
             state.botOptions = reloaded.options
             state.botExportKind = reloaded.exportKind
             state.mode = nextMode
+            state.historySecrets = fresh ? nextSecrets : [...new Set([...state.historySecrets, ...nextSecrets])]
             if (fresh) {
-                state.timeline.length = 0
+                state.stepSeq = state.faultSeq = state.turnSeq = 0
+                state.channelId = undefined
+                state.references = replayReferences(nextBot.requests())
+                if (!Object.hasOwn(nextBot.world.personas, state.persona)) state.persona = parsed.persona
                 state.replyRefs.clear()
-                showSeededMessages(state)
+                state.steps.length = 0
+                state.failureCodes.length = 0
+                state.failureStatuses.length = 0
+                state.timeline.length = 0
+                state.emittedDispatches.length = 0
+                state.profilerTurns.length = 0
+                state.routeTotals.clear()
+                state.totalProfiledRequests = 0
+                state.totalProfilerWarnings = 0
             }
+            showSeededMessages(state)
             state.seenFailures = 0
             state.reloadCount += 1
             state.lastReloadAt = new Date().toISOString()
             state.lastReloadError = null
-            pushBounded(
-                state.timeline,
-                {
-                    id: `reload-${state.reloadCount}`,
-                    kind: "system",
-                    author: "system",
-                    persona: null,
-                    channelId: null,
-                    content: `Reloaded ${basename(resolvedEntry)} (#${state.reloadCount}, ${fresh ? "fresh world" : "world preserved"})`,
-                    embeds: [],
-                    timestamp: state.lastReloadAt,
-                    turnRestCount: null,
-                    turnWarnings: [],
-                },
-                maxTimelineEntries,
-            )
+            if (!reset)
+                pushBounded(
+                    state.timeline,
+                    {
+                        id: `reload-${state.reloadCount}`,
+                        kind: "system",
+                        author: "system",
+                        persona: null,
+                        channelId: null,
+                        content: `Reloaded ${basename(resolvedEntry)} (#${state.reloadCount}, ${fresh ? "fresh world" : "world preserved"})`,
+                        timestamp: state.lastReloadAt,
+                        turnRestCount: null,
+                        turnWarnings: [],
+                    },
+                    maxTimelineEntries,
+                )
             await previousBot.shutdown().catch(() => {
                 // allow-silent: Previous bot teardown does not interrupt an active dev reload
             })
@@ -1454,6 +1213,7 @@ export async function runDevCommand(
             broadcast("reload")
             return { ok: true }
         })
+    }
 
     const devToken = randomBytes(24).toString("hex")
     const html = renderDevHtml(basename(resolvedEntry), devToken)
@@ -1472,38 +1232,44 @@ export async function runDevCommand(
             )
             return
         }
-        const rawPersona = parsedBody.persona
-        const persona: TestPersonaName =
-            typeof rawPersona === "string" && isTestPersonaName(rawPersona) ? rawPersona : state.persona
         try {
             const outcome = await serialize(async () => {
+                const persona = parsedBody.persona ?? state.persona
+                const { world } = state.bot
+                if (typeof persona !== "string" || !Object.hasOwn(world.personas, persona))
+                    return { error: "Unknown persona" }
                 const beforeReqs = state.bot.requests().length
-                const stepVar = `step${++state.stepSeq}`
-                const actor = state.bot.world.personas[persona]
+                const channels = simulationChannels(world, persona)
+                const channelId = parsedBody.channelId ?? selectedChannel(world, persona, state.channelId, channels)
+                if (
+                    typeof channelId !== "string" ||
+                    !channels.some((channel) => channel.id === channelId) ||
+                    !actorPermissions(state.bot, persona, channelId).canSend
+                ) {
+                    return { error: "This persona cannot post in the selected channel" }
+                }
+                const channelRef = recordedChannelRef(state.references, channelId)
                 const secrets = configuredSecrets(state.botOptions)
                 const maskedContent = maskText(content, secrets)
-                const userEntry: DevTimelineEntry = {
-                    id: `user-${stepVar}`,
-                    kind: "user",
-                    author: `@${actor.user.username} (${persona})`,
-                    persona,
-                    channelId: actor.channelId,
-                    content: maskedContent,
-                    embeds: [],
-                    timestamp: new Date().toISOString(),
-                    turnRestCount: null,
-                    turnWarnings: [],
-                }
-                pushBounded(state.timeline, userEntry, maxTimelineEntries)
-                let replies: readonly WireMessage[]
-                try {
-                    replies = await state.bot.say(content, persona)
-                } catch (error) {
-                    state.stepSeq--
-                    const idx = state.timeline.lastIndexOf(userEntry)
-                    if (idx !== -1) state.timeline.splice(idx, 1)
-                    throw error
-                }
+                const timestamp = new Date().toISOString()
+                const replies = await state.bot.say(content, persona, channelId, (message) => {
+                    pushBounded(
+                        state.timeline,
+                        {
+                            id: message.id,
+                            kind: "user",
+                            author: maskText(`@${message.author.username} (${persona})`, secrets),
+                            persona,
+                            channelId,
+                            content: maskedContent,
+                            timestamp,
+                            turnRestCount: null,
+                            turnWarnings: [],
+                        },
+                        maxTimelineEntries,
+                    )
+                })
+                const stepVar = `step${++state.stepSeq}`
                 const profile = recordTurnProfile({
                     state,
                     trigger: maskedContent,
@@ -1518,16 +1284,19 @@ export async function runDevCommand(
                         kind: "say",
                         stepVar,
                         persona,
+                        ...(channelId === world.personas[persona]!.channelId ? {} : { channelId }),
+                        ...(channelRef === undefined ? {} : { channelRef }),
                         content: maskedContent,
                         ...recordDevDelivery(state, stepVar, replies, profile),
                     },
                     maxRecordedSteps,
                 )
                 syncFailureCodes(state)
-                broadcast("update")
-                return { ok: true as const, profile, replyCount: replies.length }
+                return { ok: true as const, state: publishSnapshot(), profile, replyCount: replies.length }
             })
-            sendJson(response, 200, JSON.stringify({ ...outcome, state: buildSnapshot(resolvedEntry, state) }))
+            if ("error" in outcome)
+                return sendErrorJson(response, 400, outcome.error, configuredSecrets(state.botOptions))
+            sendJson(response, 200, JSON.stringify(outcome))
         } catch (error) {
             sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
         }
@@ -1541,11 +1310,20 @@ export async function runDevCommand(
             sendErrorJson(response, 400, "Both messageId and emoji are required", configuredSecrets(state.botOptions))
             return
         }
-        const rawPersona = parsedBody.persona
-        const persona: TestPersonaName =
-            typeof rawPersona === "string" && isTestPersonaName(rawPersona) ? rawPersona : state.persona
         try {
             const outcome = await serialize(async () => {
+                const persona = parsedBody.persona ?? state.persona
+                const { world } = state.bot
+                if (typeof persona !== "string" || !Object.hasOwn(world.personas, persona))
+                    return { error: "Unknown persona" }
+                const channelId = world.messages.get(messageId)?.channel_id
+                if (channelId) {
+                    if (!simulationCanView(world, persona, channelId))
+                        return { error: "The target message is unavailable to this persona" }
+                    const access = actorPermissions(state.bot, persona, channelId)
+                    if (action === "add" ? !access.canAddReaction : !access.canRemoveReaction)
+                        return { error: "This persona cannot change the reaction" }
+                }
                 const beforeReqs = state.bot.requests().length
                 const stepVar = `step${++state.stepSeq}`
                 const symbolic = state.replyRefs.get(messageId)
@@ -1583,10 +1361,11 @@ export async function runDevCommand(
                     maxRecordedSteps,
                 )
                 syncFailureCodes(state)
-                broadcast("update")
-                return { ok: true as const, profile }
+                return { ok: true as const, state: publishSnapshot(), profile }
             })
-            sendJson(response, 200, JSON.stringify({ ...outcome, state: buildSnapshot(resolvedEntry, state) }))
+            if ("error" in outcome)
+                return sendErrorJson(response, 400, outcome.error, configuredSecrets(state.botOptions))
+            sendJson(response, 200, JSON.stringify(outcome))
         } catch (error) {
             sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
         }
@@ -1607,7 +1386,7 @@ export async function runDevCommand(
             return
         }
         try {
-            await serialize(async () => {
+            const snapshot = await serialize(async () => {
                 if (spec.kind === "clear") {
                     const armed = checkActiveFault(state)
                     if (armed !== undefined) {
@@ -1620,8 +1399,7 @@ export async function runDevCommand(
                                 maxRecordedSteps,
                             )
                     }
-                    broadcast("update")
-                    return
+                    return publishSnapshot()
                 }
                 if (spec.kind === "disconnect") {
                     const before = state.bot.counters()
@@ -1644,7 +1422,6 @@ export async function runDevCommand(
                                 persona: null,
                                 channelId: null,
                                 content: "Simulated gateway disconnect and recovered",
-                                embeds: [],
                                 timestamp: new Date().toISOString(),
                                 turnRestCount: null,
                                 turnWarnings: [],
@@ -1653,8 +1430,7 @@ export async function runDevCommand(
                         )
                     }
                     syncFailureCodes(state)
-                    broadcast("update")
-                    return
+                    return publishSnapshot()
                 }
                 const displaced = checkActiveFault(state)
                 if (displaced !== undefined) {
@@ -1689,9 +1465,9 @@ export async function runDevCommand(
                         maxRecordedSteps,
                     )
                 }
-                broadcast("update")
+                return publishSnapshot()
             })
-            sendJson(response, 200, JSON.stringify({ ok: true, state: buildSnapshot(resolvedEntry, state) }))
+            sendJson(response, 200, JSON.stringify({ ok: true, state: snapshot }))
         } catch (error) {
             sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
         }
@@ -1743,7 +1519,6 @@ export async function runDevCommand(
                         persona: null,
                         channelId: null,
                         content: `Advanced simulated clock by +${formatDurationMs(ms)} (total +${formatDurationMs(state.bot.clockOffsetMs())})`,
-                        embeds: [],
                         timestamp: new Date().toISOString(),
                         turnRestCount: replies.length === 0 && profile.totalRequests > 0 ? profile.totalRequests : null,
                         turnWarnings: replies.length === 0 ? profile.warnings : [],
@@ -1761,10 +1536,9 @@ export async function runDevCommand(
                     maxRecordedSteps,
                 )
                 syncFailureCodes(state)
-                broadcast("update")
-                return { ok: true as const, advancedMs: ms, profile }
+                return { ok: true as const, state: publishSnapshot(), advancedMs: ms, profile }
             })
-            sendJson(response, 200, JSON.stringify({ ...outcome, state: buildSnapshot(resolvedEntry, state) }))
+            sendJson(response, 200, JSON.stringify(outcome))
         } catch (error) {
             sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
         }
@@ -1781,9 +1555,14 @@ export async function runDevCommand(
             )
             return
         }
-        const dispatchPayload = parsedBody.payload ?? {}
         try {
             const outcome = await serialize(async () => {
+                const { world } = state.bot
+                const dispatchPayload =
+                    parsedBody.payload ??
+                    (dispatchType === "GUILD_MEMBER_ADD"
+                        ? world.fixtures.member({ guild_id: world.guild.id, user: world.personas.member.user })
+                        : {})
                 const beforeReqs = state.bot.requests().length
                 const stepVar = `step${++state.stepSeq}`
                 let replies: readonly WireMessage[]
@@ -1824,60 +1603,9 @@ export async function runDevCommand(
                     maxRecordedSteps,
                 )
                 syncFailureCodes(state)
-                broadcast("update")
-                return { ok: true as const, profile }
+                return { ok: true as const, state: publishSnapshot(), profile }
             })
-            sendJson(response, 200, JSON.stringify({ ...outcome, state: buildSnapshot(resolvedEntry, state) }))
-        } catch (error) {
-            sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
-        }
-    }
-
-    const handlePostReset = async (response: ServerResponse): Promise<void> => {
-        try {
-            const aborted = await serialize(async () => {
-                if (shutdownController.signal.aborted) return true
-                if (state.activeFault !== undefined) {
-                    state.activeFault.route.remove()
-                    state.activeFault = undefined
-                }
-                const nextBot = await bootSessionBot(state.mode, state.botOptions, parsed.debug, {
-                    loadedModule: state.loadedModule,
-                })
-                if (shutdownController.signal.aborted) {
-                    await nextBot.shutdown().catch(() => {
-                        // allow-silent: Teardown errors for a bot booted during shutdown do not rethrow
-                    })
-                    return true
-                }
-                const previousBot = state.bot
-                state.bot = nextBot
-                state.stepSeq = 0
-                state.faultSeq = 0
-                state.turnSeq = 0
-                state.seenFailures = 0
-                state.lastReloadError = null
-                state.replyRefs.clear()
-                state.steps.length = 0
-                state.failureCodes.length = 0
-                state.timeline.length = 0
-                showSeededMessages(state)
-                state.emittedDispatches.length = 0
-                state.profilerTurns.length = 0
-                state.routeTotals.clear()
-                state.totalProfiledRequests = 0
-                state.totalProfilerWarnings = 0
-                await previousBot.shutdown().catch(() => {
-                    // allow-silent: Previous bot teardown does not interrupt dev reset
-                })
-                broadcast("update")
-                return false
-            })
-            if (aborted) {
-                sendErrorJson(response, 503, "Dev server is shutting down", configuredSecrets(state.botOptions))
-                return
-            }
-            sendJson(response, 200, JSON.stringify({ ok: true, state: buildSnapshot(resolvedEntry, state) }))
+            sendJson(response, 200, JSON.stringify(outcome))
         } catch (error) {
             sendErrorJson(response, 500, describeError(error), configuredSecrets(state.botOptions))
         }
@@ -1951,6 +1679,7 @@ export async function runDevCommand(
                 fixtures: state.bot.fixtures,
                 steps: state.steps,
                 failureCodes: state.failureCodes,
+                failureStatuses: state.failureStatuses,
                 testingImportSpecifier: environment.testingImportSpecifier,
                 syntax,
             })
@@ -2042,15 +1771,29 @@ export async function runDevCommand(
         const parsedBody = await readParsedJsonObject(request, response)
         if (parsedBody === undefined) return
 
-        if (url.pathname === "/api/persona") {
-            const candidate = parsedBody.persona
-            if (typeof candidate !== "string" || !isTestPersonaName(candidate)) {
-                sendErrorJson(response, 400, "Supported personas are owner, moderator, member and dm", secrets)
-                return
-            }
-            state.persona = candidate
-            broadcast("update")
-            sendJson(response, 200, JSON.stringify({ ok: true, state: buildSnapshot(resolvedEntry, state) }))
+        if (url.pathname === "/api/persona" || url.pathname === "/api/channel") {
+            await serialize(async () => {
+                const { world } = state.bot
+                if (url.pathname === "/api/persona") {
+                    const persona = parsedBody.persona
+                    if (typeof persona !== "string" || !Object.hasOwn(world.personas, persona)) {
+                        return sendErrorJson(response, 400, "Unknown persona", secrets)
+                    }
+                    state.persona = persona
+                    state.channelId = selectedChannel(world, persona, state.channelId) ?? undefined
+                } else {
+                    const channelId = parsedBody.channelId
+                    if (
+                        typeof channelId !== "string" ||
+                        !simulationChannels(world, state.persona).some((item) => item.id === channelId)
+                    ) {
+                        return sendErrorJson(response, 400, "Channel unavailable to this persona", secrets)
+                    }
+                    state.channelId = channelId
+                }
+                state.replyChannels = []
+                sendJson(response, 200, JSON.stringify({ ok: true, state: publishSnapshot() }))
+            })
             return
         }
         if (url.pathname === "/api/say") return handlePostSay(parsedBody, response)
@@ -2058,16 +1801,15 @@ export async function runDevCommand(
         if (url.pathname === "/api/fault") return handlePostFault(parsedBody, response)
         if (url.pathname === "/api/clock") return handlePostClock(parsedBody, response)
         if (url.pathname === "/api/emit") return handlePostEmit(parsedBody, response)
-        if (url.pathname === "/api/reload") {
-            const result = await performReload(parsedBody.fresh === true)
+        if (url.pathname === "/api/reload" || url.pathname === "/api/reset") {
+            const result = await performReload(url.pathname === "/api/reset" || parsedBody.fresh === true)
             sendJson(
                 response,
-                result.ok ? 200 : 500,
+                result.ok ? 200 : shutdownController.signal.aborted ? 503 : 500,
                 JSON.stringify({ ...result, state: buildSnapshot(resolvedEntry, state) }),
             )
             return
         }
-        if (url.pathname === "/api/reset") return handlePostReset(response)
         sendErrorJson(response, 404, "Endpoint not found", secrets)
     }
 
@@ -2103,18 +1845,28 @@ export async function runDevCommand(
     allowedOrigins = buildAllowedOrigins(allowedHosts)
     const serverUrl = `http://${urlHost}:${listenPort}`
     const watchDir = dirname(resolvedEntry)
-    let debounceTimer: ReturnType<typeof setTimeout> | undefined
-    const watcher = createDirectoryWatcher(watchDir, () => {
-        if (shutdownController.signal.aborted) return
-        if (debounceTimer !== undefined) clearTimeout(debounceTimer)
-        debounceTimer = setTimeout(() => {
-            debounceTimer = undefined
-            if (!shutdownController.signal.aborted) void performReload(false)
-        }, watchDebounceMs)
-    })
-    watcher?.on("error", () => {
-        // allow-silent: Ignore transient filesystem watcher errors
-    })
+    function watchDirectory(dir: string): void {
+        if (watchers.has(dir)) return
+        const watcher = createDirectoryWatcher(dir, (filename) => {
+            const file = resolve(dir, filename)
+            if (!watching || !watchedFiles.has(file)) return
+            const revision = fileRevision(file)
+            if (revision !== undefined && watchedFiles.get(file) === revision) return
+            if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+            debounceTimer = setTimeout(() => {
+                debounceTimer = undefined
+                if (watching) void performReload()
+            }, watchDebounceMs)
+        })
+        if (!watcher) return
+        watchers.set(dir, watcher)
+        watcher.on("error", () => {
+            watcher.close()
+            watchers.delete(dir)
+        })
+    }
+    watching = true
+    for (const file of watchedFiles.keys()) watchDirectory(dirname(file))
 
     const keepaliveTimer = setInterval(() => {
         for (const client of Array.from(sseClients)) {
@@ -2146,7 +1898,8 @@ export async function runDevCommand(
                 debounceTimer = undefined
             }
             clearInterval(keepaliveTimer)
-            watcher?.close()
+            watching = false
+            for (const watcher of watchers.values()) watcher.close()
             for (const client of sseClients) client.end()
             sseClients.clear()
             await new Promise<void>((resolveClose) => {

@@ -3,7 +3,9 @@
  * API style with symbolic reply references for `:react last`, exact reply assertions and checks for unexpected failures
  */
 import { basename, dirname, extname, relative } from "node:path"
-import type { TestPersonaName, TestRequest } from "./testing/types.js"
+import type { TestRequest } from "./testing/types.js"
+import type { RecordedEffect } from "./testing/recorded-effects.js"
+export { recordedEffects } from "./testing/recorded-effects.js"
 
 /** API style for a simulated bot session and its exported test */
 export type SimulateMode = "default" | "effect"
@@ -13,6 +15,7 @@ export type SimulateBotExportKind = "named" | "default"
 
 /** Record how the entry supplied its fixtures, never the values or functions themselves */
 export interface SimulateFixtures {
+    readonly botPermissions?: string
     readonly seed?: {
         readonly source: "bot" | "simulateWorld" | "factory"
         readonly kind: "world" | "options" | "default"
@@ -43,6 +46,7 @@ export type SimulateReactionTargetRecord =
 
 interface RecordedDelivery {
     readonly replies: readonly string[]
+    readonly effects?: readonly RecordedEffect[]
     readonly attempts?: number
     readonly roleRequests?: readonly string[]
 }
@@ -61,18 +65,35 @@ export function recordedRequests(requests: readonly TestRequest[]) {
     return { attempts, roleRequests }
 }
 
+/** Find the creation request ordinal for a channel selected later in the session */
+export function recordedChannelRef(
+    requests: readonly Pick<TestRequest, "method" | "path" | "responseId">[],
+    channelId: string,
+): number | undefined {
+    let index = 0
+    for (const request of requests) {
+        if (request.method !== "POST" || !/^\/guilds\/\d+\/channels$/.test(request.path) || !request.responseId)
+            continue
+        if (request.responseId === channelId) return index
+        index++
+    }
+    return undefined
+}
+
 /** One recorded action from a `fluxerly simulate` session */
 export type SimulateRecordedStep =
     | (RecordedDelivery & {
           readonly kind: "say"
           readonly stepVar: string
-          readonly persona: TestPersonaName
+          readonly persona: string
+          readonly channelId?: string | undefined
+          readonly channelRef?: number | undefined
           readonly content: string
       })
     | (RecordedDelivery & {
           readonly kind: "react"
           readonly stepVar: string
-          readonly persona: TestPersonaName
+          readonly persona: string
           readonly target: SimulateReactionTargetRecord
           readonly emoji: string
           readonly action: "add" | "remove"
@@ -254,18 +275,24 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
     const run = (action: string) =>
         hasClockSteps && mode === "effect" ? `yield* runWithBackoffs(${action})` : `${waitPrefix}${action}`
     const checkAttempts = step.attempts !== undefined && step.attempts !== step.replies.length
-    const checkRoles = step.roleRequests !== undefined && step.roleRequests.length > 0
-    if (checkAttempts || checkRoles) lines.push(`${indent}const ${variable}Start = testBot.requests().length`)
+    const checkRoles = !step.effects && step.roleRequests !== undefined && step.roleRequests.length > 0
+    lines.push(`${indent}const ${variable}Start = testBot.requests().length`)
     if (manual && step.kind !== "clock") lines.push(`${indent}const ${variable}Counters = testBot.counters()`)
-    if (step.kind !== "say") lines.push(`${indent}const ${variable}Before = sent.length`)
-
     if (step.kind === "say") {
-        const turn = run(`testBot.turn(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)} })`)
-        if (manual) {
-            lines.push(`${indent}const ${variable}Turn = ${turn}`, `${indent}const ${variable}Before = sent.length`)
-        } else {
-            lines.push(`${indent}const ${variable} = (${turn}).replies`)
+        let channel = JSON.stringify(step.channelId)
+        if (step.channelRef !== undefined) {
+            channel = variable + "Channel"
+            lines.push(
+                `${indent}const ${channel} = testBot.requests().filter(`,
+                `${indent}    (request) => request.method === "POST" && /^\\/guilds\\/\\d+\\/channels$/.test(request.path) && request.responseId,`,
+                `${indent})[${step.channelRef}]?.responseId`,
+                `${indent}assert.ok(${channel})`,
+            )
         }
+        const override = channel === undefined ? "" : `, message: { channel_id: ${channel} }`
+        lines.push(
+            `${indent}${run(`testBot.say(${JSON.stringify(step.content)}, { persona: ${JSON.stringify(step.persona)}${override} })`)}`,
+        )
     } else if (step.kind === "react") {
         const optionParts = [`persona: ${JSON.stringify(step.persona)}`]
         if (step.action === "remove") optionParts.push('action: "remove"')
@@ -296,13 +323,20 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
         lines.push(`${indent}await testBot.advance(${step.ms})`)
     }
     if (manual && step.kind !== "clock") lines.push(`${indent}await drainBackoffs(${variable}Counters)`)
-    if (step.kind !== "say" || manual) {
-        const replies = `sent.slice(${variable}Before)`
+    lines.push(
+        `${indent}const ${variable}Requests = testBot.requests().slice(${variable}Start)`,
+        `${indent}const ${variable} = ${variable}Requests.flatMap((request) => request.sentMessage ?? [])`,
+    )
+    if (step.effects) {
         lines.push(
-            `${indent}const ${variable} = ${step.kind === "say" ? `[...${variable}Turn.replies, ...${replies}]` : replies}`,
+            `${indent}assert.deepEqual(`,
+            `${indent}    recordedEffects(world, ${variable}Requests, ${variable}, {`,
+            `${indent}        previousRequests: testBot.requests().slice(0, ${variable}Start), secrets,`,
+            `${indent}    }),`,
+            `${indent}    ${formatJson(step.effects, indent + "    ")},`,
+            `${indent})`,
         )
-    }
-    pushReplyAssertion(lines, indent, variable, step.replies)
+    } else pushReplyAssertion(lines, indent, variable, step.replies)
     if (checkAttempts)
         lines.push(
             `${indent}assert.equal(testBot.requests().slice(${variable}Start).filter(`,
@@ -403,7 +437,11 @@ function pushFixtureLines(
                 : `${indent}const fixture = <Args extends unknown[], A>(fn: (...args: NoInfer<Args>) => A, ...args: Args) => fn(...args)`,
         )
     }
-    let initial = "createTestWorld()"
+    const permissions = fixtures?.botPermissions
+    let initial =
+        permissions === undefined
+            ? "createTestWorld()"
+            : `createTestWorld({ botPermissions: ${JSON.stringify(permissions)}, enforceCapabilities: { permissions: BigInt(${JSON.stringify(permissions)}), mode: "record" } })`
     if (seed) {
         const source =
             seed.source === "bot"
@@ -434,7 +472,7 @@ function pushFixtureLines(
 }
 
 function pushOfflineBotSetupLines(options: {
-    readonly observeSends: boolean
+    readonly explicitWorld: boolean
     readonly installRest: boolean
     readonly hasHttpFaults: boolean
     readonly lines: string[]
@@ -446,19 +484,8 @@ function pushOfflineBotSetupLines(options: {
 }): void {
     const { lines, indent, mode, syntax, hasClockSteps, steps } = options
     const isJs = syntax === "js"
-    if (options.observeSends) {
-        // Observe the original successful send, even if a handler edits or removes it before settling.
-        lines.push(
-            `${indent}const sent${isJs ? "" : ": WireMessage[]"} = []`,
-            `${indent}const install${isJs ? "" : ": typeof world.install"} = (rest, options) => world.install(rest, {`,
-            `${indent}    ...options,`,
-            `${indent}    onHandled(event) {`,
-            `${indent}        if (event.sentMessage) sent.push(event.sentMessage)`,
-            `${indent}        options?.onHandled?.(event)`,
-            `${indent}    },`,
-            `${indent}})`,
-        )
-    }
+    if (steps.some((step) => step.kind !== "fault" && step.effects !== undefined))
+        lines.push(`${indent}const secrets = "token" in bot && typeof bot.token === "string" ? [bot.token] : []`)
     if (options.hasHttpFaults) {
         lines.push(
             `${indent}let injected${isJs ? "" : ": { status: number, code: string } | undefined"}`,
@@ -476,6 +503,7 @@ function pushOfflineBotSetupLines(options: {
     lines.push(
         `${indent}const unexpected${isJs ? "" : ": string[]"} = []`,
         `${indent}const onError = "onError" in bot ? bot.onError : undefined`,
+        `${indent}const observe = "observe" in bot ? bot.observe : undefined`,
         isJs
             ? `${indent}const botRest = "rest" in bot ? bot.rest : undefined`
             : `${indent}const botRest: unknown = "rest" in bot ? bot.rest : undefined`,
@@ -542,6 +570,12 @@ function pushOfflineBotSetupLines(options: {
     lines.push(
         `${indent}${createPrefix}createTestBot({`,
         `${indent}    ...botConfig,`,
+        `${indent}    observe(event) {`,
+        `${indent}        if (event.type === "restOperation" && event.method !== "GET" &&`,
+        `${indent}            (event.outcome === "unknown" || event.outcome === "timeout" || event.outcome === "cancelled"))`,
+        `${indent}            unexpected.push(event.method + " " + event.route + " " + event.outcome)`,
+        `${indent}        if (typeof observe === "function") return observe(event)`,
+        `${indent}    },`,
         `${indent}    ...(typeof onError === "function" ? {`,
         `${indent}        onError(report) {`,
         `${indent}            ${options.hasHttpFaults ? "if (!(report.error instanceof Error && consumeFault(report.error))) " : ""}unexpected.push(report.describe())`,
@@ -552,9 +586,7 @@ function pushOfflineBotSetupLines(options: {
         `${indent}    ...(offlineCache !== undefined ? { cache: offlineCache } : {}),`,
         ...(mode === "default" && hasClockSteps ? [`${indent}    clock: "manual",`] : []),
         ...(hasClockSteps ? [`${indent}    heartbeatIntervalMs: 86_400_000,`] : []),
-        options.observeSends
-            ? `${indent}    world: Object.create(world, { install: { value: install } }),`
-            : `${indent}    world: true,`,
+        options.explicitWorld ? `${indent}    world,` : `${indent}    world: true,`,
         `${indent}})`,
         ...(options.installRest ? [`${indent}${fixtureCall(mode, "configured.rest", "testBot.rest", "world")}`] : []),
         `${indent}${readyPrefix}testBot.ready()`,
@@ -591,31 +623,35 @@ function botImportLine({ fixtures, botExportKind, botImportPath }: SimulateExpor
 
 function needsWorld({ fixtures, steps }: SimulateExportInput): boolean {
     return (
+        fixtures?.botPermissions !== undefined ||
         fixtures?.configure ||
         fixtures?.seed !== undefined ||
-        steps.some((step) => step.kind !== "say" && step.kind !== "fault")
+        steps.some((step) => step.kind !== "fault" && (step.kind !== "say" || step.effects !== undefined))
     )
 }
 
-function testingImportLine(input: SimulateExportInput, syntax: SimulateExportSyntax, observeSends: boolean): string {
+function testingImportLine(input: SimulateExportInput, explicitWorld: boolean): string {
     const specifier =
         input.testingImportSpecifier ??
         (input.mode === "effect" ? "@neontechspace/fluxerly/effect/testing" : "@neontechspace/fluxerly/testing")
     const named = ["createTestBot"]
-    if (observeSends) {
+    if (explicitWorld) {
         const { seed, configure } = input.fixtures ?? {}
         if (configure || seed?.kind !== "world" || seed.source === "factory") named.push("createTestWorld")
-        if (syntax === "ts") named.push("type WireMessage")
+        if (input.steps.some((step) => step.kind !== "fault" && step.effects !== undefined))
+            named.push("recordedEffects")
     }
     return `import { ${named.join(", ")} } from ${JSON.stringify(specifier)}`
 }
 
 /** Generate a standalone, runnable `node:test` file replaying the recorded simulation session */
 export function generateSimulateTest(input: SimulateExportInput): string {
-    const testName = input.testName ?? "simulated bot session"
+    const testName =
+        input.testName ??
+        (input.steps.some((step) => step.kind !== "fault") ? "simulated bot session" : "bot startup only")
     const syntax: SimulateExportSyntax = input.syntax ?? inferSimulateExportSyntax(input.botImportPath)
     const hasClockSteps = input.steps.some((step) => step.kind === "clock")
-    const observeSends = needsWorld(input)
+    const explicitWorld = needsWorld(input)
     const hasHttpFaults = input.steps.some(
         (step) => step.kind === "fault" && step.fault !== "clear" && step.fault !== "disconnect",
     )
@@ -633,7 +669,7 @@ export function generateSimulateTest(input: SimulateExportInput): string {
             ? [hasClockSteps ? 'import { Effect, Fiber } from "effect"' : 'import { Effect } from "effect"']
             : []),
         ...(input.mode === "effect" && hasClockSteps ? ['import { TestClock } from "effect/testing"'] : []),
-        testingImportLine(input, syntax, observeSends),
+        testingImportLine(input, explicitWorld),
         botImportLine(input),
         "",
         `test(${JSON.stringify(testName)}, async () => {`,
@@ -643,9 +679,9 @@ export function generateSimulateTest(input: SimulateExportInput): string {
     if (input.mode === "effect") {
         lines.push("    await Effect.runPromise(", "        Effect.scoped(", "            Effect.gen(function* () {")
     }
-    if (observeSends) pushFixtureLines(lines, indent, syntax, input)
+    if (explicitWorld) pushFixtureLines(lines, indent, syntax, input)
     pushOfflineBotSetupLines({
-        observeSends,
+        explicitWorld,
         installRest: input.fixtures?.rest === true,
         hasHttpFaults,
         lines,
@@ -665,6 +701,7 @@ export function generateSimulateTest(input: SimulateExportInput): string {
 
     lines.push("")
     lines.push(`${indent}assert.deepEqual(unexpected, [])`)
+    if (explicitWorld) lines.push(`${indent}assert.deepEqual(world.capabilityViolations(), [])`)
     if (!hasHttpFaults || input.failureCodes.length === 0) {
         lines.push(`${indent}assert.deepEqual(testBot.failures(), [])`)
     } else {

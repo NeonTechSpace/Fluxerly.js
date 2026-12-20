@@ -6,16 +6,18 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as nodeModule from "node:module"
-import { dirname, resolve } from "node:path"
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import { Writable } from "node:stream"
 import { createInterface } from "node:readline/promises"
 import { clearTimeout, setTimeout } from "node:timers"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import { createSimulatedEffectClock } from "./simulation-clock.js"
 import { SimulationReport } from "./simulate-report.js"
+import { replayReferences, type ReplayReference } from "./replay-references.js"
 import type { WireMessage } from "./testing/fixtures.js"
 import type {
     TestGatewayCommand,
@@ -27,12 +29,14 @@ import type {
     TestWorld,
     TestWorldOptions,
 } from "./testing/types.js"
-import { isTestPersonaName, isTestWorld, testPersonaNames, testWorldOptionKeys } from "./testing/world.js"
+import { isTestPersonaName, isTestWorld, testWorldOptionKeys } from "./testing/world.js"
 import {
     generateSimulateTest,
     inferSimulateExportSyntax,
     relativeBotImportPath,
     recordedRequests,
+    recordedEffects,
+    recordedChannelRef,
     type SimulateBotExportKind,
     type SimulateFixtures,
     type SimulateMode,
@@ -40,8 +44,22 @@ import {
     type SimulateRecordedStep,
 } from "./simulate-export.js"
 
+import {
+    checkSimulationReaction,
+    configuredPermissions,
+    resolveSimulationChannel,
+    simulationChannels,
+    simulationCanView,
+    simulationMessageOptions,
+    simulationPermissions,
+    type SimulationPermissions,
+} from "./simulation-world.js"
+export { simulationChannels }
+
 /** Injectable streams, paths and environment values for `runSimulateCommand` */
 export interface SimulateEnvironment {
+    /** Consume the JSON result directly when called by the audit command */
+    readonly onReport?: (report: ReturnType<SimulationReport["result"]>) => void
     readonly input?: NodeJS.ReadableStream & { readonly isTTY?: boolean }
     readonly output?: NodeJS.WritableStream & CliStreamLike
     readonly errorOutput?: NodeJS.WritableStream & CliStreamLike
@@ -119,11 +137,17 @@ export interface SimulateBotAdapter {
     readonly world: TestWorld
     readonly rest: SimulateRestControls
     readonly fixtures: SimulateFixtures
-    say(content: string, persona: TestPersonaName): Promise<readonly WireMessage[]>
+    readonly permissions: SimulationPermissions
+    say(
+        content: string,
+        persona: string,
+        channelId?: string,
+        onInput?: (message: WireMessage) => void,
+    ): Promise<readonly WireMessage[]>
     react(
         target: string,
         emoji: string,
-        options: { readonly action: "add" | "remove"; readonly persona: TestPersonaName },
+        options: { readonly action: "add" | "remove"; readonly persona: string },
     ): Promise<readonly WireMessage[]>
     emit(type: string, payload: unknown): Promise<readonly WireMessage[]>
     advance(ms: number): Promise<readonly WireMessage[]>
@@ -169,7 +193,8 @@ function currentActiveFault(state: SessionState): ActiveFault | undefined {
 
 interface SessionState {
     bot: SimulateBotAdapter
-    persona: TestPersonaName
+    persona: string
+    channelId: string | undefined
     stepSeq: number
     faultSeq: number
     seenFailures: number
@@ -177,6 +202,7 @@ interface SessionState {
     activeFault: ActiveFault | undefined
     readonly replyRefs: Map<string, { readonly stepVar: string; readonly index: number }>
     readonly steps: SimulateRecordedStep[]
+    readonly references: ReplayReference[]
     readonly failureCodes: string[]
     readonly failureStatuses: (number | null)[]
 }
@@ -326,7 +352,7 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
 export function resolveEntryFile(
     targetDir: string,
     explicitEntry: string | undefined,
-    commandName: "simulate" | "dev" = "simulate",
+    commandName: "simulate" | "dev" | "audit" = "simulate",
 ): string | { readonly error: string; readonly hint: string } {
     if (explicitEntry !== undefined) {
         const resolved = resolve(targetDir, explicitEntry)
@@ -372,23 +398,29 @@ function extractBotDefinition(
 }
 
 /** Keep each reload's local ESM imports together, including lazy imports made later by command handlers */
-export function createBotReloader(entryPath: string) {
+export function createBotReloader(
+    entryPath: string,
+    onLocalFile?: (path: string) => void,
+    projectRoot = dirname(entryPath),
+) {
     const session = `${randomUUID()}-`
     let generation = 0
     let hooks: nodeModule.ModuleHooks | undefined
     const resolveHelper: nodeModule.ResolveHookSync = (specifier, context, next) => {
         const result = next(specifier, context)
         // Only propagate the tag from this session's modules to local files. Packages retain their identity.
-        if (
-            !context.parentURL?.includes(session) ||
-            !/^(?:\.\.?\/|#)/.test(specifier) ||
-            !result.url.startsWith("file:")
-        )
-            return result
+        if (!context.parentURL?.includes(session) || !result.url.startsWith("file:")) return result
         const tag = new URL(context.parentURL).searchParams.get("fluxerlyReload")
         if (!tag?.startsWith(session)) return result
         const url = new URL(result.url)
         if (url.pathname.includes("/node_modules/")) return result
+        const path = fileURLToPath(url)
+        if (!/^(?:\.\.?\/|#)/.test(specifier)) {
+            if (!specifier.startsWith("file:") && !isAbsolute(specifier)) return result
+            const local = relative(projectRoot, path)
+            if (local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) return result
+        }
+        onLocalFile?.(path)
         url.searchParams.set("fluxerlyReload", tag)
         return { ...result, url: url.href }
     }
@@ -404,7 +436,7 @@ export function createBotReloader(entryPath: string) {
 }
 
 /** Dynamically import a bot entry file and extract its bot export */
-export async function loadBotModule(
+async function loadBotModule(
     entryPath: string,
     reloadTag?: string,
 ): Promise<LoadedBotModule | { readonly error: string; readonly hint?: string }> {
@@ -977,6 +1009,7 @@ export function formatLogDetails(record: LogRecord): readonly string[] {
 }
 
 interface ResolvedSimulationSetup {
+    readonly permissions: SimulationPermissions
     readonly fixtures: SimulateFixtures
     readonly configuredBot?: Readonly<Record<string, unknown>>
     readonly world: TestWorld
@@ -996,40 +1029,89 @@ async function simulationSeed(
     return { source: "bot", candidate: botOptions.world } as const
 }
 
+type SimulationWorldFactory = (options?: TestWorldOptions) => TestWorld
+
+function resolveWorld(createTestWorld: SimulationWorldFactory, candidate: unknown, explicit: boolean) {
+    if (isTestWorld(candidate)) return { world: candidate, kind: "world" } as const
+    if (!isPlainRecord(candidate)) return undefined
+    if (!explicit && !Object.keys(candidate).some((key) => testWorldOptionKeys.includes(key))) return undefined
+    return { world: createTestWorld(candidate as TestWorldOptions), kind: "options" } as const
+}
+
+async function initialSimulationWorld(
+    options: SessionBootOptions,
+    createTestWorld: SimulationWorldFactory,
+): Promise<{
+    world: TestWorld
+    permissions: SimulationPermissions
+    seed: SimulateFixtures["seed"]
+    scannedBits: string | undefined
+}> {
+    const { preserved, entryPath, targetDir } = options
+    // A preserved world still needs its original seed when a standalone test starts from scratch.
+    if (preserved) {
+        const { fixtures, world, permissions } = preserved
+        const base = { seed: fixtures.seed, world, scannedBits: fixtures.botPermissions }
+        if (permissions.source === "world" || !entryPath) return { ...base, permissions }
+        const next = simulationPermissions(entryPath, targetDir)
+        if (permissions.bits === next.bits) return { ...base, permissions: next }
+        return {
+            ...base,
+            permissions: {
+                ...permissions,
+                complete: false,
+                warnings: [
+                    ...next.warnings,
+                    "The new permissions differ from this world's settings. Use :reload fresh to apply them",
+                ],
+            },
+        }
+    }
+    const { source, candidate } = await simulationSeed(options, createTestWorld)
+    const explicit = source !== "bot" || typeof options.loadedModule?.configureSimulate === "function"
+    const initial = resolveWorld(createTestWorld, candidate, explicit)
+    if (initial)
+        return {
+            seed: { source, kind: initial.kind },
+            world: initial.world,
+            permissions: configuredPermissions(initial.world),
+            scannedBits: undefined,
+        }
+    const permissions = simulationPermissions(entryPath, targetDir)
+    const bits = permissions.bits
+    const world =
+        bits === null
+            ? createTestWorld()
+            : createTestWorld({
+                  botPermissions: bits,
+                  enforceCapabilities: { permissions: BigInt(bits), mode: "record" },
+              })
+    return {
+        world,
+        permissions,
+        scannedBits: bits ?? undefined,
+        seed: source === "factory" ? { source, kind: "default" } : undefined,
+    }
+}
+
 async function resolveSimulationSetup(
     options: SessionBootOptions,
-    createTestWorld: (options?: TestWorldOptions) => TestWorld,
+    createTestWorld: SimulationWorldFactory,
 ): Promise<ResolvedSimulationSetup> {
     const { loadedModule, preserved } = options
     const configure = loadedModule?.configureSimulate
     const hasConfigure = typeof configure === "function"
-    const resolveWorld = (candidate: unknown, explicit: boolean) => {
-        if (isTestWorld(candidate)) return { world: candidate, kind: "world" } as const
-        if (!isPlainRecord(candidate)) return undefined
-        if (!explicit && !Object.keys(candidate).some((key) => testWorldOptionKeys.includes(key))) return undefined
-        return { world: createTestWorld(candidate as TestWorldOptions), kind: "options" } as const
-    }
-
-    // A preserved world still needs its original seed when a standalone test starts from scratch.
-    let seed = preserved?.fixtures.seed
+    const initial = await initialSimulationWorld(options, createTestWorld)
+    const { seed, scannedBits } = initial
+    let world = initial.world
     let replacement = preserved?.fixtures.replacement
-    let world = preserved?.world
-    if (world === undefined) {
-        const { source, candidate } = await simulationSeed(options, createTestWorld)
-        const initial = resolveWorld(candidate, hasConfigure || source !== "bot")
-        if (initial || source === "factory") {
-            seed = { source, kind: initial?.kind ?? "default" }
-        }
-        world = initial?.world ?? createTestWorld()
-    }
-
     let configuredBot: ResolvedSimulationSetup["configuredBot"]
     let afterBoot: ResolvedSimulationSetup["afterBoot"]
     if (hasConfigure) {
         const configured: unknown = await configure({ world, createTestWorld, preserved: preserved !== undefined })
         if (!preserved && isPlainRecord(configured)) {
             const nested = !isTestWorld(configured) && configured.world !== undefined
-            const next = resolveWorld(nested ? configured.world : configured, nested)
+            const next = resolveWorld(createTestWorld, nested ? configured.world : configured, nested)
             if (next) {
                 replacement = { source: nested ? "nested" : "direct", kind: next.kind }
                 world = next.world
@@ -1044,14 +1126,18 @@ async function resolveSimulationSetup(
         }
     }
 
+    if (configuredBot) options.report?.rememberToken(configuredBot)
     const fixtures = {
+        ...(scannedBits && { botPermissions: scannedBits }),
         ...(seed && { seed }),
         configure: hasConfigure,
         ...(replacement && { replacement }),
         bot: configuredBot !== undefined,
         rest: afterBoot !== undefined,
     }
-    return { world, fixtures, ...(configuredBot && { configuredBot }), ...(afterBoot && { afterBoot }) }
+    const permissions =
+        replacement || initial.permissions.source === "world" ? configuredPermissions(world) : initial.permissions
+    return { world, fixtures, permissions, ...(configuredBot && { configuredBot }), ...(afterBoot && { afterBoot }) }
 }
 
 function sanitizeBotOptions(options: {
@@ -1085,38 +1171,27 @@ function sanitizeBotOptions(options: {
     return sanitized
 }
 
-// Capture accepted sends before a later edit or deletion changes the message store. Each bot owns its
-// installation, even when a reload shares the same frozen world and its live getters with the previous bot.
-function trackWorldReplies(world: TestWorld) {
-    let active: WireMessage[] | undefined
-    const install: TestWorld["install"] = (rest, options) =>
-        world.install(rest, {
-            ...options,
-            onHandled(event) {
-                if (event.sentMessage) active?.push(event.sentMessage)
-                options?.onHandled?.(event)
-            },
-        })
-    return {
-        world: Object.create(world, { install: { value: install } }) as TestWorld,
-        async collect(action: () => Promise<unknown>): Promise<readonly WireMessage[]> {
-            const replies: WireMessage[] = []
-            active = replies
-            try {
-                await action()
-                return replies
-            } finally {
-                active = undefined
-            }
-        },
+// A send can be edited or deleted by the time the action settles. The transport retains each confirmed delivery.
+async function collectedReplies(
+    bot: Pick<SimulateBotAdapter, "requests">,
+    action: () => Promise<unknown>,
+): Promise<readonly WireMessage[]> {
+    const before = bot.requests().length
+    await action()
+    const replies: WireMessage[] = []
+    for (const request of bot.requests().slice(before)) {
+        if (request.sentMessage) replies.push(request.sentMessage)
     }
+    return replies
 }
 
 interface SessionBootOptions {
+    readonly entryPath?: string
+    readonly targetDir?: string
     readonly report?: SimulationReport
     readonly botOptions: Readonly<Record<string, unknown>>
     readonly loadedModule?: Record<string, unknown>
-    readonly preserved?: Pick<SimulateBotAdapter, "world" | "fixtures">
+    readonly preserved?: Pick<SimulateBotAdapter, "world" | "fixtures" | "permissions">
     readonly debug: boolean
 }
 
@@ -1124,10 +1199,9 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
     const { createTestBot, createTestWorld } = await import("../testing.js")
     const setup = await resolveSimulationSetup(options, createTestWorld)
     const { world } = setup
-    const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
         raw: setup.configuredBot ?? options.botOptions,
-        world: deliveries.world,
+        world,
         debug: options.debug,
         mode: "default",
         clock: "manual",
@@ -1167,20 +1241,26 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
         world,
         rest: bot.rest,
         fixtures: setup.fixtures,
-        say: async (content, persona) => {
-            const before = bot.counters()
-            const { replies } = await bot.turn(content, { persona })
-            const extra = await deliveries.collect(() => drainRestBackoffs(before))
-            return [...replies, ...extra]
-        },
-        react: (target, emoji, reactOptions) =>
-            deliveries.collect(async () => {
+        permissions: setup.permissions,
+        say: (content, persona, channelId, onInput) =>
+            collectedReplies(bot, async () => {
                 const before = bot.counters()
+                const { message } = await bot.turn(
+                    content,
+                    simulationMessageOptions(world, persona, channelId, clockOffset),
+                )
+                onInput?.(message)
+                await drainRestBackoffs(before)
+            }),
+        react: (target, emoji, reactOptions) =>
+            collectedReplies(bot, async () => {
+                const before = bot.counters()
+                checkSimulationReaction(world, reactOptions, target, clockOffset)
                 await bot.react(target, emoji, reactOptions)
                 await drainRestBackoffs(before)
             }),
         emit: (type, payload) =>
-            deliveries.collect(async () => {
+            collectedReplies(bot, async () => {
                 const before = bot.counters()
                 bot.emit(type, payload)
                 // Settle until only the manual clock can make progress. idle() would wait for the retry itself.
@@ -1188,7 +1268,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
                 await drainRestBackoffs(before)
             }),
         advance: (ms) =>
-            deliveries.collect(async () => {
+            collectedReplies(bot, async () => {
                 await bot.advance(ms)
                 clockOffset += ms
             }),
@@ -1206,131 +1286,6 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
             await bot.shutdown()
         },
     }
-}
-
-interface EffectSleepEntry {
-    readonly deadlineMonoMs: number
-    readonly wake: () => void
-    timer: ReturnType<typeof setTimeout> | undefined
-}
-
-/**
- * Hybrid Effect Clock combining natural wall/monotonic time (for real-time 429 retries and gateway reconnects) with
- * instant forward jumps via advance() for testing cooldowns, schedules and timeouts
- */
-function createSimulatedEffectClock(
-    Effect: typeof import("effect/Effect"),
-    Duration: typeof import("effect/Duration"),
-): {
-    readonly clock: import("effect/Clock").Clock
-    readonly advance: (ms: number, settle: () => Promise<void>) => Promise<void>
-    readonly offsetMs: () => number
-    readonly dispose: () => void
-} {
-    const baseNanos = process.hrtime.bigint()
-    let offset = 0
-    const sleeps = new Set<EffectSleepEntry>()
-    const maxTimerDelay = 2_147_483_647
-
-    const realMonoMs = (): number => Number(process.hrtime.bigint() - baseNanos) / 1_000_000
-    const monoMs = (): number => realMonoMs() + offset
-    const monoNanos = (): bigint => process.hrtime.bigint() - baseNanos + BigInt(offset) * 1_000_000n
-    const wallMs = (): number => Date.now() + offset
-
-    const armTimer = (entry: EffectSleepEntry): void => {
-        if (entry.timer !== undefined) {
-            clearTimeout(entry.timer)
-            entry.timer = undefined
-        }
-        const remaining = entry.deadlineMonoMs - monoMs()
-        if (remaining <= 0) {
-            sleeps.delete(entry)
-            entry.wake()
-            return
-        }
-        const delay = Math.min(Math.ceil(remaining), maxTimerDelay)
-        entry.timer = setTimeout(() => {
-            entry.timer = undefined
-            if (!sleeps.has(entry)) return
-            if (monoMs() >= entry.deadlineMonoMs) {
-                sleeps.delete(entry)
-                entry.wake()
-            } else {
-                armTimer(entry)
-            }
-        }, delay)
-    }
-
-    const clock: import("effect/Clock").Clock = {
-        currentTimeMillisUnsafe: () => wallMs(),
-        currentTimeMillis: Effect.sync(() => wallMs()),
-        currentTimeNanosUnsafe: () => BigInt(wallMs()) * 1_000_000n,
-        currentTimeNanos: Effect.sync(() => BigInt(wallMs()) * 1_000_000n),
-        monotonicTimeNanosUnsafe: () => monoNanos(),
-        monotonicTimeNanos: Effect.sync(() => monoNanos()),
-        sleep: (duration) =>
-            Effect.callback<void>((resume) => {
-                const delay = Duration.toMillis(duration)
-                if (!(delay > 0)) {
-                    resume(Effect.void)
-                    return
-                }
-                const entry: EffectSleepEntry = {
-                    deadlineMonoMs: monoMs() + delay,
-                    wake: () => resume(Effect.void),
-                    timer: undefined,
-                }
-                sleeps.add(entry)
-                armTimer(entry)
-                return Effect.sync(() => {
-                    if (entry.timer !== undefined) clearTimeout(entry.timer)
-                    sleeps.delete(entry)
-                })
-            }),
-    }
-
-    const advance = async (ms: number, settle: () => Promise<void>): Promise<void> => {
-        const targetOffset = offset + Math.trunc(ms)
-        await settle()
-        for (;;) {
-            const currentReal = realMonoMs()
-            const targetMono = currentReal + targetOffset
-            let earliest: EffectSleepEntry | undefined
-            for (const entry of sleeps) {
-                if (
-                    Number.isFinite(entry.deadlineMonoMs) &&
-                    entry.deadlineMonoMs <= targetMono &&
-                    (earliest === undefined || entry.deadlineMonoMs < earliest.deadlineMonoMs)
-                ) {
-                    earliest = entry
-                }
-            }
-            if (earliest === undefined) break
-            const neededOffset = Math.ceil(earliest.deadlineMonoMs - currentReal)
-            if (neededOffset > offset) offset = Math.min(targetOffset, neededOffset)
-            const nowMono = monoMs()
-            const due = Array.from(sleeps).filter((entry) => entry.deadlineMonoMs <= nowMono + 1)
-            due.sort((left, right) => left.deadlineMonoMs - right.deadlineMonoMs)
-            for (const entry of due) {
-                if (entry.timer !== undefined) clearTimeout(entry.timer)
-                sleeps.delete(entry)
-                entry.wake()
-            }
-            await settle()
-        }
-        offset = targetOffset
-        for (const entry of Array.from(sleeps)) armTimer(entry)
-        await settle()
-    }
-
-    const dispose = (): void => {
-        for (const entry of sleeps) {
-            if (entry.timer !== undefined) clearTimeout(entry.timer)
-        }
-        sleeps.clear()
-    }
-
-    return { clock, advance, offsetMs: () => offset, dispose }
 }
 
 async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAdapter> {
@@ -1365,10 +1320,9 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
     }
     const setup = await resolveSimulationSetup(options, createTestWorld)
     const { world } = setup
-    const deliveries = trackWorldReplies(world)
     const sanitized = sanitizeBotOptions({
         raw: setup.configuredBot ?? options.botOptions,
-        world: deliveries.world,
+        world,
         debug: options.debug,
         mode: "effect",
     })
@@ -1389,15 +1343,27 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
             world,
             rest: bot.rest,
             fixtures: setup.fixtures,
-            say: async (content, persona) => (await runEffect(bot.turn(content, { persona }))).replies,
-            react: (target, emoji, reactOptions) =>
-                deliveries.collect(() => runEffect(bot.react(target, emoji, reactOptions))),
+            permissions: setup.permissions,
+            say: async (content, persona, channelId, onInput) => {
+                const turn = await runEffect(
+                    bot.turn(
+                        content,
+                        simulationMessageOptions(world, persona, channelId, simClock.clock.currentTimeMillisUnsafe()),
+                    ),
+                )
+                onInput?.(turn.message)
+                return turn.replies
+            },
+            react: async (target, emoji, reactOptions) => {
+                checkSimulationReaction(world, reactOptions, target, simClock.clock.currentTimeMillisUnsafe())
+                return runEffect(bot.react(target, emoji, reactOptions))
+            },
             emit: (type, payload) =>
-                deliveries.collect(async () => {
+                collectedReplies(bot, async () => {
                     await runEffect(bot.emit(type, payload))
                     await runEffect(bot.idle())
                 }),
-            advance: (ms) => deliveries.collect(() => simClock.advance(ms, () => runEffect(bot.idle()))),
+            advance: (ms) => collectedReplies(bot, () => simClock.advance(ms, () => runEffect(bot.idle()))),
             clockOffsetMs: () => Math.round(simClock.offsetMs()),
             disconnect: () => runEffect(bot.disconnect({ code: 4000 })),
             idle: () => runEffect(bot.idle()),
@@ -1482,8 +1448,13 @@ function recordDelivery(
     delivery: { readonly stepVar: string; readonly replies: readonly WireMessage[]; readonly before: number },
 ) {
     const { stepVar, replies, before } = delivery
-    const { attempts, roleRequests } = recordedRequests(state.bot.requests().slice(before))
-    context.report.delivery(attempts, replies, roleRequests)
+    const all = state.bot.requests()
+    const requests = all.slice(before)
+    const { attempts, roleRequests } = recordedRequests(requests)
+    const effects = recordedEffects(state.bot.world, requests, replies, { previousRequests: state.references })
+    for (const reference of replayReferences(requests)) state.references.push(reference)
+    const warnings = context.report.delivery({ attempts, replies, roleRequests, effects, requests })
+    for (const warning of warnings) context.output.write(`[rest-profiler] ${warning.message}\n`)
     if (attempts !== replies.length)
         context.output.write(`Message sends: ${attempts} attempted, ${replies.length} delivered\n`)
     for (const change of roleRequests) context.output.write(`Role request: ${change}\n`)
@@ -1492,7 +1463,7 @@ function recordDelivery(
         state.replyRefs.set(reply.id, { stepVar, index })
         state.lastReplyId = reply.id
     }
-    return { attempts, roleRequests, replies: replies.map((reply) => reply.content) }
+    return { attempts, roleRequests, replies: replies.map((reply) => reply.content), effects }
 }
 
 function helpLines(): readonly string[] {
@@ -1500,7 +1471,8 @@ function helpLines(): readonly string[] {
         "Commands:",
         "  <message>                                   Send a message as the active persona",
         "  :help                                       Show available simulator commands",
-        "  :persona [owner|moderator|member|dm]        Show or switch the active persona (alias: :as)",
+        "  :persona [name]                            Show or switch the active persona (alias: :as)",
+        "  :channel [name|id|last|default]             List visible channels or switch the active destination",
         "  :react <id|last> <emoji> [add|remove]       Add or remove a reaction on a message",
         "  :emit <TYPE> [json]                         Emit a raw gateway dispatch and wait for idle",
         "  :fault <status> [METHOD /path]              Inject a one-shot HTTP fault (default POST /channels/:id/messages)",
@@ -1519,21 +1491,59 @@ function helpLines(): readonly string[] {
 function handlePersonaCommand(context: SessionContext, state: SessionState, restText: string): void {
     const target = restText.trim()
     if (target === "") {
+        reportLocation(context, state)
         context.output.write(`Active persona: ${state.persona}\n`)
-        for (const name of testPersonaNames) {
-            const p = state.bot.world.personas[name]
+        for (const [name, p] of Object.entries(state.bot.world.personas)) {
             const marker = name === state.persona ? "*" : " "
             const scope = p.guildId === undefined ? `dm:${p.channelId}` : `channel:${p.channelId}`
             context.output.write(`  ${marker} ${name} (@${p.user.username}, ${scope})\n`)
         }
         return
     }
-    if (!isTestPersonaName(target)) {
-        context.writeError(`Unknown persona "${target}"`, "Supported personas are owner, moderator, member and dm")
+    if (!Object.hasOwn(state.bot.world.personas, target)) {
+        context.writeError(`Unknown persona "${target}"`, "Use :persona to list available personas")
         return
     }
     state.persona = target
+    checkSelectedChannel(context, state)
     context.output.write(`Switched persona to ${target}\n`)
+    reportLocation(context, state)
+}
+
+function checkSelectedChannel(context: SessionContext, state: SessionState) {
+    if (state.channelId && !simulationCanView(state.bot.world, state.persona, state.channelId)) {
+        state.channelId = undefined
+        context.output.write("Previous channel unavailable. Using the persona's default channel\n")
+    }
+}
+
+function reportLocation(context: SessionContext, state: SessionState) {
+    const { world } = state.bot
+    const actor = world.personas[state.persona]!
+    const channelId = state.channelId ?? actor.channelId
+    const channels = simulationChannels(world, state.persona)
+    const guild = actor.guildId === undefined ? undefined : world.getGuild(actor.guildId)
+    const roles = guild?.members.get(actor.user.id)?.roles.map((id) => guild.roles.get(id)?.name ?? id) ?? []
+    context.report.location(state.persona, channelId, channels, roles)
+    return { channelId, channels, roles }
+}
+
+function handleChannelCommand(context: SessionContext, state: SessionState, restText: string) {
+    const target = restText.trim()
+    if (target) {
+        const channel = resolveSimulationChannel(state.bot.world, state.persona, target)
+        if (typeof channel !== "string") {
+            context.writeError(channel.error, "Use :channel to list available channels")
+            return
+        }
+        state.channelId = target === "default" ? undefined : channel
+        context.output.write(`Switched channel to ${channel}\n`)
+    }
+    const { channelId, channels } = reportLocation(context, state)
+    for (const channel of channels) {
+        context.output.write(`  ${channel.id === channelId ? "*" : " "} #${channel.name} (${channel.id})\n`)
+    }
+    if (!channels.length) context.output.write("No channels available for this persona\n")
 }
 
 async function handleReactCommand(context: SessionContext, state: SessionState, restText: string): Promise<void> {
@@ -1832,6 +1842,8 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
         nextBot = await bootSessionBot(nextMode, loaded.options, context.debug, {
             loadedModule: loaded.module,
             report: context.report,
+            entryPath: context.entryPath,
+            targetDir: context.targetDir,
             ...(fresh ? {} : { preserved: state.bot }),
         })
     } catch (error) {
@@ -1846,7 +1858,9 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
         return
     }
     if (state.activeFault !== undefined) {
-        state.activeFault.route.remove()
+        const { route, routeVar } = state.activeFault
+        route.remove()
+        if (!fresh && routeVar) state.steps.push({ kind: "fault", fault: "clear", clearedRouteVar: routeVar })
         state.activeFault = undefined
     }
     const previousBot = state.bot
@@ -1857,10 +1871,8 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
     context.botExportKind = loaded.exportKind
     context.mode = nextMode
     context.report.setBot(nextMode, loaded.options)
-    if (fresh) {
-        state.replyRefs.clear()
-        state.lastReplyId = undefined
-    }
+    if (fresh) clearSessionSteps(state)
+    updateSessionWorld(context, state)
     await previousBot.shutdown().catch((error: unknown) => {
         context.writeError(`Failed to stop the previous bot: ${formatErrorLine(error)}`)
     })
@@ -1916,12 +1928,15 @@ function handleLogsCommand(context: SessionContext, state: SessionState, restTex
 
 function handleWorldCommand(context: SessionContext, state: SessionState): void {
     const { world } = state.bot
-    context.output.write(`Guild: ${world.guild.name} (${world.guild.id})\n`)
+    const guildId = world.personas[state.persona]!.guildId
+    const guild = guildId === undefined ? undefined : world.getGuild(guildId)
+    if (guild) context.output.write(`Guild: ${guild.guild.name} (${guild.guild.id})\n`)
     context.output.write(`Bot: @${world.botUser.username} (${world.botUser.id})\n`)
-    context.output.write(
-        `Channels: ${[...world.channels.values()].map((channel) => `#${channel.name} (${channel.id})`).join(", ")}, DM (${world.dmChannel.id})\n`,
-    )
-    context.output.write(`Roles: ${[...world.roles.values()].map((role) => role.name).join(", ")}\n`)
+    const { channels, roles, channelId } = reportLocation(context, state)
+    context.output.write(`Channels: ${channels.map((channel) => `#${channel.name} (${channel.id})`).join(", ")}\n`)
+    context.output.write(`Active channel: ${channelId}\n`)
+    context.output.write(`Persona roles: ${roles.join(", ") || "none"}\n`)
+    if (guild) context.output.write(`Roles: ${[...guild.roles.values()].map((role) => role.name).join(", ")}\n`)
     context.output.write(`Messages stored: ${world.messages.size}\n`)
     context.output.write(`Active persona: ${state.persona}\n`)
     context.output.write(`Active fault: ${currentActiveFault(state)?.label ?? "none"}\n`)
@@ -1936,7 +1951,7 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
         botImportPath,
         botExportKind: context.botExportKind,
         fixtures: state.bot.fixtures,
-        steps: state.steps,
+        steps: state.steps.map((step) => context.report.scrub(step)),
         failureCodes: state.failureCodes,
         failureStatuses: state.failureStatuses,
         testingImportSpecifier: context.testingImportSpecifier,
@@ -1995,6 +2010,8 @@ async function handleResetCommand(context: SessionContext, state: SessionState):
         nextBot = await bootSessionBot(context.mode, context.botOptions, context.debug, {
             loadedModule: context.loadedModule,
             report: context.report,
+            entryPath: context.entryPath,
+            targetDir: context.targetDir,
         })
     } catch (error) {
         if (context.signal.aborted) return
@@ -2007,15 +2024,39 @@ async function handleResetCommand(context: SessionContext, state: SessionState):
         return
     }
     state.bot = nextBot
+    clearSessionSteps(state)
+    updateSessionWorld(context, state)
+    context.output.write("Reset world, bot state and recorded session steps\n")
+}
+
+function updateSessionWorld(context: SessionContext, state: SessionState) {
+    if (!Object.hasOwn(state.bot.world.personas, state.persona)) {
+        state.persona = "member"
+        state.channelId = undefined
+        context.output.write("Previous persona unavailable. Switched to member\n")
+    }
+    context.report.setPermissions(state.bot.permissions)
+    for (const warning of state.bot.permissions.warnings) context.output.write(`[permissions] ${warning}\n`)
+}
+
+function clearSessionSteps(state: SessionState) {
+    state.channelId = undefined
     state.stepSeq = 0
     state.faultSeq = 0
     state.seenFailures = 0
     state.lastReplyId = undefined
     state.replyRefs.clear()
     state.steps.length = 0
+    state.references.length = 0
+    for (const reference of replayReferences(state.bot.requests())) state.references.push(reference)
     state.failureCodes.length = 0
     state.failureStatuses.length = 0
-    context.output.write("Reset world, bot state and recorded session steps\n")
+}
+
+function collectPermissionViolations(context: SessionContext, world: TestWorld) {
+    for (const violation of context.report.collectViolations(world)) {
+        context.output.write(`[permissions] Undeclared permissions: ${violation.missingPermissions.join(", ")}\n`)
+    }
 }
 
 async function executeLine(
@@ -2027,7 +2068,8 @@ async function executeLine(
     if (context.signal.aborted) return "quit"
     const line = rawLine.trim()
     if (line === "") return "continue"
-    context.report.begin(line, state.persona, lineNumber)
+    const { world } = state.bot
+    context.report.begin(line, state.persona, lineNumber, state.channelId ?? world.personas[state.persona]!.channelId)
     try {
         return await runStep(context, state, line)
     } catch (error) {
@@ -2035,28 +2077,44 @@ async function executeLine(
         return "continue"
     } finally {
         if (!context.signal.aborted) collectNewFailures(context, state)
+        collectPermissionViolations(context, world)
+        if (world !== state.bot.world) collectPermissionViolations(context, state.bot.world)
         context.report.end()
+        // A ticket can disappear, or permissions can change, while a handler is running.
+        checkSelectedChannel(context, state)
     }
 }
 
-async function runStep(context: SessionContext, state: SessionState, line: string): Promise<"continue" | "quit"> {
-    if (!line.startsWith(":")) {
-        const stepVar = `step${++state.stepSeq}`
-        try {
-            const before = state.bot.requests().length
-            const replies = await state.bot.say(line, state.persona)
-            if (context.signal.aborted) return "quit"
-            const delivery = recordDelivery(context, state, { stepVar, replies, before })
-            state.steps.push({ kind: "say", stepVar, persona: state.persona, content: line, ...delivery })
-            if (replies.length === 0 && delivery.attempts === 0) context.output.write("(no reply)\n")
-            else printReplies(context, replies)
-        } catch (error) {
-            state.stepSeq--
-            if (context.signal.aborted) return "quit"
-            context.writeError(`Message failed: ${formatErrorLine(error)}`)
-        }
-        return "continue"
+async function handleMessage(context: SessionContext, state: SessionState, line: string): Promise<"continue" | "quit"> {
+    const stepVar = `step${++state.stepSeq}`
+    try {
+        const before = state.bot.requests().length
+        const { channelId } = state
+        const channelRef = channelId === undefined ? undefined : recordedChannelRef(state.references, channelId)
+        const replies = await state.bot.say(line, state.persona, channelId)
+        if (context.signal.aborted) return "quit"
+        const delivery = recordDelivery(context, state, { stepVar, replies, before })
+        state.steps.push({
+            kind: "say",
+            stepVar,
+            persona: state.persona,
+            content: line,
+            ...delivery,
+            ...(channelId === undefined ? {} : { channelId }),
+            ...(channelRef === undefined ? {} : { channelRef }),
+        })
+        if (replies.length === 0 && delivery.attempts === 0) context.output.write("(no reply)\n")
+        else printReplies(context, replies)
+    } catch (error) {
+        state.stepSeq--
+        if (context.signal.aborted) return "quit"
+        context.writeError(`Message failed: ${formatErrorLine(error)}`)
     }
+    return "continue"
+}
+
+async function runStep(context: SessionContext, state: SessionState, line: string): Promise<"continue" | "quit"> {
+    if (!line.startsWith(":")) return handleMessage(context, state, line)
 
     const space = line.search(/\s/)
     const command = (space < 0 ? line : line.slice(0, space)).toLowerCase()
@@ -2073,6 +2131,10 @@ async function runStep(context: SessionContext, state: SessionState, line: strin
     }
     if (command === ":persona" || command === ":as") {
         handlePersonaCommand(context, state, restText)
+        return "continue"
+    }
+    if (command === ":channel") {
+        handleChannelCommand(context, state, restText)
         return "continue"
     }
     if (command === ":react") {
@@ -2190,7 +2252,7 @@ export async function runSimulateCommand(
         if (!json) printError(error.line === null ? error.message : `Line ${error.line}: ${error.message}`, error.hint)
     }
     // When the CLI owns stdout, keep logs from imported bots and Effect off the JSON stream.
-    const redirect = json && stream === process.stdout
+    const redirect = json && (stream === process.stdout || environment.onReport !== undefined)
     const originalWrite = Object.getOwnPropertyDescriptor(process.stdout, "write")
     if (redirect) process.stdout.write = process.stderr.write.bind(process.stderr)
     let code: 0 | 1 | "usage" = 1
@@ -2219,15 +2281,20 @@ export async function runSimulateCommand(
         }
     }
     const result = report.result()
-    if (!json && result.summary.unexpectedFailures > 0)
-        printError(`Unexpected bot failures: ${result.summary.unexpectedFailures}`)
-    if (json) stream.write(`${JSON.stringify(result)}\n`)
-    if (
-        !("error" in parsed) &&
-        ((parsed.strict && !result.ok) || ((parsed.json || parsed.script !== undefined) && result.errors.length > 0))
-    )
-        return 1
+    if (json) {
+        if (environment.onReport) environment.onReport(result)
+        else stream.write(`${JSON.stringify(result)}\n`)
+    } else {
+        const { unexpectedFailures, unconfirmedWrites } = result.summary
+        if (unexpectedFailures) printError(`Unexpected bot failures: ${unexpectedFailures}`)
+        if (unconfirmedWrites) printError(`Unconfirmed writes: ${unconfirmedWrites}`)
+    }
+    if (!("error" in parsed) && simulationFailed(parsed, result)) return 1
     return code
+}
+
+function simulationFailed(parsed: ParsedSimulateArgs, result: ReturnType<SimulationReport["result"]>) {
+    return (parsed.strict && !result.ok) || ((parsed.json || parsed.script !== undefined) && result.errors.length > 0)
 }
 
 async function runSession(
@@ -2273,7 +2340,12 @@ async function runSession(
     report.setBot(mode, loaded.options)
     let bot: SimulateBotAdapter
     try {
-        bot = await bootSessionBot(mode, loaded.options, parsed.debug, { loadedModule: loaded.module, report })
+        bot = await bootSessionBot(mode, loaded.options, parsed.debug, {
+            loadedModule: loaded.module,
+            report,
+            entryPath: resolvedEntry,
+            targetDir,
+        })
     } catch (error) {
         writeError(`Failed to start simulated bot: ${formatErrorLine(error)}`)
         return 1
@@ -2288,7 +2360,7 @@ async function runSession(
     }
     process.on("SIGINT", onSigint)
 
-    using reloader = createBotReloader(resolvedEntry)
+    using reloader = createBotReloader(resolvedEntry, undefined, targetDir)
     const context: SessionContext = {
         entryPath: resolvedEntry,
         reload: reloader.reload,
@@ -2310,6 +2382,7 @@ async function runSession(
     const state: SessionState = {
         bot,
         persona: parsed.persona,
+        channelId: undefined,
         stepSeq: 0,
         faultSeq: 0,
         seenFailures: 0,
@@ -2317,6 +2390,7 @@ async function runSession(
         activeFault: undefined,
         replyRefs: new Map(),
         steps: [],
+        references: replayReferences(bot.requests()),
         failureCodes: [],
         failureStatuses: [],
     }
@@ -2325,6 +2399,8 @@ async function runSession(
         output.write(
             `Simulating ${resolvedEntry} (${mode} mode, persona: ${state.persona}, guild: ${bot.world.guild.name})\n`,
         )
+        updateSessionWorld(context, state)
+        collectPermissionViolations(context, bot.world)
         output.write("Type a message to send it, or :help for simulator commands\n")
         if (scriptLines !== undefined) {
             for (const [index, rawLine] of scriptLines.entries()) {
@@ -2353,5 +2429,6 @@ async function runSession(
             state.activeFault = undefined
         }
         await state.bot.shutdown()
+        collectPermissionViolations(context, state.bot.world)
     }
 }

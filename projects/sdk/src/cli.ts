@@ -10,7 +10,8 @@
  * Running `fluxerly dev` starts a local hot-reload visual playground and REST cost profiler on 127.0.0.1.
  * Running `fluxerly codes` looks up SDK error codes, operation reasons and log codes offline.
  * Running `fluxerly triage` starts a coding agent with redacted project facts and Fluxerly's triage playbook.
- * Running `fluxerly invite` builds a Fluxer bot installation URL offline
+ * Running `fluxerly invite` checks required permissions or builds a Fluxer bot installation URL offline.
+ * Running `fluxerly audit` checks a project and its permissions, running a simulation only with an explicit script
  */
 
 import { readFileSync, realpathSync } from "node:fs"
@@ -35,7 +36,8 @@ async function withDeferredNodeVersionCheck<T>(load: () => Promise<T>): Promise<
 
 const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
-type CliCommandName = "init" | "agents" | "doctor" | "verify" | "simulate" | "dev" | "codes" | "triage" | "invite"
+type CliCommandName =
+    "init" | "agents" | "doctor" | "audit" | "verify" | "simulate" | "dev" | "codes" | "triage" | "invite"
 
 interface OptionRow {
     readonly flag: string
@@ -103,6 +105,29 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             { flag: "--json", description: "Prints structured JSON check results" },
             { flag: "--strict", description: "Exits non-zero when warnings or failures are found" },
+            { flag: "--offline", description: "Checks test setup without reading credentials or requiring a token" },
+            {
+                flag: "--launch",
+                description: "Requires a token and settings listed as empty assignments in .env.example",
+            },
+        ],
+    },
+    {
+        name: "audit",
+        usage: "fluxerly audit [entry] [options]",
+        description: "Checks offline setup and invite permissions without running the bot unless --script is given",
+        heading: "Options for audit:",
+        rows: [
+            { flag: "[entry]", description: "Bot entry file (auto-detected if omitted)" },
+            { flag: "--dir <folder>", description: "Resolves the bot and script in this project folder" },
+            {
+                flag: "--script <file>",
+                description: "Runs trusted project code in the local simulator with strict checks",
+            },
+            {
+                flag: "--json",
+                description: "Prints machine-readable checks, permissions and optional simulation results",
+            },
         ],
     },
     {
@@ -226,16 +251,21 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "invite",
-        usage: "fluxerly invite <applicationId> [options]",
-        description: "Builds a Fluxer bot installation URL offline from an application ID",
+        usage: "fluxerly invite [applicationId] [options]",
+        description: "Inspects bot permissions or builds a Fluxer bot installation URL offline",
         heading: "Options for invite:",
         rows: [
-            { flag: "<applicationId>", description: "Decimal Fluxer application ID" },
+            {
+                flag: "[applicationId]",
+                description: "Decimal application ID, optional with --from and --json or --check",
+            },
             { flag: "--permissions <value>", description: "Comma-separated permission names or a decimal bitfield" },
             {
                 flag: "--from <file>",
-                description: "Computes least-privilege permissions by inspecting a bot file",
+                description: "Inspects the bot and its local imports without executing them",
             },
+            { flag: "--json", description: "Prints a structured permission report and the URL when available" },
+            { flag: "--check", description: "Fails if --from finds an incomplete declaration or unresolved code" },
             {
                 flag: "--instance <url>",
                 description: "Targets a self-hosted Fluxer web app origin instead of https://fluxer.com",
@@ -410,6 +440,11 @@ async function dispatchSubcommand(
         const { runDoctor } = await withDeferredNodeVersionCheck(() => import("./internal/doctor-command.js"))
         return runDoctor(rest, versionedCtx)
     }
+    if (command === "audit") {
+        if (!(await requireSupportedNodeVersion({ rest, ...ctx }))) return 1
+        const { runAudit } = await import("./internal/audit-command.js")
+        return runAudit(rest, versionedCtx)
+    }
     if (command === "verify") {
         const { runVerifyCommand } = await withDeferredNodeVersionCheck(() => import("./internal/verify-command.js"))
         return runVerifyCommand(rest, baseCtx)
@@ -474,10 +509,9 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
         ctx.output.write(`${readPackageVersion(ctx.packageRoot) ?? "unknown"}\n`)
         return 0
     }
-    const message =
-        command === undefined
-            ? "Missing command. Supported commands are init, agents, doctor, verify, simulate, dev, codes, triage and invite"
-            : `Unknown command "${command}". Supported commands are init, agents, doctor, verify, simulate, dev, codes, triage and invite`
+    const problem = command === undefined ? "Missing command" : `Unknown command "${command}"`
+    const names = new Intl.ListFormat("en").format(commands.map(({ name }) => name))
+    const message = `${problem}. Supported commands are ${names}`
     await writeCliError(ctx.errorOutput, message, { env: ctx.env, platform: ctx.platform })
     ctx.errorOutput.write(`\n${await formatUsage(ctx.errorOutput, usageOptions)}\n`)
     return 1

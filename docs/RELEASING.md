@@ -135,7 +135,7 @@ Also check the notes against the release's whole diff since the last Stable, bec
 
 - A required member added to an interface that callers implement or fake, such as `Threads` or `OAuthClient`, has a breaking note
 - A change to what `errors.isRetryable` returns for a failure has a breaking note
-- A change to any of the 9 CLI subcommands (`init`, `agents`, `doctor`, `verify`, `simulate`, `dev`, `codes`, `triage`, `invite`) or the 6 bundled examples (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets`, `welcome`) has a note
+- A change to any of the CLI subcommands (`init`, `agents`, `doctor`, `audit`, `verify`, `simulate`, `dev`, `codes`, `triage`, `invite`) or the 6 bundled examples (`starter`, `small-bot`, `moderation`, `reaction-roles`, `tickets`, `welcome`) has a note
 
 Source versioning is not atomic. After an interruption, reconcile the manifest, release state, notes and changelog before retrying. Missing or invalid state fails closed
 

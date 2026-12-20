@@ -1,17 +1,32 @@
 /** Session diagnostics survive :reset and :reload even when the replay history starts over */
 import type { FailureReport } from "#sdk/failures"
-import type { Observation, RestObservation } from "#sdk/observer"
+import type { Observation, RestObservation, RestOperationObservation } from "#sdk/observer"
 import { errorInfo } from "./logging.js"
 import type { LogRecord } from "#sdk/logging"
 import type { SimulateMode } from "./simulate-export.js"
-import type { TestPersonaName, TestRequest } from "./testing/types.js"
+import type { TestWorld, TestWorldCapabilityViolation, TestRequest } from "./testing/types.js"
 import type { WireMessage } from "./testing/fixtures.js"
-import { maskText } from "./masking.js"
+import { maskDetails, maskText } from "./masking.js"
+import type { SimulationPermissions } from "./simulation-world.js"
+import type { RecordedEffect } from "./testing/recorded-effects.js"
+import { profileRestTurn, type RestCostWarning } from "./rest-profile.js"
+
+interface PermissionViolation extends Omit<TestWorldCapabilityViolation, "requiredBits" | "declaredBits"> {
+    readonly requiredBits: string
+    readonly declaredBits: string
+}
 
 interface SimulateStep {
     readonly line: number
     readonly kind: string
-    readonly persona: TestPersonaName
+    persona: string
+    channelId?: string
+    channels?: readonly { id: string; name: string }[]
+    roles?: readonly string[]
+    readonly operations: Pick<RestOperationObservation, "method" | "route" | "outcome">[]
+    effects?: readonly RecordedEffect[]
+    warnings?: readonly RestCostWarning[]
+    capabilityViolations?: readonly PermissionViolation[]
     attempts: number
     delivered: { id: string; channelId: string; content: string }[]
     roleRequests: readonly string[]
@@ -38,10 +53,38 @@ export class SimulationReport {
     #secrets: string[] = []
     #expected: { status: number; providerCode: string } | undefined
     #line = 0
+    #permissions: SimulationPermissions | undefined
+    #recordedViolations = new WeakMap<TestWorld, number>()
+    #lifecycle: { capabilityViolations: PermissionViolation[]; unconfirmedWrites: SimulateStep["operations"] } = {
+        capabilityViolations: [],
+        unconfirmedWrites: [],
+    }
+    #unconfirmedWrites = 0
+
+    /** Only for plain JSON records. Never serialize a request, error or a world wholesale */
+    scrub<T>(value: T): T {
+        return maskDetails({ value }, this.#secrets).value as T
+    }
+
+    setPermissions(permissions: SimulationPermissions) {
+        if (this.#permissions?.enforced === false && permissions.enforced) {
+            this.#permissions = this.scrub({
+                ...permissions,
+                enforced: false,
+                complete: false,
+                warnings: [...permissions.warnings, "An earlier world disabled permission enforcement"],
+            })
+        } else this.#permissions = this.scrub(permissions)
+    }
 
     setBot(mode: SimulateMode, options: Readonly<Record<string, unknown>>) {
         this.mode = mode
-        if (typeof options.token === "string") this.#secrets.push(options.token)
+        this.rememberToken(options)
+    }
+
+    rememberToken(options: Readonly<Record<string, unknown>>) {
+        if (typeof options.token === "string" && !this.#secrets.includes(options.token))
+            this.#secrets.push(options.token)
     }
 
     /** Preserve application observers and error hooks. Handled reports are absent from TestBot.failures() */
@@ -51,7 +94,18 @@ export class SimulationReport {
             options.observe = (observation: Observation) => {
                 if (observation.type === "rest" && this.#current) {
                     const { method, route, status, attempt } = observation
-                    this.#current.requests.push({ method, route, status, attempt })
+                    this.#current.requests.push({ method, route: maskText(route, this.#secrets), status, attempt })
+                } else if (observation.type === "restOperation") {
+                    const { method, route, outcome } = observation
+                    const operation = { method, route: maskText(route, this.#secrets), outcome }
+                    this.#current?.operations.push(operation)
+                    if (
+                        method !== "GET" &&
+                        (outcome === "unknown" || outcome === "cancelled" || outcome === "timeout")
+                    ) {
+                        this.#unconfirmedWrites++
+                        if (!this.#current) this.#lifecycle.unconfirmedWrites.push(operation)
+                    }
                 }
                 return observe?.(observation)
             }
@@ -65,19 +119,49 @@ export class SimulationReport {
         }
     }
 
-    begin(input: string, persona: TestPersonaName, line = this.#line + 1) {
+    begin(input: string, persona: string, line = this.#line + 1, channelId?: string) {
         this.#line = line
         const kind = input.startsWith(":") ? input.slice(1).split(/\s/, 1)[0]!.toLowerCase() : "say"
         this.#current = {
             line,
             kind: maskText(kind, this.#secrets),
-            persona,
+            persona: maskText(persona, this.#secrets),
+            ...(channelId !== undefined && { channelId: maskText(channelId, this.#secrets) }),
+            operations: [],
             attempts: 0,
             delivered: [],
             roleRequests: [],
             requests: [],
         }
         this.steps.push(this.#current)
+    }
+
+    location(
+        persona: string,
+        channelId: string,
+        channels: readonly { id: string; name: string }[],
+        roles: readonly string[],
+    ) {
+        if (this.#current) Object.assign(this.#current, this.scrub({ persona, channelId, channels, roles }))
+    }
+
+    /** Include writes from setup and teardown. A reload can keep the same world's violation history */
+    collectViolations(world: TestWorld) {
+        const all = world.capabilityViolations()
+        const previous = this.#recordedViolations.get(world) ?? 0
+        this.#recordedViolations.set(world, all.length)
+        if (all.length === previous) return []
+        const violations = this.scrub(
+            all.slice(previous).map((violation) => ({
+                ...violation,
+                declaredBits: String(violation.declaredBits),
+                requiredBits: String(violation.requiredBits),
+            })),
+        )
+        if (this.#current)
+            this.#current.capabilityViolations = [...(this.#current.capabilityViolations ?? []), ...violations]
+        else for (const violation of violations) this.#lifecycle.capabilityViolations.push(violation)
+        return violations
     }
 
     end() {
@@ -131,28 +215,60 @@ export class SimulationReport {
         return expected
     }
 
-    delivery(attempts: number, replies: readonly WireMessage[], roleRequests: readonly string[]) {
+    delivery({
+        attempts,
+        replies,
+        roleRequests,
+        effects,
+        requests,
+    }: {
+        readonly attempts: number
+        readonly replies: readonly WireMessage[]
+        readonly roleRequests: readonly string[]
+        readonly effects: readonly RecordedEffect[]
+        readonly requests: readonly TestRequest[]
+    }): readonly RestCostWarning[] {
         const step = this.#current
-        if (!step) return
+        if (!step) return []
         step.attempts = attempts
         step.delivered = replies.map(({ id, channel_id, content }) => ({
-            id,
-            channelId: channel_id,
+            id: maskText(id, this.#secrets),
+            channelId: maskText(channel_id, this.#secrets),
             content: maskText(content, this.#secrets),
         }))
-        step.roleRequests = roleRequests
+        step.roleRequests = this.scrub(roleRequests)
+        step.effects = this.scrub(effects)
+        const { warnings } = profileRestTurn(step.line, step.kind, requests, { secrets: this.#secrets })
+        if (warnings.length) step.warnings = warnings
+        return warnings
     }
 
     result() {
         const unexpectedFailures = this.failures.filter((failure) => !failure.expected).length
+        const capabilityViolations = this.steps.reduce(
+            (total, step) => total + (step.capabilityViolations?.length ?? 0),
+            this.#lifecycle.capabilityViolations.length,
+        )
+        const unconfirmedWrites = this.#unconfirmedWrites
+        const hasLifecycleFailures =
+            this.#lifecycle.capabilityViolations.length > 0 || this.#lifecycle.unconfirmedWrites.length > 0
         return {
             schemaVersion: 1,
-            ok: this.errors.length === 0 && unexpectedFailures === 0,
+            ok:
+                this.errors.length === 0 &&
+                unexpectedFailures === 0 &&
+                capabilityViolations === 0 &&
+                unconfirmedWrites === 0,
             mode: this.mode ?? null,
+            permissions: this.#permissions ?? null,
+            ...(hasLifecycleFailures && { lifecycle: this.#lifecycle }),
             summary: {
                 steps: this.steps.length,
                 attempts: this.steps.reduce((total, step) => total + step.attempts, 0),
                 delivered: this.steps.reduce((total, step) => total + step.delivered.length, 0),
+                warnings: this.steps.reduce((total, step) => total + (step.warnings?.length ?? 0), 0),
+                capabilityViolations,
+                unconfirmedWrites,
                 injectedFaults: this.steps.filter((step) => step.injected).length,
                 expectedFailures: this.failures.length - unexpectedFailures,
                 unexpectedFailures,

@@ -26,7 +26,18 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(code).toBe(0)
         expect(streams.stderr()).toBe("")
         const out = streams.stdout()
-        for (const command of ["init", "agents", "doctor", "verify", "simulate", "dev", "codes", "triage", "invite"])
+        for (const command of [
+            "init",
+            "agents",
+            "doctor",
+            "audit",
+            "verify",
+            "simulate",
+            "dev",
+            "codes",
+            "triage",
+            "invite",
+        ])
             expect(out).toContain(command)
         expect(out).toContain("--dir")
         expect(out).toContain("--instance")
@@ -68,6 +79,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ["init", "--example"],
         ["agents", "--dir"],
         ["doctor", "--dir"],
+        ["audit", "--script"],
         ["verify", "--instance"],
         ["simulate", "--persona"],
         ["dev", "--port"],

@@ -7,6 +7,7 @@ import { writeStarterProject } from "../../src/internal/starter-project.js"
 import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
 
 const temporaryDir = useTempDirs("fluxerly-simulate-delivery-")
+const seededChannel = 'export const simulateWorld = { channels: [{ id: "20", name: "test" }] }'
 
 for (const mode of ["default", "effect"] as const) {
     const project = () => {
@@ -40,12 +41,14 @@ for (const mode of ["default", "effect"] as const) {
         writeFileSync(
             join(dir, "bot.ts"),
             mode === "default"
-                ? `export const bot = {events: {guildMemberAdd: async ({client}) => {
+                ? `${seededChannel}
+export const bot = {events: {guildMemberAdd: async ({client}) => {
                     const sent = await client.messages.send("20", "brief")
                     if (sent.isErr()) return sent
                     return client.messages.delete(sent.value)
                 }}}`
                 : `import { Effect } from "effect"
+                ${seededChannel}
                 export const bot = {events: {guildMemberAdd: ({client}) => Effect.gen(function* () {
                     const sent = yield* client.messages.send("20", "brief")
                     yield* client.messages.delete(sent)
@@ -88,7 +91,8 @@ for (const mode of ["default", "effect"] as const) {
         const dir = project()
         writeFileSync(
             join(dir, "bot.ts"),
-            `export const bot = {
+            `${seededChannel}
+export const bot = {
                 observe(event) { if (event.type === "rateLimit") process.emit("SIGINT") },
                 events: {guildMemberAdd: ({client}) => client.messages.send("20", "join")},
             }`,
