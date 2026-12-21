@@ -15,17 +15,11 @@ import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import type { OperationSignal, RequestOptions } from "#sdk/client"
 import type { Embed, EmbedInput } from "#sdk/embeds"
 import { errors } from "#sdk/error-tools"
-import {
-    ApplicationError,
-    CancelledError,
-    ClientClosedError,
-    ConfigurationError,
-    FluxerlyError,
-    SdkDefect,
-} from "#sdk/errors"
+import { ApplicationError, CancelledError, ClientClosedError, ConfigurationError, SdkDefect } from "#sdk/errors"
 import { fromExit } from "#sdk/internal/binding/execute"
 import { inputId, integerInRange, record } from "#sdk/internal/decode/primitives"
 import { keepConvertedFailures, mapFailureCause } from "#sdk/internal/effect-failures"
+import { resolveOutcome } from "#sdk/internal/resolve-outcome"
 import { Singleflight } from "#sdk/internal/singleflight"
 import type {
     AllowedMentions,
@@ -58,7 +52,9 @@ const maxRadioTrackedSelections = 4_096
 const defaultHistoryLimit = 25
 
 /**
- * Async call return accepted from a Fluxerly default client or a plain structural adapter
+ * Async call return accepted from a Fluxerly default client or a plain structural adapter.
+ * A client call rejected with `SdkDefect` rejects the operation even with `continueOnError` enabled.
+ * The application loader for {@link createPanelIndex} reports rejections as `ApplicationError`
  *
  * @category Messages
  */
@@ -659,26 +655,6 @@ export interface ReactionRadio<E = unknown> {
     isSelfEcho(reaction: MessageReaction): boolean
     /** Subscribe to `messageReactionAdd`, `messageReactionAddMany` and `messageReactionRemove` on a default Client or compatible event source */
     attach(client?: ReactionEventClient): ReactionControllerHandle
-}
-
-function isResult<T, E>(value: unknown): value is Result<T, E> {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { isOk?: unknown }).isOk === "function" &&
-        typeof (value as { isErr?: unknown }).isErr === "function"
-    )
-}
-
-async function resolveOutcome<T, E>(outcome: PanelAsyncOutcome<T, E>): Promise<Result<T, E>> {
-    try {
-        const settled = await outcome
-        if (isResult<T, E>(settled)) return settled
-        return ok(settled)
-    } catch (error) {
-        if (error instanceof FluxerlyError) return err(error as E)
-        throw error
-    }
 }
 
 /**

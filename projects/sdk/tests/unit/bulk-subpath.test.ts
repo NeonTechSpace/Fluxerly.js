@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import * as Stream from "effect/Stream"
 import * as TestClock from "effect/testing/TestClock"
-import { err, errAsync, ok, okAsync } from "neverthrow"
+import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import { createTestClient, createTestWorld } from "../../src/testing.js"
 import { createTestClient as createEffectTestClient } from "../../src/effect-testing.js"
@@ -28,7 +28,7 @@ import {
     type SafeOverwriteClient,
 } from "../../src/bulk.js"
 import { ChannelOperationError, ChannelType, type GuildChannel, type PermissionOverwrite } from "../../src/channels.js"
-import { CancelledError, ClientClosedError, ConfigurationError } from "../../src/errors.js"
+import { CancelledError, ClientClosedError, ConfigurationError, SdkDefect } from "../../src/errors.js"
 import { GuildOperationError, Permissions, type GuildMember } from "../../src/guilds.js"
 import { MemberChunkError, type MemberChunk } from "../../src/member-chunks.js"
 
@@ -247,6 +247,19 @@ describe("bulk subpath", () => {
             expect(batch.missingIds).toEqual([absentId])
             expect(batch.observedAt.get(absentId)).toBeTypeOf("number")
         }
+    })
+
+    test("a rejected member lookup stays a defect instead of a successful batch with an unknown ID", async () => {
+        const defect = new SdkDefect("members.fetch")
+        const client: MembersBatchClient = {
+            members: {
+                async *iterateChunks() {
+                    yield ok(chunk())
+                },
+                fetch: () => new ResultAsync<GuildMember, GuildOperationError>(Promise.reject(defect)),
+            },
+        }
+        await expect(fetchMembersBatch(client, guildId, ["2"], { fallbackToRest: true })).rejects.toBe(defect)
     })
 
     test("adapters without REST keep omitted IDs unknown when fallback is requested", async () => {
@@ -531,6 +544,57 @@ describe("bulk subpath", () => {
                 ConfigurationError,
             )
         }
+    })
+
+    test("fetchChannelsBatch rejects a readable channel from another community", async () => {
+        const world = createTestWorld()
+        await using fixture = createTestClient({ world })
+        await fixture.ready()
+        const ids = [world.channel.id]
+        const found = await settle(fetchChannelsBatch(fixture.client, world.guild.id, ids))
+        expect(found.channels.get(world.channel.id)?.guildId).toBe(world.guild.id)
+        expect(await expectErr(fetchChannelsBatch(fixture.client, guildId, ids))).toBeInstanceOf(ConfigurationError)
+    })
+
+    test("fetchChannelsBatchEffect rejects a readable channel from another community", async () => {
+        const failure = await expectErr(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const world = createTestWorld()
+                    const fixture = yield* createEffectTestClient({ world })
+                    yield* fixture.ready()
+                    const ids = [world.channel.id]
+                    const found = yield* fetchChannelsBatchEffect(fixture.client, world.guild.id, ids)
+                    expect(found.channels.get(world.channel.id)?.guildId).toBe(world.guild.id)
+                    return yield* fetchChannelsBatchEffect(fixture.client, guildId, ids)
+                }),
+            ),
+        )
+        expect(failure).toBeInstanceOf(ConfigurationError)
+    })
+
+    test.each([
+        {
+            issue: "a snapshot hit from another community",
+            snapshot: [makeTextChannel("301"), { ...makeTextChannel("302"), guildId: "101" }],
+            fallback: makeTextChannel("302"),
+        },
+        {
+            issue: "a thread without a community ID",
+            snapshot: [makeTextChannel("301")],
+            fallback: { ...makeThreadChannel("302", "301"), guildId: undefined as never },
+        },
+        {
+            issue: "a fallback with the wrong channel ID",
+            snapshot: [makeTextChannel("301")],
+            fallback: makeTextChannel("303"),
+        },
+    ])("both channel batch APIs reject $issue from an adapter", async ({ snapshot, fallback }) => {
+        const ids = ["301", "302"]
+        const standard = { channels: { fetchAll: () => okAsync(snapshot), fetch: () => okAsync(fallback) } }
+        const native = { channels: { fetchAll: () => Effect.succeed(snapshot), fetch: () => Effect.succeed(fallback) } }
+        expect(await expectErr(fetchChannelsBatch(standard, guildId, ids))).toBeInstanceOf(ConfigurationError)
+        expect(await expectErr(fetchChannelsBatchEffect(native, guildId, ids))).toBeInstanceOf(ConfigurationError)
     })
 
     test("fetchChannelsBatch uses fetchAll once for multi-ID reads and falls back per-ID for threads and missing IDs", async () => {

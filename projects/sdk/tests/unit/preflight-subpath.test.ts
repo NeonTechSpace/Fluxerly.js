@@ -7,7 +7,7 @@ import type { Client as DefaultClient } from "../../src/index.js"
 import type { Client as EffectClient } from "../../src/effect.js"
 import { apiErrorDetail } from "../../src/api-errors.js"
 import { ChannelOperationError, ChannelType, type GuildChannel } from "../../src/channels.js"
-import { ConfigurationError } from "../../src/errors.js"
+import { ApplicationError, ConfigurationError, SdkDefect } from "../../src/errors.js"
 import { GuildOperationError, Permissions, type Guild, type GuildMember, type GuildRole } from "../../src/guilds.js"
 import { permissionBits } from "../../src/helpers.js"
 import {
@@ -565,6 +565,27 @@ describe("preflight subpath", () => {
             expect(Cause.squash(effectPostFetchBad.cause)).toBeInstanceOf(ConfigurationError)
         }
         expect(effectFetchCalls).toBe(1)
+    })
+
+    test("preflightGuild preserves rejected SDK defects and returns expected adapter failures", async () => {
+        const manifest = defineCapabilities({ basePermissions: ["ViewChannel"] })
+        const run = (error: unknown) =>
+            preflightGuild(
+                {
+                    guilds: { fetch: () => Promise.reject(error) },
+                    roles: { fetchAll: () => [] },
+                    members: { fetchSelf: () => makeBotMember() },
+                },
+                guildId,
+                manifest,
+            )
+        const defect = new SdkDefect("guilds.fetch")
+        await expect(run(defect)).rejects.toBe(defect)
+        const fault = new Error("adapter failure")
+        await expect(run(fault)).rejects.toBe(fault)
+        const expected = new ApplicationError("fetch", fault)
+        const result = await run(expected)
+        expect(result.isErr() && result.error).toBe(expected)
     })
 
     test("preflightGuild deduplicates missing thread parent fetches and propagates non-channel 404 errors", async () => {

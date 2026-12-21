@@ -12,11 +12,12 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow"
 import { isThreadChannel, type GuildChannel, type PermissionOverwrite } from "#sdk/channels"
 import type { OperationSignal, RequestOptions } from "#sdk/client"
 import { errors } from "#sdk/error-tools"
-import { CancelledError, ConfigurationError, FluxerlyError } from "#sdk/errors"
+import { CancelledError, ConfigurationError } from "#sdk/errors"
 import type { Guild, GuildMember, GuildRole, MemberReference } from "#sdk/guilds"
 import { createInstanceLinks, links, permissionBits, type PermissionName } from "#sdk/helpers"
 import { inputId, record } from "#sdk/internal/decode/primitives"
 import { channelScreenLabel, permissionLabel } from "#sdk/internal/permission-labels"
+import { resolveOutcome } from "#sdk/internal/resolve-outcome"
 import {
     computePermissionBits,
     validatePermissionChannels,
@@ -287,7 +288,8 @@ export interface FormatPreflightFixOptions {
 }
 
 /**
- * Async call return accepted from a Fluxerly default client or a plain structural adapter
+ * Async call return accepted from a Fluxerly default client or a plain structural adapter.
+ * A client call rejected with `SdkDefect` rejects the preflight check with the same defect
  *
  * @category Roles and permissions
  */
@@ -405,26 +407,6 @@ const featureCapabilityKeys = new Set([
     "lockPermissions",
 ])
 const forbiddenFeatureNames = new Set(["__proto__", "constructor", "prototype"])
-
-function isResult<T, E>(value: unknown): value is Result<T, E> {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { isOk?: unknown }).isOk === "function" &&
-        typeof (value as { isErr?: unknown }).isErr === "function"
-    )
-}
-
-async function resolveOutcome<T, E>(outcome: PreflightAsyncOutcome<T, E>): Promise<Result<T, E>> {
-    try {
-        const settled = await outcome
-        if (isResult<T, E>(settled)) return settled
-        return ok(settled)
-    } catch (error) {
-        if (error instanceof FluxerlyError) return err(error as E)
-        throw error
-    }
-}
 
 function validatePermissionList(value: unknown, fieldLabel: string): readonly PermissionName[] {
     if (!Array.isArray(value))

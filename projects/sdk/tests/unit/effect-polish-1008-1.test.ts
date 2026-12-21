@@ -491,10 +491,10 @@ describe("1008.1.0 syncReactions continueOnError and fetchChannelsBatch fallback
         )
         expect(badOpt.isErr() && badOpt.error instanceof ConfigurationError).toBe(true)
 
-        // SdkDefect aborts immediately even when continueOnError is true (both returned Err and rejected Promise)
+        // A rejected SDK operation stays rejected even when continueOnError is true
         const defectCalls: string[] = []
         const defectErr = new SdkDefect("addReaction")
-        const defectRes = await syncReactions(
+        const defectRes = syncReactions(
             {
                 messages: {
                     addReaction: (_target, emoji) => {
@@ -508,7 +508,7 @@ describe("1008.1.0 syncReactions continueOnError and fetchChannelsBatch fallback
             ["🔥", "✅"],
             { existing: [], continueOnError: true },
         )
-        expect(defectRes.isErr() && Object.is(defectRes.error, defectErr)).toBe(true)
+        await expect(defectRes).rejects.toBe(defectErr)
         expect(defectCalls).toEqual(["🔥"])
 
         // Rate-limit (429) aborts immediately even when continueOnError is true
@@ -618,7 +618,7 @@ describe("1008.1.0 syncReactions continueOnError and fetchChannelsBatch fallback
         expect(Exit.isFailure(rlEffect) && Cause.squash(rlEffect.cause) === rateLimited).toBe(true)
 
         const batchDefect = new SdkDefect("channels.fetchAll")
-        const defectDefault = await fetchChannelsBatch(
+        const defectDefault = fetchChannelsBatch(
             {
                 channels: {
                     fetchAll: () => Promise.reject(batchDefect),
@@ -631,7 +631,7 @@ describe("1008.1.0 syncReactions continueOnError and fetchChannelsBatch fallback
             guildId,
             ["301", "302"],
         )
-        expect(defectDefault.isErr() && Object.is(defectDefault.error, batchDefect)).toBe(true)
+        await expect(defectDefault).rejects.toBe(batchDefect)
         expect(rateLimitFallbackCalls).toBe(0)
     })
 })

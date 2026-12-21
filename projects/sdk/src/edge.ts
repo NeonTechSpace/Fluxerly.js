@@ -32,8 +32,7 @@ import type {
     InstanceServices,
     InstanceSso,
 } from "./instance.js"
-import { AllowedMentions, type MessageNonce } from "./messages.js"
-import type { PollInput, MessagePoll } from "./messages.js"
+import { AllowedMentions, type MessageNonce, type PollInput, type MessagePoll } from "./messages.js"
 import { encodePoll, decodePoll } from "./internal/polls.js"
 import { InputValidationFailure } from "./input-validation.js"
 import {
@@ -46,8 +45,9 @@ import {
     type OAuthTokens,
 } from "./oauth.js"
 import { parseWebhookUrl } from "./webhooks.js"
-import { identifier, inputId, int32, optionalNullableText, record } from "./internal/decode/primitives.js"
+import { identifier, inputId, inputIds, int32, optionalNullableText, record } from "./internal/decode/primitives.js"
 import { parseOptionalDiscoveryFields } from "./internal/instance-discovery.js"
+import { normalizeText } from "./internal/text-normalize.js"
 import { platformHttpTransport, withUserAgent, type HttpTransport } from "./internal/transport/http.js"
 import { defaultUserAgent, userAgentMaxLength, validUserAgent } from "./internal/transport/user-agent.js"
 
@@ -350,7 +350,10 @@ export interface EdgeRestRequestOptions extends EdgeRequestOptions {
 export interface EdgeRestClient {
     /** Normalized Fluxer API base URL targeted by this client */
     readonly apiBaseUrl: string
-    /** Send one HTTP request to Fluxer and return a structured EdgeResult with parsed rate-limit headers */
+    /** Send one HTTP request to Fluxer and return a structured EdgeResult with parsed rate-limit headers.
+     * Paths start after /v1, such as /users/@me. A /v1 prefix or a token-authenticated webhook route returns
+     * invalid_input before dispatch, including percent-encoded route names. Use createEdgeWebhookClient for webhook tokens
+     */
     request<T = unknown>(method: EdgeHttpMethod, path: string, options?: EdgeRestRequestOptions): Promise<EdgeResult<T>>
 }
 
@@ -577,7 +580,7 @@ export interface EdgeWebhookMessageInput {
     readonly content?: string | null
     /** Rich embeds as plain objects or EmbedBuilder instances */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mention notification settings. Defaults to AllowedMentions.none. A text send cannot combine everyone with selected users or roles */
+    /** Mention notification settings, defaulting to AllowedMentions.none. Each list accepts up to 100 decimal IDs. A text send cannot combine everyone with selected users or roles */
     readonly allowedMentions?: AllowedMentions
     /** Writable message flags from MessageFlags */
     readonly flags?: number
@@ -593,11 +596,11 @@ export interface EdgeWebhookMessageInput {
     readonly username?: string | null
     /** Optional sender avatar URL override */
     readonly avatarUrl?: string | null
-    /** Optional existing thread ID to post into */
+    /** Existing thread to post into. Omit when creating a post with threadName */
     readonly threadId?: string
-    /** Optional new forum or media post title */
+    /** New forum or media post title, 1 through 100 UTF-16 code units after Fluxer's normalization */
     readonly threadName?: string
-    /** Optional forum tag IDs applied when creating a new post with threadName */
+    /** Up to five decimal tag IDs for a new post. Requires threadName */
     readonly appliedTagIds?: readonly string[]
 }
 
@@ -611,7 +614,7 @@ export interface EdgeWebhookMessageEdit {
     readonly content?: string | null
     /** Replacement embeds as plain objects or EmbedBuilder instances */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mentions to retain, defaulting to none. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
+    /** Mentions to retain, defaulting to none. Each list accepts up to 100 decimal IDs. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
     readonly allowedMentions?: AllowedMentions
     /** Replacement writable message flags */
     readonly flags?: number
@@ -625,7 +628,7 @@ export interface EdgeWebhookMessageEdit {
 export interface EdgeWebhookSendOptions extends EdgeRequestOptions {
     /** Whether to wait for the created message payload (`wait=true`, HTTP 200) or fire-and-forget (`wait=false`, HTTP 204). Defaults to true */
     readonly wait?: boolean
-    /** Optional thread ID query parameter targeting an existing thread */
+    /** Existing thread to post into. Must match any threadId on the message and cannot be combined with threadName */
     readonly threadId?: string
 }
 
@@ -673,7 +676,9 @@ export interface EdgeWebhookMessage {
 export interface EdgeWebhookClient {
     /** Decimal webhook ID */
     readonly id: string
-    /** Send a message through this webhook, returning the created message when wait is true or omitted, or undefined when wait is false */
+    /** Send a JSON message, returning the created message when wait is true or omitted, or undefined when wait is false.
+     * Attachments and message references, including those on a MessageBuilder, return invalid_input before dispatch
+     */
     send(
         input: EdgeWebhookMessageInput | MessageBuilder<true> | string,
         options?: EdgeWebhookSendOptions,
@@ -1738,6 +1743,8 @@ function normalizeRelativeApiPath(rawPath: string): string | undefined {
         segments.some((segment) => segment === "" || segment === "." || segment === ".." || /%(?:2f|5c)/i.test(segment))
     )
         return undefined
+    // Match the case-sensitive route checks in internal/rest/request.ts after decoding unreserved characters
+    if (segments[0] === "v1" || (segments[0] === "webhooks" && segments.length > 2)) return undefined
     return rawPath
 }
 
@@ -2078,7 +2085,7 @@ export function createEdgeRestClient(options: EdgeRestClientOptions = {}): EdgeR
                 return edgeError(
                     0,
                     "invalid_input",
-                    "API path must start with / and must not contain traversal segments, fragments or control characters",
+                    "API paths must start with one slash after /v1 and contain no webhook credentials, traversal segments, fragments or control characters",
                 )
             }
             const validatedOptions = validateEdgeRequestOptions(requestOptions, defaultTimeout)
@@ -2760,42 +2767,36 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
 // 4. Stateless Fetch-only Webhook Client (createEdgeWebhookClient)
 // ---------------------------------------------------------------------------
 
-function encodeEdgeAllowedMentions(value: AllowedMentions | undefined) {
-    const resolved = value ?? AllowedMentions.none
-    return {
-        parse: resolved.everyone === true ? ["everyone"] : [],
-        users: resolved.users === undefined ? [] : [...resolved.users],
-        roles: resolved.roles === undefined ? [] : [...resolved.roles],
-        replied_user: resolved.repliedUser ?? false,
-    }
-}
-
 function validateEdgeAllowedMentions(
     value: unknown,
     parseMentions: boolean,
 ): { readonly ok: true; readonly encoded: Record<string, unknown> } | { readonly ok: false; readonly message: string } {
-    if (value === undefined) return { ok: true, encoded: encodeEdgeAllowedMentions(undefined) }
-    if (!isPlainObject(value)) {
+    const input = value === undefined ? AllowedMentions.none : value
+    if (!record(input)) {
         return { ok: false, message: "Webhook allowedMentions must be a plain object" }
     }
-    const input = value as Record<string, unknown>
-    if (input.everyone !== undefined && typeof input.everyone !== "boolean") {
+    const { everyone, repliedUser, users: rawUsers, roles: rawRoles } = input
+    if (everyone !== undefined && typeof everyone !== "boolean") {
         return { ok: false, message: "Webhook allowedMentions.everyone must be a boolean" }
     }
-    if (input.repliedUser !== undefined && typeof input.repliedUser !== "boolean") {
+    if (repliedUser !== undefined && typeof repliedUser !== "boolean") {
         return { ok: false, message: "Webhook allowedMentions.repliedUser must be a boolean" }
     }
-    if (input.users !== undefined && !isDenseArrayOf(input.users, isString)) {
-        return { ok: false, message: "Webhook allowedMentions.users must be an array of strings" }
+    const users = rawUsers === undefined ? [] : inputIds(rawUsers, 100)
+    if (users === undefined) {
+        return { ok: false, message: "Webhook allowedMentions.users must be an array of at most 100 decimal user IDs" }
     }
-    if (input.roles !== undefined && !isDenseArrayOf(input.roles, isString)) {
-        return { ok: false, message: "Webhook allowedMentions.roles must be an array of strings" }
+    const roles = rawRoles === undefined ? [] : inputIds(rawRoles, 100)
+    if (roles === undefined) {
+        return { ok: false, message: "Webhook allowedMentions.roles must be an array of at most 100 decimal role IDs" }
     }
-    const encoded = encodeEdgeAllowedMentions(value as AllowedMentions)
-    if (parseMentions && encoded.parse.length && (encoded.users.length || encoded.roles.length)) {
+    if (parseMentions && everyone && (users.length || roles.length)) {
         return { ok: false, message: "Webhook mentions cannot combine everyone with listed users or roles" }
     }
-    return { ok: true, encoded }
+    return {
+        ok: true,
+        encoded: { parse: everyone ? ["everyone"] : [], users, roles, replied_user: repliedUser ?? false },
+    }
 }
 
 function encodeEdgeEmbeds(
@@ -2951,19 +2952,20 @@ function resolveWebhookApiBase(options: EdgeWebhookClientOptions): string {
 
 function serializeEdgeWebhookSendPayload(
     normalized: EdgeWebhookMessageInput,
+    threadName: string | undefined,
 ): { readonly ok: true; readonly body: string } | { readonly ok: false; readonly message: string } {
-    const allowedMentionsResult = validateEdgeAllowedMentions(
-        normalized.allowedMentions,
-        normalized.content !== undefined,
-    )
+    const { appliedTagIds, content } = normalized
+    const tagIds = appliedTagIds === undefined ? undefined : inputIds(appliedTagIds, 5)
+    if (appliedTagIds !== undefined && tagIds === undefined)
+        return { ok: false, message: "Webhook appliedTagIds must be an array of at most 5 decimal tag IDs" }
+    if (tagIds !== undefined && threadName === undefined)
+        return { ok: false, message: "Webhook appliedTagIds requires threadName" }
+    const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions, content !== undefined)
     if (!allowedMentionsResult.ok) return allowedMentionsResult
     const embedsResult = encodeEdgeEmbeds(normalized.embeds)
     if (!embedsResult.ok) return embedsResult
     const poll = encodePoll(normalized.poll)
     if (poll instanceof InputValidationFailure) return { ok: false, message: poll.detail.explanation }
-    if (normalized.appliedTagIds !== undefined && !isDenseArrayOf(normalized.appliedTagIds, isString)) {
-        return { ok: false, message: "Webhook appliedTagIds must be an array of strings" }
-    }
     let encodedNonce: string | undefined
     if (normalized.nonce !== undefined) {
         if (typeof normalized.nonce === "string") {
@@ -2983,7 +2985,7 @@ function serializeEdgeWebhookSendPayload(
     }
     const payload: Record<string, unknown> = {
         allowed_mentions: allowedMentionsResult.encoded,
-        ...(normalized.content === undefined ? {} : { content: normalized.content }),
+        ...(content === undefined ? {} : { content }),
         ...(embedsResult.embeds === undefined ? {} : { embeds: embedsResult.embeds }),
         ...(normalized.flags === undefined ? {} : { flags: normalized.flags }),
         ...(normalized.tts === undefined ? {} : { tts: normalized.tts }),
@@ -2992,8 +2994,8 @@ function serializeEdgeWebhookSendPayload(
         poll,
         ...(normalized.username === undefined ? {} : { username: normalized.username }),
         ...(normalized.avatarUrl === undefined ? {} : { avatar_url: normalized.avatarUrl }),
-        ...(normalized.threadName === undefined ? {} : { thread_name: normalized.threadName }),
-        ...(normalized.appliedTagIds === undefined ? {} : { applied_tags: [...normalized.appliedTagIds] }),
+        ...(threadName === undefined ? {} : { thread_name: threadName }),
+        ...(tagIds === undefined ? {} : { applied_tags: tagIds }),
     }
     try {
         return { ok: true, body: JSON.stringify(payload) }
@@ -3045,23 +3047,39 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
             if (!validatedOptions.ok) return validatedOptions.error
             const wait = sendOptions?.wait ?? true
             if (typeof wait !== "boolean") return edgeError(0, "invalid_input", "Webhook wait option must be a boolean")
-            const normalized =
-                typeof input === "string"
-                    ? ({ content: input } as EdgeWebhookMessageInput)
-                    : input instanceof MessageBuilder
-                      ? (input.build() as EdgeWebhookMessageInput)
-                      : input
-            if (!isPlainObject(normalized)) {
+            const normalized: EdgeWebhookMessageInput =
+                typeof input === "string" ? { content: input } : input instanceof MessageBuilder ? input.build() : input
+            if (!record(normalized)) {
                 return edgeError(0, "invalid_input", "Webhook message input must be a string, MessageBuilder or object")
             }
-            const rawThreadId = sendOptions?.threadId ?? normalized.threadId
-            let threadId: string | undefined
-            if (rawThreadId !== undefined) {
-                threadId = inputId(rawThreadId)
-                if (threadId === undefined)
-                    return edgeError(0, "invalid_input", "Webhook threadId must be a decimal ID")
+            if (normalized.attachments !== undefined)
+                return edgeError(0, "invalid_input", "Edge webhook sends do not support attachments")
+            if (normalized.messageReference !== undefined)
+                return edgeError(0, "invalid_input", "Edge webhook sends do not support message references")
+            const { threadId: rawMessageThread, threadName } = normalized
+            const rawOptionThread = sendOptions?.threadId
+            const messageThread = inputId(rawMessageThread)
+            const optionThread = inputId(rawOptionThread)
+            if (
+                (rawMessageThread !== undefined && messageThread === undefined) ||
+                (rawOptionThread !== undefined && optionThread === undefined)
+            )
+                return edgeError(0, "invalid_input", "Webhook threadId must be a decimal ID")
+            if (messageThread !== undefined && optionThread !== undefined && messageThread !== optionThread)
+                return edgeError(0, "invalid_input", "Webhook threadId must match in the message and send options")
+            const threadId = messageThread ?? optionThread
+            if (threadName !== undefined) {
+                if (threadId !== undefined)
+                    return edgeError(0, "invalid_input", "Webhook threadName cannot be combined with threadId")
+                const length = typeof threadName === "string" ? normalizeText(threadName).length : 0
+                if (typeof threadName !== "string" || length < 1 || length > 100)
+                    return edgeError(
+                        0,
+                        "invalid_input",
+                        "Webhook threadName must contain 1 through 100 UTF-16 code units after Fluxer's normalization",
+                    )
             }
-            const serialized = serializeEdgeWebhookSendPayload(normalized as EdgeWebhookMessageInput)
+            const serialized = serializeEdgeWebhookSendPayload(normalized, threadName)
             if (!serialized.ok) return edgeError(0, "invalid_input", serialized.message)
             const params = new URLSearchParams({ wait: wait ? "true" : "false" })
             if (threadId !== undefined) params.set("thread_id", threadId)

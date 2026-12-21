@@ -17,13 +17,14 @@ import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow"
 import type { GuildChannel, PermissionOverwrite } from "#sdk/channels"
 import type { AuditedRequestOptions, OperationSignal, RequestOptions } from "#sdk/client"
 import { errors } from "#sdk/error-tools"
-import { CancelledError, ClientClosedError, ConfigurationError, FluxerlyError, SdkDefect } from "#sdk/errors"
+import { CancelledError, ClientClosedError, ConfigurationError, SdkDefect } from "#sdk/errors"
 import { Permissions, type GuildMember, type MemberReference } from "#sdk/guilds"
 import { HelperError, permissionBits, type PermissionOverwriteBits } from "#sdk/helpers"
 import { nowMs } from "#sdk/internal/clock"
 import { inputGatewayId, inputId, integerInRange } from "#sdk/internal/decode/primitives"
 import { withDeadline } from "#sdk/internal/effect-failures"
 import { operationSignalError } from "#sdk/internal/operation-signal"
+import { resolveOutcome } from "#sdk/internal/resolve-outcome"
 import { MemberChunkError, type MemberChunk, type MemberChunkOptions, type MemberChunkQuery } from "#sdk/member-chunks"
 import type { PermissionTarget } from "#sdk/permissions"
 import type { SelfUser } from "#sdk/users"
@@ -41,7 +42,8 @@ const memberChunkQueues = new WeakMap<object, Promise<void>>()
 const effectMemberChunkQueues = new WeakMap<object, Semaphore.Semaphore>()
 
 /**
- * Async call return accepted from a Fluxerly default client or a plain structural adapter
+ * Async call return accepted from a Fluxerly default client or a plain structural adapter.
+ * A client call rejected with `SdkDefect` rejects the entire operation, even when partial results are allowed
  *
  * @category Guilds and members
  */
@@ -194,7 +196,7 @@ export interface FetchChannelsBatchOptions extends RequestOptions {
  * @category Channels
  */
 export interface FetchChannelsBatchResult<E = unknown> {
-    /** Resolved channels and threads keyed by decimal channel ID */
+    /** Resolved channels and threads from the requested community, keyed by decimal channel ID */
     readonly channels: ReadonlyMap<string, GuildChannel>
     /** Requested channel IDs confirmed absent with HTTP 404 `UNKNOWN_CHANNEL` */
     readonly missingIds: readonly string[]
@@ -344,26 +346,6 @@ export interface RestoreChannelPermissionsResult {
 
 function isPlainObject(value: unknown): boolean {
     return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function isResult<T, E>(value: unknown): value is Result<T, E> {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { isOk?: unknown }).isOk === "function" &&
-        typeof (value as { isErr?: unknown }).isErr === "function"
-    )
-}
-
-async function resolveOutcome<T, E>(outcome: BulkAsyncOutcome<T, E>): Promise<Result<T, E>> {
-    try {
-        const settled = await outcome
-        if (isResult<T, E>(settled)) return settled
-        return ok(settled)
-    } catch (error) {
-        if (error instanceof FluxerlyError) return err(error as E)
-        throw error
-    }
 }
 
 // A queue slot is a release signal only and never rejects. Rate-limit sleeps use the same
@@ -782,13 +764,46 @@ function validateChannelIds(channelIds: readonly string[]): readonly string[] {
 function shouldAbortOnFetchAllError(error: unknown, fallbackToIndividual: boolean): boolean {
     return (
         !fallbackToIndividual ||
-        error instanceof CancelledError ||
-        error instanceof ClientClosedError ||
-        error instanceof ConfigurationError ||
+        batchFailure(error) ||
         error instanceof SdkDefect ||
         errors.isRateLimited(error) ||
         errors.isNotFound(error, "guild")
     )
+}
+
+function recordChannel(
+    channels: Map<string, GuildChannel>,
+    guildId: string,
+    id: string,
+    channel: GuildChannel,
+): ConfigurationError | undefined {
+    // The single-channel route is global, so a successful read alone does not establish community membership.
+    if (channel.guildId !== guildId || channel.id !== id)
+        return new ConfigurationError(
+            "configuration",
+            "The channel lookup did not match the requested community and channel",
+        )
+    channels.set(id, channel)
+}
+
+function resolveChannelSnapshot(
+    channels: Map<string, GuildChannel>,
+    guildId: string,
+    ids: readonly string[],
+    snapshot: readonly GuildChannel[],
+): string[] | ConfigurationError {
+    const byId = new Map<string, GuildChannel>()
+    for (const channel of snapshot) byId.set(channel.id, channel)
+    const unresolved: string[] = []
+    for (const id of ids) {
+        const hit = byId.get(id)
+        if (hit === undefined) unresolved.push(id)
+        else {
+            const mismatch = recordChannel(channels, guildId, id, hit)
+            if (mismatch) return mismatch
+        }
+    }
+    return unresolved
 }
 
 /**
@@ -796,7 +811,8 @@ function shouldAbortOnFetchAllError(error: unknown, fallbackToIndividual: boolea
  * Reads `channels.fetchAll(guildId)` once when more than one channel ID is requested, resolves matching channels from
  * the snapshot map, and falls back to bounded-concurrency per-ID `channels.fetch` calls for threads, channels absent
  * from `fetchAll` or when `fetchAll` fails for a reason other than cancellation, client closure, configuration error,
- * rate limit, `SdkDefect` or `UNKNOWN_GUILD` 404 (unless `fallbackToIndividual` is false)
+ * rate limit, `SdkDefect` or `UNKNOWN_GUILD` 404 (unless `fallbackToIndividual` is false).
+ * A channel that does not match the requested community and channel ID fails the batch with `ConfigurationError`
  *
  * @category Channels
  */
@@ -855,20 +871,15 @@ export function fetchChannelsBatch<E = unknown>(
                     if (options.signal?.aborted) return err(new CancelledError())
                     unresolved = [...dedupedIds]
                 } else {
-                    const allMap = new Map<string, GuildChannel>()
-                    for (const ch of allRes.value) allMap.set(ch.id, ch)
-                    unresolved = []
-                    for (const id of dedupedIds) {
-                        const hit = allMap.get(id)
-                        if (hit !== undefined) channels.set(id, hit)
-                        else unresolved.push(id)
-                    }
+                    const pending = resolveChannelSnapshot(channels, validGuildId, dedupedIds, allRes.value)
+                    if (pending instanceof ConfigurationError) return err(pending)
+                    unresolved = pending
                 }
             }
 
             if (unresolved.length > 0) {
                 let cursor = 0
-                let abortFailure: CancelledError | ClientClosedError | ConfigurationError | undefined
+                let abortFailure: BatchFailure | undefined
                 const worker = async () => {
                     while (abortFailure === undefined) {
                         const index = cursor++
@@ -880,12 +891,12 @@ export function fetchChannelsBatch<E = unknown>(
                         }
                         const res = await resolveOutcome(client.channels.fetch(id, reqOptions))
                         if (res.isOk()) {
-                            channels.set(id, res.value)
-                        } else if (
-                            res.error instanceof CancelledError ||
-                            res.error instanceof ClientClosedError ||
-                            res.error instanceof ConfigurationError
-                        ) {
+                            const mismatch = recordChannel(channels, validGuildId, id, res.value)
+                            if (mismatch) {
+                                abortFailure = mismatch
+                                return
+                            }
+                        } else if (batchFailure(res.error)) {
                             abortFailure = res.error
                             return
                         } else if (errors.isNotFound(res.error, "channel")) {
@@ -906,7 +917,8 @@ export function fetchChannelsBatch<E = unknown>(
 }
 
 /**
- * Effect-native counterpart of {@link fetchChannelsBatch} for Fluxerly Effect clients
+ * Effect-native counterpart of {@link fetchChannelsBatch} for Fluxerly Effect clients.
+ * A channel that does not match the requested community and channel ID fails the batch with `ConfigurationError`
  *
  * @category Channels
  */
@@ -958,14 +970,9 @@ export function fetchChannelsBatchEffect<E = unknown>(
                     return yield* Effect.fail(allOutcome.failure)
                 unresolved = [...dedupedIds]
             } else {
-                const allMap = new Map<string, GuildChannel>()
-                for (const ch of allOutcome.success) allMap.set(ch.id, ch)
-                unresolved = []
-                for (const id of dedupedIds) {
-                    const hit = allMap.get(id)
-                    if (hit !== undefined) channels.set(id, hit)
-                    else unresolved.push(id)
-                }
+                const pending = resolveChannelSnapshot(channels, validGuildId, dedupedIds, allOutcome.success)
+                if (pending instanceof ConfigurationError) return yield* Effect.fail(pending)
+                unresolved = pending
             }
         }
 
@@ -976,13 +983,10 @@ export function fetchChannelsBatchEffect<E = unknown>(
                     Effect.gen(function* () {
                         const outcome = yield* Effect.result(client.channels.fetch(id, reqOptions))
                         if (outcome._tag === "Success") {
-                            channels.set(id, outcome.success)
-                        } else if (
-                            outcome.failure instanceof CancelledError ||
-                            outcome.failure instanceof ClientClosedError ||
-                            outcome.failure instanceof ConfigurationError
-                        ) {
-                            return yield* Effect.fail(outcome.failure as E)
+                            const mismatch = recordChannel(channels, validGuildId, id, outcome.success)
+                            if (mismatch) return yield* Effect.fail(mismatch)
+                        } else if (batchFailure(outcome.failure)) {
+                            return yield* Effect.fail(outcome.failure)
                         } else if (errors.isNotFound(outcome.failure, "channel")) {
                             missingIds.push(id)
                         } else {

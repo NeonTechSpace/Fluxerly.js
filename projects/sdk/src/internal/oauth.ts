@@ -429,6 +429,18 @@ const forbiddenRequestHeaders = new Set([
 const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const headerUnsafeValuePattern = /[\r\n\0]/
 
+function requiredAccessTokenError(operation: OAuthOperation, value: unknown): OAuthOperationError | undefined {
+    if (!text(value)) return inputError(operation, "accessToken", "required", "Access token must be a non-empty string")
+    if (headerUnsafeValuePattern.test(value))
+        return inputError(
+            operation,
+            "accessToken",
+            "format",
+            "Access token must be a non-empty string without CR, LF or NUL characters",
+        )
+    return undefined
+}
+
 function validateRequestHeaders(
     rawHeaders: unknown,
     hasBody: boolean,
@@ -1386,10 +1398,8 @@ export class OAuthOwner {
         accessToken: string,
         options?: RequestOptions,
     ): Effect.Effect<OAuthIdentity, OAuthOperationError | ClientClosedError> {
-        if (!text(accessToken))
-            return Effect.fail(
-                inputError("oauth.fetchIdentity", "accessToken", "required", "Access token must be a non-empty string"),
-            )
+        const error = requiredAccessTokenError("oauth.fetchIdentity", accessToken)
+        if (error) return Effect.fail(error)
         return this.#run("oauth.fetchIdentity", options, (api, _webapp, _secret, progress) =>
             this.#request(
                 "oauth.fetchIdentity",
@@ -1437,15 +1447,8 @@ export class OAuthOwner {
         accessToken: string,
         options?: RequestOptions,
     ): Effect.Effect<OAuthAuthorization, OAuthOperationError | ClientClosedError> {
-        if (!text(accessToken))
-            return Effect.fail(
-                inputError(
-                    "oauth.fetchAuthorization",
-                    "accessToken",
-                    "required",
-                    "Access token must be a non-empty string",
-                ),
-            )
+        const error = requiredAccessTokenError("oauth.fetchAuthorization", accessToken)
+        if (error) return Effect.fail(error)
         return this.#run("oauth.fetchAuthorization", options, (api, _webapp, _secret, progress) =>
             this.#request(
                 "oauth.fetchAuthorization",
@@ -1464,16 +1467,9 @@ export class OAuthOwner {
         options?: RequestOptions,
     ): Effect.Effect<readonly GuildListSummary[], OAuthOperationError | ClientClosedError> {
         return suspendInput(() => {
+            const error = requiredAccessTokenError("oauth.fetchGuilds", accessToken)
+            if (error) return Effect.fail(error)
             const request = guildList(query)
-            if (!text(accessToken))
-                return Effect.fail(
-                    inputError(
-                        "oauth.fetchGuilds",
-                        "accessToken",
-                        "required",
-                        "Access token must be a non-empty string",
-                    ),
-                )
             if (request instanceof InputValidationFailure)
                 return Effect.fail(
                     new OAuthError({
@@ -1591,15 +1587,8 @@ export class OAuthOwner {
         accessToken: string,
         options?: RequestOptions,
     ): Effect.Effect<readonly OAuthConnection[], OAuthOperationError | ClientClosedError> {
-        if (!text(accessToken))
-            return Effect.fail(
-                inputError(
-                    "oauth.fetchConnections",
-                    "accessToken",
-                    "required",
-                    "Access token must be a non-empty string",
-                ),
-            )
+        const error = requiredAccessTokenError("oauth.fetchConnections", accessToken)
+        if (error) return Effect.fail(error)
         return this.#run("oauth.fetchConnections", options, (api, _webapp, _secret, progress) =>
             this.#request(
                 "oauth.fetchConnections",

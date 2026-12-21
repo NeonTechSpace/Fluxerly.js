@@ -396,6 +396,73 @@ describe("createEdgeOAuthClient", () => {
 })
 
 describe("createEdgeWebhookClient and fromUrl", () => {
+    test("rejects attachments and references instead of posting only the builder's text", async () => {
+        let requests = 0
+        const webhook = createEdgeWebhookClient({
+            id: "100",
+            token: "tok_abc",
+            fetch: async () => {
+                requests++
+                return new Response(null, { status: 204 })
+            },
+        })
+        const file = { filename: "report.txt", data: new Uint8Array([33]) }
+        for (const message of [
+            new MessageBuilder().content("Report").attachment(file),
+            new MessageBuilder().attachment(file),
+            new MessageBuilder().content("Reply").reference({ id: "42", channelId: "12" }),
+        ]) {
+            expect(await webhook.send(message, { wait: false })).toMatchObject({ ok: false, code: "invalid_input" })
+        }
+        expect(requests).toBe(0)
+    })
+
+    test("checks webhook thread targets and sends only the validated post settings and mention IDs", async () => {
+        const calls: Array<{ thread: string | null; body: unknown }> = []
+        const webhook = createEdgeWebhookClient({
+            id: "100",
+            token: "tok_abc",
+            fetch: async (url, init) => {
+                calls.push({ thread: new URL(url).searchParams.get("thread_id"), body: JSON.parse(String(init.body)) })
+                return new Response(null, { status: 204 })
+            },
+        })
+        const invalid = { ok: false, code: "invalid_input" }
+        const target = { threadId: "100", wait: false }
+        const post = { content: "Report", threadName: "Results" }
+        expect(await webhook.send(post, target)).toMatchObject(invalid)
+        expect(await webhook.send({ content: "Report", threadId: "101" }, target)).toMatchObject(invalid)
+        for (const input of [
+            { ...post, threadId: "100" },
+            { ...post, threadName: " \u202e " },
+            { ...post, threadName: "a".repeat(101) },
+            { ...post, appliedTagIds: ["01"] },
+            { ...post, appliedTagIds: ["1", "2", "3", "4", "5", "6"] },
+            { content: "Report", appliedTagIds: ["1"] },
+        ]) {
+            expect(await webhook.send(input, { wait: false }), JSON.stringify(input)).toMatchObject(invalid)
+        }
+        expect(calls).toHaveLength(0)
+
+        const users = Array.from({ length: 100 }, (_, index) => String(index + 1))
+        const allowedMentions = { users, roles: [" 9223372036854775807 "] }
+        const threadName = ` ${"a".repeat(100)} `
+        const newPost = { ...post, threadName, appliedTagIds: [" 1 ", "2", "3", "4", "5"], allowedMentions }
+        expect(await webhook.send(newPost, { wait: false })).toMatchObject({ ok: true })
+        expect(await webhook.send({ content: "Update", threadId: " 100 " }, target)).toMatchObject({ ok: true })
+        expect(calls).toMatchObject([
+            {
+                thread: null,
+                body: {
+                    thread_name: threadName,
+                    applied_tags: ["1", "2", "3", "4", "5"],
+                    allowed_mentions: { users, roles: ["9223372036854775807"] },
+                },
+            },
+            { thread: "100", body: { content: "Update" } },
+        ])
+    })
+
     test("supports send, fetchMessage, editMessage, deleteMessage and self-hosted fromUrl", async () => {
         const calls: Array<{ url: string; method: string; body: unknown }> = []
         const mockFetch: EdgeFetch = async (url, init) => {
@@ -422,6 +489,10 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         for (const allowedMentions of [
             { everyone: true, users: ["30"] },
             { everyone: true, roles: ["40"] },
+            { users: ["bad"] },
+            { roles: ["9223372036854775808"] },
+            { users: Array.from({ length: 101 }, (_, index) => String(index + 1)) },
+            { roles: Array.from({ length: 101 }, (_, index) => String(index + 1)) },
         ]) {
             const payload = { content: "Mixed", allowedMentions }
             const invalid = { ok: false, code: "invalid_input" }
@@ -472,6 +543,32 @@ describe("createEdgeWebhookClient and fromUrl", () => {
 })
 
 describe("createEdgeRestClient", () => {
+    test("rejects version prefixes and webhook credentials before dispatch, including encoded route names", async () => {
+        const calls: string[] = []
+        const rest = createEdgeRestClient({
+            token: "bot_token",
+            fetch: async (url) => {
+                calls.push(url)
+                return Response.json({})
+            },
+        })
+        for (const path of [
+            "/v1",
+            "/v1/users/@me",
+            "/%76%31/users/@me",
+            "/webhooks/123/hook_token?wait=false",
+            "/%77ebhooks/123/hook_token/messages/456",
+        ]) {
+            const result = await rest.request("GET", path)
+            expect(result, path).toMatchObject({ ok: false, status: 0, code: "invalid_input" })
+            expect(JSON.stringify(result)).not.toContain("hook_token")
+        }
+        expect(calls).toHaveLength(0)
+        const valid = ["/webhooks/123", "/channels/123/webhooks", "/V1/ping", "/users/@me?next=/v1"]
+        for (const path of valid) expect(await rest.request("GET", path), path).toMatchObject({ ok: true })
+        expect(calls).toEqual(valid.map((path) => rest.apiBaseUrl + path))
+    })
+
     test("sends Bot/Bearer auth, User-Agent, parses rate-limit headers and handles 429, abort and validation", async () => {
         const seen: Array<{ url: string; headers: Headers; redirect: RequestRedirect | undefined }> = []
         const mockFetch: EdgeFetch = async (url, init) => {
