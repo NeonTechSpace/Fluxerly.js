@@ -56,7 +56,7 @@ const toc: TocItem[] = [
                 <section class="ref-group ref-prose">
                     <Heading level={2} id="default-harness-workflow">Default Harness Workflow</Heading>
                     <p>
-                        Default JavaScript and TypeScript test suites drive <Code text="createTestBot" /> or <Code text="createTestClient" /> with ordinary <Code text="async" /> functions and <Code text="await using" /> so client shutdown, teardown hooks and transport cleanup run automatically when each test ends
+                        In a <Code text="node:test" /> callback, create a test bot or client with <Code text="createTestBot" /> or <Code text="createTestClient" />. Register <Code text="t.after(() => testBot.shutdown())" /> to run teardown and close the transport even after a failed assertion
                     </p>
                     <ul>
                         <li>
@@ -69,7 +69,7 @@ const toc: TocItem[] = [
                             <strong>Manual JavaScript timers:</strong> Pass <Code text='clock: "manual"' /> and step cooldowns, reminders and collector deadlines forward instantly with <Code text="await test.advance(ms)" />
                         </li>
                         <li>
-                            <strong>Promise failure assertions:</strong> Unreported handler or command failures reject <Code text="shutdown()" /> (and <Code text="await using" /> cleanup) with <Code text="UnhandledTestFailuresError" /> unless inspected through <Code text="test.failures()" />
+                            <strong>Promise failure assertions:</strong> Unreported handler or command failures reject <Code text="shutdown()" /> with <Code text="UnhandledTestFailuresError" /> unless inspected through <Code text="test.failures()" />
                         </li>
                     </ul>
                     <p>
@@ -84,7 +84,7 @@ const toc: TocItem[] = [
                     <section class="ref-group ref-prose">
                         <Heading level={2} id="scoped-lifetimes-and-layers">Scoped Lifetimes and Layers</Heading>
                         <p>
-                            Every harness constructor in <Code text="@neontechspace/fluxerly/effect/testing" /> participates directly in Effect 4 structured concurrency and resource management. Calling <Code text="createTestClient(options)" /> or <Code text="createTestBot(options)" /> returns a scoped <Code text="Effect" /> requiring <Code text="Scope.Scope" /> instead of a handle disposed with <Code text="await using" />. Closing the enclosing <Code text="Effect.scoped" /> block or <Code text="Layer" /> stops the native client, executes any <Code text="runBot" /> teardown Effect and closes the in-memory transport in finalizer order
+                            Every harness constructor in <Code text="@neontechspace/fluxerly/effect/testing" /> participates directly in Effect 4 structured concurrency and resource management. Calling <Code text="createTestClient(options)" /> or <Code text="createTestBot(options)" /> returns a scoped <Code text="Effect" /> requiring <Code text="Scope.Scope" />. Closing the enclosing <Code text="Effect.scoped" /> block or <Code text="Layer" /> stops the native client, executes any <Code text="runBot" /> teardown Effect and closes the in-memory transport in finalizer order
                         </p>
                         <p>
                             For applications that read the SDK through dependency injection, <a href="/docs/api/effect-testing/fluxertestclient/"><Code text="FluxerTestClient.layer(options)" /></a> builds one in-memory harness and provides both <a href="/docs/api/effect/fluxerclient/"><Code text="FluxerClient" /></a> and <Code text="FluxerTestClient" /> in a shared <Code text="Context" />. Application layers and handlers resolve <Code text="FluxerClient" /> unchanged while test code reads <Code text="FluxerTestClient" /> to run <Code text="ready()" />, <Code text="emit()" />, <Code text="rest.respond()" />, <Code text="gateway.onCommand()" /> and <Code text="idle()" />

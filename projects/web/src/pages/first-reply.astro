@@ -46,7 +46,7 @@ const accent = "cyan"
     <Scene id="one-file" step={2} side="right" {accent} guide={guide("quick-start", "set-up-the-project-by-hand")} guideLabel="Manual Setup in the Quick Start">
         <Fragment slot="title">Write a Ping Command in JavaScript</Fragment>
         <Fragment slot="text">
-            <p>Use Node.js 26.13 or newer. Save <code class="inline-code">package.json</code> in the bot folder to enable JavaScript modules, install Fluxerly.js and save the command in <code class="inline-code">bot.js</code></p>
+            <p>Use a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>. Save <code class="inline-code">package.json</code> in the bot folder to enable JavaScript modules, install Fluxerly.js and save the command in <code class="inline-code">bot.js</code></p>
             <p>The <code class="inline-code">!</code> prefix and the command name <code class="inline-code">ping</code> match a message of <code class="inline-code">!ping</code>. Returning <code class="inline-code">reply</code> lets the SDK log a failed send</p>
         </Fragment>
         <CodePanel file="package.json" label="Enable JavaScript modules" code={'{ "type": "module" }'} />

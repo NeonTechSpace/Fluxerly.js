@@ -14,6 +14,7 @@ import {
     localActionNames,
     repository,
     runScript,
+    sdkNodeFloors,
     stepsOf,
 } from "../../../.github/test-support/workflows.mjs"
 
@@ -36,8 +37,24 @@ const writers = {
 
 const jobs = () => jobsOf(workflows)
 const steps = () => stepsOf(workflows, actions)
-const sdkPackage = JSON.parse(readFileSync(join(repository, "projects/sdk/package.json"), "utf8"))
-const floor = `node@${sdkPackage.engines.node.replace(/^>=/, "")}`
+const floors = sdkNodeFloors()
+
+// Both matrices must actually select the runtimes they report in Actions
+function assertNodeMatrix(job) {
+    assert.equal(job.name, "${{ matrix.name }}")
+    assert.equal(job.strategy["fail-fast"], false)
+    const legs = job.strategy.matrix.include
+    assert.deepEqual(
+        legs.map((leg) => leg.runtime),
+        [undefined, ...floors],
+        "Consumer legs cover the development pin and every supported minimum",
+    )
+    assert.equal(new Set(legs.map((leg) => leg.name)).size, legs.length)
+    for (const { name, runtime } of legs)
+        assert.ok(name.includes(runtime?.slice("node@".length) ?? "development"), `Identify ${runtime} in ${name}`)
+    const setup = job.steps.find((step) => String(step.uses).startsWith("pnpm/setup@"))
+    assert.equal(setup.with.runtime, "${{ matrix.runtime }}")
+}
 
 test("This suite reads only the npm release workflows and the local actions they run", () => {
     assert.deepEqual(Object.keys(workflows), releaseFiles)
@@ -305,15 +322,24 @@ test("Version pull requests have no channel input and derive readiness from the 
     assert.equal(version.env.RELEASE_EPOCH, "${{ inputs.epoch }}")
 })
 
-// Catches: A preparation without a Check that skipped a floor Node guard CI runs, or a reused preparation that built the
-// website it never reads
-test("Release preparation builds only the SDK it reads and its fallback runs every floor Node check CI runs", () => {
+// A setup followed by the wrong script could silently test a release twice and miss a supported runtime
+test("Release preparation builds only the SDK and follows every Node minimum setup with the checks CI runs", () => {
     const prepare = workflows["release-prepare.yml"].jobs.prepare.steps
     assert.equal(prepare.find((step) => step.id === "build").run, "pnpm --filter @neontechspace/fluxerly build")
-    const floor = prepare.find((step) => step.id === "floor").run
+    const fallback = prepare.slice(
+        prepare.findIndex((step) => step.id === "npm") + 1,
+        prepare.findIndex((step) => step.id === "artifact"),
+    )
     const ci = workflows["ci.yml"].jobs.consumers.steps.filter((step) => step.if === "matrix.runtime" && step.run)
     assert.ok(ci.length >= 3)
-    for (const step of ci) assert.ok(floor.includes(step.run), `The fallback runs ${step.run}`)
+    assert.equal(fallback.length, floors.length * 2)
+    for (const [index, runtime] of floors.entries()) {
+        const setup = fallback[index * 2]
+        assert.match(setup.uses, /^pnpm\/setup@/)
+        assert.equal(setup.with.runtime, runtime)
+        const checks = fallback[index * 2 + 1]
+        for (const step of ci) assert.ok(checks.run.includes(step.run), `${runtime} runs ${step.run}`)
+    }
 })
 
 // Catches: A failed website deploy, or a failed start of one, turning a finished release red, or a deploy from a ref the
@@ -355,9 +381,9 @@ test("Release preparation, version and publication workflows read caches without
                 assert.match(step.uses, /^actions\/cache\/restore@/, `${where} may restore a cache but never save one`)
 })
 
-// Catches: A published candidate that skipped its second inspection, or an announcement before both Node versions installed
+// Catches: A published candidate that skipped its second inspection, or an announcement before all Node versions installed
 // the package from the registry
-test("Publication reinspects the reviewed candidate inside the protected environment and announces only after both registry installs", () => {
+test("Publication reinspects the reviewed candidate inside the protected environment and announces only after every registry install", () => {
     const { jobs: publication } = workflows["release-publish.yml"]
     const order = (job) => job.steps.map((step) => step.id)
     const inspect = publication.inspect.steps.find((step) => step.id === "inspect")
@@ -387,14 +413,10 @@ test("Publication reinspects the reviewed candidate inside the protected environ
         protectedJob.steps.find((step) => step.id === "publish").env.CANDIDATE_CHECKSUM,
         "${{ inputs.candidate_checksum }}",
     )
-    // Registry installs of the published version on the development Node version and the declared floor
+    // Install the published version on the development Node version and each declared minimum
     const { smoke } = publication
     assert.deepEqual(smoke.needs, ["inspect", "publish"])
-    assert.equal(smoke.strategy["fail-fast"], false)
-    assert.deepEqual(smoke.strategy.matrix.include, [
-        { name: "Registry install on the development Node version" },
-        { name: "Registry install on the declared Node floor", runtime: floor },
-    ])
+    assertNodeMatrix(smoke)
     assert.equal(
         smoke.steps.find((step) => step.id === "smoke").run,
         'node release/smoke.js --version "$RELEASE_VERSION"',
@@ -403,7 +425,7 @@ test("Publication reinspects the reviewed candidate inside the protected environ
         smoke.steps.find((step) => step.id === "smoke").env.RELEASE_VERSION,
         "${{ needs.inspect.outputs.version }}",
     )
-    // The announcement waits for both installs, inspects again, verifies the served bytes and only then asks for the token
+    // The announcement waits for all installs, inspects again, verifies the served bytes and only then asks for the token
     const reconcile = publication.reconcile
     assert.deepEqual(reconcile.needs, ["inspect", "publish", "smoke"])
     assert.deepEqual(
@@ -426,9 +448,8 @@ const ancestorsOf = (id, seen = new Set()) => {
     }
     return seen
 }
-const consumerLegs = ["SDK consumers on the development Node version", "SDK consumers on the declared Node floor"]
 
-// The coverage an npm release certificate must carry: Every producer, both consumer legs and the checks behind each. Run on
+// The coverage an npm release certificate must carry: Every producer, all consumer legs and the checks behind each. Run on
 // the real workflow, and on copies with one piece removed, which it must refuse
 function assertNpmCoverage(workflow) {
     const { jobs: all } = workflow
@@ -458,17 +479,7 @@ function assertNpmCoverage(workflow) {
         )
     assert.equal(run("version").run, "node release/version-change.js check")
     assert.match(run("format").run, /prettier --check CHANGELOG\.md package\.json\n.*lint:dashes/)
-    assert.equal(all.consumers.name, "${{ matrix.name }}")
-    const legs = all.consumers.strategy.matrix.include
-    assert.deepEqual(
-        legs.map((leg) => leg.name),
-        consumerLegs,
-        "Both consumer legs report to the certificate",
-    )
-    assert.deepEqual(
-        legs.map((leg) => leg.runtime),
-        [undefined, floor],
-    )
+    assertNodeMatrix(all.consumers)
     const consumerRuns = all.consumers.steps.filter((step) => step.run).map((step) => [step.run, step.if])
     assert.deepEqual(consumerRuns, [
         ["pnpm --filter @neontechspace/fluxerly build", undefined],
@@ -479,7 +490,7 @@ function assertNpmCoverage(workflow) {
     ])
 }
 
-test("The npm release certificate covers the SDK checks, the release tooling and both consumer legs, and refuses a copy that drops any", () => {
+test("The npm release certificate covers the SDK checks, the release tooling and every consumer leg, and refuses a copy that drops any", () => {
     assertNpmCoverage(ci)
     const without = (change) => {
         const copy = structuredClone(ci)
@@ -488,9 +499,13 @@ test("The npm release certificate covers the SDK checks, the release tooling and
     }
     for (const [what, change] of [
         ["the development consumer leg", (all) => all.consumers.strategy.matrix.include.splice(0, 1)],
-        ["the declared floor consumer leg", (all) => all.consumers.strategy.matrix.include.splice(1, 1)],
+        ...floors.map((runtime, index) => [
+            runtime,
+            (all) => all.consumers.strategy.matrix.include.splice(index + 1, 1),
+        ]),
         ["a renamed floor leg", (all) => (all.consumers.strategy.matrix.include[1].name = "SDK consumers")],
         ["the floor runtime", (all) => delete all.consumers.strategy.matrix.include[1].runtime],
+        ["the runtime selection", (all) => delete all.consumers.steps.find((step) => step.id === "setup").with.runtime],
         [
             "the consumer job from the certificate",
             (all) => (all["npm-check"].needs = ["release-reuse", "sdk", "release"]),
@@ -836,10 +851,10 @@ test("The npm certificate names the reuse it relied on and the jobs that failed,
             CONSUMERS_RESULT: "cancelled",
         })
         assert.equal(failed.status, 1)
-        assert.match(failed.summary, /Did not pass: Release tooling checks, SDK consumers on both Node versions/)
+        assert.match(failed.summary, /Did not pass: Release tooling checks, SDK consumers on all Node versions/)
         assert.doesNotMatch(failed.summary, /Nothing to fix|Passed/)
         assert.match(failed.summary, /\| Release tooling checks \| failed \|/)
-        assert.match(failed.summary, /\| SDK consumers on both Node versions \| cancelled \|/)
+        assert.match(failed.summary, /\| SDK consumers on all Node versions \| cancelled \|/)
     } finally {
         rmSync(directory, { recursive: true, force: true })
     }
@@ -1187,18 +1202,22 @@ test("Release preparation without the npm certificate runs the SDK, release tool
     const prelude = 'pnpm() { printf "pnpm %s\\n" "$*"; }\nnode() { printf "node %s\\n" "$*"; }\n'
     const commands = (reused, skipped) => {
         const context = { steps: { ci: { outputs: { reused } }, candidate: { outputs: { skipped } } } }
-        const selected = prepare.steps.filter(
-            (step) => step.run && (step.if === undefined || evaluate(step.if, context)),
+        const selected = prepare.steps.filter((step) => step.if === undefined || evaluate(step.if, context))
+        const result = runScript(
+            prelude +
+                selected
+                    .filter((step) => step.run)
+                    .map((step) => step.run)
+                    .join("\n"),
+            {
+                env: { RUNNER_TEMP: runner },
+            },
         )
-        const result = runScript(prelude + selected.map((step) => step.run).join("\n"), {
-            env: { RUNNER_TEMP: runner },
-        })
         assert.equal(result.status, 0, result.stderr)
         return {
             lines: result.stdout.trim().split("\n"),
-            uses: prepare.steps
-                .filter((step) => step.uses && (step.if === undefined || evaluate(step.if, context)))
-                .map((step) => step.id),
+            floors: selected.filter((step) => step.with?.runtime).map((step) => step.with.runtime),
+            kept: selected.some((step) => step.id === "artifact"),
         }
     }
     const lookup = "node web/scripts/checked-source.js --scope npm --allow-missing"
@@ -1210,23 +1229,25 @@ test("Release preparation without the npm certificate runs the SDK, release tool
         "pnpm lint:scripts",
         module,
         candidate,
-        ...floorChecks,
+        ...floors.flatMap(() => floorChecks),
     ])
-    assert.ok(
-        missing.uses.includes("floor_setup") && missing.uses.includes("artifact"),
-        "The floor Node setup and the retained candidate",
-    )
+    assert.deepEqual(missing.floors, floors)
+    assert.equal(missing.kept, true)
     const reused = commands("true", "false")
     assert.deepEqual(reused.lines, [lookup, "pnpm --filter @neontechspace/fluxerly build", module, candidate])
-    assert.ok(!reused.uses.includes("floor_setup") && reused.uses.includes("artifact"))
+    assert.deepEqual(reused.floors, [])
+    assert.equal(reused.kept, true)
     // An unchanged nightly retains and installs nothing
-    assert.deepEqual(commands("false", "true").lines, [
-        lookup,
-        "node scripts/check.mjs sdk release",
-        "pnpm lint:scripts",
-        module,
-    ])
-    assert.deepEqual(commands("true", "true").lines, [lookup, "pnpm --filter @neontechspace/fluxerly build", module])
+    assert.deepEqual(commands("false", "true"), {
+        lines: [lookup, "node scripts/check.mjs sdk release", "pnpm lint:scripts", module],
+        floors: [],
+        kept: false,
+    })
+    assert.deepEqual(commands("true", "true"), {
+        lines: [lookup, "pnpm --filter @neontechspace/fluxerly build", module],
+        floors: [],
+        kept: false,
+    })
     // No browser, screen or website check is a prerequisite of a package
     for (const step of prepare.steps) {
         assert.doesNotMatch(
@@ -1237,15 +1258,21 @@ test("Release preparation without the npm certificate runs the SDK, release tool
     }
     // The fallback runs exactly what the certificate covers outside the matrix, and the floor suite runs after the candidate exists
     const ids = prepare.steps.map((step) => step.id)
-    assert.ok(
-        ids.indexOf("workspace") < ids.indexOf("candidate") &&
-            ids.indexOf("candidate") < ids.indexOf("npm") &&
-            ids.indexOf("npm") < ids.indexOf("floor"),
-    )
+    assert.ok(ids.indexOf("workspace") < ids.indexOf("candidate") && ids.indexOf("candidate") < ids.indexOf("npm"))
     assert.ok(ids.indexOf("scripts") < ids.indexOf("candidate"))
     const summary = prepare.steps.find((step) => step.name === "Summarize candidate preparation")
     const labels = JSON.parse(summary.with.checks)
-    assert.deepEqual(Object.values(labels), ["workspace", "scripts", "build", "candidate", "npm", "floor", "artifact"])
+    const floorIds = prepare.steps.filter((step) => step.id?.startsWith("floor_")).map((step) => step.id)
+    assert.equal(floorIds.length, floors.length)
+    assert.deepEqual(Object.values(labels), [
+        "workspace",
+        "scripts",
+        "build",
+        "candidate",
+        "npm",
+        ...floorIds,
+        "artifact",
+    ])
     assert.ok(
         Object.values(labels).every((id) => ids.includes(id)),
         "Every summarized step exists",

@@ -22,6 +22,16 @@ export const repository = process.env.FLUXERLY_WORKFLOW_ROOT ?? checkout
 /** @param {string} path */
 export const read = (path) => parse(readFileSync(join(repository, path), "utf8"))
 
+/** Each SDK engine alternative names one minimum runtime for CI and npm releases */
+export function sdkNodeFloors() {
+    const sdk = JSON.parse(readFileSync(join(repository, "projects/sdk/package.json"), "utf8"))
+    return String(sdk.engines.node).split("||").map((range) => {
+        const match = /^(?:\^|>=)(\d+\.\d+\.\d+)$/.exec(range.trim())
+        assert.ok(match, `Expected a Node release minimum in ${range}`)
+        return `node@${match[1]}`
+    })
+}
+
 /**
  * The named workflows, or every workflow when no names are given
  * @param {string[]} [names] File names in .github/workflows

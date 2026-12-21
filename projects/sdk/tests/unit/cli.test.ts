@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { runCli } from "../../src/cli.js"
+import { nodeEngineRange } from "../../src/internal/node-support.js"
 import { captureCliStreams, sdkRoot, sdkVersion, useTempDirs } from "../support/cli-harness.js"
 
 const originalProcessVersions = Object.getOwnPropertyDescriptor(process, "versions")!
@@ -115,11 +116,13 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
                 ...initStreams,
                 project: root,
                 packageRoot: sdkRoot,
+                nodeVersion: "22.22.2",
                 env: {},
                 platform: "linux",
             }),
         ).toBe(0)
         expect(initStreams.stderr()).toBe("")
+        expect(initStreams.stdout()).not.toContain("Warning: Node.js")
         const botDir = join(root, "bot-eq")
         expect(existsSync(join(botDir, "bot.ts"))).toBe(true)
         expect(readFileSync(join(botDir, "AGENTS.md"), "utf8")).toContain("pnpm exec fluxerly agents")
@@ -296,7 +299,21 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(fileStreams.stderr()).toContain("not a directory")
     })
 
-    test("doctor --help documents --strict and CLI diagnostics run on Node.js below 26.13 without crashing", async () => {
+    test.each(["audit", "simulate", "dev"])("%s rejects unsupported Node.js before loading a bot", async (command) => {
+        const streams = captureStreams()
+        const code = await runCli([command], {
+            ...streams,
+            project: temporaryDir(),
+            packageRoot: sdkRoot,
+            nodeVersion: "22.22.1",
+            env: {},
+        })
+        expect(code).toBe(1)
+        expect(streams.stderr()).toContain("22.22.1")
+        expect(streams.stderr()).toContain(nodeEngineRange)
+    })
+
+    test("doctor --help documents --strict and CLI diagnostics run on unsupported Node.js versions", async () => {
         const root = temporaryDir()
         writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }))
 
@@ -371,7 +388,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         expect(doctorStreams.stderr()).toBe("")
         expect(doctorStreams.stdout()).toContain("[FAIL] (node)")
         expect(doctorStreams.stdout()).toContain("22.12.0")
-        expect(doctorStreams.stdout()).toContain("26.13.0")
+        expect(doctorStreams.stdout()).toContain(nodeEngineRange)
 
         const triageStreams = captureStreams()
         expect(
@@ -425,7 +442,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
         ).toBe(0)
         expect(initStreams.stderr()).toBe("")
         expect(existsSync(join(root, "old-node-bot/bot.js"))).toBe(true)
-        expect(initStreams.stdout()).toContain("Node.js 26.13 or newer")
+        expect(initStreams.stdout()).toContain(nodeEngineRange)
         expect(initStreams.stdout()).toContain("22.12.0")
     })
 

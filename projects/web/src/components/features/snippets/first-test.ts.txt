@@ -3,8 +3,9 @@ import { test } from "node:test"
 import { createTestBot } from "@neontechspace/fluxerly/testing"
 import { botOptions } from "./bot-options.ts"
 
-test("!ping replies Pong!", async () => {
-    await using bot = createTestBot(botOptions)
+test("!ping replies Pong!", async (t) => {
+    const bot = createTestBot(botOptions)
+    t.after(() => bot.shutdown())
     await bot.ready()
 
     const replies = await bot.say("!ping")

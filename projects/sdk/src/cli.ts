@@ -18,21 +18,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { CliStreamLike } from "./internal/cli-theme.js"
-
-const deferNodeVersionCheckKey = Symbol.for("fluxerly.internal.deferNodeVersionCheck")
-
-async function withDeferredNodeVersionCheck<T>(load: () => Promise<T>): Promise<T> {
-    const store = globalThis as Record<symbol, unknown>
-    const previous = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 0
-    store[deferNodeVersionCheckKey] = previous + 1
-    try {
-        return await load()
-    } finally {
-        const current = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 1
-        if (current <= 1) delete store[deferNodeVersionCheckKey]
-        else store[deferNodeVersionCheckKey] = current - 1
-    }
-}
+import { assertSupportedNodeVersion } from "./internal/node-support.js"
 
 const defaultPackageRoot = fileURLToPath(new URL("../", import.meta.url))
 
@@ -396,9 +382,6 @@ async function requireSupportedNodeVersion(options: {
 }): Promise<boolean> {
     const { isHelpFlag } = await import("./internal/cli-args.js")
     if (options.rest.some(isHelpFlag)) return true
-    const { assertSupportedNodeVersion } = await withDeferredNodeVersionCheck(
-        () => import("./internal/node-version.js"),
-    )
     try {
         assertSupportedNodeVersion({ node: options.nodeVersion ?? process.versions.node })
         return true
@@ -429,7 +412,7 @@ async function dispatchSubcommand(
     const { nodeVersion, ...baseCtx } = ctx
     const versionedCtx = nodeVersion === undefined ? baseCtx : { ...baseCtx, nodeVersion }
     if (command === "init") {
-        const { runInit } = await withDeferredNodeVersionCheck(() => import("./internal/init-command.js"))
+        const { runInit } = await import("./internal/init-command.js")
         return runInit(rest, versionedCtx)
     }
     if (command === "agents") {
@@ -437,7 +420,7 @@ async function dispatchSubcommand(
         return runAgentsCommand(rest, baseCtx)
     }
     if (command === "doctor") {
-        const { runDoctor } = await withDeferredNodeVersionCheck(() => import("./internal/doctor-command.js"))
+        const { runDoctor } = await import("./internal/doctor-command.js")
         return runDoctor(rest, versionedCtx)
     }
     if (command === "audit") {
@@ -446,7 +429,7 @@ async function dispatchSubcommand(
         return runAudit(rest, versionedCtx)
     }
     if (command === "verify") {
-        const { runVerifyCommand } = await withDeferredNodeVersionCheck(() => import("./internal/verify-command.js"))
+        const { runVerifyCommand } = await import("./internal/verify-command.js")
         return runVerifyCommand(rest, baseCtx)
     }
     if (command === "simulate") {
@@ -460,11 +443,11 @@ async function dispatchSubcommand(
         return runDevCommand(rest, baseCtx)
     }
     if (command === "codes") {
-        const { runCodesCommand } = await withDeferredNodeVersionCheck(() => import("./internal/codes-command.js"))
+        const { runCodesCommand } = await import("./internal/codes-command.js")
         return runCodesCommand(rest, baseCtx)
     }
     if (command === "triage") {
-        const { runTriage } = await withDeferredNodeVersionCheck(() => import("./internal/triage-command.js"))
+        const { runTriage } = await import("./internal/triage-command.js")
         return runTriage(rest, versionedCtx)
     }
     const { runInvite } = await import("./internal/invite-command.js")

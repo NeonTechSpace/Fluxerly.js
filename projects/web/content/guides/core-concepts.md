@@ -89,6 +89,6 @@ Choose the default API unless the application already uses Effect. The [Effect l
 Whoever starts the client also stops it:
 
 - With `runBot`, the runner owns the client. In the default API, Ctrl+C or a stop request from a process manager stops the bot unless `processSignals` is `false`. The runner then gives running handlers up to 5 seconds to finish, cancels what is left, closes the connection, waits for cleanup and returns. When the bot stopped because of a failure, the runner logs it and sets the process exit code to 1
-- With `createClient`, the application owns the client and must call `shutdown()`, or declare it with `await using` so it shuts down at the end of the block
+- With `createClient`, the application owns the client. Call `await client.shutdown()` in a `finally` block on all supported Node.js releases. On Node.js 24 and 26, `await using client = createClient(options)` also shuts the client down when the block ends
 
 Shutdown waits for the SDK's own work, not for other promises the application started. The [bot lifetime guide](/docs/starter-lifetime/) covers what the runner owns and what the application owns

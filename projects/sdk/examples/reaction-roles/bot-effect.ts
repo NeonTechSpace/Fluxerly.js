@@ -1,4 +1,5 @@
-import { Data, Effect } from "effect"
+import * as Data from "effect/Data"
+import * as Effect from "effect/Effect"
 import { defineBot, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 import type { TestWorld } from "@neontechspace/fluxerly/effect/testing"
 

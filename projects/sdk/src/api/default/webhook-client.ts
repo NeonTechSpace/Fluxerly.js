@@ -183,7 +183,7 @@ export interface WebhookClient extends AsyncDisposable {
      */
     shutdown(): ResultAsync<void, never>
     /**
-     * Shut down this client and wait for cleanup, as `await using` does at the end of a block.
+     * Shut down this client and wait for cleanup, as `await using` does on Node.js 24 and newer.
      * Unexpected cleanup failures reject with SdkDefect, as shutdown does
      */
     [Symbol.asyncDispose](): Promise<void>
@@ -276,7 +276,7 @@ export interface CreateWebhookClient {
  * The default instance is hosted Fluxer.
  * A self-hosted instance can be selected explicitly.
  * No token store or gateway is created.
- * Always await shutdown when finished, or declare the client with `await using` as in the example.
+ * Always await shutdown when finished.
  * Invalid settings throw ConfigurationError.
  * Unexpected creation failures throw SdkDefect. A throwing option getter or revealToken uses code application.defect
  * with the thrown value as its cause
@@ -285,9 +285,13 @@ export interface CreateWebhookClient {
  * ```ts
  * import { createWebhookClient } from "@neontechspace/fluxerly"
  * export async function webhookExample(id: string, token: string) {
- *     await using webhook = createWebhookClient({ id, token })
- *     const message = await webhook.send({ content: "Deploying…" })
- *     return message.isErr() ? message : await webhook.editMessage(message.value.id, { content: "Deployed" })
+ *     const webhook = createWebhookClient({ id, token })
+ *     try {
+ *         const message = await webhook.send({ content: "Deploying…" })
+ *         return message.isErr() ? message : await webhook.editMessage(message.value.id, { content: "Deployed" })
+ *     } finally {
+ *         await webhook.shutdown()
+ *     }
  * }
  * ```
  *

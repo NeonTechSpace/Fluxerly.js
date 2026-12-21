@@ -99,7 +99,7 @@ import { type DirectMessages } from "./direct-messages.js"
  * Unexpected SDK or cleanup failures reject with SdkDefect.
  * Use run for a connection lifetime controlled by its signal.
  * Alternatively, connect for startup, waitForClose for terminal failure, and shutdown for final cleanup.
- * Use `await using` to shut the client down when the enclosing block ends
+ * Call shutdown in a finally block, or use `await using` on Node.js 24 and newer
  *
  * @remarks
  * A malformed options.signal returns ConfigurationError for signal before work starts.
@@ -437,7 +437,7 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      *
      * @remarks
      * Returns a subscription synchronously.
-     * Call next for each item and close when finished, or use `await using`.
+     * Call next for each item and close when finished, or use `await using` on Node.js 24 and newer.
      * Invalid arguments throw ConfigurationError, and unexpected failures throw SdkDefect.
      * Registration after shutdown began is not misuse: It returns an already-closed subscription whose next returns
      * Ok(null) and whose waitForClose succeeds, and writes a Warn log record with code events.registeredAfterShutdown
@@ -456,7 +456,7 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      *
      * @remarks
      * Returns a subscription synchronously.
-     * Call next for each item and close when finished, or use `await using`.
+     * Call next for each item and close when finished, or use `await using` on Node.js 24 and newer.
      * Invalid arguments throw ConfigurationError, and unexpected failures throw SdkDefect.
      * Registration after shutdown began is not misuse: It returns an already-closed subscription whose next returns
      * Ok(null) and whose waitForClose succeeds, and writes a Warn log record with code events.registeredAfterShutdown
@@ -549,9 +549,13 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      * import { createClient } from "@neontechspace/fluxerly"
      *
      * export async function runClient(token: string | undefined, signal: AbortSignal): Promise<void> {
-     *     await using client = createClient({ token })
-     *     const result = await client.run({ signal })
-     *     if (result.isErr() && result.error._tag !== "CancelledError") console.error(result.error.message)
+     *     const client = createClient({ token })
+     *     try {
+     *         const result = await client.run({ signal })
+     *         if (result.isErr() && result.error._tag !== "CancelledError") console.error(result.error.message)
+     *     } finally {
+     *         await client.shutdown()
+     *     }
      * }
      * ```
      */
@@ -609,7 +613,7 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      */
     shutdown(options?: ShutdownOptions): ResultAsync<void, never>
     /**
-     * Shut down this client and wait for cleanup, as `await using` does at the end of a block.
+     * Shut down this client and wait for cleanup, as `await using` does on Node.js 24 and newer.
      * Unexpected cleanup failures reject with SdkDefect, as shutdown does
      */
     [Symbol.asyncDispose](): Promise<void>

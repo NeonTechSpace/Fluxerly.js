@@ -21,7 +21,7 @@ jobs:
   # and contribution checks. Release prepare still refuses a Stable whose package content differs from the newest nightly
   #
   # Two certificates carry the result. The check job certifies the whole Check. The npm release checks job certifies only
-  # what a published package needs: the SDK checks, the release tooling checks and the consumers on both Node versions.
+  # what a published package needs: the SDK checks, the release tooling checks and consumers on every supported Node line.
   # Each has its own lookup, so npm evidence never waits for website jobs. A lookup waits for the certificate it reads,
   # not for the rest of the run, and a reuse is accepted only from a lookup job that succeeded with a complete reference.
   # The jobs behind a certificate skip only for a lookup that succeeded, so a failed lookup runs the actual checks
@@ -473,11 +473,14 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include:
           - name: SDK consumers on the development Node version
-          - name: SDK consumers on the declared Node floor
+          - name: SDK consumers on Node 22.22.2
+            runtime: node@22.22.2
+          - name: SDK consumers on Node 24.15.0
+            runtime: node@24.15.0
+          - name: SDK consumers on Node 26.13.0
             runtime: node@26.13.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -495,20 +498,18 @@ jobs:
         id: build
         run: pnpm --filter @neontechspace/fluxerly build
         working-directory: projects
-      # The sdk job runs the suite on the development Node version, so this covers the declared engines floor
-      - name: Run the SDK test suite on the declared Node floor
+      # The SDK job already runs these three checks on the development pin
+      - name: Run the SDK suite on the minimum for this Node release line
         id: test
         if: matrix.runtime
         run: pnpm --filter @neontechspace/fluxerly test
         working-directory: projects
-      # The sdk job's check runs the example bots' tests on the development Node version
-      - name: Run the example bots' tests on the declared Node floor
+      - name: Test the example bots on this Node release line
         id: examples
         if: matrix.runtime
         run: pnpm --filter @neontechspace/fluxerly test:examples
         working-directory: projects
-      # The sdk job's check already packs and runs these consumers on the development Node version
-      - name: Check packed JavaScript and TypeScript consumers on the declared Node floor
+      - name: Check packed JavaScript and TypeScript consumers on this Node release line
         id: package
         if: matrix.runtime
         run: pnpm --filter @neontechspace/fluxerly test:package
@@ -523,12 +524,13 @@ jobs:
         with:
           title: ${{ matrix.name }}
           steps: ${{ toJSON(steps) }}
-          # The development version's tests and packed consumers run in the SDK checks job, so only the floor job lists them
+          # The development version's tests and packed consumers run in the SDK checks job
           checks: >-
             ${{ matrix.runtime && '{"Build the SDK": "build", "SDK test suite": "test", "Example bot tests": "examples", "Packed JavaScript and TypeScript consumers": "package", "npm-installed consumers": "npm"}' || '{"Build the SDK": "build", "npm-installed consumers": "npm"}' }}
-          details: '{"Node version": ${{ toJSON(matrix.runtime || ''projects/.node-version'') }}}'
-          next: Nothing to fix here. The npm release checks job needs both Node versions to pass
-          failure: Fix the failed check for this Node version and push. The other Node version runs on its own
+          details: >-
+            {"Node version": ${{ toJSON(matrix.runtime || 'projects/.node-version') }}}
+          next: The npm release checks job requires every Node version to pass
+          failure: Fix the failed check for this Node version and push. The other versions run independently
           reproduce: |-
             cd projects
             pnpm --filter @neontechspace/fluxerly build
@@ -536,7 +538,7 @@ jobs:
   npm-check:
     name: npm release checks
     # The certificate of everything a published package needs: the SDK checks, the release tooling checks and the consumers
-    # on both Node versions. It never waits for the website, workflow lint or the browser, so npm evidence and the Stable
+    # on all Node versions. It never waits for the website, workflow lint or the browser, so npm evidence and the Stable
     # start do not depend on them. The status function lets it report a skipped or cancelled producer instead of skipping
     needs: [release-reuse, sdk, release, consumers]
     if: always()
@@ -598,7 +600,7 @@ jobs:
           }
           judge "SDK checks" "$SDK_RESULT" "$want_sdk"
           judge "Release tooling checks" "$RELEASE_RESULT" "$want_release"
-          judge "SDK consumers on both Node versions" "$CONSUMERS_RESULT" "$want_consumers"
+          judge "SDK consumers on all Node versions" "$CONSUMERS_RESULT" "$want_consumers"
           {
             printf '## npm release checks\n\n'
             if [ "$status" -ne 0 ]; then
@@ -608,7 +610,7 @@ jobs:
             elif [ "$mode" = version-only ]; then
               printf 'Passed as a version-only change. Only release version files changed from the parent commit, whose npm release checks passed, so only the release tooling checks ran\n\nParent commit run: %s\n\n' "$PARENT_RUN_URL"
             else
-              printf 'The SDK checks, the release tooling checks and both Node consumer versions passed\n\n'
+              printf 'The SDK checks, the release tooling checks and all Node consumer checks passed\n\n'
             fi
             printf '| Job | Result |\n| --- | --- |\n%s\n### Next action\n\n' "$table"
             if [ "$status" -eq 0 ]; then
@@ -693,7 +695,7 @@ jobs:
             elif [ "$mode" = version-only ]; then
               printf 'Passed as a version-only change. Only release version files changed from the parent commit, whose content passed Check, so only the npm release checks and the website and contribution checks ran\n\nParent commit Check: %s\n\n' "$PARENT_RUN_URL"
             else
-              printf 'All four required jobs passed, including the npm release checks on both Node consumer versions\n\n'
+              printf 'All four required jobs passed, including the npm release checks on all Node versions\n\n'
             fi
             printf '| Job | Result |\n| --- | --- |\n%s\n### Next action\n\n' "$table"
             if [ "$status" -eq 0 ]; then

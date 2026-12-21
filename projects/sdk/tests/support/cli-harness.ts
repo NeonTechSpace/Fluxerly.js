@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
-import { fileURLToPath } from "node:url"
-import { afterEach } from "vitest"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { afterEach, expect } from "vitest"
 import type { CliStreamLike } from "../../src/internal/cli-theme.js"
 import { pinnedFluxerCommit } from "../../src/internal/fluxer-pin.js"
 
@@ -12,6 +12,33 @@ export const sdkVersion = (JSON.parse(readFileSync(join(sdkRoot, "package.json")
     .version
 const sdkAgentsGuide = readFileSync(join(sdkRoot, "agents/AGENTS.md"), "utf8")
 const sdkAgentsSkill = readFileSync(join(sdkRoot, "agents/SKILL.md"), "utf8")
+
+/** Run a single exported node:test replay against source through Vitest, including cleanup on failed assertions */
+export async function runExportedTest(file: string, source: string): Promise<void> {
+    const runnable = source.replace(
+        'import { test } from "node:test"',
+        "export const tests = []\nfunction test(_, fn) { tests.push(fn) }",
+    )
+    writeFileSync(file, runnable)
+    type Hook = () => Promise<void>
+    const { tests } = (await import(pathToFileURL(file).href)) as {
+        tests: ((context: { after: (hook: Hook) => void }) => Promise<void>)[]
+    }
+    expect(tests).toHaveLength(1)
+    const hooks: Hook[] = []
+    const failures: unknown[] = []
+    try {
+        await tests[0]!({ after: (hook) => hooks.push(hook) })
+    } catch (error) {
+        failures.push(error)
+    }
+    try {
+        for (const hook of hooks) await hook()
+    } catch (error) {
+        failures.push(error)
+    }
+    if (failures.length) throw failures[0]
+}
 
 /** Register an `afterEach` cleanup hook and return a factory for temporary test directories */
 export function useTempDirs(defaultPrefix = "fluxerly-cli-test-"): (prefix?: string) => string {

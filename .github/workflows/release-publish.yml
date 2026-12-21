@@ -139,7 +139,11 @@ jobs:
       matrix:
         include:
           - name: Registry install on the development Node version
-          - name: Registry install on the declared Node floor
+          - name: Registry install on Node 22.22.2
+            runtime: node@22.22.2
+          - name: Registry install on Node 24.15.0
+            runtime: node@24.15.0
+          - name: Registry install on Node 26.13.0
             runtime: node@26.13.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,8 +174,9 @@ jobs:
           title: ${{ matrix.name }}
           steps: ${{ toJSON(steps) }}
           checks: '{"Published version installs from npm and every public entry point imports": "smoke"}'
-          details: '{"Package version": ${{ toJSON(needs.inspect.outputs.version) }}, "Node version": ${{ toJSON(matrix.runtime || ''projects/.node-version'') }}}'
-          next: The GitHub release is announced once both registry install checks pass
+          details: >-
+            {"Package version": ${{ toJSON(needs.inspect.outputs.version) }}, "Node version": ${{ toJSON(matrix.runtime || 'projects/.node-version') }}}
+          next: The GitHub release is announced once all registry install checks pass
           failure: The version is on npm but not verified here, so the GitHub release is not announced. Fix the cause and rerun the failed job
           reproduce: |-
             cd projects

@@ -660,7 +660,7 @@ export interface Members {
      * ```ts
      * import { orThrow, type Client, type MessageReference } from "@neontechspace/fluxerly"
      * export async function assignRoleExample(client: Client, message: MessageReference, guildId: string, roleId: string) {
-     *     await using collector = client.messages.collectReactions(message, {
+     *     const collector = client.messages.collectReactions(message, {
      *         emoji: "✅",
      *         // A failed assignment is returned as an Err, which ends collection like a throw
      *         onReaction: (reaction, signal) =>

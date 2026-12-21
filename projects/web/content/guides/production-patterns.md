@@ -184,7 +184,7 @@ For a membership check, `fetchMembersBatch` and `fetchMembersBatchEffect` reques
 
 Fluxer can omit an ID without explaining why. With `fallbackToRest: true`, the helper checks omitted IDs and IDs left unread by a failed stream one at a time. Only an HTTP 404 with `UNKNOWN_MEMBER` puts an ID in `missingIds`. Any unresolved ID stays in `unknownIds`, so a bot can defer a decision about that user. The `observedAt` map records when each member or confirmed absence was received in milliseconds
 
-For channels and threads, `fetchChannelsBatch` reads `channels.fetchAll(guildId)` once when more than one ID is requested and falls back to bounded-concurrency per-ID `channels.fetch` for threads or uncached channels
+For channels and threads, `fetchChannelsBatch` reads `channels.fetchAll(guildId)` once when more than one ID is requested and falls back to bounded-concurrency per-ID `channels.fetch` for threads or uncached channels. Both clients reject a response with a mismatched channel ID or a missing or mismatched community ID, even when the bot can read that channel
 
 ```ts
 import { Permissions, type Client } from "@neontechspace/fluxerly"

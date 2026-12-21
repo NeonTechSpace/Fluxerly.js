@@ -1,6 +1,6 @@
 // In a server that requires two-factor authentication for moderation, Fluxer refuses these commands with
 // HTTP 400 unless the account that owns the bot's application has two-factor authentication enabled
-import { Effect } from "effect"
+import * as Effect from "effect/Effect"
 import { defineBot, describeError, format, guards, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 
 export const bot = defineBot({

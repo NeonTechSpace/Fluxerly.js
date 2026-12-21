@@ -1,5 +1,5 @@
 // Browser shims for node:assert/strict and node:test so testing guide snippets execute cleanly in the offline playground
-import { inspect } from "./node-util"
+import { inspect } from "./node-util.ts"
 
 class AssertionError extends Error {
     readonly actual: unknown
@@ -251,14 +251,36 @@ export const nodeAssertStrictModule = Object.freeze({
     fail,
 })
 
+interface TestContext {
+    after(fn: (context: TestContext) => unknown): void
+}
+
 interface RegisteredTest {
     readonly name: string
-    readonly fn: () => unknown
+    readonly fn: (context: TestContext) => unknown
+}
+
+// Node waits for after hooks even on failure. If both fail, the test's own error takes precedence
+async function runTest(fn: RegisteredTest["fn"]) {
+    const hooks: RegisteredTest["fn"][] = []
+    const context: TestContext = { after(hook) { hooks.push(hook) } }
+    const failures: unknown[] = []
+    try {
+        await fn(context)
+    } catch (error) {
+        failures.push(error)
+    }
+    try {
+        for (const hook of hooks) await hook(context)
+    } catch (error) {
+        failures.push(error)
+    }
+    if (failures.length) throw failures[0]
 }
 
 export function createNodeTestRunner(log: (level: "log" | "error", text: string) => void) {
     const queue: RegisteredTest[] = []
-    const test = (name: string, fn: () => unknown): Promise<void> => {
+    const test = (name: string, fn: RegisteredTest["fn"]): Promise<void> => {
         queue.push({ name, fn })
         return Promise.resolve()
     }
@@ -270,7 +292,7 @@ export function createNodeTestRunner(log: (level: "log" | "error", text: string)
             for (const entry of queue) {
                 const started = performance.now()
                 try {
-                    await entry.fn()
+                    await runTest(entry.fn)
                     const elapsed = Math.round((performance.now() - started) * 10) / 10
                     log("log", `PASS ${entry.name} (${elapsed} ms)`)
                     passed += 1

@@ -16,7 +16,7 @@ For gateway signaling, voice-state caching, stage channels and member voice cont
 
 ## Which Node.js version is required?
 
-Fluxerly needs Node.js 26.13 or newer and checks the version when runtime entry points load, while `fluxerly doctor` and `fluxerly triage` still run on older releases so they can report the version check cleanly. A bot runs as a Node.js program on a computer or server, not inside a web page. See [support and compatibility](/docs/support-and-compatibility/)
+Use the latest patch of Node.js 26 for new bots. Node.js 22 and 24 remain supported until end of life. Check the [minimum version for each LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements) and run `node --version` on the computer or server that runs the bot. The SDK checks Node.js when it loads. Both `fluxerly doctor` and `fluxerly triage` can report a mismatch on older releases
 
 ## Does TypeScript need extra setup?
 

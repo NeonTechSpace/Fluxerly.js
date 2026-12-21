@@ -565,10 +565,10 @@ function pushOfflineBotSetupLines(options: {
                   `${indent}    | Omit<Extract<Parameters<typeof createTestBot>[0]["cache"], object>, "messages">`,
               ]),
     )
-    const createPrefix = mode === "effect" ? "const testBot = yield* " : "await using testBot = "
+    const createPrefix = mode === "effect" ? "yield* " : ""
     const readyPrefix = mode === "effect" ? "yield* " : "await "
     lines.push(
-        `${indent}${createPrefix}createTestBot({`,
+        `${indent}const testBot = ${createPrefix}createTestBot({`,
         `${indent}    ...botConfig,`,
         `${indent}    observe(event) {`,
         `${indent}        if (event.type === "restOperation" && event.method !== "GET" &&`,
@@ -588,6 +588,7 @@ function pushOfflineBotSetupLines(options: {
         ...(hasClockSteps ? [`${indent}    heartbeatIntervalMs: 86_400_000,`] : []),
         options.explicitWorld ? `${indent}    world,` : `${indent}    world: true,`,
         `${indent}})`,
+        ...(mode === "default" ? [`${indent}t.after(() => testBot.shutdown())`] : []),
         ...(options.installRest ? [`${indent}${fixtureCall(mode, "configured.rest", "testBot.rest", "world")}`] : []),
         `${indent}${readyPrefix}testBot.ready()`,
     )
@@ -672,7 +673,7 @@ export function generateSimulateTest(input: SimulateExportInput): string {
         testingImportLine(input, explicitWorld),
         botImportLine(input),
         "",
-        `test(${JSON.stringify(testName)}, async () => {`,
+        `test(${JSON.stringify(testName)}, async (${input.mode === "effect" ? "" : "t"}) => {`,
     ]
 
     const indent = input.mode === "effect" ? "            " : "    "

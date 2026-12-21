@@ -41,7 +41,7 @@ import { inspectBotPermissions, runInvite } from "../../src/internal/invite-comm
 import { runSimulateCommand } from "../../src/internal/simulate-command.js"
 import { generateSimulateTest } from "../../src/internal/simulate-export.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "../../src/internal/testing/discovery.js"
-import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
+import { captureCliStreams, runExportedTest, sdkRoot, useTempDirs } from "../support/cli-harness.js"
 import { fixtureHost } from "../support/loopback.js"
 
 const temporaryDir = useTempDirs("fluxerly-redteam-dx-r1-")
@@ -60,29 +60,6 @@ function linkEffectNodeModules(dir: string): void {
     if (existsSync(effectPkg) && !existsSync(join(target, "effect"))) {
         symlinkSync(effectPkg, join(target, "effect"), "dir")
     }
-}
-
-async function executeExportedTest(dir: string, testFile: string): Promise<void> {
-    const source = readFileSync(testFile, "utf8")
-    const harnessFile = join(dir, "_node-test-capture.mjs")
-    writeFileSync(
-        harnessFile,
-        `export const capturedTests = []\nexport function test(name, fn) { capturedTests.push({ name, fn }) }\n`,
-        "utf8",
-    )
-    const runnableFile = `${testFile}.run.ts`
-    writeFileSync(
-        runnableFile,
-        source.replace('from "node:test"', `from ${JSON.stringify(pathToFileURL(harnessFile).href)}`),
-        "utf8",
-    )
-    const harness = (await import(pathToFileURL(harnessFile).href)) as {
-        readonly capturedTests: { readonly name: string; readonly fn: () => Promise<void> }[]
-    }
-    harness.capturedTests.length = 0
-    await import(pathToFileURL(runnableFile).href)
-    expect(harness.capturedTests.length).toBe(1)
-    for (const entry of harness.capturedTests) await entry.fn()
 }
 
 function rawHttpRequest(options: {
@@ -440,7 +417,7 @@ describe("Task 4: Effect testing layer/Config support, effect-error-yield, simul
         expect(result, io.stderr()).toBe(0)
         expect(io.stdout()).toContain("simulated-layer-ok")
 
-        await executeExportedTest(dir, exported)
+        await runExportedTest(`${exported}.run.ts`, readFileSync(exported, "utf8"))
     })
 
     test("simulate-export strips lifecycle keys and exports runnable clock + custom HTTP fault tests", async () => {
@@ -524,7 +501,7 @@ describe("Task 4: Effect testing layer/Config support, effect-error-yield, simul
         expect(source).toContain("status: 500,")
 
         writeFileSync(exportedPath, source)
-        await executeExportedTest(dir, exportedPath)
+        await runExportedTest(`${exportedPath}.run.ts`, source)
     })
 
     test("Default createTestBot.shutdown awaits setupDone before teardown and preserves secondary teardown error", async () => {

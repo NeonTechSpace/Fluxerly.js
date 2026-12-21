@@ -13,7 +13,7 @@ Paths starting with `node_modules/@neontechspace/fluxerly/` point into the insta
 2. Use `defineBot` and `runBot` for bots, starting under `if (import.meta.main)` so tests can import the bot without connecting. Use `createClient` only when the application needs manual connection and shutdown control
 3. In the default API, network and I/O calls return `ResultAsync`. Check `result.isErr()` before reading `result.value`, unwrap with `orThrow`, or return the call from a handler so the SDK reports expected failures. In the Effect API, execute the Effect and handle its error channel
 4. Read the bot token from the environment, such as `FLUXER_BOT_TOKEN`, and keep it out of code, logs and commits
-5. The SDK is ESM-only and requires Node.js 26.13 or newer with `"type": "module"` in `package.json`
+5. The SDK is ESM-only. Set `"type": "module"` in `package.json`. Use the latest Node.js 26 patch for new bots. Supported minimums are 22.22.2, 24.15.0 and 26.13.0 on their respective LTS lines
 6. Use only methods declared in the installed type files, even when another method name seems likely, and report a missing method instead of inventing one
 7. Test default API bots with `createTestBot` and `createTestWorld` from `@neontechspace/fluxerly/testing` and Effect bots with `createTestBot`, `runTestBot` and `createTestWorld` from `@neontechspace/fluxerly/effect/testing`. Neither needs a token or network
 8. Diagnose failures with `FLUXERLY_LOG_FORMAT=json`, `fluxerly codes`, `fluxerly doctor --offline --json --strict`, `fluxerly simulate` and `fluxerly triage --print`, matching on `LogRecord.code` and `ErrorInfo` fields rather than log prose
@@ -71,11 +71,15 @@ Network and other I/O operations return `ResultAsync`, whose work starts when th
 import { createClient } from "@neontechspace/fluxerly"
 
 export async function sendOnce(token: string, channelId: string, content: string) {
-    await using client = createClient({ token })
-    const sent = await client.messages.send(channelId, content)
-    // The caller decides how to report a failed send
-    if (sent.isErr()) throw sent.error
-    return sent.value.id
+    const client = createClient({ token })
+    try {
+        const sent = await client.messages.send(channelId, content)
+        // The caller decides how to report a failed send
+        if (sent.isErr()) throw sent.error
+        return sent.value.id
+    } finally {
+        await client.shutdown()
+    }
 }
 ```
 
@@ -135,7 +139,7 @@ When declarations do not answer a question, consult the online AI docs (trust in
 ## Project requirements
 
 - Calling `require()` fails with a message explaining that the SDK is ESM-only
-- Running `node bot.ts` directly needs no build step. Type checking needs TypeScript 7 and `@types/node` (for example `"types": ["node"]`) for `AbortSignal` and `await using`
+- Running `node bot.ts` directly needs no build step. Type checking needs TypeScript 7 and `@types/node` (for example `"types": ["node"]`) for `AbortSignal` and disposable types. For direct execution on Node.js 22, use `try` / `finally` or `t.after` for cleanup. Native `await using` needs Node.js 24 or later
 - A missing or blank token in `runBot` logs with a hint, sets exit code 1 and returns `ConfigurationError` instead of throwing
 - Preserve the application's existing module and TypeScript settings when they work with the SDK. Report incompatibilities before proposing changes
 
@@ -157,7 +161,7 @@ When declarations do not answer a question, consult the online AI docs (trust in
 
 ## Errors and cleanup
 
-- Error model: Expected runtime failures return `Err` in the default API or fail the Effect channel. Unexpected faults throw or reject `SdkDefect` (wrapping callback faults as `ApplicationError`), and invalid local options throw `ConfigurationError` synchronously. Release clients with `await using` or `finally`
+- Error model: Expected runtime failures return `Err` in the default API or fail the Effect channel. Unexpected faults throw or reject `SdkDefect` (wrapping callback faults as `ApplicationError`), and invalid local options throw `ConfigurationError` synchronously. Call `client.shutdown()` in `finally` when owning a client
 - Inspection helpers: Every SDK error extends `FluxerlyError` with `code`, `hint`, `details` and optional `cause`. Use `errors.inspect(error)` (frozen PII-free `ErrorSummary`), `errors.isMissingPermissions(error)`, `errors.isRateLimited(error)`, `errors.reason(error)`, `errors.classifyWrite(error)` (`"retry" | "rejected" | "uncertain"`), `errors.apiCode(error)`, `errors.status(error)`, `errors.requiredPermissions(error)`, `errors.isNotFound(error, resource?)` (including `"ban"` for `UNKNOWN_BAN`, noting hidden community channels also return HTTP 404 `UNKNOWN_CHANNEL`, with Effect `Cause` unwrapping), `errors.match(error, handlers)`, `errors.outcome(error)`, `errors.isRetryable(error)` and `errors.retryAfterMs(error)`. In the Effect API, pipe `notFoundToUndefined(resource?)` or `ignoreNotFound(resource?)` to handle 404s cleanly
 - Structured fields: Read `error.hint`, `error.inputValidation` (`path`, `constraint`, `explanation`), `error.apiError` (`code`, `providerCode`, `validationErrors`), `error.details.requiredPermissions` and `error.details.streamUsed` instead of parsing message text
 - Retry safety: Use `errors.classifyWrite(error)` or check `errors.outcome(error) === "notDispatched"`, which is the only proof a write was not sent. Never repeat a write whose outcome is `"unknown"` or `undefined` without checking Fluxer's current state first. Wait `errors.retryAfterMs(error)` before retrying when present, pass a fresh stream or bytes when `details.streamUsed` is true, and create a new client after a failed `client.run()`
@@ -225,7 +229,7 @@ pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 - Interactive local testing: Run `fluxerly dev [entry]` for a local hot-reload visual playground and REST cost profiler on `127.0.0.1`, or `fluxerly simulate [entry]` for an offline terminal REPL with `:clock`, `:reload` and `:export [file]` to emit runnable `node:test` suites
 - Message sends and edits without a `rest.respond` fixture receive an echoed message. Wait for requests with `route.next()` and for quiet work with `idle()` instead of sleeping
 - Pass `timeoutMs` to waits that may never settle, or run with `node --test --test-timeout=10000 --test-force-exit`
-- Unhandled handler or command failures without `onError` fail shutdown with `UnhandledTestFailuresError` unless inspected via `failures()`. Release default harnesses with `await using` or `shutdown()`
+- Unhandled handler or command failures without `onError` fail shutdown with `UnhandledTestFailuresError` unless inspected via `failures()`. Register `t.after(() => testBot.shutdown())` as soon as the harness is created in a Node.js test
 
 ## Before sending requests
 

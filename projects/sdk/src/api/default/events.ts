@@ -18,7 +18,7 @@ import type { FailureReport } from "#sdk/failures"
 /**
  * Control one event subscription returned by on or subscribe.
  * Closing this subscription leaves the client and its other subscriptions running.
- * Use `await using` to close the subscription and wait for its cleanup when the enclosing block ends
+ * On Node.js 24 and newer, use `await using` to close the subscription and wait for its cleanup when the enclosing block ends
  *
  * @category Events and collectors
  */
@@ -50,7 +50,7 @@ export interface Subscription {
         options?: OperationOptions,
     ): ResultAsync<void, EventOverflowError | CancelledError | ConfigurationError>
     /**
-     * Close this subscription and wait for its cleanup, as `await using` does at the end of a block.
+     * Close this subscription and wait for its cleanup, as `await using` does on Node.js 24 and newer.
      * An overflow outcome is not rethrown here. Read it from waitForClose when it matters
      */
     [Symbol.asyncDispose](): Promise<void>

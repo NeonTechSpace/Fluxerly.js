@@ -343,25 +343,29 @@ export function createClient() {
             const script = `import assert from "node:assert/strict"
 import { createTestClient } from "@neontechspace/fluxerly/testing"
 import { healthSnapshot } from "./health.ts"
-await using bot = createTestClient({ logging: { level: "silent" } })
-const began = Promise.withResolvers(), release = Promise.withResolvers(), seen = Promise.withResolvers()
-let count = 0
-const busy = bot.client.on("messageCreate", () => (began.resolve(), release.promise), { concurrency: 1 })
-bot.client.on("messageCreate", () => {
-    if (++count === 2) seen.resolve()
-})
-await bot.ready()
-bot.emit("MESSAGE_CREATE", bot.fixtures.message())
-await began.promise
-bot.emit("MESSAGE_CREATE", bot.fixtures.message())
-await seen.promise
-busy.close()
-release.resolve()
-await bot.idle()
-const dropped = bot.client.diagnostics().counters.eventsDropped
-assert.equal(dropped.closed, 1)
-assert.equal(healthSnapshot(bot.client).droppedEvents, Object.values(dropped).reduce((total, n) => total + n, 0))
-console.log("counted")
+const bot = createTestClient({ logging: { level: "silent" } })
+try {
+    const began = Promise.withResolvers(), release = Promise.withResolvers(), seen = Promise.withResolvers()
+    let count = 0
+    const busy = bot.client.on("messageCreate", () => (began.resolve(), release.promise), { concurrency: 1 })
+    bot.client.on("messageCreate", () => {
+        if (++count === 2) seen.resolve()
+    })
+    await bot.ready()
+    bot.emit("MESSAGE_CREATE", bot.fixtures.message())
+    await began.promise
+    bot.emit("MESSAGE_CREATE", bot.fixtures.message())
+    await seen.promise
+    busy.close()
+    release.resolve()
+    await bot.idle()
+    const dropped = bot.client.diagnostics().counters.eventsDropped
+    assert.equal(dropped.closed, 1)
+    assert.equal(healthSnapshot(bot.client).droppedEvents, Object.values(dropped).reduce((total, n) => total + n, 0))
+    console.log("counted")
+} finally {
+    await bot.shutdown()
+}
 `
             const { status, signal, output } = await run(project({ "health.ts": shown, "check.ts": script }), ["check.ts"])
             assert.equal(signal, null, output)
@@ -376,18 +380,22 @@ console.log("counted")
 import { mkdirSync, rmdirSync } from "node:fs"
 import { createTestClient } from "@neontechspace/fluxerly/testing"
 import { addReminder } from "./reminders.ts"
-await using bot = createTestClient({ clock: "manual", logging: { level: "silent" } })
-await bot.ready()
-const sent = () => bot.requests().filter((request) => request.method === "POST" && request.path.endsWith("/messages")).map((request) => request.body.content)
-mkdirSync("reminders.json")
-await assert.rejects(addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "lost"))
-await bot.advance(120_000)
-assert.deepEqual(sent(), [])
-rmdirSync("reminders.json")
-await addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "kept")
-await bot.advance(120_000)
-assert.deepEqual(sent(), ["kept"])
-console.log("checked")
+const bot = createTestClient({ clock: "manual", logging: { level: "silent" } })
+try {
+    await bot.ready()
+    const sent = () => bot.requests().filter((request) => request.method === "POST" && request.path.endsWith("/messages")).map((request) => request.body.content)
+    mkdirSync("reminders.json")
+    await assert.rejects(addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "lost"))
+    await bot.advance(120_000)
+    assert.deepEqual(sent(), [])
+    rmdirSync("reminders.json")
+    await addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "kept")
+    await bot.advance(120_000)
+    assert.deepEqual(sent(), ["kept"])
+    console.log("checked")
+} finally {
+    await bot.shutdown()
+}
 `
         const { status, signal, output } = await run(project({ "reminders.ts": reminderRecipe[0]!, "check.ts": script }), ["check.ts"])
         assert.equal(signal, null, output)
@@ -402,13 +410,17 @@ console.log("checked")
 import { mkdirSync, readFileSync } from "node:fs"
 import { createTestClient } from "@neontechspace/fluxerly/testing"
 import { addReminder } from "./reminders.ts"
-await using bot = createTestClient({ clock: "manual", logging: { level: "silent" } })
-await bot.ready()
-await addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "kept")
-mkdirSync("reminders.json.tmp")
-await assert.rejects(addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "lost"))
-assert.deepEqual(JSON.parse(readFileSync("reminders.json", "utf8")).map((reminder) => reminder.text), ["kept"])
-console.log("checked")
+const bot = createTestClient({ clock: "manual", logging: { level: "silent" } })
+try {
+    await bot.ready()
+    await addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "kept")
+    mkdirSync("reminders.json.tmp")
+    await assert.rejects(addReminder(bot.client, bot.fixtures.ids.channel, 60_000, "lost"))
+    assert.deepEqual(JSON.parse(readFileSync("reminders.json", "utf8")).map((reminder) => reminder.text), ["kept"])
+    console.log("checked")
+} finally {
+    await bot.shutdown()
+}
 `
         const { status, signal, output } = await run(project({ "reminders.ts": reminderRecipe[0]!, "check.ts": script }), ["check.ts"])
         assert.equal(signal, null, output)

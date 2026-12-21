@@ -14,7 +14,7 @@ A bot started with the default API's `runBot` handles both signals by default, c
 
 Every setup below expects the same project:
 
-- Node.js 26.13 or newer on the server or in the image
+- A [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements) on the server or in the image
 - The `"type": "module"` field in `package.json`, because the SDK is ESM-only
 - A bot started with `runBot`. The default API stops cleanly on SIGINT and SIGTERM unless `processSignals` is `false`. The native Effect API does so only when `processSignals` is `true`, and otherwise relies on its launcher to stop the program on those signals
 - The token read from `process.env.FLUXER_BOT_TOKEN`, never written in a source file, committed to version control or copied into an image
@@ -32,7 +32,7 @@ The file holds one `KEY=value` line per variable. Write the value without quotes
 FLUXER_BOT_TOKEN=paste-the-token-here
 ```
 
-For TypeScript, run `bot.ts` instead of `bot.js`. Node.js 26 runs TypeScript files directly, so no build step is required
+For TypeScript, run `bot.ts` instead of `bot.js`. All supported Node.js releases can run the starter's TypeScript directly, without a build step
 
 ## What happens on shutdown
 

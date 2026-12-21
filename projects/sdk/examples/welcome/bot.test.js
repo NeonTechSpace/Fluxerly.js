@@ -6,7 +6,7 @@ import { configureSimulate, simulateWorld } from "./bot.js"
 
 for (const assignRole of [false, true]) {
     const mode = assignRole ? "and assigns the starter role" : "without a role grant"
-    test(`a new member receives the welcome card ${mode}`, async () => {
+    test(`a new member receives the welcome card ${mode}`, async (t) => {
         const world = createTestWorld({
             ...simulateWorld,
             botPermissions: simulateWorld.botPermissions | (assignRole ? Permissions.ManageRoles : 0n),
@@ -15,11 +15,12 @@ for (const assignRole of [false, true]) {
         world.roles.set(role.id, role)
         const { bot } = configureSimulate({ world, starterRoleId: assignRole ? role.id : undefined })
         const reported = []
-        await using testBot = createTestBot({
+        const testBot = createTestBot({
             ...bot,
             world,
             onError: (report) => void reported.push(report.describe()),
         })
+        t.after(() => testBot.shutdown())
         await testBot.ready()
 
         const newcomer = world.personas.member
@@ -46,11 +47,12 @@ for (const assignRole of [false, true]) {
     })
 }
 
-test("joining bots and joins in other communities get no welcome", async () => {
+test("joining bots and joins in other communities get no welcome", async (t) => {
     const world = createTestWorld(simulateWorld)
     const { bot } = configureSimulate({ world })
     const reported = []
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    const testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const joiningBot = world.fixtures.user({ id: world.fixtures.nextId(), bot: true })

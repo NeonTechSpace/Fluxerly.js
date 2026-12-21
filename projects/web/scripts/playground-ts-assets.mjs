@@ -231,7 +231,10 @@ declare module "node:timers/promises" {
 }
 
 declare module "node:test" {
-    export function test(name: string, fn: () => unknown): Promise<void>;
+    export interface TestContext {
+        after(fn: (context: TestContext) => unknown): void;
+    }
+    export function test(name: string, fn: (context: TestContext) => unknown): Promise<void>;
     export default test;
 }
 

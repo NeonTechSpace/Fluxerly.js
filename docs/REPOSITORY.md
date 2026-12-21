@@ -87,13 +87,13 @@ Run shared pnpm commands from that directory
 | [projects/package.json](/projects/package.json) | Private workspace root and accepted pnpm major |
 | [projects/pnpm-workspace.yaml](/projects/pnpm-workspace.yaml) | Includes the SDK, release tooling and website in one workspace, and holds the security overrides for parents that pin a vulnerable dependency, each with its reason, and the dependency patches in [projects/patches](/projects/patches/) that an override needs |
 | [projects/pnpm-lock.yaml](/projects/pnpm-lock.yaml) | Shared, generated dependency lockfile for the workspace |
-| [projects/.node-version](/projects/.node-version) | Development and CI Node.js version pin, separate from the minimum Node.js floor required to build a bot |
+| [projects/.node-version](/projects/.node-version) | Development and CI Node.js version pin, separate from the supported Node.js versions for bots |
 | [.gitattributes](/.gitattributes) | Shared Git text and line-ending rules |
 | [.github/CODEOWNERS](/.github/CODEOWNERS) | Review ownership for the repository, workflows and release tooling |
 | [SECURITY.md](/docs/SECURITY.md) | Supported versions and private vulnerability reporting |
 | [LICENSE](/LICENSE) | Apache-2.0 license for the SDK, website code and art, and authored documentation |
 
-See [technology choices](/docs/TECHNOLOGY.md#shared-development-tooling) for the development Node pin, pnpm selection and update procedure, and [consumer support](/docs/TECHNOLOGY.md#consumer-support) for the separate consumer Node floor and its [support policy](/docs/TECHNOLOGY.md#support-policy)
+See [technology choices](/docs/TECHNOLOGY.md#shared-development-tooling) for the development Node pin, pnpm selection and update procedure, and [consumer support](/docs/TECHNOLOGY.md#consumer-support) for the per-line Node.js minimums and its [support policy](/docs/TECHNOLOGY.md#support-policy)
 
 ## Placement and scope
 
@@ -124,7 +124,7 @@ Run these commands from [projects/](/projects/) using the development Node versi
 | `pnpm lint` | Run Oxlint across the SDK, release tooling, workspace scripts and website, plus `@effect/tsgo`, Knip, CSpell, [docs-links.mjs](/projects/scripts/docs-links.mjs), SDK invariant linters and em-dash scans. Oxlint warnings do not fail the check |
 | `pnpm --filter @neontechspace/fluxerly exec effect-tsgo patch --typescript` | Show Effect diagnostics and fixes in an editor that uses the workspace TypeScript 7. It replaces the local compiler, so `pnpm build` then also prints Effect suggestions. Run the same command with `unpatch` to restore it |
 | `pnpm verify:changed` | Fast local loop: Run only the check groups (`contributions`, `release`, `sdk`, `web`) affected by files changed since `main` plus uncommitted changes |
-| `pnpm parity:check` | Run the unified offline Fluxer contract verifier ([fluxer-parity.mjs](/projects/sdk/scripts/fluxer-parity.mjs)) across error codes, domain constants, bit flags, media-proxy rules, gateway protocol and ledger truthfulness, OpenAPI bot routes and pin freshness. Pass `--sync` to refresh pinned copies from `raw.githubusercontent.com` |
+| `pnpm parity:check` | Run the unified offline Fluxer contract verifier ([fluxer-parity.mjs](/projects/sdk/scripts/fluxer-parity.mjs)) across error codes, domain constants, bit flags, media-proxy rules, gateway protocol and ledger truthfulness, OpenAPI bot routes, inherited and operation-specific query parameters on bot and OAuth routes, and pin freshness. Pass `--sync` to refresh pinned copies from `raw.githubusercontent.com` |
 | `pnpm parity:report` | Print the full Fluxer contract parity matrix from [fluxer-parity.mjs](/projects/sdk/scripts/fluxer-parity.mjs) (`--report`) |
 | `pnpm check:parity` | Fast parity preset (`--preset parity`): Run SDK contract parity tests, pin-freshness test and website pin/endpoint tests, building the SDK only when needed |
 | `pnpm check:sdk:fast` | Fast SDK inner-loop preset (`--preset sdk-fast`): Run SDK build, typecheck, public-client contract and changed-file Vitest unit tests (or core contract suites when no SDK files changed) |
@@ -251,6 +251,6 @@ The [live check guide](/projects/sdk/tests/live/README.md) covers their setup, a
 
 - **Release and docs guides:** Use [releasing](/docs/RELEASING.md) for registry verification, manual workflow inputs and external setup, and [documentation maintenance](/docs/DOCUMENTATION.md) for generated reference ownership, published versions and deployment. Release preparation stages the SDK through [package preparation](/projects/sdk/scripts/packages.js) under the [registry publication contract](/docs/RELEASING.md#registry-publication-contract)
 - **CI Node and pnpm setup:** Every workflow job that runs Node (including through the job summary action) installs Node and pnpm with the pinned upstream `pnpm/setup` action from [projects/](/projects/) (reading `projects/.node-version`) with no separate `setup-node` step, so no workflow script runs on the runner image's Node. JavaScript actions such as checkout still run on the runner's bundled Node, and the action installs locked dependencies unless a dependency-free job disables it
-- **Node floor checks:** Jobs checking the SDK's Node floor pass the `engines.node` minimum from the SDK manifest as `runtime` instead, and a [workflow test](/.github/tests/workflows.test.mjs) keeps those copies equal to the manifest
+- **Node.js compatibility:** SDK consumer checks, release preparation and published installs cover the minimum of each maintained LTS line. A [workflow test](/.github/tests/workflows.test.mjs) compares these versions with `engines.node` in the [SDK manifest](/projects/sdk/package.json)
 - **Job run summaries:** Each job's run summary lists its checks, results and next action. Its `checks` input names listed steps, `results` expands a `check.mjs` step into one row per check, `details`, `next`, `failure`, `command` and `reproduce` add the rest, and a [workflow test](/projects/release/tests/summary.test.js) keeps those step IDs real
 - **Action pinning:** Action references use full commit SHAs, and a new SHA must be on the repository's Actions allowlist before a workflow can run, as described in [technology choices](/docs/TECHNOLOGY.md#shared-development-tooling)

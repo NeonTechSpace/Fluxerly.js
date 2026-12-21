@@ -9,7 +9,7 @@ Use this skill when building, updating, diagnosing or testing a Fluxer bot or ap
 
 ## Requirements
 
-- Runtime: Node.js 26.13 or newer, ESM-only (`"type": "module"` in `package.json`)
+- Runtime: Node.js 22 (22.22.2+), 24 (24.15.0+) or 26 (26.13.0+), ESM-only (`"type": "module"` in `package.json`)
 - TypeScript: Node.js runs `.ts` directly without building. Type checking requires TypeScript 7 and `@types/node`
 - Entry points: `@neontechspace/fluxerly`, `@neontechspace/fluxerly/effect`, `@neontechspace/fluxerly/testing`, `@neontechspace/fluxerly/effect/testing` and opt-in subpath entry points (`/core`, `/edge`, `/preflight`, `/panels`, `/bulk`, `/health`, `/otel`). Never import from `dist` or `src`
 - Native Effect API (`@neontechspace/fluxerly/effect`): Effect 4 matching the installed package's `peerDependencies.effect` range
@@ -143,8 +143,9 @@ import { test } from "node:test"
 import { createTestBot } from "@neontechspace/fluxerly/testing"
 import { bot } from "./bot.ts"
 
-test("commands answer as expected", async () => {
-    await using testBot = createTestBot(bot)
+test("commands answer as expected", async (t) => {
+    const testBot = createTestBot(bot)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const replies = await testBot.say("!ping")
@@ -172,29 +173,32 @@ test("commands answer as expected", async () => {
 import { createClient, describeError, errors, orThrow, type Attachment } from "@neontechspace/fluxerly"
 
 export async function sendAndInspect(channelId: string, attachment: Attachment) {
-    await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
-
-    client.on("raw", (dispatch) => {
-        if (dispatch.documented && dispatch.t === "FORUM_UNREADS") void dispatch.d.channel_id
-    })
-
-    const sent = await client.messages.send(channelId, "Hello")
-    if (sent.isErr()) {
-        if (errors.isNotFound(sent.error, "channel")) return
-        if (errors.apiCode(sent.error) === "missingPermissions") return
-        if (errors.isRetryable(sent.error) && errors.outcome(sent.error) === "notDispatched") {
-            const waitMs = errors.retryAfterMs(sent.error)
-            if (waitMs !== undefined) await new Promise((resolve) => setTimeout(resolve, waitMs))
-        }
-        errors.match(sent.error, {
-            MessageError: (error) => console.warn(error.reason),
-            _: (error) => console.error(describeError(error, { color: "auto" })),
+    const client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
+    try {
+        client.on("raw", (dispatch) => {
+            if (dispatch.documented && dispatch.t === "FORUM_UNREADS") void dispatch.d.channel_id
         })
-        return
-    }
 
-    const bytes = await orThrow(client.attachments.download(attachment, { maxBytes: 1_048_576 }))
-    return { messageId: sent.value.id, byteLength: bytes.byteLength }
+        const sent = await client.messages.send(channelId, "Hello")
+        if (sent.isErr()) {
+            if (errors.isNotFound(sent.error, "channel")) return
+            if (errors.apiCode(sent.error) === "missingPermissions") return
+            if (errors.isRetryable(sent.error) && errors.outcome(sent.error) === "notDispatched") {
+                const waitMs = errors.retryAfterMs(sent.error)
+                if (waitMs !== undefined) await new Promise((resolve) => setTimeout(resolve, waitMs))
+            }
+            errors.match(sent.error, {
+                MessageError: (error) => console.warn(error.reason),
+                _: (error) => console.error(describeError(error, { color: "auto" })),
+            })
+            return
+        }
+
+        const bytes = await orThrow(client.attachments.download(attachment, { maxBytes: 1_048_576 }))
+        return { messageId: sent.value.id, byteLength: bytes.byteLength }
+    } finally {
+        await client.shutdown()
+    }
 }
 ```
 

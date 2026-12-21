@@ -50,7 +50,7 @@ const accent = "violet"
         <Fragment slot="title">Ask, Then Collect the Answer</Fragment>
         <Fragment slot="text">
             <p>Open a collector before sending a question so even a fast reply can reach it. Filter by user and stop after one message or reaction</p>
-            <p>A timeout can leave the collection empty. Losing the gateway fails the collection because the bot may have missed a reply. The <code class="inline-code">await using</code> declaration closes the collector when the function exits</p>
+            <p>A timeout can leave the collection empty. Losing the gateway fails the collection because the bot may have missed a reply. The <code class="inline-code">finally</code> block closes the collector even if the question fails to send</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect one reply" code={askName} />
         <CodePanel file="TypeScript" label="Wait for a confirmation reaction" code={confirmReaction} />

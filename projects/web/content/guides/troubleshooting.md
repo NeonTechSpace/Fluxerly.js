@@ -13,7 +13,7 @@ Next, inspect the operation's [Result](/docs/glossary/#result) or native Effect 
 
 The [error and log codes](/docs/codes/) page lists every code with its meaning and fix, along with interactive search, a paste-a-log matcher and a Copy as Markdown button. Both that page and the [Fluxer endpoints](/docs/api/endpoints/) map also publish plain Markdown mirrors at `/docs/codes.md` and `/docs/api/endpoints.md` for tools that fetch text directly
 
-For automated checks, run [`fluxerly doctor`](/docs/cli/#check-setup-offline-with-doctor) offline to verify Node.js, ESM, TypeScript 7, Effect, workspace drift and `.env` permissions (with `--strict` or `--json`), or run opt-in [`fluxerly verify`](/docs/cli/#verify-credentials-on-demand-with-verify) for a read-only token and shard check against Fluxer. To investigate a bug with a coding agent, run [`fluxerly triage`](/docs/cli/#investigate-failures-with-triage) with `--log -`, `--run`, `--print`, `--out` or `--json` to bundle redacted facts and a **Detected SDK codes** table. Both `doctor` and `triage` run even on Node.js older than 26.13, and the table below covers the most common log codes
+For automated checks, run [`fluxerly doctor`](/docs/cli/#check-setup-offline-with-doctor) offline to verify Node.js, ESM, TypeScript 7, Effect, workspace drift and `.env` permissions (with `--strict` or `--json`), or run opt-in [`fluxerly verify`](/docs/cli/#verify-credentials-on-demand-with-verify) for a read-only token and shard check against Fluxer. To investigate a bug with a coding agent, run [`fluxerly triage`](/docs/cli/#investigate-failures-with-triage) with `--log -`, `--run`, `--print`, `--out` or `--json` to bundle redacted facts and a **Detected SDK codes** table. Both `doctor` and `triage` can report a Node.js version mismatch. The table below covers the most common log codes
 
 ## Match a log line with its fix
 
@@ -72,10 +72,10 @@ Node.js could not open the file named after `--env-file`. Run the command from t
 ## The process fails with a Node.js version error
 
 ```text
-Error: Fluxerly needs Node.js 26.13 or newer, but this is Node.js 24.15.0. Install a current Node.js release from https://nodejs.org, then run the bot again
+Error: Fluxerly needs Node.js ^22.22.2 || ^24.15.0 || >=26.13.0, but this is Node.js 22.22.1. Install the latest Node.js LTS from https://nodejs.org, then run the bot again
 ```
 
-The SDK checks the Node.js version when it loads. Run `node --version` to see the version in use, or run `fluxerly doctor` (which still runs on older Node.js releases to report the mismatch alongside other setup checks), install a newer release, and open a new terminal so that it is found first
+The SDK checks Node.js when it loads. Each `||` separates a version range the SDK accepts. Run `node --version` in the same environment as the bot and check the [minimum for that LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). In this example, updating Node.js 22 to its latest patch is enough. Open a new terminal and run `fluxerly doctor` to check the installation
 
 ## The process fails with a require error
 
@@ -87,7 +87,7 @@ The SDK ships only ECMAScript modules. Replace `require("@neontechspace/fluxerly
 
 ## TypeScript cannot find AbortSignal or AsyncDisposable
 
-Install the Node.js types as a development dependency and include them, for example with `"types": ["node"]` in `tsconfig.json`. Handler signals are `AbortSignal` values and clients support `await using`, so the SDK's declarations use those Node.js types
+Install the Node.js types as a development dependency and include them, for example with `"types": ["node"]` in `tsconfig.json`. Handler signals use `AbortSignal` and clients implement `AsyncDisposable`, so the SDK needs both type declarations even on Node.js 22
 
 ```command
 {"kind":"dev","package":"@types/node"}

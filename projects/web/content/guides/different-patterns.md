@@ -27,8 +27,12 @@ There is no single global `ready` event across all shards. Put pre-connect work 
 ```ts
 import { createClient, orThrow } from "@neontechspace/fluxerly"
 
-await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
-orThrow(await client.run())
+const client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
+try {
+    orThrow(await client.run())
+} finally {
+    await client.shutdown()
+}
 ```
 
 ## Receive events without intents

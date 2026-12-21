@@ -8,7 +8,7 @@ Run through this checklist before leaving a Fluxer bot unattended under PM2, sys
 
 ## Before the first start
 
-- **Runtime and module format:** Run Node.js 26.13 or newer with `"type": "module"` in `package.json`. The SDK is ESM-only and checks the Node.js version at import time
+- **Runtime and module format:** Run a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements) with `"type": "module"` in `package.json`. The SDK is ESM-only and checks the Node.js version at import time
 - **Token handling:** Read the token from `process.env.FLUXER_BOT_TOKEN`, never from a source file, log message or container image. Pass the raw token without a `Bot ` or `Bearer ` prefix, keep `.env` in `.gitignore` and `.dockerignore`, and restrict local secret files with `chmod 600 .env`
 - **Target instance:** Confirm bots running on a [self-hosted Fluxer instance](/docs/self-hosted/) pass `instance: { url }` consistently to `runBot`, `createClient`, `createWebhookClient`, `oauth.create`, `supervisor.create` and supervised children, and keep `allowInsecure: true` strictly out of production
 - **Startup health check budget:** Allow at least 55 seconds on a single shard before a process manager marks startup failed (30 seconds `connection.startupTimeoutMs` plus 25 seconds for Fluxer's initial Identify session start), plus 1 second for each additional local shard

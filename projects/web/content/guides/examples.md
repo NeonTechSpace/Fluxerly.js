@@ -24,7 +24,7 @@ Try the small bot in [JavaScript](/playground/#small-bot-js), [TypeScript](/play
 
 After installing the project dependencies, run [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) to try the same commands in a terminal. The local browser preview runs with [`fluxerly dev`](/docs/cli/)
 
-To set up a project by hand instead, follow the [quick start](/docs/quick-start/) (a folder with `"type": "module"` in `package.json` and the SDK installed) and save the example as `bot.js`, or as `bot.ts` to keep the TypeScript version, which Node.js 26 runs directly
+To set up a project by hand instead, follow the [quick start](/docs/quick-start/) (a folder with `"type": "module"` in `package.json` and the SDK installed) and save the example as `bot.js`, or as `bot.ts` to keep the TypeScript version, which all supported Node.js releases run directly
 
 Each example exports its settings as `bot` and starts a live connection only when Node.js runs the file directly. Its test imports those settings and runs the example without a token or a network, as [Testing a bot](/docs/testing/) shows
 

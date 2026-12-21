@@ -4,11 +4,12 @@ import { orThrow, Permissions } from "@neontechspace/fluxerly"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
 import { configureSimulate, simulateWorld } from "./bot.ts"
 
-test("!ticket opens a private channel that staff can close", async () => {
+test("!ticket opens a private channel that staff can close", async (t) => {
     const world = createTestWorld(simulateWorld)
     const { bot } = configureSimulate({ world })
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    const testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     // The owner always has access. Use two ordinary members to exercise the channel overrides
@@ -66,7 +67,7 @@ test("!ticket opens a private channel that staff can close", async () => {
     )
 })
 
-test("!ticket points to a ticket that is already open", async () => {
+test("!ticket points to a ticket that is already open", async (t) => {
     const world = createTestWorld(simulateWorld)
     const { bot } = configureSimulate({ world })
     const open = world.fixtures.channel({
@@ -76,7 +77,8 @@ test("!ticket points to a ticket that is already open", async () => {
     })
     world.channels.set(open.id, open)
     const reported: string[] = []
-    await using testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    const testBot = createTestBot({ ...bot, world, onError: (report) => void reported.push(report.describe()) })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const replies = await testBot.say("!ticket", { persona: "member" })

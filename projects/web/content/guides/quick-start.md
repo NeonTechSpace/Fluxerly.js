@@ -19,9 +19,11 @@ Open [Commands in the Playground](/playground/#commands), select **Run** and sen
 
 For a bot that reacts to events, choose **Welcome** and run it. Select **Events** and **Member Joined** to trigger a greeting without a second account
 
-From **Code**, choose **Download Starter (.zip)** to keep the project. To include a test of the recorded steps, choose **Share** and **Download Tests**. Review the files and expected results, then run `npm install` and `npm test` in the extracted folder with Node.js 26.13 or newer. Continue with [Test locally](/docs/quick-start/#test-locally) or [generate a fresh project](/docs/quick-start/#generate-the-project)
+From **Code**, choose **Download Starter (.zip)** to keep the project. To include a test of the recorded steps, choose **Share** and **Download Tests**. Review the files and expected results, then run `npm install` and `npm test` in the extracted folder with a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). Continue with [Test locally](/docs/quick-start/#test-locally) or [generate a fresh project](/docs/quick-start/#generate-the-project)
 
 ## Generate the project
+
+For a new installation, use the latest patch of Node.js 26. To keep using Node.js 22 or 24, run `node --version` and check the [minimum for that release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements)
 
 The generator writes into the terminal's current folder, or into a folder named on the command line. Start in a new folder for the bot:
 

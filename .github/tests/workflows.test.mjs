@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { renderSummary } from "../actions/summary/summary.mjs"
-import { assertSerialized, bash, evaluate, jobsOf, loadActions, loadWorkflows, repository, stepsOf } from "../test-support/workflows.mjs"
+import { assertSerialized, bash, evaluate, jobsOf, loadActions, loadWorkflows, repository, sdkNodeFloors, stepsOf } from "../test-support/workflows.mjs"
 
 // Invariants of the whole repository and of the website: Every workflow, local action and job is read here. The release
 // suite in projects/release/tests/release-workflows.test.js owns the npm release workflows' own contracts, so a website
@@ -981,25 +981,24 @@ test("Deep verify runs weekly with read-only permissions, pinned actions and val
     }
 })
 
-test("Setup runs projects/.node-version or the Node floor declared by the SDK manifest", () => {
-    const sdk = JSON.parse(readFileSync(join(repository, "projects/sdk/package.json"), "utf8"))
-    const floor = `node@${sdk.engines.node.replace(/^>=/, "")}`
-    const floorJobs = []
-    for (const { file, id, job } of jobs())
+test("Only SDK consumers, preparation and registry installs add the declared Node minimums to the development pin", () => {
+    const floors = sdkNodeFloors()
+    const floorJobs = new Set(["ci.yml/consumers", "release-prepare.yml/prepare", "release-publish.yml/smoke"])
+    for (const { file, id, job } of jobs()) {
+        const where = `${file}/${id}`
+        const runtimes = []
         for (const step of job.steps ?? []) {
             if (!String(step.uses).startsWith("pnpm/setup@")) continue
-            const where = `${file}/${id}`
             // pnpm/setup reads .node-version from its working directory when no runtime is given
             assert.equal(step.with?.["working-directory"], "projects", `${where} setup directory`)
-            const runtimes =
-                step.with.runtime === "${{ matrix.runtime }}"
-                    ? job.strategy.matrix.include.map((entry) => entry.runtime)
-                    : [step.with.runtime]
-            for (const runtime of runtimes) if (runtime !== undefined) assert.equal(runtime, floor, where)
-            if (runtimes.includes(floor)) floorJobs.push(where)
+            if (step.with.runtime === "${{ matrix.runtime }}")
+                runtimes.push(...job.strategy.matrix.include.map((entry) => entry.runtime))
+            else runtimes.push(step.with.runtime)
         }
-    // A floor bump that misses one of these copies fails here rather than testing an old Node
-    assert.deepEqual(floorJobs.sort(), ["ci.yml/consumers", "release-prepare.yml/prepare", "release-publish.yml/smoke"])
+        if (floorJobs.delete(where)) assert.deepEqual(runtimes, [undefined, ...floors], where)
+        else for (const runtime of runtimes) assert.equal(runtime, undefined, where)
+    }
+    assert.equal(floorJobs.size, 0, `Missing Node checks: ${[...floorJobs].join(", ")}`)
 })
 
 test("Every job that runs Node sets up the pinned version first", () => {

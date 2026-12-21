@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { expect, test } from "vitest"
 import { runDevCommand, type DevServerInfo, type DevStateSnapshot } from "../../src/internal/dev-command.js"
-import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
+import { captureCliStreams, runExportedTest, sdkRoot, useTempDirs } from "../support/cli-harness.js"
 import { fixtureHost } from "../support/loopback.js"
 
 const temporaryDir = useTempDirs("fluxerly-dev-preview-")
@@ -46,16 +46,7 @@ async function preview(project: string, entry = "bot.ts") {
         },
         async replay() {
             const { source } = (await (await request("export")).json()) as { source: string }
-            // Run the exported assertions against the current SDK sources, without requiring dist.
-            const entry = join(project, "replay.ts")
-            writeFileSync(
-                entry,
-                source.replace(
-                    'import { test } from "node:test"',
-                    "let replay; function test(_, run) { replay = run }",
-                ) + "\nawait replay()\n",
-            )
-            await import(pathToFileURL(entry).href)
+            await runExportedTest(join(project, "replay.ts"), source)
         },
         async [Symbol.asyncDispose]() {
             await info.close()

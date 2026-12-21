@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestBot } from "@neontechspace/fluxerly/testing"
 
-test("a command that throws is reported", async () => {
-    await using bot = createTestBot({
+test("a command that throws is reported", async (t) => {
+    const bot = createTestBot({
         commands: {
             prefix: "!",
             commands: {
@@ -15,6 +15,7 @@ test("a command that throws is reported", async () => {
             },
         },
     })
+    t.after(() => bot.shutdown())
     await bot.ready()
     bot.emit("MESSAGE_CREATE", bot.fixtures.message({ content: "!broken" }))
 

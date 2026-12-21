@@ -14,6 +14,7 @@ import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { afterEach, expect, test } from "vitest"
 import { permissionBits } from "../../src/helpers.js"
+import { nodeEngineRange } from "../../src/internal/node-support.js"
 import { starterSettings } from "../../src/internal/starter-data.js"
 import { stripAnsi, visibleLength } from "../../src/internal/cli-theme.js"
 import {
@@ -669,7 +670,7 @@ test("selectStarterExample prompts interactively in TTY (raw menu and numbered) 
     await expect(pickedNumbered).resolves.toBe("tickets")
 })
 
-test("init warns on Node below 26.13 without blocking scaffolding, detects existing agent tools and mentions CLI workflows", async () => {
+test("init warns on unsupported Node versions without blocking scaffolding, detects existing agent tools and mentions CLI workflows", async () => {
     const project = mkdtempSync(join(tmpdir(), "fluxerly-init-old-node-"))
     directories.push(project)
     writeFileSync(join(project, "CLAUDE.md"), "# Team Claude rules\n")
@@ -690,8 +691,8 @@ test("init warns on Node below 26.13 without blocking scaffolding, detects exist
     expect(errors.printed()).toBe("")
     expect(existsSync(join(project, "bot.ts"))).toBe(true)
     const out = io.printed()
-    expect(out).toContain("Warning: Node.js 22.14.0 is older than Node.js 26.13")
-    expect(out).toContain("Upgrade to Node.js 26.13 or newer before running the bot")
+    expect(out).toContain("Warning: Node.js 22.14.0")
+    expect(out).toContain(nodeEngineRange)
     expect(out).toContain("Detected CLAUDE.md and .cursor/")
     expect(out).toContain("pnpm exec fluxerly agents --target all")
     expect(out).toContain("pnpm exec fluxerly invite")

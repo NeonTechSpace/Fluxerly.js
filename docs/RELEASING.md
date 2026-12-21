@@ -22,7 +22,7 @@ Stable can only ship what a nightly already shipped. The tooling compares the tw
 3. Review the version and changelog, then merge after Check passes. Merging is the release decision
 4. Check runs again on `main`. When its `npm release checks` job passes, it starts [Release prepare](/.github/workflows/release-prepare.yml) for that commit, even while the website checks are still running or have failed.
    After successful preparation, it starts [Release publish](/.github/workflows/release-publish.yml) itself with its own run ID and the candidate SHA256 it computed
-5. Follow Release publish. It publishes the retained package, installs it from npm on both supported Node versions, announces the GitHub release and starts the [Website](/.github/workflows/website.yml) deploy on `main` in its own run, which it doesn't wait for, so a website failure never fails the release
+5. Follow Release publish. It publishes the retained package, installs it from npm on the development pin and each supported Node.js minimum, announces the GitHub release and starts the [Website](/.github/workflows/website.yml) deploy on `main` in its own run, which it doesn't wait for, so a website failure never fails the release
 6. Confirm the result in the run summaries.
    For a downloaded candidate, `pnpm release:status` reports whether npm serves the reviewed bytes and the current tags
 
@@ -209,7 +209,7 @@ Release prepare consumes the `npm release checks` certificate from the newest ma
 
 - **Certificate reuse:** Waits while that Check run is active and accepts a reused certificate, even while website, workflow lint or browser jobs are running or failed
 - **Failed or pre-certificate runs:** A finished run that failed or lacked the certificate stops preparation. Prepare a reviewed descendant that contains the certificates for pre-certificate sources, or re-run all jobs if the latest attempt lacks the job
-- **Fallback and candidate build:** Only a verified absence of any main-push Check run falls back to running SDK checks, release tooling checks, workspace script lint and minimum-Node checks directly. Preparation always builds fresh output, snapshots the documentation and installs the candidate tarball before retaining it
+- **Fallback and candidate build:** Only a verified absence of any main-push Check run falls back to running SDK checks, release tooling checks, workspace script lint and the minimum-version checks for every supported Node.js line directly. Preparation always builds fresh output, snapshots the documentation and installs the candidate tarball before retaining it
 
 Check on `main` dispatches Release prepare once `npm release checks` pass (dispatch manually if a newer push cancelled an older Check). Release prepare starts Release publish from its last job, so Release publish waits up to 5 minutes for preparation to finish before trusting it. Website still requires the full `check` job of that run before deploying, so a website or workflow-lint failure blocks deployment without blocking npm publication
 
@@ -219,8 +219,8 @@ Publication first reads npm. An existing version with the reviewed bytes succeed
 Otherwise it verifies the published baseline, submits the tarball once with npm OIDC and polls for up to 20 minutes until npm serves the reviewed bytes and the expected distribution tag points to the version.
 Transient registry failures during polling do not trigger another upload
 
-Two registry install jobs then install the exact version from npm on the development Node version and the declared minimum, Node.js 26.13.0, and import every entry point the installed package exports.
-Only after both pass does the release App create a short-lived, repository-scoped token for the GitHub announcement
+Registry installation jobs install the exact version from npm on the development pin and the minimum of each supported Node.js line, then import every entry point the installed package exports.
+Only after all pass does the release App create a short-lived, repository-scoped token for the GitHub announcement
 
 GitHub reconciliation polls delayed release, asset, tag and latest visibility for one minute per check.
 HTTP 4xx responses are definite rejections and stop reconciliation. Network failures and 5xx responses are uncertain and lead to readback, never a repeated write.

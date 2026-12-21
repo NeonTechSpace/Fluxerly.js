@@ -18,14 +18,17 @@
  * ```ts
  * import { createClient, orThrow } from "@neontechspace/fluxerly"
  *
- * await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
+ * const client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
+ * try {
+ *     client.on("messageCreate", (message) =>
+ *         message.content === "!ping" ? client.messages.reply(message, "Pong!") : undefined,
+ *     )
  *
- * client.on("messageCreate", (message) =>
- *     message.content === "!ping" ? client.messages.reply(message, "Pong!") : undefined,
- * )
- *
- * // Run connects, recovers and stays pending until the client ends, and await using shuts it down afterwards
- * orThrow(await client.run())
+ *     // Run connects, recovers and stays pending until the client ends
+ *     orThrow(await client.run())
+ * } finally {
+ *     await client.shutdown()
+ * }
  * ```
  *
  * @example
@@ -52,7 +55,7 @@
  * Local work returns plain values: Creating clients and routers, registering handlers, cache lookups and pure helpers.
  * Misuse of those, such as invalid options or a missing token, throws ConfigurationError or the helper's own error at once.
  * Unexpected SDK or cleanup failures throw or reject with SdkDefect.
- * Use `await using` or try/finally to release client resources even when work fails
+ * Use try/finally to release client resources even when work fails. Node.js 24 and newer also support `await using`
  *
  * The [glossary](https://fluxerly.neontechspace.com/docs/glossary/) defines terms such as guild, gateway,
  * shard, frozen snapshot and uncertain write

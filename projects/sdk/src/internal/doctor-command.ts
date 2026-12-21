@@ -12,7 +12,7 @@ import { checkAgentsSection, checkCursorRule, checkSkillFile } from "./agents-se
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { pinnedFluxerCommit } from "./fluxer-pin.js"
-import { isSupportedNodeVersion, minimumNode } from "./node-version.js"
+import { isSupportedNodeVersion, nodeEngineRange } from "./node-support.js"
 
 export type DoctorStatus = "pass" | "warn" | "fail"
 
@@ -772,19 +772,19 @@ function checkNode(nodeVersion: string): DoctorCheck {
             id: "node",
             status: "warn",
             message: `Could not parse Node.js version ${nodeVersion}`,
-            fix: `Verify node -v reports Node.js ${minimumNode.major}.${minimumNode.minor}.0 or newer`,
+            fix: `Verify node -v reports a version matching ${nodeEngineRange}`,
         }
     if (supported)
         return {
             id: "node",
             status: "pass",
-            message: `Node.js ${nodeVersion} meets >=${minimumNode.major}.${minimumNode.minor}.0`,
+            message: `Node.js ${nodeVersion} meets ${nodeEngineRange}`,
         }
     return {
         id: "node",
         status: "fail",
-        message: `Node.js ${nodeVersion} is below the required ${minimumNode.major}.${minimumNode.minor}.0`,
-        fix: `Install Node.js ${minimumNode.major}.${minimumNode.minor} or newer from https://nodejs.org`,
+        message: `Node.js ${nodeVersion} does not meet ${nodeEngineRange}`,
+        fix: "Install the latest Node.js LTS from https://nodejs.org",
     }
 }
 

@@ -600,7 +600,7 @@ export interface Messages<M extends MessageCore = Message> {
      * Returns a ready Collector handle synchronously.
      * Return or await callback work, and closure waits for the callback promise. A callback that returns or resolves an Err result fails like a throw.
      * The options.signal value controls the collection itself: Aborting it makes result return CancelledError, and a pre-aborted signal starts no collection.
-     * Use `await using` to close the collector when the block ends.
+     * Call close to stop early and await result to finish cleanup.
      * Unexpected registration failures throw SdkDefect
      *
      * @example
@@ -608,9 +608,13 @@ export interface Messages<M extends MessageCore = Message> {
      * import { orThrow, type Client } from "@neontechspace/fluxerly"
      *
      * export async function askName(client: Client, channelId: string, userId: string) {
-     *     await using collector = client.messages.collect(channelId, { filter: message => message.author.id === userId })
-     *     orThrow(await client.messages.send(channelId, { content: "What name should the bot use?" }))
-     *     return orThrow(await collector.result())
+     *     const collector = client.messages.collect(channelId, { filter: message => message.author.id === userId })
+     *     try {
+     *         orThrow(await client.messages.send(channelId, { content: "What name should the bot use?" }))
+     *         return orThrow(await collector.result())
+     *     } finally {
+     *         await collector[Symbol.asyncDispose]()
+     *     }
      * }
      * ```
      *
@@ -673,7 +677,7 @@ export interface Messages<M extends MessageCore = Message> {
      * Returns a ready ReactionCollector synchronously.
      * Closure waits for the callback's returned promise. A callback that returns or resolves an Err result fails like a throw.
      * The options.signal value controls collection: Aborting it makes result return CancelledError, and a pre-aborted signal starts nothing.
-     * Use `await using` to close the collector when the block ends.
+     * Call close to stop early and await result to finish cleanup.
      * Unexpected registration failures throw SdkDefect
      *
      * @example
@@ -682,7 +686,7 @@ export interface Messages<M extends MessageCore = Message> {
      *
      * export async function reactionCollectorExample(client: Client, message: MessageReference, userId: string) {
      *     let count = 0
-     *     await using collector = client.messages.collectReactions(message, {
+     *     const collector = client.messages.collectReactions(message, {
      *         maxReactions: 3,
      *         idleMs: 5_000,
      *         emoji: "✅",

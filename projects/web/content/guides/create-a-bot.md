@@ -8,7 +8,7 @@ To try a command without a Fluxer account, start with the [Playground](/playgrou
 
 ## What is needed
 
-- Node.js 26.13 or newer, which Fluxerly is tested against. Run `node --version` to check
+- A [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). Run `node --version` to check
 - A registered Fluxer account. If the Fluxer app shows **Claim account**, use it first to add an email and password, because an unclaimed account cannot create applications
 - A community where that account has the `ManageGuild` or `Administrator` permission, such as a private test community
 

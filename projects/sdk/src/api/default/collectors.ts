@@ -10,7 +10,7 @@ import type { MessageReaction, ReactionEmojiInput } from "#sdk/reactions"
 /**
  * Wait for the bounded message collection created by messages.collect.
  * Use close to end intake early and result to obtain its final result.
- * Use `await using` to close the collector and wait for its cleanup when the enclosing block ends
+ * On Node.js 24 and newer, use `await using` to close the collector and wait for its cleanup when the enclosing block ends
  *
  * @category Events and collectors
  */
@@ -39,7 +39,7 @@ export interface Collector<M extends MessageCore = Message> {
         options?: OperationOptions,
     ): ResultAsync<CollectorResult<M>, CollectorFailure | CancelledError | ConfigurationError>
     /**
-     * Close this collector and wait for its cleanup, as `await using` does at the end of a block.
+     * Close this collector and wait for its cleanup, as `await using` does on Node.js 24 and newer.
      * The collection outcome is not rethrown here. Read it from result when it matters
      */
     [Symbol.asyncDispose](): Promise<void>
@@ -77,7 +77,7 @@ export interface ReactionCollector {
         options?: OperationOptions,
     ): ResultAsync<ReactionCollectorResult, CollectorFailure | CancelledError | ConfigurationError>
     /**
-     * Close this collector and wait for its cleanup, as `await using` does at the end of a block.
+     * Close this collector and wait for its cleanup, as `await using` does on Node.js 24 and newer.
      * The collection outcome is not rethrown here. Read it from result when it matters
      */
     [Symbol.asyncDispose](): Promise<void>

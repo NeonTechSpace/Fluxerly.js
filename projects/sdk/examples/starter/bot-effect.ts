@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import * as Effect from "effect/Effect"
 import { defineBot, permissionBits, runBot } from "@neontechspace/fluxerly/effect"
 
 // The bot's options without its token, so its test can run them through createTestBot without a token or a network

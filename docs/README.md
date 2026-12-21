@@ -110,7 +110,7 @@ Fluxer moves fast, and Fluxerly keeps pace. Two channels fit different bots:
 - **Stable:** Releases that passed every check, for bots that value calm
 - **Nightly:** The newest changes as they land, for bots that want them first
 
-Fluxerly targets Node.js 26.13 or newer. JavaScript needs no compiler, and TypeScript projects require TypeScript 7 and `@types/node`
+Use the latest Node.js 26 LTS patch for new bots. Node.js 22 from 22.22.2, 24 from 24.15.0 and 26 from 26.13.0 are supported through [end of life](https://fluxerly.neontechspace.com/docs/support-and-compatibility/). JavaScript needs no compiler, and TypeScript projects require TypeScript 7 and `@types/node`
 
 | Package manager | Stable | Nightly (exact pin) |
 | --- | --- | --- |
@@ -191,7 +191,7 @@ Use `--offline --strict` to check a project without credentials. Before going li
 npx --no fluxerly doctor
 ```
 
-- **Runtime and modules:** Checks Node.js `>=26.13.0`, ESM `"type": "module"`, `tsconfig.json`, TypeScript 7, `@types/node` and Effect 4 peer alignment
+- **Runtime and modules:** Checks the Node.js version against the installed SDK's requirements, ESM `"type": "module"`, `tsconfig.json`, TypeScript 7, `@types/node` and Effect 4 peer alignment
 - **Code and agent hygiene:** Flags local or monorepo-hoisted `node_modules` drift, blocked `require()` or deep `/dist/` and `/src/` imports, and outdated `AGENTS.md` rules
 - **Secret safety:** Runs completely offline without contacting Fluxer or printing token values, while catching `.gitignore` gaps, POSIX `.env` permissions and extra `Bot` or `Bearer` prefixes in `.env`
 - **Works everywhere:** Run with `pnpm exec fluxerly doctor` or `bunx --no-install fluxerly doctor`, and pass `--strict` or `--json` for CI scripts

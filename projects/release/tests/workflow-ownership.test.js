@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { parse, stringify } from "yaml"
 
 // Which suite owns which workflow, shown by what each suite does with a broken copy of the repository's workflows: A
 // website-only workflow that breaks fails the repository-wide suite and leaves npm validation passing, and a broken release
@@ -76,13 +77,12 @@ test(
             copyWith(website, "website.yml", (text) => text.replace(pinned, "uses: $1@v7"))
             // The same break in a workflow that publishes to npm
             copyWith(release, "release-prepare.yml", (text) => text.replace(pinned, "uses: $1@v7"))
-            // A Check that no longer certifies the declared Node floor consumers
-            copyWith(matrix, "ci.yml", (text) =>
-                text.replace(
-                    "          - name: SDK consumers on the declared Node floor\n            runtime: node@26.13.0\n",
-                    "",
-                ),
-            )
+            // Drop one supported Node line without relying on version numbers, YAML formatting or display labels
+            copyWith(matrix, "ci.yml", (text) => {
+                const workflow = parse(text)
+                workflow.jobs.consumers.strategy.matrix.include.splice(1, 1)
+                return stringify(workflow)
+            })
             const [websiteGeneral, websiteRelease, releaseGeneral, releaseRelease, matrixRelease] = await Promise.all([
                 run("general", website),
                 run("release", website),
@@ -100,12 +100,8 @@ test(
             assert.notEqual(releaseRelease.status, 0, "npm validation must reject an unpinned release workflow")
             assert.match(releaseRelease.output, /pin every action/)
             assert.notEqual(releaseGeneral.status, 0, "The repository suite also rejects it")
-            assert.notEqual(
-                matrixRelease.status,
-                0,
-                "npm validation must reject a Check without the floor consumer leg",
-            )
-            assert.match(matrixRelease.output, /declared floor consumer leg|Both consumer legs|consumer legs/i)
+            assert.notEqual(matrixRelease.status, 0, "npm validation must reject a Check missing a supported Node line")
+            assert.match(matrixRelease.output, /consumer legs/i)
         } finally {
             rmSync(directory, { recursive: true, force: true })
         }

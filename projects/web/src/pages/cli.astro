@@ -30,7 +30,7 @@ const accent = "cyan"
     <Scene id="init" step={1} side="left" {accent} guide={guide("cli", "generate-a-starter-with-init")} guideLabel="Templates and Examples">
         <Fragment slot="title">Create a TypeScript Bot</Fragment>
         <Fragment slot="text">
-            <p>With Node.js 26.13 or newer, run <code class="inline-code">fluxerly init</code> to create a bot that answers <code class="inline-code">!ping</code>. The CLI writes <code class="inline-code">bot.ts</code> and <code class="inline-code">bot.test.ts</code> in a new folder and installs the dependencies</p>
+            <p>With a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>, run <code class="inline-code">fluxerly init</code> to create a bot that answers <code class="inline-code">!ping</code>. The CLI writes <code class="inline-code">bot.ts</code> and <code class="inline-code">bot.test.ts</code> in a new folder and installs the dependencies</p>
             <p>Switch to <code class="inline-code">my-bot</code> for the remaining commands. The first test checks for a single <strong>Pong!</strong> reply and no reply to <strong>hello</strong></p>
         </Fragment>
         <CommandChip commands={initCommandsFor("my-bot --template ts")} />

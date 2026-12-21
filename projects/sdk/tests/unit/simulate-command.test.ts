@@ -8,7 +8,7 @@ import { writeStarterProject } from "../../src/internal/starter-project.js"
 import { bootSessionBot, runSimulateCommand } from "../../src/internal/simulate-command.js"
 import { generateSimulateTest, relativeBotImportPath } from "../../src/internal/simulate-export.js"
 import { builtSdkProblem } from "../support/built-sdk.js"
-import { captureCliStreams, sdkRoot, useTempDirs } from "../support/cli-harness.js"
+import { captureCliStreams, runExportedTest, sdkRoot, useTempDirs } from "../support/cli-harness.js"
 
 const temporaryDir = useTempDirs("fluxerly-simulate-test-")
 const seededChannel = 'export const simulateWorld = { channels: [{ id: "20", name: "test" }] }'
@@ -94,26 +94,8 @@ function typecheckExportedPair(dir: string, botFile: string, testFile: string): 
  */
 async function executeExportedTest(dir: string, testFile: string): Promise<void> {
     const source = readFileSync(testFile, "utf8")
-    const harnessFile = join(dir, "_node-test-capture.mjs")
-    writeFileSync(
-        harnessFile,
-        `export const capturedTests = []\nexport function test(name, fn) { capturedTests.push({ name, fn }) }\n`,
-        "utf8",
-    )
     const isJsTest = /\.[cm]?js$/i.test(testFile)
-    const runnableFile = `${testFile}.run.${isJsTest ? "mjs" : "ts"}`
-    writeFileSync(
-        runnableFile,
-        source.replace('from "node:test"', `from ${JSON.stringify(pathToFileURL(harnessFile).href)}`),
-        "utf8",
-    )
-    const harness = (await import(pathToFileURL(harnessFile).href)) as {
-        readonly capturedTests: { readonly name: string; readonly fn: () => Promise<void> }[]
-    }
-    harness.capturedTests.length = 0
-    await import(pathToFileURL(runnableFile).href)
-    expect(harness.capturedTests.length).toBe(1)
-    for (const entry of harness.capturedTests) await entry.fn()
+    await runExportedTest(`${testFile}.run.${isJsTest ? "mjs" : "ts"}`, source)
 
     if (builtSdkProblem(sdkRoot) === undefined) {
         const botName = existsSync(join(dir, "bot.mjs"))
@@ -533,7 +515,9 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
             import { defineBot } from ${JSON.stringify(effect ? effectEntryHref : defaultEntryHref)}
             export const statuses: (number | null)[] = []
             export const failures: string[] = []
+            export let closed = 0
             export const bot = defineBot({
+                teardown() { ${effect ? "return Effect.sync(() => { closed += 1 })" : "closed += 1"} },
                 observe(event) { if (event.type === "rest") statuses.push(event.status) },
                 onError(report) { ${effect ? "return Effect.sync(() => failures.push(report.kind))" : "failures.push(report.kind)"} },
                 commands: {prefix:"!",commands:{
@@ -562,9 +546,12 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
             expect(loaded.statuses).toEqual([403, 200])
             expect(loaded.failures).toEqual(["handler", "handler"])
             typecheckExportedPair(dir, join(dir, "bot.ts"), join(dir, "failed.test.ts"))
+            const closedBeforeReplay = loaded.closed
             await executeExportedTest(dir, join(dir, "recovered.test.ts"))
+            expect(loaded.closed).toBe(closedBeforeReplay + 1)
             expect(loaded.failures).toEqual(["handler", "handler", "handler"])
             await expect(executeExportedTest(dir, join(dir, "failed.test.ts"))).rejects.toThrow(/failed after recovery/)
+            expect(loaded.closed).toBe(closedBeforeReplay + 2)
             expect(loaded.statuses).toEqual([403, 200, 403, 200, 403, 200])
             expect(loaded.failures).toEqual(Array(5).fill("handler"))
         },

@@ -47,7 +47,7 @@
         "directory": "projects/sdk"
     },
     "engines": {
-        "node": ">=26.13.0"
+        "node": "^22.22.2 || ^24.15.0 || >=26.13.0"
     },
     "imports": {
         "#sdk/*": {

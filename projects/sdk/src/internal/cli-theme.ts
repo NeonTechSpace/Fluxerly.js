@@ -417,7 +417,7 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
             `${bold(cyan("Fluxerly"))}${faint(versionTag)}`,
             muted(subtitle),
             faint(symbols.dash.repeat(ruleWidth)),
-            banner.detail ? cyanLight(banner.detail) : faint("Node.js 26+  JavaScript  TypeScript  Effect"),
+            banner.detail ? cyanLight(banner.detail) : faint("Node.js LTS  JavaScript  TypeScript  Effect"),
             faint(banner.hint ?? "https://fluxerly.neontechspace.com"),
             "",
         ]

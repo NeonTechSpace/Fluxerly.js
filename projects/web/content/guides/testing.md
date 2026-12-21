@@ -46,8 +46,9 @@ const bot = defineBot({
     },
 })
 
-test("!ping replies Pong!", async () => {
-    await using testBot = createTestBot(bot)
+test("!ping replies Pong!", async (t) => {
+    const testBot = createTestBot(bot)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const replies = await testBot.say("!ping")
@@ -58,15 +59,16 @@ test("!ping replies Pong!", async () => {
     )
 })
 
-test("other messages get no reply", async () => {
-    await using testBot = createTestBot(bot)
+test("other messages get no reply", async (t) => {
+    const testBot = createTestBot(bot)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     assert.deepEqual(await testBot.say("hello"), [])
 })
 
-test("a command that throws is reported", async () => {
-    await using testBot = createTestBot({
+test("a command that throws is reported", async (t) => {
+    const testBot = createTestBot({
         commands: {
             prefix: "!",
             commands: {
@@ -78,6 +80,7 @@ test("a command that throws is reported", async () => {
             },
         },
     })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
     testBot.emit("MESSAGE_CREATE", testBot.fixtures.message({ content: "!broken" }))
 
@@ -99,12 +102,12 @@ Node.js finds test files such as `bot.test.js` and `bot.test.ts` and runs TypeSc
 
 ## What the test does
 
-1. The `createTestBot` call creates a test client and registers the bot's events and commands on it, as `runBot` would. The unset token falls back to a test token, and `processSignals` is ignored. The `await using` declaration shuts the client down when the test ends, even after a failed assertion
+1. The `createTestBot` call creates a test client and registers the bot's events and commands on it, as `runBot` would. The unset token falls back to a test token, and `processSignals` is ignored. The `t.after` hook shuts the client down when the test ends, even after a failed assertion
 2. The `ready()` call runs the bot's `setup`, if it has one, connects to the fake gateway and waits for READY
 3. The `say` call sends a message from a fake user, waits for the bot to finish and returns confirmed replies. The fake Fluxer API answers message sends automatically
 4. The test checks for failures before comparing replies. An empty list alone can also mean the bot tried to reply and failed. Check `failures()` for unhandled failures and any `onError` hook for failures it handled
 
-Check `failures()` before reply assertions when using `await using`. If an assertion and the cleanup both fail, Node.js can show only `SuppressedError`. A test that expects a failure should check that failure instead
+When a command should fail, check the expected entry in `failures()` as the third test does. Unchecked failures cause `shutdown()` to reject
 
 For other events, the `emit` call delivers a Fluxer event built by `fixtures`, and `idle()` waits until the bot has stopped working, as the third test shows
 
@@ -159,8 +162,9 @@ const bot = defineBot({
     },
 })
 
-test("!remind replies with the note once its delay has passed", async () => {
-    await using testBot = createTestBot({ ...bot, clock: "manual" })
+test("!remind replies with the note once its delay has passed", async (t) => {
+    const testBot = createTestBot({ ...bot, clock: "manual" })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const replies = await testBot.say("!remind 10m stretch")
@@ -206,8 +210,9 @@ const quiz = defineBot({
     },
 })
 
-test("!quiz gives up after 30 seconds", async () => {
-    await using testBot = createTestBot({ ...quiz, clock: "manual" })
+test("!quiz gives up after 30 seconds", async (t) => {
+    const testBot = createTestBot({ ...quiz, clock: "manual" })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     assert.deepEqual(await testBot.say("!quiz"), [])
@@ -234,8 +239,9 @@ export function installWelcome(client: Client, channelId: string) {
     return client.on("guildMemberAdd", (member) => client.messages.send(channelId, `Welcome, ${member.userId}!`))
 }
 
-test("new members are welcomed", async () => {
-    await using bot = createTestClient()
+test("new members are welcomed", async (t) => {
+    const bot = createTestClient()
+    t.after(() => bot.shutdown())
     const sent = bot.rest.respond("POST /channels/:id/messages", { body: bot.fixtures.message() })
     installWelcome(bot.client, bot.fixtures.ids.channel)
 
@@ -287,9 +293,10 @@ const bot = defineBot({
     },
 })
 
-test("personas and reactions run against one seeded world", async () => {
+test("personas and reactions run against one seeded world", async (t) => {
     const world = createTestWorld()
-    await using testBot = createTestBot({ ...bot, world })
+    const testBot = createTestBot({ ...bot, world })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const memberReplies = await testBot.say("!approve", { persona: "member" })
@@ -354,7 +361,7 @@ const bot = defineBot({
     },
 })
 
-test("turn records replies, reactions, role changes and world state", async () => {
+test("turn records replies, reactions, role changes and world state", async (t) => {
     const permissions =
         Permissions.ViewChannel |
         Permissions.SendMessages |
@@ -366,7 +373,8 @@ test("turn records replies, reactions, role changes and world state", async () =
         enforceCapabilities: { permissions, mode: "reject" },
     })
 
-    await using testBot = createTestBot({ ...bot, world })
+    const testBot = createTestBot({ ...bot, world })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const turn = await testBot.turn("!verify", { persona: "member" })
@@ -418,8 +426,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestClient } from "@neontechspace/fluxerly/testing"
 
-test("hold gates concurrent requests, waitForHandled tracks handlers and replay advances manual time", async () => {
-    await using testClient = createTestClient({ clock: "manual" })
+test("hold gates concurrent requests, waitForHandled tracks handlers and replay advances manual time", async (t) => {
+    const testClient = createTestClient({ clock: "manual" })
+    t.after(() => testClient.shutdown())
     const timeline: string[] = []
 
     testClient.client.on("messageCreate", async (message) => {
@@ -558,8 +567,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createTestClient } from "@neontechspace/fluxerly/testing"
 
-test("voice.joinAndWait resolves from a gateway command reply", async () => {
-    await using bot = createTestClient()
+test("voice.joinAndWait resolves from a gateway command reply", async (t) => {
+    const bot = createTestClient()
+    t.after(() => bot.shutdown())
     const { guild, channel } = bot.fixtures.ids
 
     const route = bot.gateway.onCommand(4, (_command, controls) => {
@@ -610,8 +620,8 @@ import { test } from "node:test"
 import { guards } from "@neontechspace/fluxerly"
 import { createTestBot } from "@neontechspace/fluxerly/testing"
 
-test("!ban needs BanMembers", async () => {
-    await using testBot = createTestBot({
+test("!ban needs BanMembers", async (t) => {
+    const testBot = createTestBot({
         commands: {
             prefix: "!",
             commands: {
@@ -622,6 +632,7 @@ test("!ban needs BanMembers", async () => {
             },
         },
     })
+    t.after(() => testBot.shutdown())
     const { guild, channel, user, bot: botId } = testBot.fixtures.ids
     testBot.rest.respond(`GET /guilds/${guild}`, { body: testBot.fixtures.guild({ owner_id: botId }) })
     testBot.rest.respond(`GET /guilds/${guild}/members/${user}`, { body: testBot.fixtures.member() })

@@ -87,6 +87,8 @@ The resolved object exposes every service fact the SDK needs from discovery:
 
 A `WebhookClient` exposes the same `webhook.instance.resolve()` helper. Neither method refreshes discovery after the first successful resolution, so an operator's endpoint change takes effect only on a new client. On a bot client, `client.instance.fetchBadges({ version? })` reads community badges (passing `version` lets Fluxer serve a cached catalog), and `client.instance.fetchExperiments({ etag? })` fetches active feature experiments with conditional `If-None-Match` / HTTP 304 support (`modified: false` when unchanged)
 
+When `result.modified` is true, `result.assignments.tokenSendWarning?.enabled` reports whether the Fluxer app warns before sending a message containing a sign-in token. An absent assignment means the server did not report this setting. The SDK does not scan or block bot messages based on it
+
 ## Verify credentials and build install links
 
 Use the CLI's `--instance` flag to check a self-hosted bot token on demand or build an offline installation link for that origin
@@ -118,8 +120,12 @@ const url = process.env.FLUXER_WEBHOOK_URL ?? ""
 const parsed = parseWebhookUrl(url)
 // parsed holds { id, token, instance: { url: "https://fluxer.example" } } for self-hosted URLs
 
-await using webhook = createWebhookClient.fromUrl(url)
-orThrow(await webhook.send("Deployment finished"))
+const webhook = createWebhookClient.fromUrl(url)
+try {
+    orThrow(await webhook.send("Deployment finished"))
+} finally {
+    await webhook.shutdown()
+}
 ```
 
 When a webhook URL points at hosted Fluxer, `parseWebhookUrl` omits `instance`. When it points at any other host, both `parseWebhookUrl` and `createWebhookClient.fromUrl` populate `instance` with the URL's origin. Both `parseWebhookUrl` and `createWebhookClient.fromUrl` require `https://` URLs. For a plain HTTP local development server, pass `{ id, token, instance: { url: "http://127.0.0.1:8080", allowInsecure: true } }` to `createWebhookClient` instead

@@ -1,7 +1,7 @@
 import { orThrow, type Client, type MessageReference } from "@neontechspace/fluxerly"
 
 export async function waitForConfirmation(client: Client, message: MessageReference, userId: string) {
-    await using collector = client.messages.collectReactions(message, {
+    const collector = client.messages.collectReactions(message, {
         emoji: "✅",
         filter: (reaction) => reaction.userId === userId,
         maxReactions: 1,

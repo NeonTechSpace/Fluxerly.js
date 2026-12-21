@@ -19,7 +19,7 @@ search:
 
 The `@neontechspace/fluxerly` package includes the `fluxerly` CLI. Start with `init`, check the project with `audit` and try the bot with `simulate` in a terminal or `dev` in a browser. All four work without a bot token
 
-Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands run even on Node.js older than 26.13 so version mismatches report cleanly
+Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands can report a version mismatch even when Node.js is too old to run the bot
 
 Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm. The [CLI tools feature overview](/cli/) summarizes each subcommand with example terminal output
 
@@ -40,7 +40,7 @@ Available options:
 - `--pm npm|pnpm|bun`: Selects the package manager instead of detecting the launcher
 - `--no-install`: Skips package installation and prints the install commands instead
 
-When run on Node.js older than 26.13, `init` still writes the project files and prints a warning advising an upgrade to Node.js 26.13 or newer before running the bot. The [quick start](/docs/quick-start/) walks through the generated files, `.env` setup and first run
+If Node.js falls outside the installed SDK's version range, `init` still writes the project files and warns that the bot needs a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). The [quick start](/docs/quick-start/) walks through the generated files, `.env` setup and first run
 
 ## Check setup offline with doctor
 

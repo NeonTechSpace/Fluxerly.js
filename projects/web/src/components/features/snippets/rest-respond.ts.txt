@@ -8,8 +8,9 @@ export function installWelcome(client: Client, channelId: string) {
     return client.on("guildMemberAdd", (member) => client.messages.send(channelId, `Welcome, ${member.userId}!`))
 }
 
-test("new members are welcomed", async () => {
-    await using bot = createTestClient()
+test("new members are welcomed", async (t) => {
+    const bot = createTestClient()
+    t.after(() => bot.shutdown())
     const sent = bot.rest.respond("POST /channels/:id/messages", { body: bot.fixtures.message() })
     installWelcome(bot.client, bot.fixtures.ids.channel)
 

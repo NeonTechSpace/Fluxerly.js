@@ -29,7 +29,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       skipped: ${{ steps.candidate.outputs.skipped }}
       checksum: ${{ steps.candidate.outputs.checksum }}
@@ -141,23 +141,47 @@ jobs:
         if: steps.candidate.outputs.skipped != 'true'
         working-directory: projects
         run: pnpm --filter @neontechspace/fluxerly test:npm --candidate "$RUNNER_TEMP/release-candidate"
+      # Use the same build and candidate on every Node line. Only the runtime changes between checks
       - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        id: floor_setup
-        if: steps.ci.outputs.reused == 'false' && steps.candidate.outputs.skipped != 'true'
+        id: setup_22
+        if: &fallback steps.ci.outputs.reused == 'false' && steps.candidate.outputs.skipped != 'true'
         with:
           working-directory: projects
-          require-lockfile: true
-          cache: true
-          runtime: node@26.13.0
-      - name: Run the SDK suite and check consumers on the declared Node floor when CI is unavailable
-        id: floor
-        if: steps.ci.outputs.reused == 'false' && steps.candidate.outputs.skipped != 'true'
+          install: false
+          runtime: node@22.22.2
+      - name: Test the SDK and consumers on the minimum Node 22 release
+        id: floor_22
+        if: *fallback
         working-directory: projects
-        run: |
+        run: &floor_checks |
           pnpm --filter @neontechspace/fluxerly test
           pnpm --filter @neontechspace/fluxerly test:examples
           pnpm --filter @neontechspace/fluxerly test:package
           pnpm --filter @neontechspace/fluxerly test:npm --candidate "$RUNNER_TEMP/release-candidate"
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        id: setup_24
+        if: *fallback
+        with:
+          working-directory: projects
+          install: false
+          runtime: node@24.15.0
+      - name: Test the SDK and consumers on the minimum Node 24 release
+        id: floor_24
+        if: *fallback
+        working-directory: projects
+        run: *floor_checks
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        id: setup_26
+        if: *fallback
+        with:
+          working-directory: projects
+          install: false
+          runtime: node@26.13.0
+      - name: Test the SDK and consumers on the minimum Node 26 release
+        id: floor_26
+        if: *fallback
+        working-directory: projects
+        run: *floor_checks
       - name: Retain the immutable candidate
         id: artifact
         if: steps.candidate.outputs.skipped != 'true'
@@ -177,7 +201,7 @@ jobs:
           # Skipped steps are the validation this run did not need: Reused npm release checks replace the SDK and release
           # tooling checks
           checks: >-
-            {"SDK and release tooling checks": "workspace", "Workspace scripts lint": "scripts", "Build from the checked source": "build", "Candidate snapshot and preparation": "candidate", "Candidate tarball install": "npm", "Node floor suite and consumers": "floor", "Candidate kept as an artifact": "artifact"}
+            {"SDK and release tooling checks": "workspace", "Workspace scripts lint": "scripts", "Build from the checked source": "build", "Candidate snapshot and preparation": "candidate", "Candidate tarball install": "npm", "Node 22 suite and consumers": "floor_22", "Node 24 suite and consumers": "floor_24", "Node 26 suite and consumers": "floor_26", "Candidate kept as an artifact": "artifact"}
           results: '{"workspace": "${{ runner.temp }}/workspace-checks.json"}'
           details: >-
             {"Candidate version": ${{ toJSON(steps.candidate.outputs.version) }}, "Candidate channel": ${{ toJSON(steps.candidate.outputs.channel) }}, "Candidate SHA256": ${{ toJSON(steps.candidate.outputs.checksum) }}, "Candidate source": ${{ toJSON(steps.candidate.outputs.source) }}, "Preparation run ID": ${{ toJSON(github.run_id) }}, "Candidate retention": ${{ toJSON(steps.artifact.outcome == 'success' && '90 days after upload' || '') }}, "Source validation": ${{ toJSON(steps.ci.outputs.reused == 'true' && 'Reused exact-source npm release checks' || 'Full preparation checks') }}, "Reused Check run": ${{ toJSON(steps.ci.outputs.run_url) }}, "No-change reason": ${{ toJSON(steps.candidate.outputs.reason) }}}

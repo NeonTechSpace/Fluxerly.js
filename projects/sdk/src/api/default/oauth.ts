@@ -256,7 +256,7 @@ export interface OAuthClient extends AsyncDisposable {
      */
     shutdown(): ResultAsync<void, never>
     /**
-     * Shut down this client and wait for cleanup, as `await using` does at the end of a block.
+     * Shut down this client and wait for cleanup, as `await using` does on Node.js 24 and newer.
      * Unexpected cleanup failures reject with SdkDefect, as shutdown does
      */
     [Symbol.asyncDispose](): Promise<void>

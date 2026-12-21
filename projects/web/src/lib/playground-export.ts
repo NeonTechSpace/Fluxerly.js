@@ -908,14 +908,14 @@ function starterTestContent(
           ? "the bot answers its commands"
           : "the bot starts (startup only, no command or event was checked)"
     const hooks = /\b(?:simulateWorld\b|configureSimulate\b|world\s*:)/.test(stripJsSource(options.code, true))
-    const create = useEffect ? "const testBot = yield*" : "await using testBot ="
     const setup = hooks
         ? `const { world, options, install } = ${useEffect ? "yield* Effect.promise(offlineSetup)" : "await offlineSetup()"}`
         : `const world = createTestWorld({\n    ${previewRole}\n})`
     const clockOptions = clock ? `, ${useEffect ? "" : 'clock: "manual", '}heartbeatIntervalMs: 86_400_000` : ""
     const body = [
         setup,
-        `${create} createTestBot({ ...${hooks ? "options" : "bot"}, world${clockOptions} })`,
+        `const testBot = ${useEffect ? "yield* " : ""}createTestBot({ ...${hooks ? "options" : "bot"}, world${clockOptions} })`,
+        ...(useEffect ? [] : ["t.after(() => testBot.shutdown())"]),
         ...(hooks ? [
             useEffect
                 ? 'if (typeof install === "function") yield* Effect.promise(async () => install(testBot.rest, world))'
@@ -943,7 +943,7 @@ ${useEffect ? 'import { Effect } from "effect"\n' : ""}${useEffect && clock ? 'i
 import ${importClause} from "./${botFile}"
 ${hooks ? `import * as entry from "./${botFile}"\n` : ""}
 ${hooks ? fixtureSetup(isJs) : ""}// The in-memory Fluxer needs no token or network
-test("${title}", async () => {
+test("${title}", async (${useEffect ? "" : "t"}) => {
 ${run}
 })
 `
@@ -957,7 +957,9 @@ function projectReadme(scope: TestScope, botFile: string, { example, scenario }:
     const intro = [
         "# Fluxerly.js Playground",
         "",
-        "Review the downloaded code first. Use Node.js 26.13 or newer and run `npm install` in this folder to install the dependencies",
+        "The latest Node.js 26 LTS patch is recommended. For Node.js 22 or 24, check the selected SDK version's `engines.node` range. Older SDK versions may require Node.js 26",
+        "",
+        "Review the downloaded code, then run `npm install` in this folder to install the dependencies",
         "",
         "## Offline",
         "",

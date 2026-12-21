@@ -22,6 +22,7 @@ Use **Download Starter** for the project and example tests. Open **Share** to re
 
 ## Test locally with Node.js
 
+Use the latest Node.js 26 LTS patch for new bots. Node.js 22 from 22.22.2, 24 from 24.15.0 and 26 from 26.13.0 are supported through [end of life](https://fluxerly.neontechspace.com/docs/support-and-compatibility/).
 The commands below use the SDK version described here. Check the [changelog](https://fluxerly.neontechspace.com/docs/changelog/) when using a different version
 
 ```sh
@@ -38,7 +39,7 @@ The local Playground reloads on save. Switch channels, simulate a member joining
 
 ## Choose an API
 
-Both APIs share the same gateway and HTTP client. Projects use Node.js 26.13 or newer, ESM and TypeScript 7 for type checking
+Both APIs share the same gateway and HTTP client. Projects use ES modules and TypeScript 7 for type checking
 
 | API                       | Import                                   | Application style                                                                              |
 | ------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -86,7 +87,7 @@ Fluxer moves fast, and Fluxerly keeps pace. Two channels fit different bots:
 - **Stable:** Releases that passed every check, for bots that value calm
 - **Nightly:** The newest changes as they land, for bots that want them first
 
-Building and running a bot requires Node.js 26.13.0 or newer (`>=26.13.0`). Repository CI also tests newer Node.js LTS releases without raising that minimum unless Fluxerly requires a newer Node.js feature. JavaScript needs no compiler. Use TypeScript 7 to check types or compile TypeScript code, with `@types/node` as a development dependency
+Check the installed SDK's `engines.node` range when using an older release. JavaScript needs no compiler. Use TypeScript 7 to check types or compile TypeScript code, with `@types/node` as a development dependency
 
 Install the Stable channel with npm, pnpm or Bun:
 

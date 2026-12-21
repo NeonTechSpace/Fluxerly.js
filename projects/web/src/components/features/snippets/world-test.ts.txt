@@ -3,9 +3,10 @@ import { test } from "node:test"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
 import { botOptions } from "./bot-options.ts"
 
-test("personas, reactions, one-shot faults and gateway commands", async () => {
+test("personas, reactions, one-shot faults and gateway commands", async (t) => {
     const world = createTestWorld()
-    await using bot = createTestBot({ ...botOptions, world })
+    const bot = createTestBot({ ...botOptions, world })
+    t.after(() => bot.shutdown())
     await bot.ready()
 
     const [reply] = await bot.say("!ping", { persona: "member" })

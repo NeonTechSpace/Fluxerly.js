@@ -14,14 +14,14 @@ function createReportingBot(reported, world = createTestWorld(simulateWorld)) {
     })
 }
 
-test("!ping and !greet reply", async () => {
+test("!ping and !greet reply", async (t) => {
     const reported = []
-    await using testBot = createReportingBot(reported)
+    const testBot = createReportingBot(reported)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const ping = await testBot.say("!ping")
     const greet = await testBot.say("!greet Ada Lovelace")
-    // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
     assert.deepEqual(
@@ -35,10 +35,11 @@ test("!ping and !greet reply", async () => {
     )
 })
 
-test("!greet waits for its five-second cooldown", async () => {
+test("!greet waits for its five-second cooldown", async (t) => {
     const reported = []
     // The manual clock moves only when the test advances it, so the cooldown ends without waiting five seconds
-    await using testBot = createReportingBot(reported)
+    const testBot = createReportingBot(reported)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     await testBot.say("!greet Ada")
@@ -56,10 +57,11 @@ test("!greet waits for its five-second cooldown", async () => {
     )
 })
 
-test("!announce posts a card for moderators and denies ordinary members", async () => {
+test("!announce posts a card for moderators and denies ordinary members", async (t) => {
     const reported = []
 
-    await using testBot = createReportingBot(reported)
+    const testBot = createReportingBot(reported)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
     const denied = await testBot.say("!announce The server moves on Friday", { persona: "member" })
     const allowed = await testBot.say("!announce The server moves on Friday", { persona: "moderator" })
@@ -72,11 +74,12 @@ test("!announce posts a card for moderators and denies ordinary members", async 
     })
 })
 
-test("a new member receives a welcome in the simulated channel", async () => {
+test("a new member receives a welcome in the simulated channel", async (t) => {
     const world = createTestWorld(simulateWorld)
     const reported = []
     const newcomer = world.personas.member
-    await using testBot = createReportingBot(reported, world)
+    const testBot = createReportingBot(reported, world)
+    t.after(() => testBot.shutdown())
     await testBot.ready()
     testBot.emit("GUILD_MEMBER_ADD", newcomer.member)
     await testBot.idle()

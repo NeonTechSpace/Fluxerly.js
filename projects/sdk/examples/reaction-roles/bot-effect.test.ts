@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Effect } from "effect"
+import * as Effect from "effect/Effect"
 import { createTestWorld, createTestBot, type TestBot } from "@neontechspace/fluxerly/effect/testing"
 import { simulateWorld, configureSimulate } from "./bot-effect.ts"
 

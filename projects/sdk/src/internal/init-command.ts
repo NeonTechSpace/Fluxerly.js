@@ -14,6 +14,7 @@ import { createInterface } from "node:readline/promises"
 import { AgentsSectionError } from "./agents-section.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { maskText } from "./masking.js"
+import { isSupportedNodeVersion, nodeEngineRange } from "./node-support.js"
 import {
     createCliErrorWriter,
     createCliTheme,
@@ -514,22 +515,10 @@ export interface InitEnvironment extends InitStreams {
     readonly run?: CommandRunner
 }
 
-const deferNodeVersionCheckKey = Symbol.for("fluxerly.internal.deferNodeVersionCheck")
-
-async function unsupportedNodeWarning(nodeVersion: string | undefined): Promise<string | undefined> {
+function unsupportedNodeWarning(nodeVersion: string | undefined): string | undefined {
     const found = nodeVersion ?? process.versions.node
-    const store = globalThis as Record<symbol, unknown>
-    const previous = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 0
-    store[deferNodeVersionCheckKey] = previous + 1
-    try {
-        const { isSupportedNodeVersion, minimumNode } = await import("./node-version.js")
-        if (isSupportedNodeVersion(found) !== false) return undefined
-        return `Warning: Node.js ${found} is older than Node.js ${minimumNode.major}.${minimumNode.minor}. Upgrade to Node.js ${minimumNode.major}.${minimumNode.minor} or newer before running the bot`
-    } finally {
-        const current = typeof store[deferNodeVersionCheckKey] === "number" ? store[deferNodeVersionCheckKey] : 1
-        if (current <= 1) delete store[deferNodeVersionCheckKey]
-        else store[deferNodeVersionCheckKey] = current - 1
-    }
+    if (isSupportedNodeVersion(found) !== false) return undefined
+    return `Warning: Node.js ${found} does not meet ${nodeEngineRange}. Install the latest Node.js LTS before running the bot`
 }
 
 function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager): string | undefined {
@@ -728,7 +717,7 @@ export async function runInit(
         )
     const agentToolNote = detectUnlinkedAgentTools(targetProject, manager)
     if (agentToolNote !== undefined) printWarn(agentToolNote)
-    const nodeWarning = await unsupportedNodeWarning(environment.nodeVersion)
+    const nodeWarning = unsupportedNodeWarning(environment.nodeVersion)
 
     const commands = installCommands(manager, template, release)
     if (!parsed.install) {

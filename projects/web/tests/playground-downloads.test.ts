@@ -9,9 +9,43 @@ import {
     loadCompleteBotTest,
 } from "../src/islands/playground-presets.ts"
 import { createStarterProject } from "../src/lib/playground-export.ts"
+import { createNodeTestRunner } from "../src/playground-runtime/shims/node-test-assert.ts"
 import { runDownloads } from "./support/playground-downloads.ts"
 
 const readExample = (path: string) => readFile(new URL(`../../sdk/examples/${path}`, import.meta.url), "utf8")
+
+test("the Playground waits for shutdown and keeps the original test failure when cleanup also fails", async () => {
+    for (const failure of [undefined, new Error("assertion failed")]) {
+        const order: string[] = []
+        const cleanupError = new Error("shutdown failed")
+        const runner = createNodeTestRunner((level) => order.push(level))
+        await runner.module.test("example", (t) => {
+            t.after(async () => {
+                await Promise.resolve()
+                order.push("cleanup")
+                throw cleanupError
+            })
+            if (failure) throw failure
+        })
+        await assert.rejects(runner.runAll(), (error) => error === (failure ?? cleanupError))
+        assert.deepEqual(order, ["cleanup", "error"])
+    }
+})
+
+test("downloaded replay tests shut the bot down even when a reply is missing", () => {
+    const { files, scope } = createStarterProject({
+        mode: "default",
+        filename: "bot.js",
+        code: "export let closed = 0\nexport const bot = { teardown() { closed += 1 } }",
+        scenario: [{ persona: "member", content: "!ping", replies: [{ content: "Pong!" }] }],
+    })
+    assert.equal(scope, "behavior")
+    files["bot.test.js"] += `
+import { closed } from "./bot.js"
+test("shutdown completed", () => assert.equal(closed, 1))
+`
+    runDownloads(new Map([["replay", files]]), 1)
+})
 
 test("complete bot downloads run their shipped tests offline and keep edits that break ticket privacy", async () => {
     const downloads = new Map<string, Record<string, string>>()

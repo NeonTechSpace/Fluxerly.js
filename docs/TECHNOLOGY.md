@@ -10,7 +10,7 @@ Use [the repository guide](/docs/REPOSITORY.md) for setup and file locations
 | Package | One published package (`@neontechspace/fluxerly`) with internal module boundaries |
 | Language | TypeScript 7 |
 | Module format | ECMAScript modules (ESM) |
-| Runtime | Minimum Node.js 26.13.0 (`>=26.13.0`), with repository checks also running on the development pin in [projects/.node-version](/projects/.node-version) |
+| Runtime | All maintained [Node.js LTS lines](/docs/TECHNOLOGY.md#support-policy), with repository tooling pinned in [projects/.node-version](/projects/.node-version) |
 | Internal implementation | Effect 4 |
 | WebSocket transport | The `ws` library, kept behind internal SDK boundaries |
 | Public entry points | Default JavaScript/TypeScript and Effect, sharing one implementation |
@@ -25,15 +25,13 @@ The SDK supports JavaScript and TypeScript 7.
 TypeScript 6 and earlier are outside the SDK's support policy.
 JavaScript consumers do not need a TypeScript installation
 
-Bots require Node.js 26.13.0 or newer, the first Node.js 26 Active LTS release.
-The repository's tested development version in [projects/.node-version](/projects/.node-version) can move ahead within the supported Node.js release line or to a newer LTS release without raising the minimum Node.js version required to build or run a bot.
-That minimum rises only when Fluxerly requires a feature or bug fix from a newer Node.js release, or when support moves to the latest Active LTS line.
-Use current security updates within the supported Node.js release line
+Use the latest patch of the newest LTS for new bots. The SDK also supports maintained older LTS lines. The minimum versions in [the package manifest](/projects/sdk/package.json) allow the shipped examples and their TypeScript files to run directly and match the Node.js versions supported by the npm 12 installation checks on Node.js 22 and 24
 
 ### Support policy
 
-- Node.js support targets only the latest Active LTS release line (currently Node.js 26, starting at `26.13.0`)
-- Raising the minimum Node.js version happens only when Fluxerly requires a feature or bug fix from a newer release, or when support moves to the latest Active LTS line, and is a breaking change that increases MAJOR
+- Support every Active LTS and Maintenance LTS line in the [Node.js release schedule](https://github.com/nodejs/Release#release-schedule). Add a line when it enters LTS and keep it in the [support table](/projects/web/content/guides/support-and-compatibility.md) until end of life. Newer runtimes may load before they qualify for support
+- Test each line's minimum and the development pin. Updating the development pin alone never changes bot requirements
+- At end of life, retire the line from support. Raising a minimum or rejecting a previously accepted runtime requires a MAJOR release. Published versions do not change their runtime checks based on the date
 - The Effect peer accepts releases of one Effect major starting at the supported minimum, independently of the development dependency. Raising that minimum happens only when Fluxerly requires a feature or bug fix from a newer Effect release, and raising it or changing the Effect major is a breaking change that increases MAJOR
 
 ### Versioning and release stages
@@ -193,7 +191,7 @@ Documentation placement and the public API documentation completion gate are in 
 | Git line endings | [Git attributes](/.gitattributes) |
 | License | [Apache-2.0](/LICENSE) for the SDK, website code and authored documentation |
 
-The development Node version is pinned in `.node-version` for contributor and CI runs and does not define the minimum Node.js version required to build a bot. Updating `.node-version` to a newer LTS release keeps the SDK's consumer floor unchanged unless Fluxerly requires a feature or bug fix from that release or support moves to the latest Active LTS line
+The development pin follows the newest LTS patch independently of the [supported bot runtimes](/docs/TECHNOLOGY.md#support-policy)
 
 The workspace declares the pnpm range `>=12 <13` through `devEngines.packageManager` in [projects/package.json](/projects/package.json).
 The shared lockfile records the resolved pnpm version, which is reused while it satisfies that range.

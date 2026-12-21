@@ -88,18 +88,22 @@ export const clientApp = `import { createClient } from "@neontechspace/fluxerly"
 const stop = new AbortController()
 process.once("SIGINT", () => stop.abort())
 
-await using client = createClient({
+const client = createClient({
     token: process.env.FLUXER_BOT_TOKEN,
 })
-client.on("messageCreate", (message, signal) => {
-    if (message.author.isBot) return
-    if (message.content !== "!ping") return
-    return client.messages.reply(message, "Pong!", { signal })
-})
-const result = await client.run({ signal: stop.signal })
-if (result.isErr() && result.error._tag !== "CancelledError") {
-    console.error(result.error.message)
-    process.exitCode = 1
+try {
+    client.on("messageCreate", (message, signal) => {
+        if (message.author.isBot) return
+        if (message.content !== "!ping") return
+        return client.messages.reply(message, "Pong!", { signal })
+    })
+    const result = await client.run({ signal: stop.signal })
+    if (result.isErr() && result.error._tag !== "CancelledError") {
+        console.error(result.error.message)
+        process.exitCode = 1
+    }
+} finally {
+    await client.shutdown()
 }`
 
 // The FluxerClient example from the SDK's declarations, with shorter lines

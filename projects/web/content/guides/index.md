@@ -4,7 +4,7 @@ navTitle: "Overview"
 description: "Try a Fluxerly.js (FluxerlyJS) bot without a token, test channel access and download a working project in JavaScript, TypeScript or Effect"
 ---
 
-The Playground runs in a browser. Local projects use ES modules and Node.js 26.13 or newer
+The Playground runs in a browser. Local projects use ES modules and a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements)
 
 1. [Send a ping in the Playground](/playground/#commands) without a token or [open a private ticket](/playground/#tickets) and switch members to check access
 2. Pick a [complete example bot](/docs/examples/), download the starter ZIP with its tests and follow the [quick start](/docs/quick-start/) to run it locally

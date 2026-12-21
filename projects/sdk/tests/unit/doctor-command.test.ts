@@ -12,7 +12,7 @@ import {
     type DoctorJsonReport,
 } from "../../src/internal/doctor-command.js"
 import { pinnedFluxerCommit } from "../../src/internal/fluxer-pin.js"
-import { isSupportedNodeVersion, minimumNode } from "../../src/internal/node-version.js"
+import { nodeEngineRange } from "../../src/internal/node-support.js"
 import { writeStarterProject } from "../../src/internal/starter-project.js"
 import { captureCliStreams, createFakeInstalledSdk, sdkRoot, sdkVersion, useTempDirs } from "../support/cli-harness.js"
 
@@ -57,17 +57,18 @@ function inspectTsConfig(tsConfigContent: string | Record<string, unknown>) {
     return inspectProject(project, sdkRoot, "26.13.1")
 }
 
-describe("node-version helpers shared by doctor and CLI", () => {
-    test("exports minimumNode and isSupportedNodeVersion", () => {
-        expect(minimumNode).toEqual({ major: 26, minor: 13 })
-        expect(isSupportedNodeVersion("26.13.0")).toBe(true)
-        expect(isSupportedNodeVersion("v26.13.1")).toBe(true)
-        expect(isSupportedNodeVersion("27.0.0")).toBe(true)
-        expect(isSupportedNodeVersion("26.12.9")).toBe(false)
-        expect(isSupportedNodeVersion("22.12.0")).toBe(false)
-        expect(isSupportedNodeVersion("not-a-version")).toBeUndefined()
-        expect(isSupportedNodeVersion(undefined)).toBeUndefined()
-    })
+test("doctor checks each Node.js line and distinguishes outdated releases from unknown versions", () => {
+    const project = createHealthyProject()
+    const check = (node: string) => inspectProject(project, sdkRoot, node).checks.find((item) => item.id === "node")
+    for (const node of ["22.22.2", "24.15.0", "26.13.0"]) expect(check(node)?.status, node).toBe("pass")
+    for (const node of ["22.22.1", "24.14.9", "25.0.0"]) {
+        expect(check(node), node).toMatchObject({
+            status: "fail",
+            message: expect.stringContaining(nodeEngineRange),
+            fix: expect.stringContaining("https://nodejs.org"),
+        })
+    }
+    expect(check("not-a-version")).toMatchObject({ status: "warn", fix: expect.stringContaining(nodeEngineRange) })
 })
 
 describe("fluxerly doctor .gitignore security checks", () => {
@@ -766,10 +767,9 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
         expect(runDoctor(["--fix"], { project, packageRoot: sdkRoot, ...badFlag })).toBe("usage")
         expect(badFlag.stderr()).toContain("--fix")
 
-        const unparseableNode = inspectProject(project, sdkRoot, "not-a-version")
-        expect(unparseableNode.checks.find((item) => item.id === "node")?.fix).toContain("26.13.0")
-        expect(unparseableNode.checks.find((item) => item.id === "agents")?.fix).toContain("pnpm exec fluxerly agents")
-        expect(unparseableNode.checks.find((item) => item.id === "env-token")?.fix).toContain("FLUXER_BOT_TOKEN")
+        const report = inspectProject(project, sdkRoot, "24.15.0")
+        expect(report.checks.find((item) => item.id === "agents")?.fix).toContain("pnpm exec fluxerly agents")
+        expect(report.checks.find((item) => item.id === "env-token")?.fix).toContain("FLUXER_BOT_TOKEN")
 
         // --json stays pure JSON with zero ANSI even on a truecolor TTY
         const ttyJson = captureCliStreams({ isTTY: true, columns: 80, rows: 24, depth: 24 })

@@ -52,8 +52,12 @@ export interface DescribeErrorOptions {
  * import { createClient, describeError, orThrow } from "@neontechspace/fluxerly"
  *
  * try {
- *     await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
- *     orThrow(await client.run())
+ *     const client = createClient({ token: process.env.FLUXER_BOT_TOKEN })
+ *     try {
+ *         orThrow(await client.run())
+ *     } finally {
+ *         await client.shutdown()
+ *     }
  * } catch (error) {
  *     // Configuration errors, connection failures and SDK defects all print with their cause chain
  *     console.error(describeError(error))

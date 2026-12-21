@@ -23,8 +23,12 @@ export async function sendWebhookMessage(
     credentials: WebhookClientOptions,
     content: string,
 ) {
-    await using webhook = createWebhookClient(credentials)
-    return await webhook.send(content)
+    const webhook = createWebhookClient(credentials)
+    try {
+        return await webhook.send(content)
+    } finally {
+        await webhook.shutdown()
+    }
 }
 ```
 
@@ -34,8 +38,12 @@ Or build the client straight from a webhook URL (including self-hosted origins):
 import { createWebhookClient } from "@neontechspace/fluxerly"
 
 export async function sendToWebhookUrl(url: string, content: string) {
-    await using webhook = createWebhookClient.fromUrl(url)
-    return await webhook.send(content)
+    const webhook = createWebhookClient.fromUrl(url)
+    try {
+        return await webhook.send(content)
+    } finally {
+        await webhook.shutdown()
+    }
 }
 ```
 
@@ -45,7 +53,7 @@ Webhook sends through the SDK explicitly disable notifications unless `allowedMe
 
 Webhook edits recalculate mentions without sending notifications. The SDK selects none by default, even when changing only flags. Pass `allowedMentions: { users: [userId] }` to keep a user mentioned in the text. Combining `everyone: true` with a list of users or roles fails before the edit is sent
 
-The `await using` declaration shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
+The `finally` block shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
 
 <details>
 <summary>Follower webhooks and unknown kinds</summary>
@@ -144,7 +152,7 @@ Every step runs on the application server, which holds the client secret. The Ef
 | List the user's connected accounts | [`fetchConnections`](/docs/api/js-ts/oauth/#oauthclient-fetchconnections) |
 | Check whether a token is still active, with the client secret | [`introspect`](/docs/api/js-ts/oauth/#oauthclient-introspect) |
 | Call any compile-time checked OAuth2 route or a raw delegated user route | [`call`](/docs/api/js-ts/oauth/#oauthclient-call) or [`request`](/docs/api/js-ts/oauth/#oauthclient-request), as [reading with a user token](/docs/webhooks-and-oauth/#reading-with-a-user-token) shows |
-| Stop the client and release its copy of the secret | [`shutdown`](/docs/api/js-ts/oauth/#oauthclient-shutdown), or `await using` |
+| Stop the client and release its copy of the secret | [`shutdown`](/docs/api/js-ts/oauth/#oauthclient-shutdown), or `await using` on Node.js 24 and 26 |
 
 ## Create a user-consent URL
 
@@ -162,16 +170,20 @@ export async function prepareOAuthAuthorization(
     redirectUri: string,
     state: string,
 ) {
-    await using client = oauth.create(config)
-    const pkce = oauth.createPkce()
-    const authorization = await client.authorizationUrl({
-        redirectUri,
-        scopes: [OAuthScopes.Identify],
-        state,
-        codeChallenge: pkce.challenge,
-    })
+    const client = oauth.create(config)
+    try {
+        const pkce = oauth.createPkce()
+        const authorization = await client.authorizationUrl({
+            redirectUri,
+            scopes: [OAuthScopes.Identify],
+            state,
+            codeChallenge: pkce.challenge,
+        })
 
-    return authorization.map((url) => ({ url, codeVerifier: pkce.verifier }))
+        return authorization.map((url) => ({ url, codeVerifier: pkce.verifier }))
+    } finally {
+        await client.shutdown()
+    }
 }
 ```
 
@@ -197,12 +209,16 @@ export async function exchangeValidatedOAuthCode(
     code: string,
     codeVerifier: string,
 ) {
-    await using client = oauth.create(config)
-    return await client.exchangeCode({
-        code,
-        redirectUri,
-        codeVerifier,
-    })
+    const client = oauth.create(config)
+    try {
+        return await client.exchangeCode({
+            code,
+            redirectUri,
+            codeVerifier,
+        })
+    } finally {
+        await client.shutdown()
+    }
 }
 ```
 
@@ -252,7 +268,7 @@ For `call` and `request`, check the returned status and validate the body before
 
 ## Wire it up
 
-A webhook client lives beside `runBot`, not inside it. Create it once before starting the bot, use it from commands or handlers, and let `await using` shut it down after the bot stops. This bot posts `!announce <text>` through the webhook for members who can manage webhooks in the webhook's channel. The permission guard checks the channel of the incoming message, so the second guard accepts the command only in that channel
+Create the webhook client once before starting `runBot`, use it from commands or handlers and shut it down in `finally` when the bot stops. This bot posts `!announce <text>` through the webhook for members who can manage webhooks in the webhook's channel. The permission guard checks the channel of the incoming message, so the second guard accepts the command only in that channel
 
 ```ts
 import { createWebhookClient, guards, runBot } from "@neontechspace/fluxerly"
@@ -260,33 +276,36 @@ import { createWebhookClient, guards, runBot } from "@neontechspace/fluxerly"
 const id = process.env.FLUXER_WEBHOOK_ID
 const token = process.env.FLUXER_WEBHOOK_TOKEN
 if (!id || !token) throw new Error("Set FLUXER_WEBHOOK_ID and FLUXER_WEBHOOK_TOKEN")
-await using webhook = createWebhookClient({ id, token })
-
-await runBot({
-    token: process.env.FLUXER_BOT_TOKEN,
-    commands: {
-        prefix: "!",
+const webhook = createWebhookClient({ id, token })
+try {
+    await runBot({
+        token: process.env.FLUXER_BOT_TOKEN,
         commands: {
-            announce: {
-                description: "Post an announcement through the webhook",
-                guard: [
-                    guards.requirePermissions(["ManageWebhooks"]),
-                    async ({ message, signal }) => {
-                        const target = await webhook.fetch({ signal })
-                        if (target.isErr()) throw target.error
-                        const inChannel = message.channelId === target.value.channelId
-                        return inChannel || { deny: "Send this command in the webhook's channel" }
+            prefix: "!",
+            commands: {
+                announce: {
+                    description: "Post an announcement through the webhook",
+                    guard: [
+                        guards.requirePermissions(["ManageWebhooks"]),
+                        async ({ message, signal }) => {
+                            const target = await webhook.fetch({ signal })
+                            if (target.isErr()) throw target.error
+                            const inChannel = message.channelId === target.value.channelId
+                            return inChannel || { deny: "Send this command in the webhook's channel" }
+                        },
+                    ],
+                    arguments: { text: { type: "text", rest: true } },
+                    execute: async ({ values, reply, signal }) => {
+                        const posted = await webhook.send(values.text, { signal })
+                        return posted.isErr() ? posted : reply("Announcement posted")
                     },
-                ],
-                arguments: { text: { type: "text", rest: true } },
-                execute: async ({ values, reply, signal }) => {
-                    const posted = await webhook.send(values.text, { signal })
-                    return posted.isErr() ? posted : reply("Announcement posted")
                 },
             },
         },
-    },
-})
+    })
+} finally {
+    await webhook.shutdown()
+}
 ```
 
 OAuth does not belong in the bot runner. The consent redirect and the callback are web requests, so the OAuth helpers run in the application's web server, which can be a separate process from the bot. Create the OAuth client there, and pass anything the bot needs to know through the application's own storage

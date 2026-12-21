@@ -185,9 +185,10 @@ import { test } from "node:test"
 import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
 import { createBotOptions } from "./bot.ts"
 
-test("admin group enforces ManageGuild and allows owner persona", async () => {
+test("admin group enforces ManageGuild and allows owner persona", async (t) => {
     const world = createTestWorld()
-    await using testBot = createTestBot({ ...createBotOptions(), world })
+    const testBot = createTestBot({ ...createBotOptions(), world })
+    t.after(() => testBot.shutdown())
     await testBot.ready()
 
     const denied = await testBot.say("!admin status", { persona: "member" })

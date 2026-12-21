@@ -195,17 +195,22 @@ A [collector](/docs/glossary/#collector) can gather several messages even when t
 import { orThrow, type Client } from "@neontechspace/fluxerly"
 
 export async function collectIdeas(client: Client, channelId: string, userId: string) {
-    await using collector = client.messages.collect(channelId, {
+    const collector = client.messages.collect(channelId, {
         filter: (message) => message.author.id === userId && !message.author.isBot,
         maxMessages: 3,
         timeoutMs: 30_000,
     })
-    orThrow(await client.messages.send(channelId, "Send up to three ideas, one message each"))
-    return orThrow(await collector.result()).messages.map((message) => message.content)
+    try {
+        orThrow(await client.messages.send(channelId, "Send up to three ideas, one message each"))
+        return orThrow(await collector.result()).messages.map((message) => message.content)
+    } finally {
+        collector.close()
+        await collector.result()
+    }
 }
 ```
 
-The collector returns any messages it gathered before the timeout. The `await using` declaration closes it even when sending fails
+The collector returns any messages it gathered before the timeout. The `finally` block closes the collector and waits for cleanup even when sending fails
 
 <details>
 <summary>When does a collector fail?</summary>
@@ -223,7 +228,7 @@ Use an existing bot message as the target. Start this helper before inviting the
 import { orThrow, type Client, type MessageReference } from "@neontechspace/fluxerly"
 
 export async function waitForConfirmation(client: Client, message: MessageReference, userId: string) {
-    await using collector = client.messages.collectReactions(message, {
+    const collector = client.messages.collectReactions(message, {
         emoji: "✅",
         filter: (reaction) => reaction.userId === userId,
         maxReactions: 1,
@@ -270,14 +275,19 @@ Fluxerly exposes typed gateway commands and decoded reply events for forum unrea
 import type { Client } from "@neontechspace/fluxerly"
 
 export async function inspectForumUnreads(client: Client, guildId: string, channelId: string, postIds: readonly string[]) {
-    await using subscription = client.subscribe("forumUnreads", { includeContext: true })
-    const sent = await client.gateway.requestForumUnreads({
-        guildId,
-        channelId,
-        threads: postIds.map((threadId) => ({ threadId })),
-    })
-    if (sent.isErr()) return sent
-    return await subscription.next()
+    const subscription = client.subscribe("forumUnreads", { includeContext: true })
+    try {
+        const sent = await client.gateway.requestForumUnreads({
+            guildId,
+            channelId,
+            threads: postIds.map((threadId) => ({ threadId })),
+        })
+        if (sent.isErr()) return sent
+        return await subscription.next()
+    } finally {
+        subscription.close()
+        await subscription.waitForClose()
+    }
 }
 ```
 

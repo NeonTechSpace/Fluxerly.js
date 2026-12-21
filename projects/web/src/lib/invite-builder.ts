@@ -188,22 +188,22 @@ export function buildInviteCodeSnippet({
         const instanceConfig = instanceOrigin.startsWith("http://")
             ? `{ url: ${JSON.stringify(instanceOrigin)}, allowInsecure: true }`
             : `{ url: ${JSON.stringify(instanceOrigin)} }`
-        if (orderedNames.length === 0) {
-            return [
-                'import { createClient, orThrow } from "@neontechspace/fluxerly"',
-                "",
-                `await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN, instance: ${instanceConfig} })`,
-                "const instance = orThrow(await client.instance.resolve())",
-                `const url = instance.links.installation(${quotedId})`,
-            ].join("\n")
-        }
+        const withPermissions = orderedNames.length > 0
         return [
-            'import { createClient, orThrow, permissionBits } from "@neontechspace/fluxerly"',
+            `import { createClient, orThrow${withPermissions ? ", permissionBits" : ""} } from "@neontechspace/fluxerly"`,
             "",
-            `await using client = createClient({ token: process.env.FLUXER_BOT_TOKEN, instance: ${instanceConfig} })`,
-            "const instance = orThrow(await client.instance.resolve())",
-            `const permissions = permissionBits.from([${namesList}])`,
-            `const url = instance.links.installation(${quotedId}, { permissions })`,
+            "async function buildInvite() {",
+            `    const client = createClient({ token: process.env.FLUXER_BOT_TOKEN, instance: ${instanceConfig} })`,
+            "    try {",
+            "        const instance = orThrow(await client.instance.resolve())",
+            ...(withPermissions ? [`        const permissions = permissionBits.from([${namesList}])`] : []),
+            `        return instance.links.installation(${quotedId}${withPermissions ? ", { permissions }" : ""})`,
+            "    } finally {",
+            "        await client.shutdown()",
+            "    }",
+            "}",
+            "",
+            "const url = await buildInvite()",
         ].join("\n")
     }
     if (orderedNames.length === 0) {
