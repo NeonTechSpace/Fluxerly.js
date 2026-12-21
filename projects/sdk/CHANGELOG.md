@@ -1,5 +1,59 @@
 # @neontechspace/fluxerly
 
+## 1013.0.0
+
+### Major Changes
+
+- 1a17ff2: ### Recognize link previews in received messages
+
+    Both clients now expose `MessageFlags.EmbedsFromLinks` (512). Fluxer sets this bit when it generates previews from links in the message. Removing those links can also remove the previews
+
+    Exhaustive switches or records over `MessageFlag` must handle 512. Check the bit with `(message.flags & MessageFlags.EmbedsFromLinks) !== 0` on a full message. Leave this server-managed bit out of sends and edits
+
+- 8125a9f: ### Run bots on any maintained Node.js LTS line
+
+    The SDK, CLI, starters and downloaded tests support Node.js 22 from 22.22.2, 24 from 24.15.0 and 26 from 26.13.0. Use the latest Node.js 26 patch for new bots. Each LTS line stays supported until end of life. The runtime checks exclude Node.js prereleases, matching the package engine range
+
+    JavaScript and TypeScript starter tests use test cleanup hooks that run on all three lines. Effect starters load only the Effect modules they use
+
+- ea7bd9a: ### Handle rejected SDK operations in batch and panel helpers
+
+    The default bulk, preflight and panel helpers now reject with the original `SdkDefect` when a client operation rejects with one. Previously the helper could turn that rejection into an ordinary error result. Enabling partial results or `continueOnError` cannot hide the rejection
+
+    Handle unexpected rejections at the bot's error boundary. Continue checking returned results for expected failures
+
+### Minor Changes
+
+- 2a02bad: ### Match shared rate-limit grants to their responses
+
+    Both clients echo the optional `requestId` from an immediate coordinator grant in the matching report. A delayed response from another host can no longer reopen a shared bucket while the refill request is still in flight
+
+    Upgrade the coordinator and bot hosts together to use this protection. If a host disappears, the server charges its request and waits for another full refill interval before trying again. Incomplete rate information still requires a full reset
+
+    Shutdown aborts pending reports and gives the coordinator up to the configured timeout to finish cleanup. Reports do not delay ordinary requests
+
+- 1a17ff2: ### Read the token warning setting
+
+    Both clients expose the optional token warning setting on a modified `client.instance.fetchExperiments()` result. Read `result.assignments.tokenSendWarning?.enabled` to distinguish an enabled warning from a disabled or unreported one. The setting controls the Fluxer app's warning and does not filter outgoing bot messages
+
+### Patch Changes
+
+- 2a02bad: ### Keep retry delays and report failed operations accurately
+
+    Both clients honor a compressed gateway rate limit even when the socket fails before the notice finishes decoding. A missing heartbeat acknowledgement triggers recovery at the next deadline. Invalid compressed JSON follows the same bounded recovery path as text. A connection lost before the first ready event no longer counts as an outage
+
+    If the client shuts down during a shared cache lookup, all waiting callers receive the same closed-client failure as a direct read
+
+    A coordinator pause survives the requesting caller's timeout. Unrelated invite codes remain independent until Fluxer identifies a shared bucket. Health and rate-limit coordinator servers reject malformed hostnames containing a NUL character before listening
+
+    Channel batches reject responses for the wrong channel or community
+
+    Edge webhook sends and edits reject unsupported attachments, message references and server-managed flags before dispatch. Edge REST requests reject version prefixes and webhook token paths. OAuth reads reject malformed access tokens and unsupported HTTP header characters before sending a request
+
+    ### Finish test cleanup reliably
+
+    Closing a test bot stops pending setup, and early release or rejection of a held REST response no longer leaves a test waiting on shutdown. Reusing a test world releases closed gateway listeners. Long conversations avoid copying the full request history on each turn
+
 ## 1012.0.0
 
 ### Major Changes
