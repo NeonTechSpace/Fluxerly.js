@@ -158,7 +158,7 @@ Each nightly compares against the previous nightly on the same `major.minor` lin
 
 | Workflow | Trigger | Inputs and result |
 | --- | --- | --- |
-| [Check](/.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual and version-branch dispatches | Runs SDK, release tooling, website and contribution, workflow lint, changed-page browser (compared with pull request base or push start) and two-version consumer jobs in parallel. Emits `npm release checks` and `check` certificates under [Certificate reuse](/docs/RELEASING.md#certificate-reuse) and [Version-only changes](/docs/RELEASING.md#version-only-changes) |
+| [Check](/.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual and version-branch dispatches | Runs SDK, release tooling, website and contribution, workflow lint, changed-page browser (compared with pull request base or push start) and consumer jobs for the development pin and each Node.js minimum in parallel. Emits `npm release checks` and `check` certificates under [Certificate reuse](/docs/RELEASING.md#certificate-reuse) and [Version-only changes](/docs/RELEASING.md#version-only-changes) |
 | [Dependency release note](/.github/workflows/dependabot-changeset.yml) | Passing Check on a same-repository Dependabot `sdk-runtime` pull request | No inputs. Commits a patch Changeset for eligible `ws` and `neverthrow` upgrades from trusted default-branch code and dispatches Check for the updated head |
 | [Release version PR](/.github/workflows/release-version.yml) | Manual | Inputs `source_ref` and optional `line`. Opens the Stable version pull request, or with `epoch`, a pull request that sets a new epoch as the nightly target |
 | [Release prepare](/.github/workflows/release-prepare.yml) | Twice a day for a nightly, dispatched by Check after a version change on `main` once its `npm release checks` passed, or manual | Inputs `source_ref`, optional `line` and `nightly`. Retains the candidate artifact for 90 days. Starts Release publish for any retained candidate and prints the command for recovery |
@@ -179,7 +179,7 @@ Pull request events for pull requests created or updated with `GITHUB_TOKEN` are
 
 #### Certificate reuse
 
-Check reports two certificate jobs: `npm release checks` (covering only SDK checks, release tooling checks and two-version SDK consumers, unaffected by website, contribution, workflow lint, browser or release-trigger jobs) and `check` (the required status, combining `npm release checks` with website and contribution checks, workflow lint and the browser job)
+Check reports two certificate jobs: `npm release checks` (covering only SDK checks, release tooling checks and SDK consumers on the development pin and each Node.js minimum, unaffected by website, contribution, workflow lint, browser or release-trigger jobs) and `check` (the required status, combining `npm release checks` with website and contribution checks, workflow lint and the browser job)
 
 Identical content needs each certificate once. Every Check run starts two lookup jobs (one per certificate) that compare the checked-out git tree against push and dispatched Check runs in this repository:
 
