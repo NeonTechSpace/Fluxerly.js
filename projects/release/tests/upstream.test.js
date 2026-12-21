@@ -674,6 +674,36 @@ test("OpenAPI changes are reported per endpoint and field, with wording-only edi
     )
 })
 
+test("A shared query change reaches only methods that inherit it and keeps its schema in the bot surface", () => {
+    const path = { name: "id", in: "path", required: true, schema: { type: "string" } }
+    const query = { name: "id", in: "query", schema: { $ref: "#/components/schemas/Filter" } }
+    const override = { ...query, schema: { type: "boolean" } }
+    const spec = (parameters, type) => ({
+        paths: {
+            "/items/{id}": {
+                parameters,
+                get: { security: bot },
+                post: { security: bot, parameters: [override] },
+                delete: { security: session },
+            },
+        },
+        components: { schemas: { Filter: { type } } },
+    })
+    const before = spec([path], "string")
+    const after = spec([path, query], "integer")
+    const { endpoints, schemas } = openapiChanges(before, after)
+    const details = ["+ parameters.id (query)"]
+    assert.deepEqual(endpoints.application.changed, [{ name: "GET /items/{id}", details }])
+    assert.deepEqual(endpoints.userOnly.changed, [{ name: "DELETE /items/{id}", details }])
+    assert.deepEqual(
+        schemas.application.changed.map(({ name }) => name),
+        ["Filter"],
+    )
+    assert.deepEqual(openapiChanges(after, before).endpoints.application.changed, [
+        { name: "GET /items/{id}", details: ["- parameters.id (query)"] },
+    ])
+})
+
 test("Inserted enum values, bit flags and parameters are reported alone, and experiment-gated additions are labelled", () => {
     const threads = { "x-fluxer-experiment": "channel_threads" }
     const before = JSON.parse(
@@ -767,6 +797,21 @@ test("Inserted enum values, bit flags and parameters are reported alone, and exp
         schemas.application.changed.map(({ name }) => name),
         ["ChannelType", "Flags", "Message [experiment: channel_threads]"],
     )
+})
+
+test("A path-level server change needs review even when the operation itself did not change", async () => {
+    const operation = { get: returns("User", bot) }
+    const previous = openapi({ "/users/@me": operation }, {})
+    const moved = openapi({ "/users/@me": { ...operation, servers: [{ url: "/v2" }] } }, {})
+    const report = async (after) => {
+        const { manifest, source } = upstream({
+            [pinned]: { ...document, "openapi.json": previous },
+            [current]: { ...document, "openapi.json": after },
+        })
+        return (await checkUpstream(manifest, source)).openapi
+    }
+    assert.equal((await report(moved)).formattingOnly, false)
+    assert.equal((await report(JSON.stringify(JSON.parse(previous), null, 2))).formattingOnly, true)
 })
 
 test("A gateway documentation folder reports added files and the sections they define", async () => {

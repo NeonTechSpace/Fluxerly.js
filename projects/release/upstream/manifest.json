@@ -1,11 +1,11 @@
 {
     "repository": "fluxerapp/fluxer",
     "branch": "main",
-    "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
+    "commit": "147a2e2328fbb9f122e236215b3c8f0a61058a4b",
     "files": {
         "openapi": {
             "path": "fluxer_api/src/api/openapi/openapi.json",
-            "sha256": "0fdfcc7ec6532647ad8e2a90d8187e6a11de27b6e46eb2cdd3ccb62024d35a2b"
+            "sha256": "5047db170dd2c7ab9979f3aeedc0cc93724f0a922f10a0984b9276714a3399ba"
         }
     },
     "endpointDocs": [
@@ -311,11 +311,11 @@
         },
         {
             "path": "fluxer_gateway/src",
-            "sha256": "de2389f69d95fedce97d6f7efa636d08ea8100d6626b0b784a3ca5bc5ed9512d"
+            "sha256": "090bd996b8e17c8f0381163dbaa7586b70cdeb74ad2512e661100c42d7f2c9d5"
         },
         {
             "path": "fluxer_common/js/fluxer-constants/src",
-            "sha256": "9b134d5f4eb8eb917ee9bf7372a0719d1bbe75be0f8db238113a6513fd64d27d"
+            "sha256": "43722cf354a347e524810115781041ec53d541889a04c0faa8303d6670a2c07c"
         },
         {
             "path": "fluxer_common/js/fluxer-errors/src",
@@ -327,7 +327,7 @@
         },
         {
             "path": "fluxer_common/js/fluxer-schema/src",
-            "sha256": "4738dd4bc8c892c829b07101b186b3f7d4c0936a64eabbc16a81b139fdb66de0"
+            "sha256": "08f8285fa6385016494a1e51164b7b37d94c24e6473000303e4c80517ab763f4"
         }
     ],
     "voice": [

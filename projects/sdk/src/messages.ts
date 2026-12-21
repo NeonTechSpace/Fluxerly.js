@@ -625,6 +625,8 @@ export const MessageFlags: Readonly<{
      * that role to the thread
      */
     readonly FailedToMentionSomeRolesInThread: 256
+    /** Server-managed bit indicating that Fluxer generated the message's embeds from links in its content */
+    readonly EmbedsFromLinks: 512
     /** Writable bit that suppresses push and desktop notifications */
     readonly SuppressNotifications: 4096
     /** Bit that marks a voice note, an uploaded audio file unrelated to voice channel connections. Message sends,
@@ -642,6 +644,7 @@ export const MessageFlags: Readonly<{
     SourceMessageDeleted: 8,
     HasThread: 32,
     FailedToMentionSomeRolesInThread: 256,
+    EmbedsFromLinks: 512,
     SuppressNotifications: 4096,
     VoiceMessage: 8192,
     StageEndedAutomatically: 16_777_216,

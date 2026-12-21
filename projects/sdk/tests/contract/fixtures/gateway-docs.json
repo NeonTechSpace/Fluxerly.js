@@ -1,7 +1,7 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
+        "commit": "147a2e2328fbb9f122e236215b3c8f0a61058a4b",
         "path": "fluxer_docs/src/content/docs/gateway",
         "sha256": "17625dd12edbc38c6eb2e356d0f1da86c1a983e81a0b267dd5fc8d9754a79729"
     },

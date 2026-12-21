@@ -22,7 +22,13 @@ interface ParityResult {
     readonly matrices: readonly MatrixResult[]
 }
 
+interface QueryInventory {
+    readonly botRoutes: Record<string, { readonly query: string[] }>
+    readonly oauthRoutes: Record<string, { readonly query: string[] }>
+}
+
 interface ParityModule {
+    readonly extractOpenApiContract: (spec: unknown, corrections: unknown) => QueryInventory
     readonly loadPinnedContract: (options?: {
         readonly cacheDir?: string
         readonly requireCache?: boolean
@@ -84,10 +90,10 @@ describe("unified offline Fluxer contract verifier", () => {
     })
 
     test("runs offline from the pinned snapshot when cache is absent and fails closed on requireCache or corruption", async () => {
-        const { loadPinnedContract, verifyFluxerParity } = await loadVerifier()
+        const { loadPinnedContract, verifyFluxerParity, extractOpenApiContract } = await loadVerifier()
         const sources = readJson<{
             readonly files: readonly { readonly sha256: string }[]
-            extracted: { openapi: { groupDmRecipients: { maxItems: number } } }
+            extracted: { openapi: QueryInventory & { groupDmRecipients: { maxItems: number } } }
         }>("./fixtures/fluxer-contract-sources.json")
         const tempRoot = mkdtempSync(join(tmpdir(), "fluxer-parity-cache-"))
         try {
@@ -96,15 +102,38 @@ describe("unified offline Fluxer contract verifier", () => {
             expect(snapshotResult.sourceMode).toBe("pinned-snapshot")
             expect(snapshotResult.passed).toBe(true)
 
+            // A shared query added upstream must be checked against both generated route tables
+            const route = "GET /users/@me"
+            const changed = extractOpenApiContract(
+                {
+                    paths: {
+                        "/users/@me": {
+                            parameters: [{ name: "shared_filter", in: "query", schema: { type: "string" } }],
+                            get: { security: [{ botToken: [] }, { oauth2Token: [] }] },
+                        },
+                    },
+                    components: {
+                        schemas: {
+                            CreatePrivateChannelRequest: { properties: { recipients: { type: "array", maxItems: 2 } } },
+                        },
+                    },
+                },
+                {},
+            )
+            for (const table of ["botRoutes", "oauthRoutes"] as const) {
+                expect(Object.keys(changed[table])).toEqual([route])
+                sources.extracted.openapi[table][route]!.query.push(...changed[table][route]!.query)
+            }
             // A pin update must flag changed group limits even on a checkout without the upstream cache
             sources.extracted.openapi.groupDmRecipients.maxItems++
             const sourcesPath = join(tempRoot, "changed-contract.json")
             writeFileSync(sourcesPath, JSON.stringify(sources))
             const drift = await verifyFluxerParity({ cacheDir: tempRoot, sourcesPath })
             expect(drift.passed).toBe(false)
-            expect(drift.matrices.flatMap((matrix) => matrix.errors)).toContainEqual(
-                expect.stringContaining("CreatePrivateChannelRequest.recipients"),
-            )
+            const errors = drift.matrices.flatMap((matrix) => matrix.errors)
+            expect(errors).toContainEqual(expect.stringContaining("CreatePrivateChannelRequest.recipients"))
+            for (const table of ["RestRoutes", "OAuthRestRoutes"])
+                expect(errors).toContainEqual(expect.stringContaining(` ${table} on ${route}: shared_filter`))
 
             // Strict --require-cache fails clearly with a --sync hint when cache files are missing
             await expect(loadPinnedContract({ cacheDir: tempRoot, requireCache: true })).rejects.toThrow(/--sync/)
@@ -117,6 +146,46 @@ describe("unified offline Fluxer contract verifier", () => {
             await expect(loadPinnedContract({ cacheDir: tempRoot, requireCache: false })).rejects.toThrow(/Corrupted/)
         } finally {
             rmSync(tempRoot, { recursive: true, force: true })
+        }
+    })
+
+    test("detects swapped permission, message and gateway meanings even when the numeric sets still match", async () => {
+        const { verifyFluxerParity } = await loadVerifier()
+        type Bits = Record<string, string | number>
+        const sources = readJson<{
+            extracted: {
+                constants: { Permissions: Bits; MessageFlags: Bits }
+                gateway: { tsIdentifyFlags: Bits; tsCloseCodes: Bits; gleamCloseCodes: Bits }
+            }
+        }>("./fixtures/fluxer-contract-sources.json")
+        const { constants, gateway } = sources.extracted
+        function swap(bits: Bits, first: string, second: string) {
+            const saved = bits[first]!
+            bits[first] = bits[second]!
+            bits[second] = saved
+        }
+        swap(constants.Permissions, "MANAGE_ROLES", "MANAGE_GUILD")
+        swap(constants.MessageFlags, "HAS_THREAD", "EMBEDS_FROM_LINKS")
+        swap(gateway.tsIdentifyFlags, "GUILD_VISITS", "STAGE_CHANNELS")
+        swap(gateway.tsCloseCodes, "AUTHENTICATION_FAILED", "RATE_LIMITED")
+        swap(gateway.gleamCloseCodes, "InvalidSeq", "UnknownOpcode")
+
+        const cacheDir = mkdtempSync(join(tmpdir(), "fluxer-parity-bits-"))
+        try {
+            const sourcesPath = join(cacheDir, "changed-contract.json")
+            writeFileSync(sourcesPath, JSON.stringify(sources))
+            const drift = await verifyFluxerParity({ cacheDir, sourcesPath })
+            const failures = drift.matrices.flatMap((matrix) => matrix.errors).join("\n")
+            for (const key of [
+                "MANAGE_ROLES",
+                "EMBEDS_FROM_LINKS",
+                "GUILD_VISITS",
+                "AUTHENTICATION_FAILED",
+                "InvalidSeq",
+            ])
+                expect(failures).toContain(key)
+        } finally {
+            rmSync(cacheDir, { recursive: true, force: true })
         }
     })
 

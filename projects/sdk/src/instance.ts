@@ -719,6 +719,11 @@ export interface ExperimentAssignments {
         /** Whether the experiment is enabled */
         readonly experimentEnabled: boolean
     }
+    /** Token warning assignment when supplied. This setting does not filter outgoing bot messages */
+    readonly tokenSendWarning?: {
+        /** Whether the Fluxer app warns this caller before sending a message that contains a sign-in token */
+        readonly enabled: boolean
+    }
     /** Deeply frozen raw assignment object returned by Fluxer */
     readonly raw: Readonly<Record<string, unknown>>
 }

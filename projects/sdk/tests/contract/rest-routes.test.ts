@@ -18,6 +18,7 @@ test("the generated REST route types match the upstream pin, the corrections and
             endpointDocs: manifest.endpointDocs ?? [],
             corrections: sha256(read("../../scripts/rest-routes-corrections.json").replaceAll("\r\n", "\n")),
             generator: sha256(read("../../scripts/rest-routes.js").replaceAll("\r\n", "\n")),
+            parameters: sha256(read("../../../release/upstream/openapi.js").replaceAll("\r\n", "\n")),
         }),
     )
     expect(
@@ -25,6 +26,33 @@ test("the generated REST route types match the upstream pin, the corrections and
         "Regenerate from projects/ with node sdk/scripts/rest-routes.js",
     ).toBe(expected)
     expect(generated).toContain(`${manifest.repository}@${manifest.commit}`)
+})
+
+test("shared REST parameters produce the same inputs as explicit declarations after method overrides", async () => {
+    const { restRoutesSource } = (await import(new URL("../../scripts/rest-routes.js", import.meta.url).href)) as {
+        restRoutesSource(input: unknown): { readonly text: string }
+    }
+    const path = { name: "id", in: "path", required: true, schema: { type: "string" } }
+    const query = { name: "id", in: "query", schema: { type: "integer" } }
+    const limit = { name: "limit", in: "query", schema: { type: "string" } }
+    const override = { ...limit, required: true, schema: { type: "integer" } }
+    const shared = [path, query, limit]
+    const responses = { "204": { description: "No Content" } }
+    const get = { security: [{ botToken: [] }], responses }
+    const post = { security: [{ oauth2Token: [] }], responses }
+    const generate = (item: unknown) =>
+        restRoutesSource({
+            spec: { openapi: "3.1.0", paths: { "/items/{id}": item }, components: { schemas: {} } },
+            docs: { sections: new Map() },
+            corrections: { routes: [], query: [], schemas: [] },
+            source: { repository: "fluxerapp/fluxer", commit: "0".repeat(40) },
+            stamp: "fixture",
+        })
+    const inherited = generate({ parameters: shared, get: { ...get, parameters: [override] }, post })
+    expect(inherited).toMatchObject({ routes: 1, oauthRoutes: 1 })
+    expect(inherited).toEqual(
+        generate({ get: { ...get, parameters: [path, query, override] }, post: { ...post, parameters: shared } }),
+    )
 })
 
 // The schema corrections fail closed on a name the document lacks or a change that changes nothing

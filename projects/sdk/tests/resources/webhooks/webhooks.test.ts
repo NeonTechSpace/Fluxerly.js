@@ -821,6 +821,8 @@ test.each(modes)(
             MessageFlags.VoiceMessage,
             MessageFlags.HasThread,
             MessageFlags.FailedToMentionSomeRolesInThread,
+            MessageFlags.EmbedsFromLinks,
+            MessageFlags.StageEndedAutomatically,
             MessageFlags.Crossposted | MessageFlags.SuppressEmbeds,
             -1,
             1.5,

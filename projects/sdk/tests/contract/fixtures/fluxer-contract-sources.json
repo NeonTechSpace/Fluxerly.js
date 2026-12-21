@@ -1,9 +1,9 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "02543e3f2b0352dacd34599b5f084cf54dffe545",
+    "commit": "147a2e2328fbb9f122e236215b3c8f0a61058a4b",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "0fdfcc7ec6532647ad8e2a90d8187e6a11de27b6e46eb2cdd3ccb62024d35a2b"
+        "sha256": "5047db170dd2c7ab9979f3aeedc0cc93724f0a922f10a0984b9276714a3399ba"
     },
     "files": [
         {
@@ -29,7 +29,7 @@
         {
             "key": "threadConstants",
             "path": "fluxer_common/js/fluxer-constants/src/ThreadConstants.ts",
-            "sha256": "5f8aececf5096bcc9d6223461d2a042c946f0bfc17d41661bd048d5457921cc4"
+            "sha256": "af6cae9a4b257e8e594b587aca975d6d2fe950ffa10165e20390c30e5f0f7136"
         },
         {
             "key": "threadPermissionUtils",
@@ -932,7 +932,8 @@
                 "VOICE_MESSAGE": 8192,
                 "STAGE_ENDED_AUTOMATICALLY": 16777216,
                 "HAS_THREAD": 32,
-                "FAILED_TO_MENTION_SOME_ROLES_IN_THREAD": 256
+                "FAILED_TO_MENTION_SOME_ROLES_IN_THREAD": 256,
+                "EMBEDS_FROM_LINKS": 512
             },
             "WebhookTypes": {
                 "INCOMING": 1,
@@ -4640,6 +4641,7 @@
                 "ThreadSearchResponse": ["first_messages", "has_more", "members", "threads", "total_results"],
                 "ThrottledError": ["code", "errors", "global", "message", "retry_after"],
                 "TicketResponse": ["ticket"],
+                "TokenSendWarningAssignmentResponse": ["enabled"],
                 "TypingCooldownResponse": ["message_send_cooldown_ms", "thread_create_cooldown_ms"],
                 "UnfurlRequest": ["url"],
                 "UnregisterMobileDeviceRequest": ["app_id", "platform", "provider_environment", "token"],

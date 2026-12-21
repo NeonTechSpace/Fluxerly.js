@@ -198,7 +198,14 @@ function changeReport(result, options = {}) {
         if (result.openapi.other.length)
             lines.push("### Other OpenAPI sections", "", ...nameList("Changed", result.openapi.other, { full }), "")
         if (!endpoints.length && !schemas.length && !result.openapi.other.length)
-            lines.push("### OpenAPI", "", "- Only formatting changed", "")
+            lines.push(
+                "### OpenAPI",
+                "",
+                result.openapi.formattingOnly
+                    ? "- Only formatting changed"
+                    : "- Review the raw OpenAPI diff. The document changed outside the fields compared here",
+                "",
+            )
     }
     if (result.gateway) {
         const details = [

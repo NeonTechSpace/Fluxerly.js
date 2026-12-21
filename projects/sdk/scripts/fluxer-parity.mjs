@@ -28,6 +28,7 @@ import {
     upstreamCachePath,
     writeVerifiedSha256,
 } from "../../release/upstream-cache.js"
+import { operationParameters } from "../../release/upstream/openapi.js"
 
 const sdkRoot = fileURLToPath(new URL("../", import.meta.url))
 const defaultManifestPath = fileURLToPath(new URL("../../release/upstream/manifest.json", import.meta.url))
@@ -431,7 +432,7 @@ function parseMediaTransformParams(/** @type {string} */ source) {
 }
 
 /** Extract compact OpenAPI bot routes, OAuth routes and schema field inventories from openapi.json */
-function extractOpenApiContract(/** @type {any} */ spec, /** @type {any} */ corrections) {
+export function extractOpenApiContract(/** @type {any} */ spec, /** @type {any} */ corrections) {
     const trackedPublic = new Set(
         (corrections.routes ?? []).map((/** @type {{ route: string }} */ item) => {
             const [method, ...rest] = item.route.split(" ")
@@ -450,9 +451,9 @@ function extractOpenApiContract(/** @type {any} */ spec, /** @type {any} */ corr
             const tokens = sorted(security.flatMap((/** @type {Record<string, unknown>} */ req) => Object.keys(req)))
             const key = routeKey(method, path)
             const query = sorted(
-                (operation.parameters ?? [])
-                    .filter((/** @type {any} */ param) => param?.in === "query" && typeof param.name === "string")
-                    .map((/** @type {any} */ param) => param.name),
+                operationParameters(item, operation)
+                    .filter((param) => param?.in === "query" && typeof param.name === "string")
+                    .map((param) => param.name),
             )
             const entry = { method: method.toUpperCase(), path, tokens, query }
             if (tokens.includes("botToken") || trackedPublic.has(key)) botRoutes[key] = entry
@@ -741,6 +742,28 @@ function invertByValue(/** @type {Record<string, string | number | bigint>} */ r
     return byValue
 }
 
+// A set of values cannot detect swapped meanings, such as retrying an authentication failure.
+// Normalize spelling only. The three exceptional close code names are reviewed against error.gleam
+function verifyNamedValues(
+    /** @type {string} */ group,
+    /** @type {Record<string, string | number>} */ upstream,
+    /** @type {Record<string, string | number | bigint>} */ sdk,
+    /** @type {string[]} */ errors,
+) {
+    const normalize = (/** @type {string} */ name) => name.replaceAll("_", "").toLowerCase()
+    const byName = new Map(Object.entries(sdk).map(([name, value]) => [normalize(name), String(value)]))
+    for (const [name, value] of Object.entries(upstream)) {
+        let key = normalize(name)
+        if (group === "GatewayCloseCodes") {
+            if (key === "invalidseq") key = "invalidsequence"
+            if (key === "closeunknownerror" || key === "closeratelimited") key = key.slice(5)
+        }
+        const actual = byName.get(key)
+        if (actual !== String(value))
+            errors.push(`${group}.${name} mismatch: SDK=${actual ?? "missing"} expected=${value}`)
+    }
+}
+
 /** Merge plannedParity and intentionalExclusions dictionaries for one section, catching duplicate keys */
 function sectionExclusions(/** @type {any} */ exclusions, /** @type {string} */ section) {
     const planned = exclusions?.plannedParity?.[section] ?? {}
@@ -950,7 +973,10 @@ function verifyDomainConstantsMatrix(/** @type {any} */ contract, /** @type {any
         ["ConnectionTypes", up.ConnectionTypes, sdkUsers.ConnectionTypes],
         ["ConnectionVisibilityFlags", up.ConnectionVisibilityFlags, sdkUsers.ConnectionVisibilityFlags],
     ]
-    for (const [group, upstreamMap, sdkMap] of groups) compareMapSet(group, upstreamMap, sdkMap)
+    for (const [group, upstreamMap, sdkMap] of groups) {
+        compareMapSet(group, upstreamMap, sdkMap)
+        if (group === "Permissions" || group === "MessageFlags") verifyNamedValues(group, upstreamMap, sdkMap, errors)
+    }
 
     // ThreadAutoArchiveMinutes exact set
     const sdkArchiveDurations = Object.values(sdkChannels.ThreadAutoArchiveMinutes ?? {})
@@ -1159,6 +1185,8 @@ function verifyGatewayCodes(
             errors.push(`Gateway opcodeName(${code}) mismatch: SDK=${actual ?? "missing"} expected=${expected}`)
         }
     }
+    verifyNamedValues("GatewayCloseCodes", contract.gateway.gleamCloseCodes, gatewayParsed.CloseCode ?? {}, errors)
+    verifyNamedValues("GatewayCloseCodes", contract.gateway.tsCloseCodes, gatewayParsed.CloseCode ?? {}, errors)
     const sdkCloseCodes = Object.values(gatewayParsed.CloseCode ?? {})
         .map(Number)
         .filter((code) => code >= 4000 && code < 5000)
@@ -1235,6 +1263,8 @@ function verifyGatewayMatrix(/** @type {any} */ contract, /** @type {any} */ exc
         )
     }
     const sdkIdentifyValues = new Set(Object.values(gatewayParsed.IdentifyFlag ?? {}).map(Number))
+    /** @type {Record<string, number>} */
+    const matchedIdentifyFlags = {}
     const usedIdentifyExcl = new Set()
     for (const [name, bit] of Object.entries(contract.gateway.tsIdentifyFlags)) {
         const key = `${name}=${Number(bit)}`
@@ -1243,8 +1273,11 @@ function verifyGatewayMatrix(/** @type {any} */ contract, /** @type {any} */ exc
             else errors.push(`Upstream GatewayIdentifyFlag not in SDK IdentifyFlag: ${key}`)
         } else if (identifyExcl.all.has(key)) {
             errors.push(`Stale gatewayIdentifyFlags exclusion (now in SDK): ${key}`)
+        } else {
+            matchedIdentifyFlags[name] = Number(bit)
         }
     }
+    verifyNamedValues("GatewayIdentifyFlags", matchedIdentifyFlags, gatewayParsed.IdentifyFlag ?? {}, errors)
     for (const key of identifyExcl.all) {
         if (!usedIdentifyExcl.has(key)) errors.push(`Stale gatewayIdentifyFlags exclusion: ${key}`)
     }
@@ -1315,8 +1348,8 @@ function parseRestRoutesFile(/** @type {string} */ source) {
     const ast = parseAst(source, { lang: "ts" })
     /** @type {Map<string, Set<string>>} */
     const restRoutes = new Map()
-    /** @type {Set<string>} */
-    const oauthRoutes = new Set()
+    /** @type {Map<string, Set<string>>} */
+    const oauthRoutes = new Map()
     /** @type {Map<string, Set<string>>} */
     const schemas = new Map()
 
@@ -1331,13 +1364,10 @@ function parseRestRoutesFile(/** @type {string} */ source) {
                     const raw = String(member.key.value)
                     const [method, ...rest] = raw.split(" ")
                     const key = routeKey(method, rest.join(" "))
-                    if (name === "OAuthRestRoutes") {
-                        oauthRoutes.add(key)
-                    } else {
-                        const query = new Set()
-                        collectRouteQueryParams(member.typeAnnotation, query)
-                        restRoutes.set(key, query)
-                    }
+                    const query = new Set()
+                    collectRouteQueryParams(member.typeAnnotation, query)
+                    const routes = name === "OAuthRestRoutes" ? oauthRoutes : restRoutes
+                    routes.set(key, query)
                 }
             } else {
                 const keys = new Set()
@@ -1843,34 +1873,25 @@ function verifyTypedRestRoutes(
 ) {
     const openApiBotKeys = Object.keys(contract.openapi.botRoutes)
     const openApiBotSet = new Set(openApiBotKeys)
-    for (const key of openApiBotKeys) {
-        if (!parsedRest.restRoutes.has(key)) {
-            errors.push(`OpenAPI bot route missing from src/rest-routes.ts: ${key}`)
-            continue
-        }
-        const expectedQuery = contract.openapi.botRoutes[key].query ?? []
-        const actualQuery = parsedRest.restRoutes.get(key) ?? new Set()
-        for (const param of expectedQuery) {
-            if (!actualQuery.has(param))
-                errors.push(`OpenAPI query parameter missing from src/rest-routes.ts on ${key}: ${param}`)
-        }
-        for (const param of actualQuery) {
-            if (!expectedQuery.includes(param))
-                errors.push(`Extra query parameter in src/rest-routes.ts not in OpenAPI on ${key}: ${param}`)
-        }
-    }
-    for (const key of parsedRest.restRoutes.keys()) {
-        if (!openApiBotSet.has(key))
-            errors.push(`Extra route in src/rest-routes.ts not in pinned OpenAPI bot surface: ${key}`)
-    }
-
     const openApiOAuthKeys = Object.keys(contract.openapi.oauthRoutes)
-    const openApiOAuthSet = new Set(openApiOAuthKeys)
-    for (const key of openApiOAuthKeys) {
-        if (!parsedRest.oauthRoutes.has(key)) errors.push(`OpenAPI OAuth route missing from OAuthRestRoutes: ${key}`)
-    }
-    for (const key of parsedRest.oauthRoutes) {
-        if (!openApiOAuthSet.has(key)) errors.push(`Extra route in OAuthRestRoutes not in OpenAPI: ${key}`)
+    for (const [name, expected, actual] of /** @type {const} */ ([
+        ["RestRoutes", contract.openapi.botRoutes, parsedRest.restRoutes],
+        ["OAuthRestRoutes", contract.openapi.oauthRoutes, parsedRest.oauthRoutes],
+    ])) {
+        for (const key of Object.keys(expected)) {
+            const query = actual.get(key)
+            if (!query) {
+                errors.push(`OpenAPI route missing from ${name}: ${key}`)
+                continue
+            }
+            const params = expected[key].query ?? []
+            for (const param of params)
+                if (!query.has(param)) errors.push(`OpenAPI query parameter missing from ${name} on ${key}: ${param}`)
+            for (const param of query)
+                if (!params.includes(param)) errors.push(`Extra query parameter in ${name} on ${key}: ${param}`)
+        }
+        for (const key of actual.keys())
+            if (!Object.hasOwn(expected, key)) errors.push(`Extra route in ${name} not in OpenAPI: ${key}`)
     }
 
     /** @type {Map<string, Set<string>>} */

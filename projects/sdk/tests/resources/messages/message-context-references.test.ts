@@ -42,6 +42,13 @@ const contexts = [
         id: undefined,
     },
     {
+        name: "published copy with link previews",
+        reference: { ...source, message_id: "90" },
+        type: 0,
+        flags: 2 | 512,
+        id: "90",
+    },
+    {
         name: "published copy",
         reference: { ...source, message_id: "90" },
         type: 0,
@@ -231,9 +238,9 @@ test.each(modes)("%s rejects every server-managed flag before send or edit dispa
     expect(MessageFlags.IsCrosspost).toBe(2)
     expect(MessageFlags.SourceMessageDeleted).toBe(8)
     expect(MessageFlags.VoiceMessage).toBe(8192)
-    // Fluxer 4749eb7f ServerMessageFlags and MessageTypes
     expect(MessageFlags.HasThread).toBe(32)
     expect(MessageFlags.FailedToMentionSomeRolesInThread).toBe(256)
+    expect(MessageFlags.EmbedsFromLinks).toBe(512)
     expect(MessageType.ChannelFollowAdd).toBe(12)
     expect(MessageType.ThreadCreated).toBe(18)
     expect(MessageType.ThreadStarterMessage).toBe(21)
@@ -243,6 +250,8 @@ test.each(modes)("%s rejects every server-managed flag before send or edit dispa
         MessageFlags.SourceMessageDeleted,
         MessageFlags.HasThread,
         MessageFlags.FailedToMentionSomeRolesInThread,
+        MessageFlags.EmbedsFromLinks,
+        MessageFlags.StageEndedAutomatically,
     ]) {
         for (const flags of [flag, flag | MessageFlags.SuppressEmbeds]) {
             expect(

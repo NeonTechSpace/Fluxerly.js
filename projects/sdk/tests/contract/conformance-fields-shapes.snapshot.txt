@@ -1878,6 +1878,7 @@ field|shared|ExperimentAssignments.plutoniumPage|PlutoniumPageExperimentAssignme
 field|shared|ExperimentAssignments.polls|undefined | { readonly enabled: boolean; readonly experimentEnabled: boolean; }|optional=true|nullable=false
 field|shared|ExperimentAssignments.raw|Readonly<Record<string, unknown>>|optional=false|nullable=false
 field|shared|ExperimentAssignments.selfAssignableRoles|undefined | { readonly enabled: boolean; readonly experimentEnabled: boolean; }|optional=true|nullable=false
+field|shared|ExperimentAssignments.tokenSendWarning|undefined | { readonly enabled: boolean; }|optional=true|nullable=false
 field|shared|ExperimentAssignments.voiceP2p|VoiceP2pExperimentAssignment | undefined|optional=true|nullable=false
 field|shared|ExperimentFetchOptions.etag|string | undefined|optional=true|nullable=false
 field|default|ExperimentFetchOptions.signal|OperationSignal | undefined|optional=true|nullable=false

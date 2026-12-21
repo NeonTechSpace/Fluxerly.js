@@ -100,6 +100,7 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
                           plutonium_page: { enabled: false },
                           voice_p2p: { enabled: true, max_participants: 8 },
                           guild_visits: { enabled: true },
+                          token_send_warning: { enabled: false },
                           polls: { enabled: true, experiment_enabled: false },
                           self_assignable_roles: { enabled: true, experiment_enabled: true },
                           favorites: { enabled: false, experiment_enabled: false },
@@ -121,6 +122,7 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
             plutoniumPage: { enabled: false },
             voiceP2p: { enabled: true, maxParticipants: 8 },
             guildVisits: { enabled: true },
+            tokenSendWarning: { enabled: false },
             polls: { enabled: true, experimentEnabled: false },
             selfAssignableRoles: { enabled: true, experimentEnabled: true },
             favorites: { enabled: false, experimentEnabled: false },
@@ -130,6 +132,7 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
                 plutonium_page: { enabled: false },
                 voice_p2p: { enabled: true, max_participants: 8 },
                 guild_visits: { enabled: true },
+                token_send_warning: { enabled: false },
                 polls: { enabled: true, experiment_enabled: false },
                 self_assignable_roles: { enabled: true, experiment_enabled: true },
                 favorites: { enabled: false, experiment_enabled: false },
@@ -140,6 +143,7 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
     if (full.modified) {
         expect(Object.isFrozen(full)).toBe(true)
         expect(Object.isFrozen(full.assignments)).toBe(true)
+        expect(Object.isFrozen(full.assignments.tokenSendWarning)).toBe(true)
         expect(Object.isFrozen(full.assignments.raw)).toBe(true)
         expect(Object.isFrozen(full.assignments.raw.future_flag)).toBe(true)
     }
@@ -159,6 +163,28 @@ test.each(modes)("%s fetches experiments with typed camelCase keys, raw map and 
         })
     }
     expect(route.requests()).toHaveLength(2)
+})
+
+test.each(modes)("%s distinguishes absent, enabled and malformed token warning assignments", async (mode) => {
+    const api = await open(mode)
+    let assignments: Record<string, unknown> = {}
+    api.rest.respond("GET /experiments", () => ({
+        body: { poll_interval_seconds: 300, poll_jitter_percent: 15, assignments },
+    }))
+
+    const absent = await settle(api.client.instance.fetchExperiments())
+    expect(absent).toMatchObject({ modified: true, assignments: { raw: {} } })
+    if (absent.modified) expect(absent.assignments).not.toHaveProperty("tokenSendWarning")
+
+    assignments = { token_send_warning: { enabled: true } }
+    const active = await settle(api.client.instance.fetchExperiments())
+    expect(active.modified && active.assignments.tokenSendWarning?.enabled).toBe(true)
+
+    assignments = { token_send_warning: { enabled: "false" } }
+    expect(await expectErr(api.client.instance.fetchExperiments())).toMatchObject({
+        operation: "instance.fetchExperiments",
+        reason: "response",
+    })
 })
 
 test.each(modes)("%s validates group DM recipients and dry-runs creation with the requested users", async (mode) => {

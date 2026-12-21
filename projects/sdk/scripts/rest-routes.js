@@ -15,12 +15,14 @@ import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { format, resolveConfig } from "prettier"
 import { validateManifest } from "../../release/upstream.js"
+import { operationParameters } from "../../release/upstream/openapi.js"
 import { readDocs, routeKey, specOperations } from "../../web/scripts/docs/endpoints.mjs"
 import { fluxerSource } from "../../web/scripts/docs/fluxer-source.mjs"
 
 const manifestPath = fileURLToPath(new URL("../../release/upstream/manifest.json", import.meta.url))
 const correctionsPath = fileURLToPath(new URL("./rest-routes-corrections.json", import.meta.url))
 const generatorPath = fileURLToPath(import.meta.url)
+const parametersPath = new URL("../../release/upstream/openapi.js", import.meta.url)
 const outputPath = fileURLToPath(new URL("../src/rest-routes.ts", import.meta.url))
 const cachePath = fileURLToPath(new URL("../../web/.cache/fluxer", import.meta.url))
 const docsOrigin = "https://docs.fluxer.com"
@@ -86,8 +88,9 @@ const sha256 = (/** @type {string} */ value) => createHash("sha256").update(valu
  * @param {{ repository: string, commit: string, files: { openapi: { path: string, sha256: string } }, endpointDocs?: readonly { path: string, sha256: string }[] }} manifest
  * @param {string} corrections
  * @param {string} generator
+ * @param {string} parameters
  */
-export const restRoutesStamp = (manifest, corrections, generator) =>
+export const restRoutesStamp = (manifest, corrections, generator, parameters) =>
     sha256(
         JSON.stringify({
             repository: manifest.repository,
@@ -96,6 +99,7 @@ export const restRoutesStamp = (manifest, corrections, generator) =>
             endpointDocs: manifest.endpointDocs ?? [],
             corrections: sha256(corrections.replaceAll("\r\n", "\n")),
             generator: sha256(generator.replaceAll("\r\n", "\n")),
+            parameters: sha256(parameters.replaceAll("\r\n", "\n")),
         }),
     )
 
@@ -570,10 +574,10 @@ function responseType(context, operation, id, where) {
  */
 function routeMember(context, spec, docs, route) {
     const name = `${route.method} ${route.path}`
-    const operation = spec.paths[route.path][route.method.toLowerCase()]
+    const item = spec.paths[route.path]
+    const operation = item[route.method.toLowerCase()]
     const id = pascal(String(operation.operationId ?? name))
-    /** @type {any[]} */
-    const parameters = operation.parameters ?? []
+    const parameters = operationParameters(item, operation)
     for (const parameter of parameters) {
         if (typeof parameter?.$ref === "string") throw new Error(`${name}: Parameter references are not supported`)
         if (parameter.in !== "path" && parameter.in !== "query")
@@ -766,6 +770,7 @@ export async function writeRestRoutes({
     const manifest = validateManifest(JSON.parse(await readFile(manifestFile, "utf8")))
     const correctionsText = await readFile(correctionsFile, "utf8")
     const generatorText = await readFile(generatorPath, "utf8")
+    const parametersText = await readFile(parametersPath, "utf8")
     const source = await fluxerSource(manifest, { cacheDir, log, ...(fetchFile ? { fetchFile } : {}) })
     const spec = JSON.parse(source.openapi.toString("utf8"))
     const { text, routes, schemas } = restRoutesSource({
@@ -773,7 +778,7 @@ export async function writeRestRoutes({
         docs: readDocs(source),
         corrections: JSON.parse(correctionsText),
         source: manifest,
-        stamp: restRoutesStamp(manifest, correctionsText, generatorText),
+        stamp: restRoutesStamp(manifest, correctionsText, generatorText, parametersText),
     })
     const options = await resolveConfig(outputFile)
     await writeFile(outputFile, await format(text, { ...options, filepath: outputFile }))

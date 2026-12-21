@@ -6,12 +6,9 @@
  */
 import type {
     ChannelThreadsExperimentAssignment,
-    DomainMigrationExperimentAssignment,
     ExperimentAssignments,
     ExperimentFetchOptions,
     ExperimentFetchResult,
-    GuildVisitsExperimentAssignment,
-    PlutoniumPageExperimentAssignment,
     VoiceP2pExperimentAssignment,
 } from "#sdk/instance"
 import { InputValidationFailure, inputValidationFailure } from "#sdk/input-validation"
@@ -45,7 +42,7 @@ function deepFreezeValue(value: unknown, depth = 0): unknown {
     return Object.freeze(copy)
 }
 
-function decodeDomainMigration(value: unknown): DomainMigrationExperimentAssignment | undefined {
+function decodeToggle(value: unknown) {
     if (!record(value) || typeof value.enabled !== "boolean") return undefined
     return Object.freeze({ enabled: value.enabled })
 }
@@ -54,11 +51,6 @@ function decodeChannelThreads(value: unknown): ChannelThreadsExperimentAssignmen
     if (!record(value) || value.active !== true || !integerInRange(value.config_version, 0, Number.MAX_SAFE_INTEGER))
         return undefined
     return Object.freeze({ active: true, configVersion: value.config_version })
-}
-
-function decodePlutoniumPage(value: unknown): PlutoniumPageExperimentAssignment | undefined {
-    if (!record(value) || typeof value.enabled !== "boolean") return undefined
-    return Object.freeze({ enabled: value.enabled })
 }
 
 function decodeVoiceP2p(value: unknown): VoiceP2pExperimentAssignment | undefined {
@@ -71,11 +63,6 @@ function decodeVoiceP2p(value: unknown): VoiceP2pExperimentAssignment | undefine
     return Object.freeze({ enabled: value.enabled, maxParticipants: value.max_participants })
 }
 
-function decodeGuildVisits(value: unknown): GuildVisitsExperimentAssignment | undefined {
-    if (!record(value) || typeof value.enabled !== "boolean") return undefined
-    return Object.freeze({ enabled: value.enabled })
-}
-
 function decodeFeature(value: unknown) {
     if (!record(value) || typeof value.enabled !== "boolean" || typeof value.experiment_enabled !== "boolean")
         return undefined
@@ -84,17 +71,18 @@ function decodeFeature(value: unknown) {
 
 function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     if (!record(value)) return undefined
-    const domainMigration =
-        value.domain_migration === undefined ? undefined : decodeDomainMigration(value.domain_migration)
-    if (value.domain_migration !== undefined && domainMigration === undefined) return undefined
+    const domainMigration = decodeToggle(value.domain_migration)
+    if (value.domain_migration !== undefined && !domainMigration) return undefined
     const channelThreads = value.channel_threads === undefined ? undefined : decodeChannelThreads(value.channel_threads)
     if (value.channel_threads !== undefined && channelThreads === undefined) return undefined
-    const plutoniumPage = value.plutonium_page === undefined ? undefined : decodePlutoniumPage(value.plutonium_page)
-    if (value.plutonium_page !== undefined && plutoniumPage === undefined) return undefined
+    const plutoniumPage = decodeToggle(value.plutonium_page)
+    if (value.plutonium_page !== undefined && !plutoniumPage) return undefined
     const voiceP2p = value.voice_p2p === undefined ? undefined : decodeVoiceP2p(value.voice_p2p)
     if (value.voice_p2p !== undefined && voiceP2p === undefined) return undefined
-    const guildVisits = value.guild_visits === undefined ? undefined : decodeGuildVisits(value.guild_visits)
-    if (value.guild_visits !== undefined && guildVisits === undefined) return undefined
+    const guildVisits = decodeToggle(value.guild_visits)
+    if (value.guild_visits !== undefined && !guildVisits) return undefined
+    const tokenSendWarning = decodeToggle(value.token_send_warning)
+    if (value.token_send_warning !== undefined && !tokenSendWarning) return undefined
     const favorites = decodeFeature(value.favorites)
     if (value.favorites !== undefined && !favorites) return undefined
     const polls = decodeFeature(value.polls)
@@ -102,11 +90,12 @@ function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     const selfAssignableRoles = decodeFeature(value.self_assignable_roles)
     if (value.self_assignable_roles !== undefined && !selfAssignableRoles) return undefined
     return Object.freeze({
-        ...(domainMigration === undefined ? {} : { domainMigration }),
+        ...(domainMigration ? { domainMigration } : {}),
         ...(channelThreads === undefined ? {} : { channelThreads }),
-        ...(plutoniumPage === undefined ? {} : { plutoniumPage }),
+        ...(plutoniumPage ? { plutoniumPage } : {}),
         ...(voiceP2p === undefined ? {} : { voiceP2p }),
-        ...(guildVisits === undefined ? {} : { guildVisits }),
+        ...(guildVisits ? { guildVisits } : {}),
+        ...(tokenSendWarning ? { tokenSendWarning } : {}),
         ...(favorites ? { favorites } : {}),
         ...(polls ? { polls } : {}),
         ...(selfAssignableRoles ? { selfAssignableRoles } : {}),

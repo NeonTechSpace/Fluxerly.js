@@ -153,6 +153,8 @@ Hidden counts differ from zero votes. If `poll.results.answerCounts` is absent, 
 
 An [embed](/docs/glossary/#embed) is a formatted card with a title, description, color and fields. The [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/) class assembles one step by step through `builders.embed()`. Pass the builder in the message's `embeds` list
 
+Fluxer can also create previews from links in a message. On a received message, `(message.flags & MessageFlags.EmbedsFromLinks) !== 0` identifies those previews. Removing the links in an edit can remove the previews. Only Fluxer can set this flag
+
 ```ts
 import { builders, type Client } from "@neontechspace/fluxerly"
 

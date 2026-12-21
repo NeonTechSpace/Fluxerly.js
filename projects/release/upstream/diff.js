@@ -1,7 +1,9 @@
 // @ts-check
 
 // Pure structural diffing for upstream OpenAPI documents, gateway docs and rate-limit buckets
+import { isDeepStrictEqual } from "node:util"
 import { compare } from "./manifest.js"
+import { operationParameters } from "./openapi.js"
 
 /**
  * @typedef {import("./manifest.js").ChangeGroup} ChangeGroup
@@ -224,7 +226,7 @@ function operations(spec) {
             found.set(`${method.toUpperCase()} ${path}`, {
                 tokens,
                 requirements,
-                operation: rest,
+                operation: { ...rest, parameters: operationParameters(item, operation) },
             })
         }
     return found
@@ -280,6 +282,7 @@ export function openapiChanges(before, after) {
         return JSON.stringify(read(before)) !== JSON.stringify(read(after))
     })
     return {
+        formattingOnly: isDeepStrictEqual(before, after),
         endpoints: compareEntries(
             described(previous),
             described(current),
