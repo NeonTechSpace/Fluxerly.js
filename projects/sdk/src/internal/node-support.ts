@@ -10,11 +10,13 @@ export const nodeEngineRange = nodeFloors
     .map((floor) => (floor === latestFloor ? ">=" : "^") + floor.join("."))
     .join(" || ")
 
-/** Match the numeric Node.js version, returning undefined for missing or unrecognizable versions */
+/** Match the Node.js engine range, returning undefined for missing or unrecognizable versions */
 export function isSupportedNodeVersion(found: string | undefined): boolean | undefined {
     if (typeof found !== "string") return undefined
-    const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$/i.exec(found.trim())
+    const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:([-+]).*)?$/i.exec(found.trim())
     if (!match) return undefined
+    // The npm range excludes prereleases on every line. Build metadata never affects precedence
+    if (match[4] === "-") return false
     const major = Number(match[1])
     const minor = Number(match[2])
     const patch = Number(match[3] ?? 0)

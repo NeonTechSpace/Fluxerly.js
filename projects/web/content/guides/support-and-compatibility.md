@@ -16,7 +16,7 @@ Fluxerly supports every Active LTS and Maintenance LTS release of Node.js until 
 | 24 Maintenance LTS | 24.15.0         | 30 April 2028  |
 | 22 Maintenance LTS | 22.22.2         | 30 April 2027  |
 
-Run `node --version` in the bot's environment and compare it with the minimum for that line. Check `engines.node` in the installed SDK's `package.json` for the versions that particular release accepts
+Node.js prereleases are excluded. Run `node --version` in the bot's environment and compare it with the minimum for that line. Check `engines.node` in the installed SDK's `package.json` for the versions that particular release accepts
 
 | Area              | Current policy                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------ |
