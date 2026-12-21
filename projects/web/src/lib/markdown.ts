@@ -3,6 +3,7 @@
 import { createMarkdownProcessor, type MarkdownRenderer } from "@astrojs/markdown-remark"
 import remarkGuides from "../../scripts/docs/remark-guides.mjs"
 import remarkEntries from "../../scripts/docs/remark-entries.mjs"
+import remarkTitles from "../../scripts/docs/remark-titles.mjs"
 import rehypeCodeBreaks, { collapseLongCode, remarkLongCode } from "../../scripts/docs/code-breaks.mjs"
 import rehypeExternalLinks from "./external-links.mjs"
 import remarkExampleAddresses from "../../scripts/docs/remark-example-addresses.mjs"
@@ -23,7 +24,7 @@ export function renderMarkdown(markdown: string, options: { self?: string; entry
     if (cached) return cached
     processor ??= createMarkdownProcessor({
         shikiConfig: { theme: fluxerlyTheme as never, langs: [gitignoreGrammar as never], transformers: [collapseLongCode] },
-        remarkPlugins: [remarkExampleAddresses, remarkBareNames, remarkGuides, remarkLongCode, remarkFrameBars, remarkEntries],
+        remarkPlugins: [remarkExampleAddresses, remarkBareNames, remarkGuides, remarkLongCode, remarkFrameBars, remarkEntries, remarkTitles],
         rehypePlugins: [[rehypePeek, { terms: peekData().terms, comment: true }], rehypeCodeBreaks, rehypeExternalLinks],
         smartypants: false,
     }).catch((error) => {
