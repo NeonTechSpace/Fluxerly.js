@@ -721,3 +721,66 @@ test("shutdown cancels coordinator reports and waits for cleanup only up to the 
     await settle(stuck.rest.request({ method: "GET", path: "/users/1" }))
     await stuck.shutdown()
 })
+
+test("late responses cannot erase a remote refill, consume the next probe or strand a failed probe", async () => {
+    let now = 1000
+    await using server = createRateLimitCoordinatorServer({ host: await fixtureHost(), now: () => now })
+    const host = createHttpRateLimitCoordinator({ url: await server.start() })
+    const route = {
+        method: "GET",
+        routeKey: "u|u",
+        routeTemplate: "/users/:id",
+        provisionalBucket: "u",
+        parameters: {},
+    }
+    const drained = { ...route, status: 200, bucket: "users", remaining: 0, limit: 10, resetAfterMs: 2000 }
+    const ask = () => host.acquire(route, AbortSignal.timeout(2000))
+    await host.report(drained)
+    now += 10
+    await host.report({ ...drained, remaining: 3, resetAfterMs: 1900 })
+    expect((await ask()).delayMs).toBe(190)
+    now = 1200
+    const lost = await ask()
+    expect(lost.requestId).toBeTypeOf("string")
+    now += 10
+    await host.report({ ...drained, remaining: 3, resetAfterMs: 1900 })
+    expect((await ask()).delayMs).toBe(213)
+    now = 1423
+    const incomplete = await ask()
+    expect(incomplete.requestId).toBeTypeOf("string")
+    await host.report({ ...route, requestId: incomplete.requestId!, status: 500 })
+    expect((await ask()).delayMs).toBeGreaterThan(223)
+    now += 10
+    await host.report(drained)
+    expect((await ask()).delayMs).toBe(200)
+    now += 200
+    const current = await ask()
+    expect(current.requestId).toBeTypeOf("string")
+    now += 10
+    await host.report(drained)
+    expect((await ask()).delayMs).toBeGreaterThan(0)
+    await host.report({ ...drained, requestId: current.requestId!, remaining: 5 })
+    expect((await ask()).delayMs).toBe(0)
+})
+
+test("a 429 without the resource needed to identify the bucket still pauses all hosts", async () => {
+    await using server = createRateLimitCoordinatorServer({ host: await fixtureHost(), now: () => 0 })
+    const host = createHttpRateLimitCoordinator({ url: await server.start() })
+    await host.report({
+        method: "POST",
+        routeKey: "a|a",
+        routeTemplate: "/channels/:id/messages",
+        provisionalBucket: "a",
+        parameters: {},
+        bucket: "147bdb3b2a76145f",
+        limit: 10,
+        remaining: 1,
+        resetAfterMs: 5000,
+        status: 429,
+    })
+    const grant = await host.acquire(
+        { method: "GET", routeKey: "u|u", routeTemplate: "/users/:id", provisionalBucket: "u", parameters: {} },
+        AbortSignal.timeout(2000),
+    )
+    expect(grant.delayMs).toBe(5000)
+})

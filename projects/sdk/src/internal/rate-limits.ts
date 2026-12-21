@@ -259,6 +259,12 @@ function refillSchedule(remaining: number, limit: number, delay: number, now: nu
     }
 }
 
+/** No second grant for the same route can precede a reserved remote probe's report */
+function predatesProbe(probe: BucketProbe, attempt: RateAttempt): boolean {
+    if (probe.kind === "none" || probe.route !== attempt.route.key) return false
+    return probe.kind === "reserved" ? probe.remote !== undefined : attempt.sequence < probe.sequence
+}
+
 /** How an observation relates to the live bucket it updates */
 function compareObservation(active: Bucket | undefined, observation: BucketObservation) {
     const { remaining, sequence, limit } = observation
@@ -268,7 +274,9 @@ function compareObservation(active: Bucket | undefined, observation: BucketObser
     const refreshedProbe = probe.kind === "inFlight" && sequence === probe.sequence
     const observedProbeRemaining = probe.kind === "none" ? undefined : Math.min(probe.remaining ?? remaining, remaining)
     const conservativeProbe = probe.kind !== "none" && (probe.incomplete || changedLimit)
-    const refreshesSchedule = newest || refreshedProbe
+    // A positive response cannot reopen a depleted bucket. Keep the same known refill time, too
+    const keepRefill = active?.remaining === 0 && remaining > 0 && !changedLimit && limit !== undefined
+    const refreshesSchedule = (newest && !keepRefill) || refreshedProbe
     const retainedLimit = newest
         ? changedLimit
             ? Math.min(active!.limit!, limit!)
@@ -557,6 +565,22 @@ export class RateLimits {
         return { key, missingParameters }
     }
 
+    #incompleteObservation(key: RateBucketKey, sequence: number) {
+        const bucket = this.#buckets.get(key)
+        if (bucket && bucket.probe.kind !== "none") {
+            if (bucket.probe.kind === "inFlight" && sequence === bucket.probe.sequence) {
+                bucket.probe = noProbe
+                delete bucket.next
+            } else bucket.probe.incomplete = true
+        }
+        if (bucket && sequence >= bucket.sequence) {
+            // Incomplete or changing metadata cannot keep a speculative refill
+            // schedule. Preserve the known full-drain pause instead
+            delete bucket.next
+            bucket.sequence = sequence
+        }
+    }
+
     observe(attempt: RateAttempt, response: Response, now: number): RateTarget {
         const { route, sequence } = attempt
         const previous = this.#alias(route.key, now)
@@ -573,23 +597,27 @@ export class RateLimits {
         const limit = limitText !== null && /^\d+$/.test(limitText) ? Number(limitText) : NaN
         if (Number.isSafeInteger(remaining) && remaining >= 0 && Number.isFinite(delay) && delay > 0) {
             const until = now + delay
+            const active = this.#buckets.get(key)
+            // Older successes can extend the reset but cannot spend a later refill.
+            // Denials and observations from other routes still constrain it
+            if (
+                active &&
+                active.until > now &&
+                !missingParameters &&
+                response.status >= 200 &&
+                response.status < 300 &&
+                limit === active.limit &&
+                remaining <= limit &&
+                predatesProbe(active.probe, attempt)
+            ) {
+                active.until = Math.max(active.until, until)
+                return key
+            }
             this.#store(key, { remaining, until, sequence, ...refillSchedule(remaining, limit, delay, now) }, now)
             if (missingParameters && (remaining === 0 || response.status === 429))
                 this.#overflowUntil = Math.max(this.#overflowUntil, until)
         } else {
-            const bucket = this.#buckets.get(key)
-            if (
-                bucket !== undefined &&
-                bucket.probe.kind !== "none" &&
-                (bucket.probe.kind === "reserved" || sequence !== bucket.probe.sequence)
-            )
-                bucket.probe.incomplete = true
-            if (bucket && sequence >= bucket.sequence) {
-                // Incomplete or changing metadata cannot keep a speculative refill
-                // schedule. Preserve the known full-drain pause instead
-                delete bucket.next
-                bucket.sequence = sequence
-            }
+            this.#incompleteObservation(key, sequence)
         }
         // Missing resource bindings or pinned-capacity pressure must not let the
         // attempt's later body-only denial bypass the conservative overflow gate

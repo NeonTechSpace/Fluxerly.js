@@ -12,7 +12,7 @@ A coordinator pause survives the requesting caller's timeout. Unrelated invite c
 
 Channel batches reject responses for the wrong channel or community
 
-Edge webhook sends reject unsupported attachments and message references before dispatch. Edge REST requests reject version prefixes and webhook token paths. OAuth reads reject malformed access tokens before sending a request
+Edge webhook sends and edits reject unsupported attachments, message references and server-managed flags before dispatch. Edge REST requests reject version prefixes and webhook token paths. OAuth reads reject malformed access tokens and unsupported HTTP header characters before sending a request
 
 ### Finish test cleanup reliably
 

@@ -610,8 +610,8 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      *
      * @remarks
      * A failed setup rejects with ApplicationError whose source is "runBot setup", before connecting, and a failed
-     * connection rejects with its connect failure. Once shutdown starts, ready rejects with ClientClosedError without
-     * starting setup
+     * connection rejects with its connect failure. Shutdown prevents new setup. If setup rejects with the shutdown
+     * signal's reason or an AbortError caused by it, ready rejects with ClientClosedError
      */
     ready(options?: OperationOptions): Promise<void>
     /**
@@ -848,7 +848,21 @@ export function createTestBot<
         if (stopping.signal.aborted || test.client.state === "Closing" || test.client.state === "Closed")
             throw new ClientClosedError()
         setupDone ??= runSetup(stopping.signal)
-        await setupDone
+        try {
+            await setupDone
+        } catch (error) {
+            if (stopping.signal.aborted && error instanceof ApplicationError) {
+                // Node timers wrap the signal reason. An independent failure during shutdown still belongs to setup
+                const cause = error.cause
+                if (
+                    cause === stopping.signal.reason ||
+                    (cause instanceof Error && cause.name === "AbortError" && cause.cause === stopping.signal.reason)
+                )
+                    throw new ClientClosedError()
+            }
+            throw error
+        }
+        if (stopping.signal.aborted) throw new ClientClosedError()
         await test.ready(readyOptions)
     }
     let teardownDone: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> | undefined

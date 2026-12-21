@@ -895,3 +895,21 @@ test("stream_key templates partition rate limits per stream without triggering c
         expect(state.wait(unrelated.key, 1)).toBe(0)
     }
 })
+
+test("delayed positive capacity cannot discard a known refill time or override its response", () => {
+    const route = channelRoute("20")
+    const state = new RateLimits()
+    const headers = (remaining: number) =>
+        limited("channel:message:read::channel_id", remaining, { limit: 10, resetAfter: 2 })
+    const earlier = state.begin(route)
+    const delayed = state.begin(route)
+    state.observe(state.begin(route), headers(0), 1000)
+    state.observe(earlier, headers(3), 1010)
+    expect(state.wait(route.key, 1010)).toBe(1200)
+    state.reserve(route.key, 1200)
+    const refill = state.begin(route)
+    state.observe(delayed, headers(0), 1210)
+    expect(state.wait(route.key, 1211)).toBeGreaterThan(0)
+    state.observe(refill, headers(5), 1220)
+    expect(state.wait(route.key, 1221)).toBe(0)
+})

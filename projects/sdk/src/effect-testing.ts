@@ -1095,8 +1095,8 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      *
      * @remarks
      * A failed setup fails with ApplicationError whose source is "runBot setup", before connecting, and a failed
-     * connection fails with its connect failure. Once shutdown starts, ready fails with ClientClosedError without
-     * starting setup
+     * connection fails with its connect failure. Shutdown prevents new setup. If shutdown interrupts pending
+     * setup, ready fails with ClientClosedError
      */
     ready(): Effect.Effect<void, ConnectError | ApplicationError>
     /**
@@ -1553,7 +1553,6 @@ export function createTestBot<
         // Concurrent shutdown calls and scope closure must all wait for the same setup finalizers before teardown
         const setupScope = Scope.makeUnsafe()
         const stopSetup = yield* Effect.cached(Scope.close(setupScope, Exit.void))
-        yield* Effect.addFinalizer(() => stopSetup)
         const setupOnce = yield* Effect.cached(
             Effect.acquireUseRelease(
                 Effect.forkIn(runSetup.pipe(Effect.provideContext(context)), setupScope),
@@ -1567,7 +1566,14 @@ export function createTestBot<
                 ),
             ),
         )
-        const shutdownClient = Effect.uninterruptible(stopSetup).pipe(Effect.andThen(test.shutdown()))
+        // Setup finalizers can wait for client closure. Start both cleanups and retain failures from either one
+        const shutdownClient = Effect.uninterruptible(
+            Effect.all([Effect.exit(stopSetup), Effect.exit(test.shutdown())], { concurrency: 2 }).pipe(
+                Effect.flatMap((exits) => Exit.asVoidAll(exits)),
+            ),
+        )
+        // With no active setup fiber the client's own scope finalizers already handle shutdown
+        yield* Effect.addFinalizer(() => (setupScope.state._tag === "Open" ? Effect.orDie(shutdownClient) : stopSetup))
         const shutdown =
             runTeardownOnce === undefined
                 ? () => shutdownClient

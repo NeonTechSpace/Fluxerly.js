@@ -215,9 +215,9 @@ const reportKeys = new Set([
     "global",
 ])
 
-function parseAcquireRequest(value: unknown): RateLimitAcquireRequest | undefined {
+function parseRoute(value: unknown, keys: ReadonlySet<string>): RateLimitAcquireRequest | undefined {
     if (!record(value)) return undefined
-    for (const key of Object.keys(value)) if (!acquireKeys.has(key)) return undefined
+    for (const key of Object.keys(value)) if (!keys.has(key)) return undefined
     if (
         !validShortString(value.method, 1, 16) ||
         !validShortString(value.routeKey, 1, 512) ||
@@ -248,14 +248,10 @@ function validOptionalDelayMs(value: unknown): boolean {
 
 function parseReportRequest(value: unknown): RateLimitReport | undefined {
     if (!record(value)) return undefined
-    for (const key of Object.keys(value)) if (!reportKeys.has(key)) return undefined
+    const route = parseRoute(value, reportKeys)
+    if (!route) return undefined
     if (value.requestId !== undefined && !validRequestId(value.requestId)) return undefined
     if (
-        !validShortString(value.method, 1, 16) ||
-        !validShortString(value.routeKey, 1, 512) ||
-        !validShortString(value.routeTemplate, 1, 512) ||
-        !validShortString(value.provisionalBucket, 1, 256) ||
-        !validParameters(value.parameters) ||
         typeof value.status !== "number" ||
         !Number.isSafeInteger(value.status) ||
         value.status < 100 ||
@@ -273,11 +269,7 @@ function parseReportRequest(value: unknown): RateLimitReport | undefined {
     if (!validOptionalDelayMs(value.retryAfterMs)) return undefined
     if (value.global !== undefined && typeof value.global !== "boolean") return undefined
     return {
-        method: value.method,
-        routeKey: value.routeKey,
-        routeTemplate: value.routeTemplate,
-        provisionalBucket: value.provisionalBucket,
-        parameters: value.parameters,
+        ...route,
         status: value.status,
         ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
         ...(value.bucket === undefined ? {} : { bucket: value.bucket }),
@@ -424,7 +416,7 @@ export function createRateLimitCoordinatorServer(
             }
             const now = getNow()
             if (pathname === "/v1/acquire") {
-                const parsed = parseAcquireRequest(body.value)
+                const parsed = parseRoute(body.value, acquireKeys)
                 if (!parsed) {
                     sendJson(response, 400, { error: "invalid_request" })
                     return
@@ -459,7 +451,7 @@ export function createRateLimitCoordinatorServer(
             if (parsed.resetAfterMs !== undefined && parsed.resetAfterMs > 0)
                 headers.set("x-ratelimit-reset-after", String(parsed.resetAfterMs / 1_000))
             // Use a lightweight Response-compatible view for RateLimits.observe without allocating body streams
-            const target = rates.observe(attempt, { headers } as Response, now)
+            const target = rates.observe(attempt, { headers, status: parsed.status } as Response, now)
             if (parsed.global === true && parsed.retryAfterMs !== undefined && parsed.retryAfterMs > 0) {
                 globalUntil = Math.max(globalUntil, now + Math.ceil(parsed.retryAfterMs))
             } else if (parsed.status === 429 && parsed.retryAfterMs !== undefined && parsed.retryAfterMs > 0) {

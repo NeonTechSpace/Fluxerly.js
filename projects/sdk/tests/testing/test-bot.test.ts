@@ -248,6 +248,36 @@ test.each(modes)("%s shutting down before the first ready prevents setup", async
     expect(bot.commands()).toEqual([])
 })
 
+test.each(["reason", "wrapped reason", "unrelated abort", "defect"])(
+    "default shutdown preserves the source of a pending setup failure (%s)",
+    async (mode) => {
+        const started = Promise.withResolvers<void>()
+        const failure = mode === "defect" ? new SdkDefect("shutdown") : new DOMException("Other abort", "AbortError")
+        const calls: string[] = []
+        await using bot = createDefaultTestBot({
+            setup: async (client, { signal }) => {
+                started.resolve()
+                await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+                await client.waitForClose()
+                calls.push(client.state)
+                if (mode === "reason") signal.throwIfAborted()
+                if (mode === "wrapped reason")
+                    throw Object.assign(new Error("Aborted", { cause: signal.reason }), { name: "AbortError" })
+                throw failure
+            },
+            teardown: () => void calls.push("teardown"),
+        })
+        const pending = bot.ready().catch((error: unknown) => error)
+        await started.promise
+        await bot.shutdown()
+        expect(calls).toEqual(["Closed", "teardown"])
+        if (mode === "defect") expect(await pending).toBe(failure)
+        else if (mode === "unrelated abort")
+            expect(await pending).toMatchObject({ _tag: "ApplicationError", cause: failure })
+        else expect(await pending).toBeInstanceOf(ClientClosedError)
+    },
+)
+
 test.each(["shutdown", "scope close"])(
     "effect %s interrupts and finishes setup cleanup before teardown",
     async (stop) => {
@@ -258,12 +288,21 @@ test.each(["shutdown", "scope close"])(
         const release = Deferred.makeUnsafe<void>()
         const bot = await unwrap(
             createNativeTestBot({
-                setup: () =>
+                setup: (client) =>
                     Effect.gen(function* () {
                         yield* Deferred.succeed(started, undefined)
                         yield* Deferred.await(release)
                         calls.push("setup completed")
-                    }).pipe(Effect.ensuring(Effect.sync(() => void calls.push("setup cleaned up")))),
+                    }).pipe(
+                        Effect.ensuring(
+                            client
+                                .waitForClose()
+                                .pipe(
+                                    Effect.orDie,
+                                    Effect.andThen(Effect.sync(() => void calls.push("setup cleaned up"))),
+                                ),
+                        ),
+                    ),
                 teardown: () => Effect.sync(() => void calls.push("teardown")),
             }).pipe(Scope.provide(scope)),
         )
