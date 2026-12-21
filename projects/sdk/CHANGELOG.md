@@ -1,5 +1,59 @@
 # @neontechspace/fluxerly
 
+## 1012.0.0
+
+### Major Changes
+
+- 74c5e84: ### Test confirmed replies and permissions
+
+    The testing APIs now count confirmed deliveries in `say()`, `react()` and `turn()`. A rejected send contributes no reply, a successful retry contributes one and an undecodable response stays unconfirmed. Tests that inspect attempts should use `requests()` and the recorded outcome. Check failures separately, including errors received by an application error handler
+
+    Test worlds enforce permissions by default with a non-administrator bot. Set `botPermissions` to the permissions the bot actually needs. Use `world.permissionsFor(persona, channelId)` to check who has access. The `recordedEffects` helper captures results for replay
+
+    Custom implementations of `TestWorld` must provide `enforcePermissions` and `permissionsFor`. Worlds created with `createTestWorld()` already include both
+
+    Member timeouts use the client clock for both setting and checking expiry. Advancing a simulated clock also restores voting when a timeout ends
+
+    ### Check a bot before connecting
+
+    Use `fluxerly doctor --offline --strict` to check a test project without credentials and `fluxerly doctor --launch` to check required settings before connecting. The new `fluxerly audit --json` combines offline setup and permission checks. Adding `--script <file>` runs trusted bot code against the simulator
+
+    The invite checker follows local imports and reports gaps with `--check` and `--json`. Simulation and local preview support working across channels, checking the result of bot actions and exporting regression tests. Projects created with `fluxerly init` include offline simulation and playground scripts
+
+    The starter, small bot, moderation, reaction role, ticket and welcome examples now declare their simulated permissions in `simulateWorld`. Run the example tests with `npm test` and open the local Playground with `npm run playground` in a generated project
+
+- 83532cb: Fluxer no longer returns `POLLS_UNAVAILABLE`. Remove branches for that provider code and the SDK's `pollsUnavailable` error code. The deprecated `GuildFeatures.Polls` flag has no effect. Creating a poll in a community still requires `SendPolls`
+
+    Group direct messages accept zero to 99 other recipients, subject to the instance limit. Both offline transports now create group channels. The `dmChannels` collections on test worlds and their snapshots now contain `WireDmChannel` values. Check the channel type before using fields specific to one-to-one messages
+
+    The simulator's `--export` and `:export` commands now refuse to overwrite existing files. Choose a new output path on each run
+
+- ab0f50b: ### Check role ownership and membership
+
+    Use `roles.fetchMemberCounts(guildId)` with ManageRoles to read member counts by role ID. The everyone role is omitted. Fluxer may return counts up to 30 seconds old
+
+    Custom implementations and test doubles of `Roles` must add `fetchMemberCounts` in both the default and Effect APIs
+
+    Role snapshots now require `managed`. Set it to false in fixtures for ordinary roles. Check `tags?.botId` for ownership. Fluxer controls managed membership and refuses deletion while the bot remains in the community. The new SDK error codes are `managedRoleCannotBeAssigned` and `managedRoleCannotBeDeleted`
+
+    In test worlds, enable `SELF_ASSIGNABLE_ROLES` for editing role sections and `SELF_ASSIGNABLE_ROLES_ENABLED` for picking roles. Members can leave a role after losing the prerequisite. Check the permissions a role grants before offering it to members
+
+    ### Read updated instance and gateway data
+
+    Instance discovery exposes `registration.pendingApprovalMessage`. The current raw registration response requires the nullable `pending_approval_message` field. Older servers can omit the notice
+
+    Treat `READY.favorite_memes` as optional in raw gateway handlers. Subscription focus accepts a list of channel IDs for visiting user sessions. Bots cannot visit communities
+
+    ### Check webhook mentions
+
+    Webhook edits recalculate mentions without notifying anyone. The SDK explicitly selects none by default. Combining `everyone: true` with listed users or roles now fails before an edit is sent, including on Edge. Edge also checks this combination for text sends
+
+### Patch Changes
+
+- dcdee73: Simulation exports now replay custom world setup from the bot module. Reloading a bot in the simulator or local development server also reloads relative ES module imports
+
+    The message cache now drops a stale message after a confirmed missing response without removing a newer observation. Restoring a snapshot also respects community removals and large batches of deletions
+
 ## 1011.0.0
 
 ### Major Changes
