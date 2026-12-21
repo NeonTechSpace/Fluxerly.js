@@ -9,6 +9,7 @@ import {
     ConfigurationError,
     EmbedBuilder,
     MessageBuilder,
+    MessageFlags,
     OAuthScopes,
     Permissions,
     createEdgeOAuthClient,
@@ -486,6 +487,15 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         })
         expect(webhook.id).toBe("12345")
 
+        const invalid = { ok: false, code: "invalid_input", status: 0 }
+        const edit = { content: "Updated", attachments: [] }
+        expect(await webhook.editMessage("700", edit)).toMatchObject(invalid)
+        const writable = MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications
+        for (const flags of [MessageFlags.EmbedsFromLinks, MessageFlags.VoiceMessage, -1, 0.5, 2 ** 32 + writable]) {
+            const input = { content: "Report", flags }
+            expect(await webhook.send(input)).toMatchObject(invalid)
+            expect(await webhook.editMessage("700", input)).toMatchObject(invalid)
+        }
         for (const allowedMentions of [
             { everyone: true, users: ["30"] },
             { everyone: true, roles: ["40"] },
@@ -495,7 +505,6 @@ describe("createEdgeWebhookClient and fromUrl", () => {
             { roles: Array.from({ length: 101 }, (_, index) => String(index + 1)) },
         ]) {
             const payload = { content: "Mixed", allowedMentions }
-            const invalid = { ok: false, code: "invalid_input" }
             expect(await webhook.send(payload)).toMatchObject(invalid)
             expect(await webhook.editMessage("700", payload)).toMatchObject(invalid)
             expect(await webhook.editMessage("700", { flags: 0, allowedMentions })).toMatchObject(invalid)
@@ -503,7 +512,10 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         expect(calls).toHaveLength(0)
 
         const sent = await webhook.send(
-            new MessageBuilder().content("Hello").embed(new EmbedBuilder().title("Status").footer("Footer")),
+            new MessageBuilder()
+                .content("Hello")
+                .embed(new EmbedBuilder().title("Status").footer("Footer"))
+                .flags(writable),
             { threadId: "888" },
         )
         expect(sent.ok).toBe(true)
@@ -515,7 +527,7 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         const fetched = await webhook.fetchMessage("700", { threadId: "888" })
         expect(fetched.ok).toBe(true)
 
-        const edited = await webhook.editMessage("700", { content: "Updated" }, { threadId: "888" })
+        const edited = await webhook.editMessage("700", { content: "Updated", flags: 0 }, { threadId: "888" })
         expect(edited.ok).toBe(true)
 
         const deleted = await webhook.deleteMessage("700", { threadId: "888" })
@@ -529,11 +541,13 @@ describe("createEdgeWebhookClient and fromUrl", () => {
             "DELETE https://chat.example.org/api/v1/webhooks/12345/tok_abc/messages/700?thread_id=888",
         ])
         expect(calls[0]!.body).toMatchObject({
+            flags: writable,
             content: "Hello",
             allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
             embeds: [{ title: "Status", footer: { text: "Footer" } }],
         })
         expect(calls[3]!.body).toMatchObject({
+            flags: 0,
             allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
         })
         expect(() => createEdgeWebhookClient.fromUrl("http://insecure.example/api/webhooks/1/tok")).toThrow(

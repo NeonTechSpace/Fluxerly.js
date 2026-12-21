@@ -427,17 +427,15 @@ const forbiddenRequestHeaders = new Set([
     "upgrade",
 ])
 const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
-const headerUnsafeValuePattern = /[\r\n\0]/
+// oxlint-disable-next-line no-control-regex -- HTTP field values permit horizontal tab but no other ASCII controls
+const headerUnsafeValuePattern = /[\u0000-\u0008\u000a-\u001f\u007f]|[^\u0000-\u00ff]/
+const bearerAccessTokenPattern = /^[\u0021-\u007e]{1,4096}$/
+const accessTokenValidationMessage = "Access token must be 1 to 4096 printable ASCII characters without spaces"
 
 function requiredAccessTokenError(operation: OAuthOperation, value: unknown): OAuthOperationError | undefined {
     if (!text(value)) return inputError(operation, "accessToken", "required", "Access token must be a non-empty string")
-    if (headerUnsafeValuePattern.test(value))
-        return inputError(
-            operation,
-            "accessToken",
-            "format",
-            "Access token must be a non-empty string without CR, LF or NUL characters",
-        )
+    if (!bearerAccessTokenPattern.test(value))
+        return inputError(operation, "accessToken", "format", accessTokenValidationMessage)
     return undefined
 }
 
@@ -488,7 +486,7 @@ function validateRequestHeaders(
             return requestInputError(
                 "headers",
                 "format",
-                "OAuth request header values must not contain CR, LF or NUL characters",
+                "OAuth request header values must fit in bytes and contain no ASCII controls except horizontal tabs",
                 read,
             )
         headers[lower] = value
@@ -1416,15 +1414,8 @@ export class OAuthOwner {
         accessToken: string,
         options?: RequestOptions,
     ): Effect.Effect<SelfUser, OAuthOperationError | ClientClosedError> {
-        if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
-            return Effect.fail(
-                inputError(
-                    "oauth.fetchUser",
-                    "accessToken",
-                    "format",
-                    "Access token must be a non-empty string without CR, LF or NUL characters",
-                ),
-            )
+        const error = requiredAccessTokenError("oauth.fetchUser", accessToken)
+        if (error) return Effect.fail(error)
         return this.#run(
             "oauth.fetchUser",
             options,
@@ -1498,15 +1489,8 @@ export class OAuthOwner {
         options?: RequestOptions,
     ): Effect.Effect<Guild, OAuthOperationError | ClientClosedError> {
         return suspendInput(() => {
-            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
-                return Effect.fail(
-                    inputError(
-                        "oauth.fetchGuild",
-                        "accessToken",
-                        "format",
-                        "Access token must be a non-empty string without CR, LF or NUL characters",
-                    ),
-                )
+            const error = requiredAccessTokenError("oauth.fetchGuild", accessToken)
+            if (error) return Effect.fail(error)
             const guildId = inputId(rawGuildId)
             if (guildId === undefined)
                 return Effect.fail(
@@ -1545,15 +1529,8 @@ export class OAuthOwner {
         options?: RequestOptions,
     ): Effect.Effect<readonly GuildRole[], OAuthOperationError | ClientClosedError> {
         return suspendInput(() => {
-            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken))
-                return Effect.fail(
-                    inputError(
-                        "oauth.fetchGuildRoles",
-                        "accessToken",
-                        "format",
-                        "Access token must be a non-empty string without CR, LF or NUL characters",
-                    ),
-                )
+            const error = requiredAccessTokenError("oauth.fetchGuildRoles", accessToken)
+            if (error) return Effect.fail(error)
             const guildId = inputId(rawGuildId)
             if (guildId === undefined)
                 return Effect.fail(
@@ -1639,7 +1616,7 @@ export class OAuthOwner {
         options?: RequestOptions,
     ): Effect.Effect<OAuthRequestResponse<T>, OAuthOperationError | ClientClosedError> {
         return suspendInput(() => {
-            if (!text(accessToken) || headerUnsafeValuePattern.test(accessToken)) {
+            if (!text(accessToken) || !bearerAccessTokenPattern.test(accessToken)) {
                 let isRead = false
                 if (record(input)) {
                     try {
@@ -1648,14 +1625,7 @@ export class OAuthOwner {
                         // allow-silent: Invalid accessToken already fails input validation, so an unreadable input.method keeps read false
                     }
                 }
-                return Effect.fail(
-                    requestInputError(
-                        "accessToken",
-                        "format",
-                        "Access token must be a non-empty string without CR, LF or NUL characters",
-                        isRead,
-                    ),
-                )
+                return Effect.fail(requestInputError("accessToken", "format", accessTokenValidationMessage, isRead))
             }
             if (!record(input))
                 return Effect.fail(

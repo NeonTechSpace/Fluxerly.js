@@ -244,6 +244,8 @@ Revoking a token revokes every access and refresh token for that user and applic
 
 ### Reading with a user token
 
+OAuth requests use the access token as a Bearer credential. Pass only the token, without the `Bearer` prefix. The SDK requires 1 through 4,096 printable ASCII characters without spaces. Unsupported HTTP header characters fail validation before dispatch
+
 The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`, returning `OAuthUser` / `SelfUser` with private fields supplied for the token's granted scopes), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` (returning `UserConnection[]`, aliased as `OAuthConnection`, with `ConnectionTypes` and `ConnectionVisibilityFlags`) into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
 
 ```ts

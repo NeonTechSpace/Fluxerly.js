@@ -939,9 +939,28 @@ describe("oauth", () => {
     test.each(modes)("%s rejects missing or unsafe OAuth read tokens before discovery", async (mode) => {
         const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"))
         const client = await oauthClient(mode, "https://example.test")
-        for (const method of ["fetchIdentity", "fetchAuthorization", "fetchGuilds", "fetchConnections"] as const) {
-            for (const token of ["", "private\rvalue", "private\nvalue", "private\0value"]) {
-                const error = await expectErr<unknown, unknown>(client[method](token))
+        for (const method of [
+            "fetchIdentity",
+            "fetchAuthorization",
+            "fetchGuilds",
+            "fetchConnections",
+            "fetchUser",
+            "fetchGuild",
+            "fetchGuildRoles",
+        ] as const) {
+            for (const token of [
+                "",
+                "private\rvalue",
+                "private\nvalue",
+                "private\0value",
+                "private\u0100",
+                "private\tvalue",
+            ]) {
+                const result =
+                    method === "fetchGuild" || method === "fetchGuildRoles"
+                        ? client[method](token, "100")
+                        : client[method](token)
+                const error = await expectErr<unknown, unknown>(result)
                 expect(error).toMatchObject({
                     operation: `oauth.${method}`,
                     reason: "input",

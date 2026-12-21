@@ -143,7 +143,7 @@ test.each(modes)(
             method: "GET",
             path: "/users/@me",
             query: { with_counts: true, limit: 25, tag: ["a", "b"], skip: undefined },
-            headers: { "X-Custom": "hello" },
+            headers: { "X-Custom": "hello\t\u00ff" },
         })
         expect(getRes).toEqual({
             status: 200,
@@ -185,7 +185,7 @@ test.each(modes)(
         expect(seen[0]).toEqual({
             url: "https://fluxer.com/api/v1/users/@me?with_counts=true&limit=25&tag=a&tag=b",
             method: "GET",
-            headers: expect.objectContaining({ authorization: `Bearer ${accessToken}`, "x-custom": "hello" }),
+            headers: expect.objectContaining({ authorization: `Bearer ${accessToken}`, "x-custom": "hello\t\u00ff" }),
             body: null,
         })
         expect(seen[1]).toEqual({
@@ -239,7 +239,15 @@ test.each(modes)(
         const api = await openOAuth(mode)
 
         const valid: OAuthRequestInput = { method: "GET", path: "/users/@me" }
-        for (const badToken of ["", "line1\r\nline2", "has\nnewline", "null\0byte", 123 as unknown as string]) {
+        for (const badToken of [
+            "",
+            "line1\r\nline2",
+            "has\nnewline",
+            "null\0byte",
+            "bad\u0100",
+            "bad token",
+            123 as unknown as string,
+        ]) {
             await expect(api.request(badToken, valid)).rejects.toMatchObject({
                 _tag: "OAuthOperationError",
                 operation: "oauth.request",
@@ -285,6 +293,9 @@ test.each(modes)(
             ["headers", { method: "GET", path: "/users/@me", headers: { "X-Dup": "1", "x-dup": "2" } }],
             ["headers", { method: "POST", path: "/items", body: { ok: 1 }, headers: { "Content-Type": "text/plain" } }],
             ["headers", { method: "GET", path: "/users/@me", headers: { "X-Bad": "a\r\nb" } }],
+            ["headers", { method: "GET", path: "/users/@me", headers: { "X-Bad": "\u0100" } }],
+            ["headers", { method: "POST", path: "/items", headers: { "X-Bad": "a\u0001b" } }],
+            ["headers", { method: "POST", path: "/items", headers: { "X-Bad": "a\u007fb" } }],
             ["headers", { method: "GET", path: "/users/@me", headers: { "Bad Header": "1" } }],
         ]
         for (const [expectedPath, input] of invalidInputs) {

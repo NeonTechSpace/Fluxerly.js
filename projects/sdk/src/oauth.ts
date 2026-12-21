@@ -295,6 +295,7 @@ export type OAuthIntrospection = OAuthInactiveIntrospection | OAuthActiveIntrosp
 
 /**
  * One delegated REST request sent with a user's OAuth access token through an OAuthClient.
+ * Bearer access tokens must contain 1 through 4,096 printable ASCII characters without spaces.
  * The path is relative to the instance's discovered /v1 API base, and the client attaches Authorization: Bearer
  * automatically without retaining the access token
  *
@@ -319,7 +320,8 @@ export interface OAuthRequestInput {
     readonly body?: unknown
     /** Additional HTTP request headers. Reserved headers (Authorization, Proxy-Authorization, Cookie, Host,
      * Content-Length, Transfer-Encoding, Connection and Upgrade) are rejected, and Content-Type is rejected when body
-     * is provided. Header names must be unique case-insensitively, and values must not contain CR, LF or NUL characters
+     * is provided. Header names must be unique case-insensitively. Values may contain tabs and bytes in the ranges
+     * 0x20 through 0x7E and 0x80 through 0xFF
      */
     readonly headers?: Readonly<Record<string, string>>
 }

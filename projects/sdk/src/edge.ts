@@ -32,9 +32,9 @@ import type {
     InstanceServices,
     InstanceSso,
 } from "./instance.js"
-import { AllowedMentions, type MessageNonce, type PollInput, type MessagePoll } from "./messages.js"
+import { AllowedMentions, MessageFlags, type MessageNonce, type PollInput, type MessagePoll } from "./messages.js"
 import { encodePoll, decodePoll } from "./internal/polls.js"
-import { InputValidationFailure } from "./input-validation.js"
+import { InputValidationFailure, unsupportedKeyFailure } from "./input-validation.js"
 import {
     createPkce,
     createState,
@@ -582,7 +582,7 @@ export interface EdgeWebhookMessageInput {
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
     /** Mention notification settings, defaulting to AllowedMentions.none. Each list accepts up to 100 decimal IDs. A text send cannot combine everyone with selected users or roles */
     readonly allowedMentions?: AllowedMentions
-    /** Writable message flags from MessageFlags */
+    /** Zero or any combination of MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications. Voice messages require a file upload, which edge webhooks do not support */
     readonly flags?: number
     /** Whether to request text-to-speech delivery */
     readonly tts?: boolean
@@ -616,7 +616,7 @@ export interface EdgeWebhookMessageEdit {
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
     /** Mentions to retain, defaulting to none. Each list accepts up to 100 decimal IDs. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
     readonly allowedMentions?: AllowedMentions
-    /** Replacement writable message flags */
+    /** Replacement flags, either zero or any combination of MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications */
     readonly flags?: number
 }
 
@@ -685,7 +685,7 @@ export interface EdgeWebhookClient {
     ): Promise<EdgeResult<EdgeWebhookMessage | undefined>>
     /** Fetch an existing message posted by this webhook */
     fetchMessage(messageId: string, options?: EdgeWebhookMessageOptions): Promise<EdgeResult<EdgeWebhookMessage>>
-    /** Edit an existing message posted by this webhook */
+    /** Edit an existing message posted by this webhook. Unsupported fields, including attachments, return invalid_input before dispatch */
     editMessage(
         messageId: string,
         input: EdgeWebhookMessageEdit | string,
@@ -2767,6 +2767,13 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
 // 4. Stateless Fetch-only Webhook Client (createEdgeWebhookClient)
 // ---------------------------------------------------------------------------
 
+const edgeWebhookFlags = MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications
+const invalidWebhookFlags = "Edge webhooks support only SuppressEmbeds and SuppressNotifications"
+
+function validEdgeWebhookFlags(value: unknown): boolean {
+    return value === undefined || (int32(value) && value >= 0 && (value & ~edgeWebhookFlags) === 0)
+}
+
 function validateEdgeAllowedMentions(
     value: unknown,
     parseMentions: boolean,
@@ -2954,7 +2961,8 @@ function serializeEdgeWebhookSendPayload(
     normalized: EdgeWebhookMessageInput,
     threadName: string | undefined,
 ): { readonly ok: true; readonly body: string } | { readonly ok: false; readonly message: string } {
-    const { appliedTagIds, content } = normalized
+    const { appliedTagIds, content, flags } = normalized
+    if (!validEdgeWebhookFlags(flags)) return { ok: false, message: invalidWebhookFlags }
     const tagIds = appliedTagIds === undefined ? undefined : inputIds(appliedTagIds, 5)
     if (appliedTagIds !== undefined && tagIds === undefined)
         return { ok: false, message: "Webhook appliedTagIds must be an array of at most 5 decimal tag IDs" }
@@ -2987,7 +2995,7 @@ function serializeEdgeWebhookSendPayload(
         allowed_mentions: allowedMentionsResult.encoded,
         ...(content === undefined ? {} : { content }),
         ...(embedsResult.embeds === undefined ? {} : { embeds: embedsResult.embeds }),
-        ...(normalized.flags === undefined ? {} : { flags: normalized.flags }),
+        ...(flags === undefined ? {} : { flags }),
         ...(normalized.tts === undefined ? {} : { tts: normalized.tts }),
         ...(encodedNonce === undefined ? {} : { nonce: encodedNonce }),
         ...(normalized.stickerIds === undefined ? {} : { sticker_ids: normalized.stickerIds }),
@@ -3127,19 +3135,28 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
             if (!validatedOptions.ok) return validatedOptions.error
             const target = messageUrl(messageId, messageOptions?.threadId)
             if (!target.ok) return edgeError(0, "invalid_input", target.message)
-            const normalized = typeof input === "string" ? ({ content: input } as EdgeWebhookMessageEdit) : input
-            if (!isPlainObject(normalized)) {
+            const normalized = typeof input === "string" ? { content: input } : input
+            if (!record(normalized)) {
                 return edgeError(0, "invalid_input", "Webhook message edit must be a string or an object")
             }
+            const unsupported = unsupportedKeyFailure(
+                normalized,
+                ["content", "embeds", "allowedMentions", "flags"],
+                "input",
+                "the webhook message edit",
+            )
+            if (unsupported) return edgeError(0, "invalid_input", unsupported.detail.explanation)
+            const { content, flags } = normalized
+            if (!validEdgeWebhookFlags(flags)) return edgeError(0, "invalid_input", invalidWebhookFlags)
             const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions, true)
             if (!allowedMentionsResult.ok) return edgeError(0, "invalid_input", allowedMentionsResult.message)
             const embedsResult = encodeEdgeEmbeds(normalized.embeds)
             if (!embedsResult.ok) return edgeError(0, "invalid_input", embedsResult.message)
             const payload: Record<string, unknown> = {
                 allowed_mentions: allowedMentionsResult.encoded,
-                ...(normalized.content === undefined ? {} : { content: normalized.content }),
+                ...(content === undefined ? {} : { content }),
                 ...(embedsResult.embeds === undefined ? {} : { embeds: embedsResult.embeds }),
-                ...(normalized.flags === undefined ? {} : { flags: normalized.flags }),
+                ...(flags === undefined ? {} : { flags }),
             }
             let serializedPayload: string
             try {
