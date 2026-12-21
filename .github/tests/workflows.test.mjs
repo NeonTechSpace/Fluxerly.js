@@ -74,6 +74,13 @@ test("Contribution callbacks execute only trusted main code with no install or P
     assert.equal(workflow["cache-mode"], "none")
     assertSerialized(workflow.concurrency, "contributions.yml")
     assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true)
+    for (const action of ["opened", "edited", "reopened", "synchronize", "ready_for_review"]) {
+        assert.ok(workflow.on.pull_request_target.types.includes(action), `Missing PR permission check on ${action}`)
+    }
+    assert.ok(workflow.on.issue_comment.types.includes("created"))
+    for (const action of ["opened", "edited", "closed", "reopened"]) {
+        assert.ok(workflow.on.issues.types.includes(action), `Missing issue permission check on ${action}`)
+    }
     const job = workflow.jobs.permissions
     const checkout = job.steps.find((step) => String(step.uses).startsWith("actions/checkout@"))
     assert.equal(checkout.with.ref, "${{ github.event.repository.default_branch }}")
