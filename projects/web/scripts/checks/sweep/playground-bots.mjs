@@ -6,6 +6,8 @@ export async function checkPlaygroundTour({ site, openPage, report }) {
         await page.clock.install()
         await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
         await page.locator(".pg[data-layout-ready] .pg-quick-chip").first().waitFor({ state: "attached" })
+        // A slow tap can otherwise take longer than the tip delay and dismiss the tip itself
+        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
         await page.keyboard.press("Shift")
         await page.locator(".pg-mobile-switcher").getByRole("button", { name: "Channel", exact: true }).tap()
         const tip = page.locator(".tour:popover-open")
@@ -19,7 +21,11 @@ export async function checkPlaygroundTour({ site, openPage, report }) {
         await page.locator(".pg-chat-log .pg-msg-bot").first().waitFor()
         await advance()
         if (await tip.count()) return report("first visit tip intercepted a follow-up command", "Playground")
-        await page.evaluate(() => document.activeElement?.blur())
+        // Tapping the quick command can scroll the motion switch off screen. Return
+        // to the header and interact with it so the tip has a visible target
+        await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))
+        await page.clock.runFor(100)
+        await page.locator("[data-site-header]:not([data-hidden]) .home").focus()
         await page.keyboard.press("Shift")
         await advance()
         if (!(await tip.count())) report("first visit tip never resumed outside the Playground", "Playground")
