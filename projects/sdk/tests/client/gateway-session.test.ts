@@ -175,6 +175,34 @@ describeBothApis("gateway session", (mode) => {
         await vi.waitFor(() => expect(client.state).toBe("Connected"))
     })
 
+    test.each([true, false])(
+        "a server-requested heartbeat has its own ACK deadline (acknowledged: %s)",
+        async (ack) => {
+            const clock = sdkClock()
+            const { server, client } = await start(mode, { heartbeatIntervalMs: 1_000, heartbeatAck: false })
+            await settle(client.connect())
+            await clock.waiting(1_000)
+            await clock.advance(10)
+            deliver({ op: Opcode.heartbeat })
+            await vi.waitFor(() => expect(server.commandsWithOp(Opcode.heartbeat)).toHaveLength(1))
+            await clock.advance(990)
+            await clock.advance(9)
+            expect(client.state).toBe("Connected")
+            if (ack) deliver({ op: Opcode.heartbeatAck })
+            await clock.advance(1)
+            if (!ack) {
+                expect(client.state).toBe("Recovering")
+                return
+            }
+            expect(client.state).toBe("Connected")
+            expect(client.gatewayLatencyMs).toBe(999)
+            // Checking the ACK deadline must not shift the next regular heartbeat from t=2000
+            await clock.waiting(990)
+            await clock.advance(990)
+            await vi.waitFor(() => expect(server.commandsWithOp(Opcode.heartbeat)).toHaveLength(2))
+        },
+    )
+
     test("keeps heartbeating across acknowledged cycles without starting recovery", async () => {
         const clock = sdkClock()
         const { server, client, logs } = await start(mode, { heartbeatIntervalMs: 1_000, heartbeatAck: false })
@@ -608,7 +636,7 @@ describeBothApis("gateway session", (mode) => {
     })
 })
 
-test("zstd-stream drains buffered pre-READY RATE_LIMITED (opcode 2) before handling an immediate 4008 close", async () => {
+test.each(["close", "error", "error then close"])("zstd-stream drains RATE_LIMITED before %s", async (ending) => {
     const encoder = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_windowLog]: 14 } })
     const decoder = zlib.createZstdDecompress({ params: { [zlib.constants.ZSTD_d_windowLogMax]: 14 } })
     onTestFinished(() => {
@@ -658,8 +686,13 @@ test("zstd-stream drains buffered pre-READY RATE_LIMITED (opcode 2) before handl
                         d: { opcode: 2, retry_after: 9.25, meta: {} },
                     }),
                 )
-                // Deliver compressed RATE_LIMITED and immediately close 4008 in the same turn, as Fluxer does
+                // The socket can fail on the same turn as a compressed notice, before the decoder runs
                 this.emit("message", hint, true)
+                if (ending !== "close") {
+                    this.emit("error", Object.assign(new Error("Connection reset"), { code: "ECONNRESET" }))
+                    if (ending === "error then close") this.close(CloseCode.abnormal)
+                    return
+                }
                 this.readyState = SocketState.closed
                 this.emit("close", CloseCode.rateLimited, "Session starts rate limited, retry after 10s")
             })()
@@ -703,9 +736,13 @@ test("zstd-stream drains buffered pre-READY RATE_LIMITED (opcode 2) before handl
     expect(failure).toMatchObject({
         retry: true,
         resetSession: false,
-        end: "closed",
-        closeCode: CloseCode.rateLimited,
-        closeReason: "Session starts rate limited, retry after 10s",
+        ...(ending === "close"
+            ? {
+                  end: "closed",
+                  closeCode: CloseCode.rateLimited,
+                  closeReason: "Session starts rate limited, retry after 10s",
+              }
+            : { end: "network" }),
         failure: { _tag: "RateLimitError", source: "gateway", retryAfterMs: 9_250 },
     })
 })

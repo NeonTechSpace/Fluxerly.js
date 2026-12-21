@@ -4,7 +4,8 @@
  * seeded Mulberry32 generator, so there is no real network I/O and no real-clock sleeping.
  *
  * FLUXERLY_FUZZ_SEED sets the unsigned 32-bit seed, default 1.
- * FLUXERLY_FUZZ_ITERATIONS sets the trial count per scenario and API mode, default 4.
+ * FLUXERLY_FUZZ_ITERATIONS sets the trial count per scenario and API mode, default 4. The sustained
+ * recovery case runs all cycles on one client, covering a day of virtual time at 1,000 iterations.
  */
 import { EventEmitter } from "node:events"
 import { setImmediate as turn } from "node:timers/promises"
@@ -158,7 +159,7 @@ function assertMonotonicTransitions(states: readonly ConnectionState[], label: s
     }
 }
 
-interface AnyClientHandle {
+interface AnyClientHandle extends AsyncDisposable {
     readonly mode: Mode
     readonly client: Client | NativeClient
     readonly connect: () => Promise<void>
@@ -184,7 +185,6 @@ interface AnyClientHandle {
         readonly promise: Promise<{ readonly ok: boolean; readonly status?: number; readonly error?: unknown }>
         readonly cancel: () => Promise<void>
     }
-    readonly closeScope: () => Promise<void>
 }
 
 async function openChaosClient(mode: Mode, options: Omit<ClientOptions, "token">): Promise<AnyClientHandle> {
@@ -193,11 +193,6 @@ async function openChaosClient(mode: Mode, options: Omit<ClientOptions, "token">
         const states: ConnectionState[] = []
         const observer = client.observeState((state) => {
             states.push(state)
-        })
-        onTestFinished(async () => {
-            observer.close()
-            const closed = await client.shutdown()
-            if (closed.isErr()) throw closed.error
         })
         return {
             mode,
@@ -260,8 +255,10 @@ async function openChaosClient(mode: Mode, options: Omit<ClientOptions, "token">
                     },
                 }
             },
-            closeScope: async () => {
+            async [Symbol.asyncDispose]() {
                 observer.close()
+                const closed = await client.shutdown()
+                if (closed.isErr()) throw closed.error
             },
         }
     }
@@ -278,12 +275,6 @@ async function openChaosClient(mode: Mode, options: Omit<ClientOptions, "token">
             }),
         ),
     )
-    onTestFinished(async () => {
-        await Effect.runPromise(client.shutdown())
-        await Effect.runPromiseExit(Fiber.interrupt(stateFiber))
-        await Effect.runPromise(Scope.close(scope, Exit.void))
-    })
-
     const runRequest = (method: "GET" | "POST", path: string, timeoutMs?: number) => {
         const fiber = Effect.runFork(
             client.rest.request({
@@ -392,8 +383,13 @@ async function openChaosClient(mode: Mode, options: Omit<ClientOptions, "token">
         },
         restGet: (path, reqOptions) => runRequest("GET", path, reqOptions?.timeoutMs),
         restPost: (path, reqOptions) => runRequest("POST", path, reqOptions?.timeoutMs),
-        closeScope: async () => {
-            await Effect.runPromiseExit(Fiber.interrupt(stateFiber))
+        async [Symbol.asyncDispose]() {
+            try {
+                await Effect.runPromise(client.shutdown())
+            } finally {
+                await Effect.runPromiseExit(Fiber.interrupt(stateFiber))
+                await Effect.runPromise(Scope.close(scope, Exit.void))
+            }
         },
     }
 }
@@ -561,7 +557,7 @@ describeBothApis("chaos simulation", (mode) => {
             gateway.transientSocketErrorsRemaining = trial % 2 === 0 ? 1 : 0
             let guildListCount = 1
 
-            const api = await openChaosClient(mode, {
+            await using api = await openChaosClient(mode, {
                 logging: { level: "silent" },
                 connection: {
                     maxStartupAttempts: 5,
@@ -705,6 +701,59 @@ describeBothApis("chaos simulation", (mode) => {
         expect(rejections).toEqual([])
     })
 
+    test("repeated gateway recovery keeps global REST pauses and releases retired sockets", async () => {
+        const clock = sdkClock()
+        const gateway = new ChaosGateway()
+        gateway.heartbeatIntervalMs = 90_000
+        const attempts: { method: string; at: number }[] = []
+        await using api = await openChaosClient(mode, {
+            logging: { level: "silent" },
+            connection: { recovery: { minDelayMs: 100, maxDelayMs: 500 } },
+            transport: {
+                fetch: async (url, init) => {
+                    if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
+                    attempts.push({ method: init.method ?? "GET", at: clock.now() })
+                    if (attempts.length === 1) return Response.json({ retry_after: 2, global: true }, { status: 429 })
+                    return Response.json({ ok: true })
+                },
+                webSocket: gateway.webSocket,
+            },
+        })
+        await drivePromise(clock, api.connect(), "initial connect")
+        for (let cycle = 0; cycle < iterations; cycle++) {
+            const tag = `mode=${mode} cycle=${cycle}`
+            await clock.advance(gateway.heartbeatIntervalMs)
+            const retired = gateway.activeByShard.get(0)!
+            attempts.length = 0
+            const write = api.restPost("/channels/10/messages")
+            await driveUntil(clock, () => attempts.length > 0, `${tag}: initial 429`)
+            const retryAt = attempts[0]!.at + 2_000
+            retired.close(4000)
+            await driveUntil(clock, () => api.client.state === "Recovering", `${tag}: disconnect`)
+            await driveUntil(clock, () => api.client.state === "Connected", `${tag}: resume`)
+            expect(gateway.commands.at(-1), tag).toMatchObject({
+                op: Opcode.resume,
+                d: { session_id: retired.sessionId, seq: cycle + 1 },
+            })
+            expect(retired.eventNames(), tag).toEqual([])
+            expect(clock.now(), `${tag}: recovery overlaps the pause`).toBeLessThan(retryAt)
+
+            // Both the retry and a new read on another route must wait through the original global pause
+            const read = api.restGet("/channels/20/messages/3")
+            const results = await drivePromise(clock, Promise.all([write.promise, read.promise]), tag)
+            expect(
+                results.map((result) => result.ok),
+                tag,
+            ).toEqual([true, true])
+            expect(attempts.map(({ method }) => method).sort(), tag).toEqual(["GET", "POST", "POST"])
+            for (const attempt of attempts.slice(1)) expect(attempt.at, tag).toBeGreaterThanOrEqual(retryAt)
+            expect(api.client.diagnostics().rest, tag).toMatchObject({ activeRequests: 0, queuedRequests: 0 })
+        }
+        await drivePromise(clock, api.shutdown(), "shutdown after sustained recovery")
+        expect(gateway.sockets.at(-1)!.eventNames()).toEqual([])
+        expect(clock.pending.size).toBe(0)
+    })
+
     test("Scenario 2: REST 429 and failure storm honors retry-after holds, avoids stuck admissions and settles cleanly on mid-storm shutdown", async () => {
         const { rejections } = guardUnhandledRejections()
 
@@ -750,7 +799,7 @@ describeBothApis("chaos simulation", (mode) => {
                 retryAfterViolations.push(`${label} violated at ${now} < ${pause.until}`)
             }
 
-            const api = await openChaosClient(mode, {
+            await using api = await openChaosClient(mode, {
                 logging: { level: "silent" },
                 rest: { concurrency, defaultTimeoutMs: 120_000 },
                 transport: {
@@ -958,7 +1007,7 @@ describeBothApis("chaos simulation", (mode) => {
             const drainMs = 200 + rng.below(300)
 
             const heldRestGates: (() => void)[] = []
-            const api = await openChaosClient(mode, {
+            await using api = await openChaosClient(mode, {
                 logging: logs.logging,
                 connection: { recovery: { minDelayMs: 100, maxDelayMs: 400 } },
                 transport: {

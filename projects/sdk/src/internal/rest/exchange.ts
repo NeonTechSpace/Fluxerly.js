@@ -167,6 +167,7 @@ function acquireFromCoordinator<M extends MessageCore>(
 
 type SlotOutcome<A> =
     | AttemptResult<A>
+    | { readonly kind: "admitAgain" }
     | {
           readonly kind: "coordinatorWait"
           readonly delayMs: number
@@ -397,6 +398,7 @@ export function runExchange<M extends MessageCore, A>(
                                         return yield* Effect.fail(
                                             new RestFailure({ reason: "timeout", outcome: progress.outcome }),
                                         )
+                                    let coordinatorRequestId: string | undefined
                                     const coordinator =
                                         request.put === undefined ? runtime.settings.rateLimitCoordinator : undefined
                                     if (coordinator !== undefined) {
@@ -409,15 +411,7 @@ export function runExchange<M extends MessageCore, A>(
                                         )
                                         const afterAcquire = runtime.logical.now()
                                         if (grant.delayMs > 0) {
-                                            if (afterAcquire + grant.delayMs >= deadline) {
-                                                return yield* Effect.fail(
-                                                    new RestFailure({
-                                                        reason: "rateLimit",
-                                                        outcome: progress.outcome,
-                                                        retryAfterMs: grant.delayMs,
-                                                    }),
-                                                )
-                                            }
+                                            // Even if this caller's deadline refuses the wait, later requests still owe it
                                             if (grant.scope === "global") {
                                                 runtime.admission.pauseGlobal(afterAcquire + grant.delayMs, true)
                                             } else {
@@ -437,6 +431,9 @@ export function runExchange<M extends MessageCore, A>(
                                             return yield* Effect.fail(
                                                 new RestFailure({ reason: "timeout", outcome: progress.outcome }),
                                             )
+                                        if (!runtime.admission.confirmGrant(route.key, admission, afterAcquire))
+                                            return { kind: "admitAgain" }
+                                        coordinatorRequestId = grant.requestId
                                     }
                                     const queuedMs = Math.max(0, Math.round(runtime.logical.now() - enqueuedAt))
                                     return yield* runAttempt({
@@ -449,6 +446,7 @@ export function runExchange<M extends MessageCore, A>(
                                         fiber,
                                         retryCount,
                                         requestId,
+                                        coordinatorRequestId,
                                         admission,
                                         queuedMs,
                                     })
@@ -506,6 +504,10 @@ export function runExchange<M extends MessageCore, A>(
             }
             const response = attempt.value
             if (response.kind === "success") return response.value
+            if (response.kind === "admitAgain") {
+                attempts--
+                continue
+            }
             if (response.kind === "coordinatorWait") {
                 attempts--
                 until = runtime.logical.now() + response.delayMs

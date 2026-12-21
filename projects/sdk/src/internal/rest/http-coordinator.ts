@@ -195,7 +195,12 @@ function validParameters(value: unknown): value is Readonly<Record<string, strin
 }
 
 const acquireKeys = new Set(["method", "routeKey", "routeTemplate", "provisionalBucket", "parameters"])
+function validRequestId(value: unknown): value is string {
+    return typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value)
+}
+
 const reportKeys = new Set([
+    "requestId",
     "method",
     "routeKey",
     "routeTemplate",
@@ -244,6 +249,7 @@ function validOptionalDelayMs(value: unknown): boolean {
 function parseReportRequest(value: unknown): RateLimitReport | undefined {
     if (!record(value)) return undefined
     for (const key of Object.keys(value)) if (!reportKeys.has(key)) return undefined
+    if (value.requestId !== undefined && !validRequestId(value.requestId)) return undefined
     if (
         !validShortString(value.method, 1, 16) ||
         !validShortString(value.routeKey, 1, 512) ||
@@ -273,6 +279,7 @@ function parseReportRequest(value: unknown): RateLimitReport | undefined {
         provisionalBucket: value.provisionalBucket,
         parameters: value.parameters,
         status: value.status,
+        ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
         ...(value.bucket === undefined ? {} : { bucket: value.bucket }),
         ...(value.limit === undefined ? {} : { limit: value.limit as number }),
         ...(value.remaining === undefined ? {} : { remaining: value.remaining as number }),
@@ -308,7 +315,9 @@ export function parseRateLimitGrant(value: unknown): RateLimitGrant | undefined 
         return undefined
     const scope = value.scope
     if (scope !== undefined && scope !== "global" && scope !== "bucket") return undefined
-    return scope === undefined ? { delayMs } : { delayMs, scope }
+    const requestId = value.requestId
+    if (requestId !== undefined && (delayMs !== 0 || !validRequestId(requestId))) return undefined
+    return { delayMs, ...(scope === undefined ? {} : { scope }), ...(requestId === undefined ? {} : { requestId }) }
 }
 
 function formatHostForUrl(host: string): string {
@@ -432,8 +441,8 @@ export function createRateLimitCoordinatorServer(
                     sendJson(response, 200, { delayMs: routeDelay, scope: "bucket" })
                     return
                 }
-                rates.reserve(route, now)
-                sendJson(response, 200, { delayMs: 0 })
+                const requestId = rates.reserveRemote(route, now)
+                sendJson(response, 200, { delayMs: 0, requestId })
                 return
             }
             const parsed = parseReportRequest(body.value)
@@ -442,7 +451,7 @@ export function createRateLimitCoordinatorServer(
                 return
             }
             const route = toRateRoute(parsed)
-            const attempt = rates.begin(route)
+            const attempt = rates.begin(route, parsed.requestId)
             const headers = new Headers()
             if (parsed.bucket !== undefined) headers.set("x-ratelimit-bucket", parsed.bucket)
             if (parsed.limit !== undefined) headers.set("x-ratelimit-limit", String(parsed.limit))
@@ -512,7 +521,7 @@ export function createRateLimitCoordinatorServer(
                     }
                     httpServer.once("error", failStart)
                     try {
-                        httpServer.listen({ host, port }, () => {
+                        httpServer.listen(serverTransport.listenOptions(host, port), () => {
                             httpServer.off("error", failStart)
                             httpServer.on("error", ignoreRuntimeError)
                             if (closed) {

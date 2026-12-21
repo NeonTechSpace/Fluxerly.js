@@ -9,7 +9,7 @@ const child = process.argv.includes("--child")
 const workloads = ["text-burst", "mixed-burst", "embed-burst", "slow-embeds", "rate-limited", "sustained-mixed"]
 const variants = [4, 1, 8]
 const repetitions = 3
-const mode = process.argv[2] ?? "default"
+const mode = child ? process.argv[3] : (process.argv[2] ?? "default")
 assert.ok(mode === "default" || mode === "effect")
 assert.equal(typeof globalThis.gc, "function", "Run with --expose-gc")
 
@@ -24,7 +24,7 @@ if (!child) {
                 assert.ok(performance.now() - started < 600_000, "Search budget exceeded ten minutes")
                 const result = spawnSync(
                     process.execPath,
-                    [...process.execArgv, process.argv[1], mode, "--child", String(mib), workload, String(sample + 1)],
+                    [...process.execArgv, process.argv[1], "--child", mode, String(mib), workload, String(sample + 1)],
                     { encoding: "utf8", timeout: 20_000, windowsHide: true },
                 )
                 assert.equal(result.error, undefined)
@@ -56,6 +56,9 @@ if (!child) {
             )
         }
 } else {
+    // Each child writes a single JSON record. Effect's default logger also writes queue warnings to stdout
+    for (const name of ["FLUXERLY_DEBUG", "FLUXERLY_LOG_FORMAT", "FLUXERLY_LOG_COLOR"]) delete process.env[name]
+    const smoke = process.argv.includes("--smoke")
     const mib = Number(process.argv[4])
     const workload = process.argv[5]
     const sample = Number(process.argv[6])
@@ -106,7 +109,11 @@ if (!child) {
     })
     const effect = await import("effect")
     const scope = effect.Scope.makeUnsafe()
-    const options = { token: "fixture-only-not-a-credential", rest: { queuedJsonMaxBytes: mib * 1024 * 1024 } }
+    const options = {
+        token: "fixture-only-not-a-credential",
+        logging: { level: "silent" },
+        rest: { queuedJsonMaxBytes: mib * 1024 * 1024, ...(smoke ? { maxQueued: 4 } : {}) },
+    }
     const client =
         mode === "default"
             ? (await import("@neontechspace/fluxerly")).createClient(options)
@@ -129,8 +136,14 @@ if (!child) {
     const started = performance.now()
     const results = []
     const durations = []
-    const count =
-        workload === "sustained-mixed" ? 640 : workload.includes("embeds") || workload === "embed-burst" ? 192 : 320
+    // The smoke sample needs only four active, four queued and one rejected request
+    const count = smoke
+        ? 9
+        : workload === "sustained-mixed"
+          ? 640
+          : workload.includes("embeds") || workload === "embed-burst"
+            ? 192
+            : 320
     const timeoutMs = workload === "slow-embeds" ? 500 : 2500
     try {
         const operations = []

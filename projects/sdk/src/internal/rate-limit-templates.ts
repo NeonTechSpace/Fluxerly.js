@@ -138,10 +138,12 @@ const callerWideTemplates: ReadonlySet<string> = new Set([
     "guild:sticker:source::user_id",
 ])
 
-const parameterNames = (template: string): readonly string[] =>
-    callerWideTemplates.has(template)
-        ? Object.freeze([])
-        : Object.freeze([...template.matchAll(/::([a-z_]+)/g)].map((match) => match[1]!))
+const parameterNames = (template: string): readonly string[] => {
+    if (callerWideTemplates.has(template)) return Object.freeze([])
+    // POST /voice/channels/{channel_id}/entrance-sound has no user path parameter either
+    if (template === "voice:entrance_sound:play::user_id::channel_id") return Object.freeze(["channel_id"])
+    return Object.freeze([...template.matchAll(/::([a-z_]+)/g)].map((match) => match[1]!))
+}
 
 export const rateLimitParameters: ReadonlyMap<string, readonly string[]> = new Map(
     parameterizedTemplates.map((template) => [

@@ -718,7 +718,8 @@ export class TestHarness {
     readonly #syncTimers = new Set<ReturnType<typeof setImmediate>>()
     /** The manual clock that advance moves, or undefined for a client on real time */
     readonly #time: TestTime | undefined
-    readonly #detachWorldClock: (() => void) | undefined
+    readonly #worldNow: () => number
+    #detachWorld: (() => void) | undefined
     /** The advance in progress, so a later call starts once it has finished */
     #advancing: Promise<void> = Promise.resolve()
 
@@ -741,6 +742,7 @@ export class TestHarness {
             throw new ConfigurationError("configuration", 'Test clock must be "real" or "manual"')
         if (clock === "manual") checkManualClockShards((options as { sharding?: unknown }).sharding)
         this.#time = clock === "manual" ? createTime?.() : undefined
+        this.#worldNow = readWorldTime(this.#time, runtime?.now)
         if (
             !Number.isSafeInteger(heartbeatIntervalMs) ||
             heartbeatIntervalMs < 1 ||
@@ -764,23 +766,7 @@ export class TestHarness {
             heartbeatIntervalMs,
             record: (record) => this.#record(record),
         })
-        if (this.world !== undefined) {
-            this.world.install(this.http, {
-                syncGateway: this.world.syncGateway,
-                emit: (type, payload) => {
-                    if (this.#closed) return
-                    // Deliver syncGateway dispatches after the REST response settles, matching Fluxer's wire ordering
-                    const timer = setImmediate(() => {
-                        this.#syncTimers.delete(timer)
-                        if (this.#closed) return
-                        this.gateway.emitIfSubscribed(type, payload, { ignoreDisconnected: true })
-                    })
-                    this.#syncTimers.add(timer)
-                },
-            })
-            this.#installDefaultMemberChunkResponder()
-            this.#detachWorldClock = attachWorldClock(this.world, readWorldTime(this.#time, runtime?.now))
-        }
+        this.#installDefaultMemberChunkResponder()
     }
 
     /** Whether close() has run on this harness */
@@ -975,8 +961,7 @@ export class TestHarness {
                 inSdk: callbacksOutsideSdk === 0,
             }
         }
-        const activity = () =>
-            `${this.#records.length}:${this.http.requests().length}:${this.gateway.commands().length}`
+        const activity = () => `${this.#records.length}:${this.http.requestCount}:${this.gateway.commandCount}`
         return timedWait<void>("idle", timeoutMs, signal, (settle) => {
             let quiet = 0
             // Quiet turns in which work was still running, counted only by advance
@@ -1109,12 +1094,12 @@ export class TestHarness {
     ): Promise<readonly WireMessage[]> {
         const { timeoutMs, personaName, overrides } = this.#validateSayInputs(content, options)
         if (this.#closed) return Promise.reject(new ClientClosedError())
-        const before = this.http.requests().length
+        const before = this.http.requestCount
         const message = this.#buildSayMessage(content, personaName, overrides)
         this.gateway.emit("MESSAGE_CREATE", message, undefined)
         this.world?.messages.set(message.id, message)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
-            this.http.sentMessages(this.http.requests().slice(before)),
+            this.http.sentMessages(this.http.requests(before)),
         )
     }
 
@@ -1130,12 +1115,12 @@ export class TestHarness {
     ): Promise<TestTurnResult> {
         const { timeoutMs, personaName, overrides } = this.#validateSayInputs(content, options)
         if (this.#closed) return Promise.reject(new ClientClosedError())
-        const before = this.http.requests().length
+        const before = this.http.requestCount
         const message = this.#buildSayMessage(content, personaName, overrides)
         this.gateway.emit("MESSAGE_CREATE", message, undefined)
         this.world?.messages.set(message.id, message)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
-            this.#summarizeTurn(message, this.http.requests().slice(before)),
+            this.#summarizeTurn(message, this.http.requests(before)),
         )
     }
 
@@ -1366,22 +1351,42 @@ export class TestHarness {
             personaName,
             explicitMember,
         })
-        const before = this.http.requests().length
+        const before = this.http.requestCount
         const eventType = action === "remove" ? "MESSAGE_REACTION_REMOVE" : "MESSAGE_REACTION_ADD"
         this.gateway.emit(eventType, payload, undefined)
         this.world?.recordReaction(resolvedTarget.messageId, parsedEmoji.key, userId, action)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
-            this.http.sentMessages(this.http.requests().slice(before)),
+            this.http.sentMessages(this.http.requests(before)),
         )
     }
 
     /**
      * Watch this client logger's Error and Fatal records, and route test transport records through its current
-     * thresholds, credential masking and sink failure handling
+     * thresholds, credential masking and sink failure handling. Attach the world only after client creation succeeds
+     * so invalid client options cannot leave a gateway or clock behind
      */
     attachLogger(logger: TestLogger) {
         logger.errorTap = this.captureError
         this.#logger = logger
+        if (!this.world || this.#closed || this.#detachWorld) return
+        const uninstall = this.world.install(this.http, {
+            syncGateway: this.world.syncGateway,
+            emit: (type, payload) => {
+                if (this.#closed) return
+                // Deliver syncGateway dispatches after the REST response settles, matching Fluxer's wire ordering
+                const timer = setImmediate(() => {
+                    this.#syncTimers.delete(timer)
+                    if (this.#closed) return
+                    this.gateway.emitIfSubscribed(type, payload, { ignoreDisconnected: true })
+                })
+                this.#syncTimers.add(timer)
+            },
+        })
+        const detachClock = attachWorldClock(this.world, this.#worldNow)
+        this.#detachWorld = () => {
+            detachClock()
+            uninstall()
+        }
     }
 
     /** Record a test transport event in logs() and in caller sinks, at the client's current thresholds, masked and with
@@ -1425,7 +1430,8 @@ export class TestHarness {
     close() {
         if (this.#closed) return
         this.#closed = true
-        this.#detachWorldClock?.()
+        this.#detachWorld?.()
+        this.#detachWorld = undefined
         for (const timer of this.#syncTimers) clearImmediate(timer)
         this.#syncTimers.clear()
         this.http.close()

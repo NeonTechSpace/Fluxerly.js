@@ -1,11 +1,12 @@
 /**
  * Learned rate-limit buckets and aliases for one REST owner.
  * Invariant: The owner bounds how many aliases and windows it keeps. Unknown hashes group conservatively within their bucket, and
- * unbound resource parameters or exhausted tracking keep conservative client-wide waits. Known active pauses survive remapping or
+ * unbound denials or exhausted tracking keep conservative client-wide waits. Known active pauses survive remapping or
  * eviction, an older response never overwrites a newer alias, alias keys never keep credential-bearing URLs or query strings, and
  * no learning crosses REST owners, credentials or instance selections. History and single-message fetches use separate
  * provisional groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
+import { randomUUID } from "node:crypto"
 import { rateLimitParameters } from "./rate-limit-templates.js"
 
 const capacity = 2048
@@ -27,18 +28,26 @@ export type RateOverflowTarget = "overflow" & { readonly [rateOverflowBrand]: "R
 /** The rate-limit target reported by observe and accepted by pause */
 export type RateTarget = RateBucketKey | RateOverflowTarget
 
+/** Release a tentative hold or unfinished refill probe for one local admission */
+export interface RateReservation {
+    finish?: (now: number) => void
+}
+
 /** State of the single refill probe allowed once integer remaining reaches zero */
 export type BucketProbe =
     | { readonly kind: "none" }
     | {
           readonly kind: "reserved"
+          remote?: { readonly requestId: string; readonly retryAt: number }
           readonly route: string
+          readonly owner: RateReservation | undefined
           remaining: number | undefined
           incomplete: boolean
       }
     | {
           readonly kind: "inFlight"
           readonly route: string
+          readonly owner: RateReservation | undefined
           readonly sequence: number
           remaining: number | undefined
           incomplete: boolean
@@ -53,6 +62,11 @@ type Bucket = {
     until: number
     limit?: number
     next?: number
+    /** Upper bound on one refill interval from complete zero-remaining metadata */
+    refillMs: number | undefined
+    /** Coordinator grants in progress do not spend the local budget until dispatch */
+    pending: { count: number } | undefined
+    coordinatorUntil: number
     sequence: number
     probe: BucketProbe
 }
@@ -185,7 +199,10 @@ export function rateRoute(
         parameters[parameter] = value
         if (parameter === "user_id") parameters.target_id = value
     }
-    // Message, member, role, emoji, gift code and webhook token segments do not partition these learned
+    // The per-message poll vote bucket is the only template that also binds a message ID
+    if (parts[1] === "channels" && parts[3] === "polls" && /^\d+$/.test(parts[4] ?? ""))
+        parameters.message_id = parts[4]!
+    // Ordinary message, member, role, emoji, gift code and webhook token segments do not partition these learned
     // provider templates. Distinct endpoint shapes still get separate provisional keys
     let normalized: string
     if (sanitizedTemplate !== undefined) {
@@ -225,6 +242,21 @@ type BucketObservation = {
     readonly sequence: number
     readonly limit: number | undefined
     readonly next: number | undefined
+    readonly refillMs?: number
+}
+
+/** A zero integer remaining means the hidden bucket level is in (limit - 1, limit]. A limit-th of
+ * the full drain time is safe for the first probe. If that probe loses its response, allow for
+ * the slowest possible whole refill before trying another. Incomplete metadata uses the full drain
+ */
+function refillSchedule(remaining: number, limit: number, delay: number, now: number) {
+    if (!Number.isSafeInteger(limit) || limit <= 0 || remaining > limit) return { limit: undefined, next: undefined }
+    if (remaining > 0) return { limit, next: undefined }
+    return {
+        limit,
+        next: now + Math.ceil(delay / limit),
+        ...(limit > 1 ? { refillMs: Math.ceil(delay / (limit - 1)) } : {}),
+    }
 }
 
 /** How an observation relates to the live bucket it updates */
@@ -264,15 +296,14 @@ function nextProbe(
         case "none":
             return noProbe
         case "reserved":
-            return { kind: "reserved", route: probe.route, remaining, incomplete }
         case "inFlight":
-            return { kind: "inFlight", route: probe.route, sequence: probe.sequence, remaining, incomplete }
+            return { ...probe, remaining, incomplete }
     }
 }
 
 /** The bucket after one observation, which can only tighten a live bucket's remaining requests and pause */
 function mergedBucket(active: Bucket | undefined, observation: BucketObservation): Bucket {
-    const { remaining, until, sequence, next } = observation
+    const { remaining, until, sequence } = observation
     const {
         changedLimit,
         refreshedProbe,
@@ -281,6 +312,7 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
         refreshesSchedule,
         retainedLimit,
     } = compareObservation(active, observation)
+    const schedule = !refreshesSchedule ? active : !changedLimit && !conservativeProbe ? observation : undefined
     return {
         remaining: refreshedProbe
             ? conservativeProbe
@@ -288,11 +320,10 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
                 : (observedProbeRemaining ?? remaining)
             : Math.min(active?.remaining ?? remaining, remaining),
         until: Math.max(active?.until ?? 0, until),
-        ...(refreshesSchedule && !changedLimit && !conservativeProbe && next !== undefined
-            ? { next: Math.max(active?.next ?? 0, next) }
-            : !refreshesSchedule && active?.next !== undefined
-              ? { next: active.next }
-              : {}),
+        pending: active?.pending,
+        coordinatorUntil: active?.coordinatorUntil ?? 0,
+        refillMs: schedule?.refillMs,
+        ...(schedule?.next !== undefined ? { next: Math.max(active?.next ?? 0, schedule.next) } : {}),
         ...(retainedLimit === undefined ? {} : { limit: retainedLimit }),
         sequence: Math.max(active?.sequence ?? 0, sequence),
         probe: nextProbe(active?.probe ?? noProbe, refreshedProbe, observedProbeRemaining, conservativeProbe),
@@ -306,14 +337,33 @@ export class RateLimits {
     #sequence = 0
     #overflowUntil = 0
 
-    begin(route: RateRoute): RateAttempt {
+    #bucket(route: RateRoute) {
+        return this.#buckets.get(this.#aliases.get(route.key)?.key ?? route.provisional)
+    }
+
+    /** Only the host testing a refill can reopen the bucket, even if an earlier response arrives first */
+    reserveRemote(route: RateRoute, now: number): string | undefined {
+        if (!this.reserve(route, now)) return undefined
+        const bucket = this.#bucket(route)
+        if (!bucket || bucket.probe.kind !== "reserved" || bucket.probe.remote) return undefined
+        const requestId = randomUUID()
+        // A host can disappear without reporting. Charge its request and wait for one whole refill
+        bucket.probe.remote = { requestId, retryAt: bucket.refillMs ? now + bucket.refillMs : bucket.until }
+        return requestId
+    }
+
+    begin(route: RateRoute, requestId?: string): RateAttempt {
         const sequence = ++this.#sequence
-        const alias = this.#aliases.get(route.key)
-        const bucket = this.#buckets.get(alias?.key ?? route.provisional)
-        if (bucket?.probe.kind === "reserved" && bucket.probe.route === route.key)
+        const bucket = this.#bucket(route)
+        if (
+            bucket?.probe.kind === "reserved" &&
+            bucket.probe.route === route.key &&
+            bucket.probe.remote?.requestId === requestId
+        )
             bucket.probe = {
                 kind: "inFlight",
                 route: bucket.probe.route,
+                owner: bucket.probe.owner,
                 sequence,
                 remaining: bucket.probe.remaining,
                 incomplete: bucket.probe.incomplete,
@@ -336,23 +386,39 @@ export class RateLimits {
 
     #protected(key: RateBucketKey, now: number) {
         const bucket = this.#buckets.get(key)
-        return bucket !== undefined && bucket.until > now && bucket.remaining <= 0
+        return (
+            bucket !== undefined &&
+            (bucket.coordinatorUntil > now ||
+                (bucket.until > now && (bucket.remaining <= 0 || (bucket.pending?.count ?? 0) > 0)))
+        )
     }
 
     #wait(key: RateBucketKey, now: number, firm = false) {
         const bucket = this.#buckets.get(key)
         if (bucket && bucket.until <= now) {
+            if (bucket.coordinatorUntil > now) return bucket.coordinatorUntil
             this.#buckets.delete(key)
             return 0
         }
-        if (!bucket || bucket.remaining > 0) return 0
-        if (bucket.probe.kind !== "none" && !firm) return bucket.until
-        return bucket.next !== undefined && bucket.next < bucket.until ? bucket.next : bucket.until
+        if (!bucket) return 0
+        const hold = bucket.coordinatorUntil
+        if (bucket.remaining > 0)
+            return !firm && bucket.remaining <= (bucket.pending?.count ?? 0) ? Math.max(hold, bucket.until) : hold
+        const probe = bucket.probe
+        if (probe.kind !== "none" && !firm) {
+            if (probe.kind !== "reserved" || !probe.remote || probe.incomplete || bucket.next === undefined)
+                return Math.max(hold, bucket.until)
+            // A newer denial can extend this wait. Expiring the reservation never grants a second probe early
+            const retryAt = Math.min(bucket.until, Math.max(probe.remote.retryAt, bucket.next))
+            if (retryAt > now) return Math.max(hold, retryAt)
+            bucket.probe = noProbe
+        }
+        return Math.max(hold, bucket.next !== undefined && bucket.next < bucket.until ? bucket.next : bucket.until)
     }
 
     /**
      * The logical time before which the route may not send, or 0 when it may send now. A firm wait leaves out the hold
-     * of an outstanding refill probe, whose answer can reopen the bucket early, so the route cannot send before it
+     * of a pending grant or refill probe, whose answer can reopen the bucket early
      */
     wait(route: RateRoute | string, now: number, firm = false): number {
         if (this.#overflowUntil <= now && this.#buckets.size === 0 && this.#aliases.size === 0) return 0
@@ -366,21 +432,41 @@ export class RateLimits {
         return until > now ? until : 0
     }
 
-    reserve(route: RateRoute | string, now: number): boolean {
+    reserve(route: RateRoute | string, now: number, owner?: RateReservation, coordinated = false): boolean {
         if (this.#buckets.size === 0 && this.#aliases.size === 0) return false
         const resolved = resolveRoute(route)
         const alias = this.#alias(resolved.key, now)
-        const bucket = this.#buckets.get(alias?.key ?? resolved.provisional)
+        const key = alias?.key ?? resolved.provisional
+        const bucket = this.#buckets.get(key)
         if (!bucket || bucket.until <= now) return false
         if (bucket.remaining > 0) {
+            if (owner && coordinated) {
+                const pending = (bucket.pending ??= { count: 0 })
+                pending.count++
+                owner.finish = () => {
+                    pending.count--
+                }
+                return pending.count >= bucket.remaining
+            }
             bucket.remaining--
             return bucket.remaining === 0
         }
         if (bucket.next !== undefined && bucket.next <= now && bucket.probe.kind === "none") {
-            // Once integer remaining reaches zero, only one request may test the
-            // next refill. Its response must refresh the schedule before another
-            // request can use the same bucket
-            bucket.probe = { kind: "reserved", route: resolved.key, remaining: undefined, incomplete: false }
+            // Once integer remaining reaches zero, only one request may test the next refill
+            bucket.probe = { kind: "reserved", route: resolved.key, owner, remaining: undefined, incomplete: false }
+            if (owner)
+                owner.finish = (finishedAt) => {
+                    const current = this.#buckets.get(key)
+                    if (!current || current.probe.kind === "none" || current.probe.owner !== owner) return
+                    // A failed send may have spent a request. Wait one more conservative refill, never undo a
+                    // newer hold, and keep the full reset if the metadata no longer justifies another probe
+                    if (current.probe.kind === "inFlight") {
+                        if (current.next === undefined || !current.refillMs || current.probe.incomplete)
+                            delete current.next
+                        else current.next = Math.max(current.next, finishedAt + current.refillMs)
+                    }
+                    current.probe = noProbe
+                }
             return true
         }
         return true
@@ -390,7 +476,9 @@ export class RateLimits {
         const previous = this.#buckets.get(key)
         if ((!previous || previous.until <= now) && !this.#roomFor(key, observation.until, now)) return
         const active = previous && previous.until > now ? previous : undefined
-        this.#buckets.set(key, mergedBucket(active, observation))
+        const updated = mergedBucket(active, observation)
+        if (!active && previous) updated.coordinatorUntil = previous.coordinatorUntil
+        this.#buckets.set(key, updated)
     }
 
     /**
@@ -398,10 +486,11 @@ export class RateLimits {
      * room this returns false and pauses conservatively rather than forgetting a known limit
      */
     #roomFor(key: RateBucketKey, until: number, now: number): boolean {
-        for (const [candidate, bucket] of this.#buckets) if (bucket.until <= now) this.#buckets.delete(candidate)
+        for (const [candidate, bucket] of this.#buckets)
+            if (bucket.until <= now && bucket.coordinatorUntil <= now) this.#buckets.delete(candidate)
         if (!this.#buckets.has(key) && this.#buckets.size >= capacity) {
-            for (const [candidate, bucket] of this.#buckets) {
-                if (bucket.remaining > 0) {
+            for (const candidate of this.#buckets.keys()) {
+                if (!this.#protected(candidate, now)) {
                     this.#buckets.delete(candidate)
                     break
                 }
@@ -413,6 +502,23 @@ export class RateLimits {
             return false
         }
         return true
+    }
+
+    /** Keep active route holds when making room for a learned alias or a coordinator wait */
+    #roomForAlias(now: number): boolean {
+        if (this.#aliases.size < capacity) return true
+        for (const [candidate, alias] of this.#aliases) {
+            if (alias.expires <= now && !this.#protected(alias.key, now) && alias.carryUntil <= now)
+                this.#aliases.delete(candidate)
+        }
+        if (this.#aliases.size < capacity) return true
+        for (const [candidate, alias] of this.#aliases) {
+            if (!this.#protected(alias.key, now) && alias.carryUntil <= now) {
+                this.#aliases.delete(candidate)
+                return true
+            }
+        }
+        return false
     }
 
     /** Map a route to the bucket a valid header names, returning the key and whether conservative overflow must apply */
@@ -434,21 +540,7 @@ export class RateLimits {
         const key = bucketKey(`b:${header}:${encodedParams}`)
         // A response from an older dispatched attempt must not undo a newer mapping
         if (!previous || sequence >= previous.sequence) {
-            if (!previous && this.#aliases.size >= capacity) {
-                for (const [candidate, alias] of this.#aliases) {
-                    if (alias.expires <= now && !this.#protected(alias.key, now) && alias.carryUntil <= now)
-                        this.#aliases.delete(candidate)
-                }
-            }
-            if (!previous && this.#aliases.size >= capacity) {
-                for (const [candidate, alias] of this.#aliases) {
-                    if (!this.#protected(alias.key, now) && alias.carryUntil <= now) {
-                        this.#aliases.delete(candidate)
-                        break
-                    }
-                }
-            }
-            if (previous || this.#aliases.size < capacity) {
+            if (previous || this.#roomForAlias(now)) {
                 this.#aliases.delete(route.key)
                 this.#aliases.set(route.key, {
                     key,
@@ -481,15 +573,9 @@ export class RateLimits {
         const limit = limitText !== null && /^\d+$/.test(limitText) ? Number(limitText) : NaN
         if (Number.isSafeInteger(remaining) && remaining >= 0 && Number.isFinite(delay) && delay > 0) {
             const until = now + delay
-            const complete = Number.isSafeInteger(limit) && limit > 0 && remaining <= limit
-            // With zero integer remaining, the hidden bucket level is in
-            // (limit - 1, limit]. A limit-th of the full-drain delay is therefore
-            // never earlier than the first instant one whole request fits. One
-            // in-flight probe then refreshes the schedule. No leak rate is inferred
-            // from (limit - remaining), whose fractional level is not observable
-            const next = complete && remaining === 0 ? now + Math.ceil(delay / limit) : undefined
-            this.#store(key, { remaining, until, sequence, limit: complete ? limit : undefined, next }, now)
-            if (missingParameters) this.#overflowUntil = Math.max(this.#overflowUntil, until)
+            this.#store(key, { remaining, until, sequence, ...refillSchedule(remaining, limit, delay, now) }, now)
+            if (missingParameters && (remaining === 0 || response.status === 429))
+                this.#overflowUntil = Math.max(this.#overflowUntil, until)
         } else {
             const bucket = this.#buckets.get(key)
             if (
@@ -549,10 +635,39 @@ export class RateLimits {
         )
     }
 
-    /** Pause a route's active bucket (its learned alias when known, otherwise its provisional bucket) */
+    /** A coordinator delay holds the bucket without replacing its locally observed capacity or refill schedule */
     pauseRoute(route: RateRoute, until: number, now: number) {
         const alias = this.#alias(route.key, now)
-        this.pause(alias?.key ?? route.provisional, until, now)
+        // A coordinator grant names no bucket. Until a response establishes sharing, hold only this endpoint.
+        // Distinct resources such as invite codes can use the same provisional operation group
+        if (!alias) {
+            if (this.#roomForAlias(now))
+                this.#aliases.set(route.key, {
+                    key: route.provisional,
+                    sequence: 0,
+                    expires: now + aliasIdleMs,
+                    carryUntil: until,
+                })
+            else this.#overflowUntil = Math.max(this.#overflowUntil, until)
+            return
+        }
+        if (alias.key === route.provisional) {
+            alias.carryUntil = Math.max(alias.carryUntil, until)
+            return
+        }
+        const key = alias.key
+        const bucket = this.#buckets.get(key)
+        if (bucket) bucket.coordinatorUntil = Math.max(bucket.coordinatorUntil, until)
+        else if (this.#roomFor(key, until, now))
+            this.#buckets.set(key, {
+                remaining: 0,
+                until: now,
+                coordinatorUntil: until,
+                pending: undefined,
+                sequence: 0,
+                probe: noProbe,
+                refillMs: undefined,
+            })
     }
 
     /** Read-only summary of retained buckets, aliases and active probes for model verification */

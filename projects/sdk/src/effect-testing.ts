@@ -60,6 +60,7 @@ import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
 import * as Layer from "effect/Layer"
 import type * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
@@ -1094,7 +1095,8 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
      *
      * @remarks
      * A failed setup fails with ApplicationError whose source is "runBot setup", before connecting, and a failed
-     * connection fails with its connect failure
+     * connection fails with its connect failure. Once shutdown starts, ready fails with ClientClosedError without
+     * starting setup
      */
     ready(): Effect.Effect<void, ConnectError | ApplicationError>
     /**
@@ -1166,11 +1168,13 @@ export interface TestBot<M extends MessageCore = Message> extends Omit<TestClien
         options?: TestReactOptions,
     ): Effect.Effect<readonly WireMessage[], TestTimeoutError>
     /**
-     * Shut the client down, close the test transport, and run any bot teardown once. Reports UnhandledTestFailuresError
-     * when application code failed without a handler and failures() did not return that failure, or ApplicationError
-     * whose source is "runBot teardown" when teardown fails. Each failure is reported once, so repeating it succeeds
+     * Signal pending setup to stop, shut down the client and close the test transport. Wait for setup to finish
+     * before running any bot teardown once. Reports UnhandledTestFailuresError when application code failed without
+     * a handler and failures() did not return that failure, or ApplicationError whose source is "runBot teardown"
+     * when teardown fails. Each failure is reported once, so repeating it succeeds
      *
      * @remarks
+     * Interrupts the setup fiber and waits for its finalizers.
      * Fails with UnhandledTestFailuresError or ApplicationError. Closing the creating scope does the same, dying with
      * any unreported failure
      */
@@ -1545,12 +1549,30 @@ export function createTestBot<
             setup: trackedSetup,
         }).pipe(Effect.provideContext(context))
         installed = true
-        const setupOnce = yield* Effect.cached(runSetup.pipe(Effect.provideContext(context)))
+        // Only the setup fiber belongs to this scope. Services and resources use the bot's original scope.
+        // Concurrent shutdown calls and scope closure must all wait for the same setup finalizers before teardown
+        const setupScope = Scope.makeUnsafe()
+        const stopSetup = yield* Effect.cached(Scope.close(setupScope, Exit.void))
+        yield* Effect.addFinalizer(() => stopSetup)
+        const setupOnce = yield* Effect.cached(
+            Effect.acquireUseRelease(
+                Effect.forkIn(runSetup.pipe(Effect.provideContext(context)), setupScope),
+                Fiber.await,
+                Fiber.interrupt,
+            ).pipe(
+                Effect.flatMap((exit): Effect.Effect<void, ApplicationError | ClientClosedError> =>
+                    Exit.isFailure(exit) && setupScope.state._tag === "Closed" && Cause.hasInterruptsOnly(exit.cause)
+                        ? Effect.fail(new ClientClosedError())
+                        : exit,
+                ),
+            ),
+        )
+        const shutdownClient = Effect.uninterruptible(stopSetup).pipe(Effect.andThen(test.shutdown()))
         const shutdown =
             runTeardownOnce === undefined
-                ? () => test.shutdown()
+                ? () => shutdownClient
                 : (): Effect.Effect<void, UnhandledTestFailuresError | ApplicationError> =>
-                      Effect.exit(test.shutdown()).pipe(
+                      Effect.exit(shutdownClient).pipe(
                           Effect.flatMap((shutdownExit) =>
                               Effect.exit(finishTeardown()).pipe(
                                   Effect.flatMap((teardownExit) => {
@@ -1562,7 +1584,14 @@ export function createTestBot<
                       )
         return Object.freeze({
             ...test,
-            ready: () => setupOnce.pipe(Effect.andThen(test.ready())),
+            ready: () =>
+                Effect.suspend(() =>
+                    setupScope.state._tag === "Closed" ||
+                    test.client.state === "Closing" ||
+                    test.client.state === "Closed"
+                        ? Effect.fail(new ClientClosedError())
+                        : setupOnce.pipe(Effect.andThen(test.ready())),
+                ),
             say: (content: string, sayOptions?: TestSayOptions) =>
                 testWait((signal) => harness.say(clientWork(test.client), content, sayOptions, signal)),
             turn: (content: string, turnOptions?: TestSayOptions) =>

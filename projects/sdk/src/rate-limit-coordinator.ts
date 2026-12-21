@@ -32,6 +32,8 @@ export interface RateLimitAcquireRequest {
  * @category Options
  */
 export interface RateLimitGrant {
+    /** Optional ID on an immediate grant, echoed in the response report. Use 1 to 64 ASCII letters, digits, underscores or hyphens */
+    readonly requestId?: string
     /** Required wait in milliseconds before dispatching, or 0 when the request may proceed now */
     readonly delayMs: number
     /** Whether a positive delay comes from a global rate limit or a route bucket */
@@ -44,6 +46,8 @@ export interface RateLimitGrant {
  * @category Options
  */
 export interface RateLimitReport {
+    /** The matching grant's request ID when supplied. This value never goes to Fluxer */
+    readonly requestId?: string
     /** HTTP method of the completed Fluxer request */
     readonly method: string
     /** Opaque route key pairing the normalized endpoint identity with its provisional bucket */
@@ -85,7 +89,7 @@ export interface RateLimitCoordinator {
     acquire(request: RateLimitAcquireRequest, signal: AbortSignal): Promise<RateLimitGrant>
     /**
      * Report observed Fluxer rate-limit headers and 429 waits after a response arrives.
-     * Reports run fire-and-forget under the client's coordinator timeout and never block the caller
+     * Reports never delay the request. Shutdown aborts outstanding reports and waits up to the coordinator timeout for cleanup
      */
     report(observation: RateLimitReport, signal?: AbortSignal): Promise<void>
 }

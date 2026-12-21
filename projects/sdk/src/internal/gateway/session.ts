@@ -324,6 +324,9 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const ready = Deferred.makeUnsafe<void, AttemptFailure>()
             const ended = Deferred.makeUnsafe<never, AttemptFailure>()
             let phase: SessionPhase = { kind: "awaitingHello" }
+            const isStopping = () => phase.kind === "stopping"
+            // READY can share a read with a reconnect request before the client has attached its request owners
+            let reportedReady = false
             // Validate wire order even when shutdown freezes the sequence acknowledged to Fluxer
             let receivedSequence = session.sequence
             let pendingHeartbeat: number | undefined
@@ -332,13 +335,11 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const mode: "identify" | "resume" = resumableSession(session) !== undefined ? "resume" : "identify"
             const resuming = mode === "resume"
             const fail = (error: AttemptFailure) => {
-                // Capture readiness before flipping phase and settling ended, because settling can run the scope release synchronously
-                const wasReady = phase.kind === "ready"
                 phase = { kind: "stopping" }
                 activeZstd?.destroy()
                 if (Deferred.doneUnsafe(ended, Effect.fail(error))) {
                     onLatency(null)
-                    if (wasReady && error.retry) onRecovering()
+                    if (reportedReady && error.retry) onRecovering()
                 }
             }
             const die = (defect: unknown) => {
@@ -603,8 +604,16 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 context,
                             )
                     }
-                    const processFrame = (frame: Frame) => {
+                    const processFrame = (frame: Frame | FrameRejection, unexpectedBinary = false) => {
                         if (phase.kind === "stopping") return
+                        // Invalid JSON and missing opcodes retry with a fresh session in both transport modes.
+                        // Local UTF-8 and frame type rejections remain terminal
+                        if (frame.rejected)
+                            return protocolFailure(
+                                frame,
+                                !unexpectedBinary && !frame.invalidUtf8,
+                                frame.invalidUtf8 ? CloseCode.invalidPayload : null,
+                            )
                         const { op, body, bytes, payload } = frame
                         if (logger?.enabled("trace", "gateway"))
                             logger.log(
@@ -720,23 +729,12 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     }
                     let inbound: Promise<void> = Promise.resolve()
                     let pendingInbound = 0
-                    let socketClosed = false
-                    const isStopping = () => phase.kind === "stopping"
+                    let inputEnded = false
                     const onMessage = (data: SocketData, binary: boolean) => {
-                        if (isStopping() || socketClosed) return
+                        if (isStopping() || inputEnded) return
                         if (!zstd) {
                             try {
-                                const frame = decodeFrame(data, binary)
-                                // A binary frame or invalid UTF-8 is refused by local policy, so reconnecting would receive it again
-                                if (frame.rejected) {
-                                    const invalidUtf8 = frame.detail === "received a frame that is not valid UTF-8"
-                                    return protocolFailure(
-                                        frame,
-                                        !binary && !invalidUtf8,
-                                        invalidUtf8 ? CloseCode.invalidPayload : null,
-                                    )
-                                }
-                                processFrame(frame)
+                                processFrame(decodeFrame(data, binary), binary)
                             } catch (defect) {
                                 die(defect)
                             }
@@ -758,12 +756,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                 if (isStopping()) return
                                 const decompressed = await zstd.decompress(wire)
                                 if (isStopping()) return
-                                const frame = decodeJsonBuffer(decompressed)
-                                if (frame.rejected) {
-                                    protocolFailure(frame, false)
-                                    return
-                                }
-                                processFrame(frame)
+                                processFrame(decodeJsonBuffer(decompressed))
                             } catch (error) {
                                 if (isStopping()) return
                                 if (error instanceof ZstdCodecError) {
@@ -794,9 +787,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             }
                         })
                     }
-                    const onError = (error: Error & { code?: string }) => {
+                    const finalizeError = (error: Error & { code?: string }, status: number | null) => {
                         if (phase.kind === "stopping") return
-                        const status = localRejectionStatus(error.code)
                         if (status === null && identifyRetryAfterMs !== undefined && phase.kind !== "ready") {
                             fail(
                                 new AttemptFailure(
@@ -872,16 +864,22 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         }
                         fail(classifyClose(code, resuming && phase.kind !== "ready", text))
                     }
-                    const onClose = (code: number, reason?: Uint8Array | string) => {
-                        if (phase.kind === "stopping" || socketClosed) return
-                        socketClosed = true
-                        if (zstd && pendingInbound > 0) {
-                            // Drain already-buffered compressed frames (such as pre-close RATE_LIMITED) before closing
-                            inbound = inbound.then(() => finalizeClose(code, reason))
-                            return
-                        }
-                        finalizeClose(code, reason)
+                    // A reset can follow a compressed RATE_LIMITED notice on the same turn. Preserve wire order
+                    // and let only the first transport event end the attempt, even if error also triggers close
+                    const afterInbound = (finalize: () => void) => {
+                        if (isStopping() || inputEnded) return
+                        inputEnded = true
+                        if (pendingInbound > 0) inbound = inbound.then(finalize)
+                        else finalize()
                     }
+                    const onError = (error: Error & { code?: string }) => {
+                        const status = localRejectionStatus(error.code)
+                        // Local receive rejections must stay terminal even if a buffered frame requests recovery
+                        if (status !== null) return finalizeError(error, status)
+                        afterInbound(() => finalizeError(error, null))
+                    }
+                    const onClose = (code: number, reason?: Uint8Array | string) =>
+                        afterInbound(() => finalizeClose(code, reason))
                     socket.on("message", onMessage)
                     socket.on("error", onError)
                     socket.on("close", onClose)
@@ -939,10 +937,20 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             const startup = Effect.gen(function* () {
                 const interval = yield* Deferred.await(hello)
                 yield* Effect.forkScoped(
-                    Effect.forever(
-                        Effect.gen(function* () {
-                            yield* Effect.sleep(interval)
-                            if (pendingHeartbeat !== undefined && now() - pendingHeartbeat >= interval) {
+                    Effect.gen(function* () {
+                        let nextBeat = now() + interval
+                        while (!isStopping()) {
+                            // A server-requested heartbeat between ticks has its own ACK deadline. Checking it
+                            // must neither postpone recovery by a full tick nor move the regular cadence
+                            const wakeAt =
+                                pendingHeartbeat === undefined
+                                    ? nextBeat
+                                    : Math.min(nextBeat, pendingHeartbeat + interval)
+                            const delay = wakeAt - now()
+                            if (delay > 0) yield* Effect.sleep(Math.ceil(delay))
+                            if (isStopping()) return
+                            const time = now()
+                            if (pendingHeartbeat !== undefined && time - pendingHeartbeat >= interval) {
                                 fail(
                                     new AttemptFailure(
                                         new ConnectionError("gateway", "network", null, {
@@ -953,9 +961,14 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                                         "heartbeatTimeout",
                                     ),
                                 )
-                            } else if (pendingHeartbeat === undefined) socket.heartbeat()
-                        }),
-                    ),
+                                return
+                            }
+                            if (time >= nextBeat) {
+                                nextBeat = time + interval
+                                if (pendingHeartbeat === undefined) socket.heartbeat()
+                            }
+                        }
+                    }),
                 )
                 const authenticate = () => {
                     commands.authenticate()
@@ -993,10 +1006,13 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                 }
             })
             yield* Effect.raceFirst(Effect.raceFirst(startup, expiry), Deferred.await(ended))
+            if (isStopping()) return yield* Deferred.await(ended)
             presence?.attach(commands.presence, commands.memberSubscriptions, resuming ? "resume" : "identify")
             counts?.attach(commands.guildCounts, commands.channelMemberCounts)
             memberChunks?.attach(commands.memberChunks)
             application?.attach(pacer.submit)
+            if (isStopping()) return yield* Deferred.await(ended)
+            reportedReady = true
             onReady(resuming ? "resume" : "identify")
             return yield* Deferred.await(ended)
         }),

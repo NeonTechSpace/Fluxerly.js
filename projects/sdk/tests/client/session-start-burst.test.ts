@@ -97,6 +97,23 @@ function burstClient(mode: Mode, totalShards: number, script: (socket: ScriptSoc
 }
 
 describeBothApis("communities sent in the same read as READY", (mode) => {
+    test("a reconnect during Identify resumes without reporting an outage before startup completes", async () => {
+        const clock = sdkClock()
+        const handshakes: number[] = []
+        const client = await burstClient(mode, 1, (socket, { op }) => {
+            handshakes.push(op)
+            if (op === 2) socket.deliver({ op: 0, s: 1, t: "READY", d: { session_id: "first" } }, { op: 7 })
+            if (op === 6) socket.deliver({ op: 0, s: 2, t: "RESUMED", d: {} })
+        })
+        const connecting = settle(client.connect())
+        await clock.waiting(500)
+        expect(client.shards[0]?.state).toBe("Connecting")
+        await clock.advance(500)
+        await connecting
+        expect(client.state).toBe("Connected")
+        expect(handshakes).toEqual([2, 6])
+    })
+
     test("the first session keeps the startup snapshot", async () => {
         const client = await burstClient(mode, 1, (socket, { op }) => {
             if (op === 2) socket.deliver(...startBurst([0, 1], fixtures.ids.guild, "first"))

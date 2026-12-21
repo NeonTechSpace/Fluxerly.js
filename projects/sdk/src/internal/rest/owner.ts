@@ -542,10 +542,26 @@ export class RestOwner<M extends MessageCore = Message> {
         return Effect.suspend(() => {
             this.stop()
             const runtime = this.#runtime
-            return Effect.forEach([...runtime.operations], (operation) => Deferred.await(operation), {
+            const operations = Effect.forEach([...runtime.operations], (operation) => Deferred.await(operation), {
                 discard: true,
                 concurrency: "unbounded",
-            }).pipe(
+            })
+            // Reports do not delay requests. Give an aborted coordinator bounded time to release resources
+            const settled =
+                runtime.reports.size === 0
+                    ? operations
+                    : Effect.all(
+                          [
+                              operations,
+                              Effect.promise(() => Promise.allSettled(runtime.reports)).pipe(
+                                  Effect.interruptible,
+                                  Effect.timeoutOption(runtime.settings.coordinatorTimeoutMs ?? 250),
+                                  Effect.ensuring(Effect.sync(() => runtime.reports.clear())),
+                              ),
+                          ],
+                          { discard: true, concurrency: "unbounded" },
+                      )
+            return settled.pipe(
                 Effect.andThen(
                     Effect.suspend(() => {
                         const defects = runtime.unobservedDownloadDefects.take()

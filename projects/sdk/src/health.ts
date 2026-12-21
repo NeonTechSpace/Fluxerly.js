@@ -15,6 +15,7 @@ import { ConfigurationError } from "#sdk/errors"
 import { integerInRange, record } from "#sdk/internal/decode/primitives"
 import {
     createServer,
+    listenOptions,
     type IncomingMessage,
     type Server,
     type ServerResponse,
@@ -458,7 +459,7 @@ export function createHealthProbe(client: HealthDiagnosticsSource, options: Heal
                 }
                 httpServer.once("error", failStart)
                 try {
-                    httpServer.listen({ host, port }, () => {
+                    httpServer.listen(listenOptions(host, port), () => {
                         httpServer.off("error", failStart)
                         httpServer.on("error", onServerRuntimeError)
                         if (closed) {

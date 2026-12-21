@@ -231,6 +231,8 @@ if (!child) {
         }
 } else {
     assert.equal(typeof globalThis.gc, "function", "The local performance child requires --expose-gc")
+    // Debug output on stdout would corrupt the JSON result and add logging overhead to the measurement
+    for (const name of ["FLUXERLY_DEBUG", "FLUXERLY_LOG_FORMAT", "FLUXERLY_LOG_COLOR"]) delete process.env[name]
     const childIndex = process.argv.indexOf("--child")
     const scenario = process.argv[childIndex + 1]
     const mode = process.argv[childIndex + 2]

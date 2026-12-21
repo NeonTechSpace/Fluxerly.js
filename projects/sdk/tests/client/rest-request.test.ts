@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import { afterEach, expect, test, vi } from "vitest"
 import { RestRequestError, type RestRequest, type RestRequestFailure } from "../../src/index.js"
 import { describeBothApis, setup, type FixtureClientOptions, type Mode } from "../support/both-apis.js"
-import { driveSdkTime, sdkClock } from "../support/client-clock.js"
+import { driveSdkTime, hostTurnsUntil, sdkClock } from "../support/client-clock.js"
 import { hostedDiscoveryDocument } from "../support/hosted-discovery.js"
 import { captureLogs } from "../support/log-capture.js"
 import { rateLimitHeaders, rateLimitedResponse } from "../support/rest-server.js"
@@ -391,6 +391,43 @@ describeBothApis("rest.request", (mode) => {
             details: { outcome: "rejected" },
         })
         expect(calls).toHaveLength(1)
+    })
+
+    test("a shared read closed during a rate-limit wait keeps the rejection and never retries", async () => {
+        sdkClock()
+        const { client, calls } = await restClient(mode, () => rateLimitedResponse({ retryAfterSeconds: 2 }))
+        const pending = expectErr(client.guilds.getOrFetch("20"))
+        await hostTurnsUntil(() => client.diagnostics().rest.rateLimitHold?.reason === "route")
+        await shutdown(mode, client)
+        expect(await pending).toMatchObject({
+            _tag: "ClientClosedError",
+            outcome: "rejected",
+            details: { read: true },
+        })
+        expect(calls).toHaveLength(1)
+    })
+
+    test("shutdown reports each shared read's dispatch state to every waiter, just like a direct read", async () => {
+        const { client, calls } = await restClient(
+            mode,
+            (_url, init) =>
+                new Promise<Response>((_resolve, reject) =>
+                    init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }),
+                ),
+            { rest: { concurrency: 2 } },
+        )
+        const direct = expectErr(client.guilds.fetch("20"))
+        const first = expectErr(client.guilds.getOrFetch("20"))
+        await hostTurnsUntil(() => calls.length === 2)
+        const joined = expectErr(client.guilds.getOrFetch("20", { timeoutMs: 5_000 }))
+        const queued = expectErr(client.guilds.getOrFetch("21"))
+        const pending = Promise.all([direct, first, joined, queued])
+        await hostTurnsUntil(() => client.diagnostics().rest.queuedRequests === 1)
+        await shutdown(mode, client)
+        const sent = { _tag: "ClientClosedError", outcome: "unknown", details: { read: true } }
+        expect(await pending).toMatchObject([sent, sent, sent, { _tag: "ClientClosedError", outcome: "notDispatched" }])
+        expect(calls).toHaveLength(2)
+        expect(client.diagnostics().rest).toMatchObject({ activeRequests: 0, queuedRequests: 0 })
     })
 
     test("a shutdown while the request is in flight reports an unknown outcome and a hint to check", async () => {

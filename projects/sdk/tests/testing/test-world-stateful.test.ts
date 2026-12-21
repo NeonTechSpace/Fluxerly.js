@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
-import { AuditLogActions, ChannelType, Permissions } from "../../src/index.js"
+import { AuditLogActions, ChannelType, ConfigurationError, Permissions } from "../../src/index.js"
 import { isWorldPersonaTimedOut } from "../../src/internal/testing/world-permissions.js"
 import {
     createTestBot as createDefaultTestBot,
@@ -629,6 +629,43 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         expect((await client.messages.clearReaction(msg, "👍")).isOk()).toBe(true)
         await test.idle()
         expect(seen).toEqual(["add", "remove"])
+    })
+
+    test.each(["oldest", "newest"])(
+        "a shared world keeps the open gateway when the %s client closes first",
+        async (order) => {
+            const world = createTestWorld({ syncGateway: true })
+            await using observer = createDefaultTestClient()
+            const seen: string[] = []
+            const uninstall = world.install(observer.rest, { emit: (type) => seen.push(type) })
+            await using first = createDefaultTestClient({ world, cache: { guilds: true } })
+            await using second = createDefaultTestClient({ world, cache: { guilds: true } })
+            await first.ready()
+            await second.ready()
+            const [closing, remaining] = order === "oldest" ? [first, second] : [second, first]
+            await closing.shutdown()
+            const added = world.addGuild()
+            await remaining.idle()
+            expect(remaining.client.guilds.get(added.guild.id)).toBeDefined()
+            expect(seen).toEqual([])
+
+            await remaining.shutdown()
+            world.addGuild()
+            expect(seen).toEqual(["GUILD_CREATE"])
+            uninstall()
+            world.addGuild()
+            expect(seen).toEqual(["GUILD_CREATE"])
+        },
+    )
+
+    test("a failed client creation cannot take over an open world's gateway", async () => {
+        const world = createTestWorld({ syncGateway: true })
+        await using test = createDefaultTestClient({ world, cache: { guilds: true } })
+        await test.ready()
+        expect(() => createDefaultTestClient({ world, token: "" })).toThrow(ConfigurationError)
+        const added = world.addGuild()
+        await test.idle()
+        expect(test.client.guilds.get(added.guild.id)).toBeDefined()
     })
 
     test("syncGateway seeds GUILD_CREATE on ready() and dispatches mutations to client caches and handlers", async () => {

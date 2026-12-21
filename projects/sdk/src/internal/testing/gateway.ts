@@ -319,6 +319,11 @@ export class TestGatewayTransport implements TestGateway {
         })
     }
 
+    /** Check for activity without copying the entire command history on each event loop turn */
+    get commandCount() {
+        return this.#commands.length
+    }
+
     /** Commands received so far, in order */
     commands(): readonly TestGatewayCommand[] {
         return Object.freeze([...this.#commands])

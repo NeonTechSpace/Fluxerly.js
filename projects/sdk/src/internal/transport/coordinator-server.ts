@@ -15,6 +15,12 @@ import {
 
 export type { IncomingMessage, Server, ServerResponse }
 
+/** Node 22 can silently bind to the part of a host before a NUL character */
+export function listenOptions(host: string, port: number): { host: string; port: number } {
+    if (host.includes("\0")) throw new TypeError("The HTTP server host must not contain NUL characters")
+    return { host, port }
+}
+
 /** Create a Node HTTP server for the built-in REST rate-limit coordinator sidecar */
 export function createServer(listener: RequestListener): Server {
     return nodeCreateServer(listener)

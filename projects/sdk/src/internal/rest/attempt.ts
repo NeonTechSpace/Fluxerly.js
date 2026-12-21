@@ -7,7 +7,6 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
-import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Fiber from "effect/Fiber"
@@ -25,7 +24,6 @@ import type { ChannelCacheGuard, ChannelCacheRequest } from "../channel-cache.js
 import { TransportError } from "../effect-failures.js"
 import type { ResourceGuard, ResourceRequest } from "../guild-cache.js"
 import type { InstanceEndpointContext } from "../instance.js"
-import type { LogicalTimer } from "../logical-scheduler.js"
 import { metrics } from "../metrics.js"
 import { emitObservation, observing } from "../observer.js"
 import type { LogInput } from "../logging.js"
@@ -162,6 +160,7 @@ export interface AttemptContext<A, M extends MessageCore = MessageCore> {
     readonly retryCount: number
     /** Monotonic per-client request identifier correlating attempts, retries, rate limits and payloads */
     readonly requestId?: number | undefined
+    readonly coordinatorRequestId?: string | undefined
     /** Release function of this attempt's admission, which identifies it to the client's rate-limit recovery */
     readonly admission?: AdmissionRelease
     /** Milliseconds this attempt waited in admission or rate-limit queues before sending */
@@ -269,13 +268,10 @@ function parseHeaderSecondsMs(response: Response, name: string): number | undefi
 }
 
 /** Report observed rate-limit headers and 429 waits fire-and-forget under the client's coordinator timeout */
-function reportToCoordinator<M extends MessageCore>(
-    runtime: RestRuntime<M>,
-    request: Pick<Request<unknown>, "method">,
-    route: RateRoute,
+function reportToCoordinator<A, M extends MessageCore>(
+    { runtime, request, route, coordinatorRequestId, fiber: { context } }: AttemptContext<A, M>,
     template: string,
     response: Response,
-    context: Context.Context<never>,
     retry?: { readonly retryAfterMs: number; readonly global: boolean },
 ): void {
     const coordinator = runtime.settings.rateLimitCoordinator
@@ -292,6 +288,7 @@ function reportToCoordinator<M extends MessageCore>(
         provisionalBucket: route.provisional,
         parameters: coordinatorRouteParameters(route.parameters),
         status: response.status,
+        ...(coordinatorRequestId === undefined ? {} : { requestId: coordinatorRequestId }),
         ...(bucket === undefined ? {} : { bucket }),
         ...(limit === undefined ? {} : { limit }),
         ...(remaining === undefined ? {} : { remaining }),
@@ -300,21 +297,20 @@ function reportToCoordinator<M extends MessageCore>(
     }
     const controller = new AbortController()
     runtime.controllers.add(controller)
-    let finished = false
-    let timedOut = false
-    let timer: LogicalTimer | undefined
-    const cleanup = () => {
-        if (finished) return
-        finished = true
+    const timeoutMs = runtime.settings.coordinatorTimeoutMs ?? 250
+    let report: Promise<void> | undefined
+    const detach = () => {
         runtime.logical.clear(timer)
-        timer = undefined
         runtime.controllers.delete(controller)
     }
-    controller.signal.addEventListener("abort", cleanup, { once: true })
-    const timeoutMs = runtime.settings.coordinatorTimeoutMs ?? 250
-    timer = runtime.logical.set(
+    const cleanup = () => {
+        controller.signal.removeEventListener("abort", detach)
+        detach()
+        if (report) runtime.reports.delete(report)
+    }
+    const timer = runtime.logical.set(
         () => {
-            timedOut = true
+            cleanup()
             controller.abort()
             runtime.coordinatorUnavailable(
                 new Error(`The rate-limit coordinator report did not finish within ${timeoutMs} ms`),
@@ -324,20 +320,15 @@ function reportToCoordinator<M extends MessageCore>(
         timeoutMs,
         "REST rate-limit coordinator report",
     )
+    controller.signal.addEventListener("abort", detach, { once: true })
     try {
-        void Promise.resolve(coordinator.report(observation, controller.signal)).then(
-            () => {
-                controller.signal.removeEventListener("abort", cleanup)
-                cleanup()
-            },
-            (error) => {
-                controller.signal.removeEventListener("abort", cleanup)
-                cleanup()
-                if (!timedOut && !runtime.closed) runtime.coordinatorUnavailable(error, context)
-            },
-        )
+        report = Promise.resolve(coordinator.report(observation, controller.signal))
+        runtime.reports.add(report)
+        void report.then(cleanup, (error) => {
+            cleanup()
+            if (!controller.signal.aborted) runtime.coordinatorUnavailable(error, context)
+        })
     } catch (error) {
-        controller.signal.removeEventListener("abort", cleanup)
         cleanup()
         if (!runtime.closed) runtime.coordinatorUnavailable(error, context)
     }
@@ -636,18 +627,15 @@ export function runAttempt<A, M extends MessageCore>(
                                 })
                             } catch (error) {
                                 if (request.put === undefined) {
-                                    reportToCoordinator(runtime, request, route, template, response, fiber.context)
+                                    reportToCoordinator(context, template, response)
                                 }
                                 throw error
                             }
                             if (request.put === undefined) {
                                 reportToCoordinator(
-                                    runtime,
-                                    request,
-                                    route,
+                                    context,
                                     template,
                                     response,
-                                    fiber.context,
                                     classified.kind === "retry"
                                         ? { retryAfterMs: classified.retry, global: classified.global }
                                         : undefined,

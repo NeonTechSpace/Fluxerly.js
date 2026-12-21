@@ -73,6 +73,8 @@ export class RestRuntime<M extends MessageCore> {
     /** Stream cleanup failures that no caller observed, surfaced by shutdown */
     readonly unobservedDownloadDefects = new UnobservedDownloadDefects()
     readonly controllers = new Set<AbortController>()
+    /** Custom coordinator cleanup may take a turn after its abort signal fires */
+    readonly reports = new Set<Promise<void>>()
     readonly downloads = new Set<AttachmentDownloadSource>()
     /** Completion signals for every running operation, awaited by shutdown */
     readonly operations = new Set<Deferred.Deferred<void>>()

@@ -355,7 +355,7 @@ function aborted(signal: AbortSignal | null | undefined): Promise<never> | undef
 export class TestHttp implements TestRest {
     readonly #routes: Route[] = []
     readonly #requests: TestRequest[] = []
-    /** Pending next calls of every route, failed with ClientClosedError when the transport closes */
+    /** Pending next calls and held requests, failed with ClientClosedError when the transport closes */
     readonly #waits = new Set<(error: unknown) => void>()
     #inFlight = 0
     #closed = false
@@ -380,57 +380,21 @@ export class TestHttp implements TestRest {
 
     hold(matcher: TestRequestMatcher): InternalTestHold {
         const matches = compileMatcher(matcher)
-        let resolveRequest!: (request: TestRequest) => void
-        let rejectRequest!: (error: unknown) => void
-        let requestSettled = false
-        const request = new Promise<TestRequest>((resolve, reject) => {
-            resolveRequest = (value) => {
-                if (requestSettled) return
-                requestSettled = true
-                resolve(value)
-            }
-            rejectRequest = (error) => {
-                if (requestSettled) return
-                requestSettled = true
-                reject(error)
-            }
-        })
-        request.catch(() => {
-            // allow-silent: A held gate that is closed or removed before being awaited must not leak an unhandled rejection
-        })
-        let resolveResponse!: (response: TestResponse) => void
-        let rejectResponse!: (error: unknown) => void
-        let responseSettled = false
-        const responsePromise = new Promise<TestResponse>((resolve, reject) => {
-            resolveResponse = (value) => {
-                if (responseSettled) return
-                responseSettled = true
-                resolve(value)
-            }
-            rejectResponse = (error) => {
-                if (responseSettled) return
-                responseSettled = true
-                reject(error)
-            }
-        })
-        responsePromise.catch(() => {
-            // allow-silent: Rejecting a gate before a request matches or on shutdown must not leak an unhandled rejection
-        })
-        if (this.#closed) {
-            rejectRequest(new ClientClosedError())
-            rejectResponse(new HeldRequestRejection(new ClientClosedError()))
+        const arrival = Promise.withResolvers<TestRequest>()
+        const reply = Promise.withResolvers<TestResponse>()
+        const failPending = (error: unknown) => {
+            arrival.reject(error)
+            reply.reject(new HeldRequestRejection(error))
         }
-        const failOnClose = (error: unknown) => {
-            rejectRequest(error)
-            rejectResponse(new HeldRequestRejection(error))
-            this.#waits.delete(failOnClose)
-        }
-        if (!this.#closed) this.#waits.add(failOnClose)
+        // Either side can settle first. Observe both rejections immediately and keep shutdown cleanup until both finish
+        void Promise.allSettled([arrival.promise, reply.promise]).then(() => this.#waits.delete(failPending))
+        if (this.#closed) failPending(new ClientClosedError())
+        else this.#waits.add(failPending)
         const route: Route = {
             matches,
             response: (recorded: TestRequest) => {
-                resolveRequest(recorded)
-                return responsePromise
+                arrival.resolve(recorded)
+                return reply.promise
             },
             answered: [],
             taken: 0,
@@ -440,14 +404,10 @@ export class TestHttp implements TestRest {
         }
         this.#routes.push(route)
         return Object.freeze({
-            request,
+            request: arrival.promise,
             waitRequest: (signal?: AbortSignal) => {
                 const cancelled = aborted(signal)
-                if (!cancelled) return request
-                cancelled.catch(() => {
-                    // allow-silent: Cancellation is observed through the race below when it wins
-                })
-                return Promise.race([request, cancelled])
+                return cancelled ? Promise.race([arrival.promise, cancelled]) : arrival.promise
             },
             release: (response?: TestResponse) => {
                 if (response !== undefined) {
@@ -458,21 +418,15 @@ export class TestHttp implements TestRest {
                         )
                     validateResponse(response)
                 }
-                this.#waits.delete(failOnClose)
-                resolveResponse(response ?? { status: 204 })
+                reply.resolve(response ?? { status: 204 })
             },
             reject: (error?: unknown) => {
-                this.#waits.delete(failOnClose)
-                rejectResponse(new HeldRequestRejection(error ?? new Error("Held test request rejected")))
+                reply.reject(new HeldRequestRejection(error ?? new Error("Held test request rejected")))
             },
             remove: () => {
+                if (!route.active) return
                 route.active = false
-                if (!requestSettled) {
-                    this.#waits.delete(failOnClose)
-                    const removed = new Error("Held test request removed")
-                    rejectRequest(removed)
-                    rejectResponse(new HeldRequestRejection(removed))
-                }
+                failPending(new Error("Held test request removed"))
             },
         })
     }
@@ -505,9 +459,14 @@ export class TestHttp implements TestRest {
         })
     }
 
-    /** Requests received so far, in order, excluding the discovery bootstrap */
-    requests(): readonly TestRequest[] {
-        return Object.freeze([...this.#requests])
+    /** Check for activity or mark the start of a turn without taking a snapshot */
+    get requestCount() {
+        return this.#requests.length
+    }
+
+    /** Snapshot requests from the given offset in receipt order, excluding the discovery bootstrap */
+    requests(from = 0): readonly TestRequest[] {
+        return Object.freeze(this.#requests.slice(from))
     }
 
     /** Confirmed deliveries in request order, including messages that have since been edited or deleted */
@@ -642,7 +601,7 @@ export class TestHttp implements TestRest {
         })
     }
 
-    /** Refuse later requests and fail pending next calls with ClientClosedError */
+    /** Refuse later requests and fail pending next calls and holds with ClientClosedError */
     close() {
         this.#closed = true
         for (const fail of this.#waits) fail(new ClientClosedError())

@@ -15,7 +15,7 @@ import { ClientClosedError } from "#sdk/errors"
 import { maximumTimerMs } from "../clock.js"
 import { mapCause } from "../effect-failures.js"
 import type { LogicalScheduler, LogicalTimer } from "../logical-scheduler.js"
-import { RateLimits } from "../rate-limits.js"
+import { RateLimits, type RateReservation } from "../rate-limits.js"
 import { RestFailure, restFailures } from "./classify.js"
 import { concurrencyPerShard, defaultRestConfiguration, maximumConcurrency, type RestConfiguration } from "./options.js"
 
@@ -61,7 +61,7 @@ type Pending = {
  * Releases an admitted request's slot. Safe to call more than once. Each admission returns its own function, which
  * also identifies that attempt when it reports a response, so only the selected probe can end a recovery
  */
-export type AdmissionRelease = () => void
+export type AdmissionRelease = (() => void) & RateReservation
 
 /** Where a waiting request goes and what it charges */
 export interface AdmissionRequest {
@@ -349,6 +349,17 @@ export class RestAdmission {
         this.#pump()
     }
 
+    /** Replace a tentative hold with a real debit only if no newer local pause arrived during coordination */
+    confirmGrant(route: string, attempt: AdmissionRelease, now: number): boolean {
+        attempt.finish?.(now)
+        delete attempt.finish
+        if (this.#globalUntil > now || this.rates.wait(route, now) > now) return false
+        if (this.#probe.kind !== "none" && (this.#probe.kind !== "inFlight" || this.#probe.attempt !== attempt))
+            return false
+        this.rates.reserve(route, now, attempt)
+        return true
+    }
+
     #notifyProactiveWait(item: Pending, limited: number, now: number) {
         if (limited <= now || limited <= item.reportedWaitUntil) return
         item.reportedWaitUntil = limited
@@ -374,13 +385,13 @@ export class RestAdmission {
         this.#bytes -= item.bytes
         if (item.media) this.#activeMedia++
         else this.#active++
-        const exhausted = item.rateLimited && this.rates.reserve(item.route, now)
         let released = false
         const release: AdmissionRelease = () => {
             if (released) return
             released = true
             if (item.media) this.#activeMedia--
             else this.#active--
+            release.finish?.(this.logical.now())
             // A probe that ended without a response, such as after a network failure, passes the probe on. A probe
             // that already answered, or whose recovery a newer pause replaced, no longer owns it
             if (this.#probe.kind === "inFlight" && this.#probe.attempt === release) {
@@ -388,6 +399,9 @@ export class RestAdmission {
             }
             this.#pump()
         }
+        const exhausted =
+            item.rateLimited &&
+            this.rates.reserve(item.route, now, release, item.probe && this.settings.rateLimitCoordinator !== undefined)
         if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
             this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
         }

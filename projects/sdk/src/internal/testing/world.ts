@@ -281,7 +281,8 @@ interface WorldState {
     readonly defaultEnforceCapabilities: TestWorldCapabilitiesOptions | undefined
     readonly defaultSyncGateway: boolean
     readonly now: () => number
-    activeEmit: ((type: string, payload: unknown) => void) | undefined
+    /** World mutations go to the most recently attached gateway that is still open */
+    readonly emitters: Array<{ readonly emit: NonNullable<TestWorldInstallOptions["emit"]> }>
     pinSequence: number
     readonly recordReaction: (messageId: string, emoji: string, userId: string, action: "add" | "remove") => boolean
     readonly clearReactions: (messageId: string, emoji?: string) => void
@@ -2787,8 +2788,6 @@ function installWorldRoutes(
     const emit = options?.emit
     const handles: { remove(): void }[] = []
 
-    if (syncGateway && emit !== undefined) state.activeEmit = emit
-
     const answer: RouteContext["answer"] = (request, status, body, extras) => {
         onHandled?.({
             request,
@@ -2876,8 +2875,14 @@ function installWorldRoutes(
     installChannelAndThreadRoutes(ctx)
     installMessagePinAndReactionRoutes(ctx, statefulMessages)
 
+    // Installations can share a callback and can be removed in any order
+    const registration = syncGateway && emit !== undefined ? { emit } : undefined
+    if (registration) state.emitters.push(registration)
     return () => {
-        if (state.activeEmit === emit) state.activeEmit = undefined
+        if (registration) {
+            const index = state.emitters.indexOf(registration)
+            if (index >= 0) state.emitters.splice(index, 1)
+        }
         for (const handle of handles) handle.remove()
         handles.length = 0
     }
@@ -3054,7 +3059,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
  *     const world = createTestWorld({ guild: { name: "Test Community" } })
  *     const required = Permissions.ViewChannel | Permissions.SendMessages
  *     assert.equal(world.permissionsFor("moderator", world.channel.id) & required, required)
- *     await using bot = createTestBot({
+ *     const bot = createTestBot({
  *         world,
  *         commands: {
  *             prefix: "!",
@@ -3068,9 +3073,13 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
  *             },
  *         },
  *     })
- *     await bot.ready()
- *     const [reply] = await bot.say("!guild", { persona: "moderator" })
- *     assert.equal(reply?.content, "Test Community")
+ *     try {
+ *         await bot.ready()
+ *         const [reply] = await bot.say("!guild", { persona: "moderator" })
+ *         assert.equal(reply?.content, "Test Community")
+ *     } finally {
+ *         await bot.shutdown()
+ *     }
  * }
  * ```
  *
@@ -3212,7 +3221,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         defaultEnforceCapabilities,
         defaultSyncGateway: options.syncGateway === true,
         now: () => clientClocks.get(world)?.at(-1)?.() ?? fixtureEpochMs,
-        activeEmit: undefined,
+        emitters: [],
         pinSequence: 0,
         recordReaction,
         clearReactions,
@@ -3228,9 +3237,8 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         )
         guilds.set(created.guildState.guild.id, created.guildState.guild)
         guildStates.set(created.guildState.guild.id, created.guildState)
-        if (state.defaultSyncGateway && state.activeEmit !== undefined) {
-            state.activeEmit("GUILD_CREATE", buildGuildCreatePayload(state, created.guildState))
-        }
+        if (state.defaultSyncGateway)
+            state.emitters.at(-1)?.emit("GUILD_CREATE", buildGuildCreatePayload(state, created.guildState))
         return created.guildState.publicView
     }
 
@@ -3336,7 +3344,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
             )
                 throw new TypeError("Choose distinct answers from this poll")
             if (!poll.allow_multiselect && answerIds.length > 1) throw new TypeError("Choose only one answer")
-            return replaceVotes(state, message, poll, guildId, userId, answerIds, state.activeEmit)
+            return replaceVotes(state, message, poll, guildId, userId, answerIds, state.emitters.at(-1)?.emit)
         },
         pollVotes(messageId, persona = "owner") {
             const poll = messages.get(messageId)?.poll

@@ -21,6 +21,7 @@ export const maxGatewayMessageBytes = 100 * 1024 * 1024
 export interface FrameRejection {
     readonly rejected: true
     readonly detail: string
+    readonly invalidUtf8?: true
     readonly opcode?: number
     readonly dispatch?: string
     readonly field?: string
@@ -67,7 +68,7 @@ export function decodeJsonBuffer(buffer: Buffer): Frame | FrameRejection {
         text = utf8Decoder.decode(buffer)
     } catch {
         // allow-silent: Invalid UTF-8 in a received frame becomes a recorded protocol failure
-        return rejection({ detail: "received a frame that is not valid UTF-8" })
+        return rejection({ detail: "received a frame that is not valid UTF-8", invalidUtf8: true })
     }
     let payload: unknown
     try {

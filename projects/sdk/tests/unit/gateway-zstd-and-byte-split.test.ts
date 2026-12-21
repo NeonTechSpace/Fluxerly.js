@@ -408,6 +408,46 @@ describe("runGatewaySession with zstd-stream", () => {
         expect(second.clientCommands.some((cmd) => (cmd as { op: number }).op === Opcode.resume)).toBe(true)
     })
 
+    test.each([
+        { problem: "invalid JSON", body: Buffer.from("{"), retry: true },
+        { problem: "missing opcode", body: Buffer.from("{}"), retry: true },
+        { problem: "invalid UTF-8", body: Buffer.from([0xc3, 0x28]), retry: false },
+    ])("classifies $problem the same after decompression", async ({ body, retry }) => {
+        const peer = makeServerZstdPair()
+        const socket = new MockSocket()
+        try {
+            const wire = await peer.encode(body)
+            const failure = await Effect.runPromise(
+                Effect.flip(
+                    runGatewaySession({
+                        messageDecoder: (raw) => decodeMessage(raw),
+                        url: gatewayUrl("wss://gateway.fluxer.app", "zstd-stream"),
+                        token: Redacted.make("test-token"),
+                        session: { id: undefined, sequence: null },
+                        timeoutMs: 5_000,
+                        compress: "zstd-stream",
+                        onReady: () => {},
+                        onLatency: () => {},
+                        onRecovering: () => {},
+                        onDispatch: () => {},
+                        sockets: () => {
+                            queueMicrotask(() => socket.deliver(wire, true))
+                            return socket
+                        },
+                    }),
+                ),
+            )
+            expect(failure).toMatchObject({
+                end: "protocol",
+                retry,
+                resetSession: retry,
+                failure: { status: retry ? null : CloseCode.invalidPayload },
+            })
+        } finally {
+            peer.destroy()
+        }
+    })
+
     test("rejects text frames and zstd bombs on zstd-stream sessions as terminal protocol failures", async () => {
         const textSocket = new MockSocket()
         const textExit = await Effect.runPromiseExit(

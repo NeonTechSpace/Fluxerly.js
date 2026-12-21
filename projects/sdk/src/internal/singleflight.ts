@@ -2,7 +2,7 @@
  * Per-client singleflight coalescer for deduplicating concurrent in-flight reads under one canonical key.
  * Invariant: The first caller forks a shared Effect fiber masked from individual caller interruption, concurrent
  * callers await its Deferred under their own deadline and interruption scope, cancelling one waiter detaches only that
- * waiter while cancelling the last waiter or shutting down interrupts the shared fiber, and every entry is removed from
+ * waiter while cancelling the last waiter interrupts the shared fiber. Shutdown waits for cleanup and every entry is removed from
  * the in-flight map before its result is published so failures never poison subsequent calls.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
@@ -101,17 +101,21 @@ export class Singleflight {
         return this.run(singleflightKey(kind, canonicalKey), work)
     }
 
-    /** Interrupt every active shared flight and wait for its cleanup */
-    shutdown(): Effect.Effect<void> {
+    /** Stop sharing and wait for cleanup. Only skip interruption when the owner already stopped the underlying work */
+    shutdown({ interrupt = true }: { readonly interrupt?: boolean } = {}): Effect.Effect<void> {
         return Effect.uninterruptible(
             Effect.suspend(() => {
                 this.#closed = true
                 const active = [...this.#flights.values()]
                 for (const flight of active) flight.stopping = true
-                return Effect.forEach(active, (flight) => this.#stop(flight).pipe(Effect.asVoid), {
-                    concurrency: "unbounded",
-                    discard: true,
-                })
+                return Effect.forEach(
+                    active,
+                    (flight) => (interrupt ? this.#stop(flight) : Fiber.await(flight.fiber!)),
+                    {
+                        concurrency: "unbounded",
+                        discard: true,
+                    },
+                )
             }),
         )
     }

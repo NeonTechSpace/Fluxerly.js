@@ -1,7 +1,8 @@
 import { Cause, Effect, Exit, Scheduler, Scope } from "effect"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
-import { ClientClosedError, type LogRecord } from "../../src/index.js"
+import { ClientClosedError, SdkDefect, type LogRecord } from "../../src/index.js"
 import {
+    createTestBot,
     createTestClient as createDefaultTestClient,
     TestTimeoutError,
     UnhandledTestFailuresError,
@@ -11,6 +12,7 @@ import {
     type TestWaitOptions,
 } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
+import { TestHarness } from "../../src/internal/testing/harness.js"
 import { modes, type Mode } from "../support/both-apis.js"
 
 const timers = vi.hoisted(() => ({ fake: false }))
@@ -145,6 +147,39 @@ async function open(mode: Mode, options: TestClientOptions = {}): Promise<Driver
         dispose,
     }
 }
+
+test.each(["default", "missing"])(
+    "shutdown keeps both failures with a %s SuppressedError constructor",
+    async (mode) => {
+        const cause = new Error("transport cleanup failed")
+        const shutdown = new SdkDefect("shutdown", [{ kind: "Defect", origin: "sdk", defect: cause }])
+        const teardown = new Error("teardown failed")
+        const bot = createTestBot({
+            teardown: () => {
+                throw teardown
+            },
+        })
+        // Inject a shutdown failure whose cause must not be overwritten when teardown also fails
+        const check = vi.spyOn(TestHarness.prototype, "checkFailures").mockImplementationOnce(() => {
+            throw shutdown
+        })
+        if (mode === "missing") vi.stubGlobal("SuppressedError", undefined)
+        try {
+            const failure = await bot.shutdown().catch((error: unknown) => error)
+            expect(failure).toBeInstanceOf(typeof SuppressedError === "function" ? SuppressedError : Error)
+            expect(failure).toMatchObject({
+                name: "SuppressedError",
+                error: { _tag: "ApplicationError", cause: teardown },
+                suppressed: shutdown,
+            })
+            expect(shutdown.cause).toBe(cause)
+            await bot.shutdown()
+        } finally {
+            check.mockRestore()
+            vi.unstubAllGlobals()
+        }
+    },
+)
 
 describe.each(modes)("%s test client failures", (mode) => {
     test("shutdown rejects with the handler failure a test did not handle, once", async () => {

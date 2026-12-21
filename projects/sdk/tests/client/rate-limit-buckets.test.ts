@@ -3,6 +3,7 @@ import { Effect, Exit, Scope } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import { createClient } from "../../src/index.js"
 import { createClient as createNative } from "../../src/effect.js"
+import type { RateLimitCoordinator } from "../../src/rate-limit-coordinator.js"
 import { createTestClient as createDefaultTestClient } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
@@ -16,10 +17,13 @@ afterEach(() => {
     vi.useRealTimers()
 })
 
-async function setup(mode: "default" | "native") {
+async function setup(mode: Mode, coordinator?: RateLimitCoordinator) {
     fakeHostTime()
     const scope = Scope.makeUnsafe()
-    const options = { token: "fixture-only-not-a-credential" }
+    const options = {
+        token: "fixture-only-not-a-credential",
+        ...(coordinator ? { rest: { rateLimitCoordinator: coordinator } } : {}),
+    }
     const client =
         mode === "default"
             ? createClient(options)
@@ -44,6 +48,114 @@ function limited(template: string, remaining: number, options: { limit?: number;
 }
 
 for (const mode of modes) {
+    test(`${mode}: coordinator waits spend no local capacity and do not extend to the full reset`, async () => {
+        let grants = 0
+        let calls = 0
+        const client = await setup(mode, {
+            acquire: async () => ({ delayMs: ++grants === 2 ? 100 : 0, scope: "bucket" }),
+            report: async () => {},
+        })
+        stubFetchWithHostedDiscovery(async () => {
+            calls++
+            return limited("channel:messages:read::channel_id", 3, { limit: 5, resetAfter: 10 })
+        })
+        const read = () =>
+            outcome(client.rest.request({ method: "GET", path: "/channels/20/messages", timeoutMs: 500 }))
+        expect(await read()).toHaveProperty("value")
+        const second = read()
+        await vi.advanceTimersByTimeAsync(99)
+        expect(calls).toBe(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await second).toHaveProperty("value")
+        expect(await read()).toHaveProperty("value")
+        expect(await read()).toHaveProperty("value")
+        expect(await read()).toMatchObject({ error: { reason: "rateLimit", outcome: "notDispatched" } })
+        expect(calls).toBe(4)
+    })
+
+    test(`${mode}: refusing a short deadline preserves a coordinator pause and returns the last local slot`, async () => {
+        let grants = 0
+        let calls = 0
+        const client = await setup(mode, {
+            acquire: async () => ({ delayMs: ++grants === 2 ? 100 : 0, scope: "bucket" }),
+            report: async () => {},
+        })
+        stubFetchWithHostedDiscovery(async () => {
+            calls++
+            return limited("channel:typing::channel_id", 1, { limit: 5, resetAfter: 10 })
+        })
+        expect(await outcome(client.messages.typing("20"))).toHaveProperty("value")
+        expect(await outcome(client.messages.typing("20", { timeoutMs: 50 }))).toMatchObject({
+            error: { reason: "rateLimit", outcome: "notDispatched", retryAfterMs: 100 },
+        })
+        const next = outcome(client.messages.typing("20", { timeoutMs: 500 }))
+        await vi.advanceTimersByTimeAsync(99)
+        expect(calls).toBe(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await next).toHaveProperty("value")
+        expect(calls).toBe(2)
+    })
+
+    test(`${mode}: a late coordinator grant cannot override a newer bucket pause`, async () => {
+        const held = Promise.withResolvers<{ delayMs: number }>()
+        let grants = 0
+        let calls = 0
+        const client = await setup(mode, {
+            acquire: async () => {
+                if (++grants === 2) return held.promise
+                return { delayMs: grants === 3 ? 100 : 0, scope: "bucket" }
+            },
+            report: async () => {},
+        })
+        stubFetchWithHostedDiscovery(async () => {
+            calls++
+            return limited("channel:typing::channel_id", 2, { limit: 5, resetAfter: 10 })
+        })
+        const write = () => outcome(client.messages.typing("20", { timeoutMs: 500 }))
+        expect(await write()).toHaveProperty("value")
+        const first = write()
+        await hostTurnsUntil(() => grants === 2)
+        const second = write()
+        await hostTurnsUntil(() => grants === 3 && client.diagnostics().rest.queuedRequests === 1)
+        held.resolve({ delayMs: 0 })
+        await vi.advanceTimersByTimeAsync(99)
+        expect(calls).toBe(1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await Promise.all([first, second])).toEqual([{ value: undefined }, { value: undefined }])
+        expect(calls).toBe(3)
+    })
+
+    test.each(["network", "timeout"] as const)(
+        `${mode}: a %s failure releases a refill probe after one conservative interval`,
+        async (failure) => {
+            const client = await setup(mode)
+            let calls = 0
+            stubFetchWithHostedDiscovery(async (_url, init) => {
+                if (++calls === 2) {
+                    if (failure === "network") throw Object.assign(new Error("lost probe"), { code: "ECONNRESET" })
+                    return new Promise<Response>((_, reject) =>
+                        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }),
+                    )
+                }
+                return limited("channel:typing::channel_id", 0, { limit: 10, resetAfter: 2 })
+            })
+            const write = () => outcome(client.messages.typing("20", { timeoutMs: 1_000 }))
+            expect(await write()).toHaveProperty("value")
+            await vi.advanceTimersByTimeAsync(250)
+            const lost = outcome(client.messages.typing("20", { timeoutMs: 50 }))
+            if (failure === "timeout") await vi.advanceTimersByTimeAsync(50)
+            expect(await lost).toMatchObject({ error: { reason: failure } })
+            const first = write()
+            const second = write()
+            await vi.advanceTimersByTimeAsync(222)
+            expect(calls).toBe(2)
+            await vi.advanceTimersByTimeAsync(1)
+            expect(calls).toBe(3)
+            await vi.advanceTimersByTimeAsync(250)
+            expect(await Promise.all([first, second])).toEqual([{ value: undefined }, { value: undefined }])
+        },
+    )
+
     test(`${mode}: nickname and role-set PATCH operations learn Fluxer's shared member-update bucket`, async () => {
         const client = await setup(mode)
         let calls = 0
@@ -605,6 +717,42 @@ test("unknown templates are conservatively shared, and missing declared resource
     expect(state.wait(second.key, 1002)).toBe(2001)
 })
 
+test("the caller's entrance sounds and poll votes bind only their path resources", () => {
+    for (const [template, first, other] of [
+        [
+            "voice:entrance_sound:play::user_id::channel_id",
+            "/voice/channels/20/entrance-sound",
+            "/voice/channels/21/entrance-sound",
+        ],
+        [
+            "channel:poll_votes:message::channel_id::message_id",
+            "/channels/20/polls/30/answers/@me",
+            "/channels/20/polls/31/answers/@me",
+        ],
+    ] as const) {
+        const state = new RateLimits()
+        const method = first.startsWith("/voice") ? "POST" : "PUT"
+        const a = rateRoute(method, first, "voice-or-poll")
+        const b = rateRoute(method, other, "voice-or-poll")
+        expect(state.observe(state.begin(a), limited(template, 2), 0)).not.toBe("overflow")
+        expect(state.wait(channelRoute("99"), 1)).toBe(0)
+        state.observe(state.begin(b), limited(template, 1), 2)
+        state.observe(state.begin(a), limited(template, 0), 3)
+        expect(state.wait(a, 4)).toBe(1003)
+        expect(state.wait(b, 4)).toBe(0)
+        expect(state.wait(channelRoute("99"), 4)).toBe(0)
+    }
+})
+
+test("an unbound positive observation does not pause unrelated routes, but exhaustion still does", () => {
+    const state = new RateLimits()
+    const route = rateRoute("GET", "/unknown-resource", "new")
+    state.observe(state.begin(route), limited("channel:pins::channel_id", 1), 0)
+    expect(state.wait(channelRoute("99"), 1)).toBe(0)
+    state.observe(state.begin(route), limited("channel:pins::channel_id", 0), 2)
+    expect(state.wait(channelRoute("99"), 3)).toBe(1002)
+})
+
 test("expression lookups share one caller-wide bucket without pausing unrelated routes", () => {
     for (const [template, kind] of [
         ["guild:emoji:metadata::user_id", "emojis"],
@@ -623,6 +771,32 @@ test("expression lookups share one caller-wide bucket without pausing unrelated 
         expect(state.wait(first.key, 3)).toBe(1002)
         expect(state.wait(channelRoute("20").key, 3)).toBe(0)
     }
+})
+
+test("coordinator waits follow only the denied invite before learning its bucket", () => {
+    const state = new RateLimits()
+    const first = rateRoute("GET", "/invites/first", "invites", "invites:code")
+    const other = rateRoute("GET", "/invites/other", "invites", "invites:code")
+    const inFlight = state.begin(first)
+    state.pauseRoute(first, 200, 0)
+    state.pauseRoute(first, 300, 10)
+    expect(state.wait(first.key, 11)).toBe(300)
+    expect(state.wait(other.key, 11)).toBe(0)
+    state.observe(inFlight, limited("invite:read::invite_code", 2), 20)
+    expect(state.wait(first.key, 21)).toBe(300)
+    expect(state.wait(other.key, 21)).toBe(0)
+    expect(state.wait(first.key, 300)).toBe(0)
+})
+
+test("coordinator waits still apply to every route learned in one bucket", () => {
+    const state = new RateLimits()
+    const first = channelRoute("20")
+    const other = channelRoute("20", "POST")
+    for (const route of [first, other])
+        state.observe(state.begin(route), limited("channel:message:read::channel_id", 2), 0)
+    state.pauseRoute(first, 300, 10)
+    expect(state.wait(other.key, 11)).toBe(300)
+    expect(state.wait(other.key, 300)).toBe(0)
 })
 
 test("provisional identities separate endpoint shapes and secrets stay out of retained keys", () => {

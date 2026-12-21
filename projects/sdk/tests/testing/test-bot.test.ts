@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Redacted, Scope } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Redacted, Scope } from "effect"
 import { err } from "neverthrow"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import {
@@ -138,10 +138,13 @@ test.each(modes)("%s say returns the messages the bot sent in response, or nothi
     const [pong, ...rest] = await bot.say("!ping")
     expect(rest).toEqual([])
     expect(pong).toMatchObject({ content: "Pong!", channel_id: bot.fixtures.ids.channel, author: { bot: true } })
+    const firstTurn = bot.requests()
     expect(await bot.say("hi")).toEqual([expect.objectContaining({ content: "Hello" })])
     expect(await bot.say("unrelated")).toEqual([])
     // The bot ignores bot-authored messages by default, and the overrides change the delivered message
     expect(await bot.say("hi", { message: { author: bot.fixtures.botUser() } })).toEqual([])
+    expect(Object.isFrozen(firstTurn)).toBe(true)
+    expect(firstTurn).toHaveLength(1)
     expect(bot.requests()).toHaveLength(2)
 })
 
@@ -235,6 +238,49 @@ test.each(modes)("%s a failed test bot setup rejects ready before connecting", a
     // No gateway command was sent, so the bot never identified
     expect(bot.commands()).toEqual([])
 })
+
+test.each(modes)("%s shutting down before the first ready prevents setup", async (mode) => {
+    const calls: string[] = []
+    const bot = await open(mode, calls)
+    await bot.shutdown()
+    await expect(bot.ready()).rejects.toBeInstanceOf(ClientClosedError)
+    expect(calls).toEqual([])
+    expect(bot.commands()).toEqual([])
+})
+
+test.each(["shutdown", "scope close"])(
+    "effect %s interrupts and finishes setup cleanup before teardown",
+    async (stop) => {
+        const calls: string[] = []
+        const scope = Scope.makeUnsafe()
+        onTestFinished(() => unwrap(Scope.close(scope, Exit.void)))
+        const started = Deferred.makeUnsafe<void>()
+        const release = Deferred.makeUnsafe<void>()
+        const bot = await unwrap(
+            createNativeTestBot({
+                setup: () =>
+                    Effect.gen(function* () {
+                        yield* Deferred.succeed(started, undefined)
+                        yield* Deferred.await(release)
+                        calls.push("setup completed")
+                    }).pipe(Effect.ensuring(Effect.sync(() => void calls.push("setup cleaned up")))),
+                teardown: () => Effect.sync(() => void calls.push("teardown")),
+            }).pipe(Scope.provide(scope)),
+        )
+        const pending = Effect.runFork(bot.ready())
+        try {
+            await unwrap(Deferred.await(started))
+            await unwrap(stop === "shutdown" ? bot.shutdown() : Scope.close(scope, Exit.void))
+            expect(calls).toEqual(["setup cleaned up", "teardown"])
+        } finally {
+            await unwrap(Deferred.succeed(release, undefined))
+            await unwrap(Fiber.await(pending))
+        }
+        await expect(unwrap(Fiber.join(pending))).rejects.toBeInstanceOf(ClientClosedError)
+        await expect(unwrap(bot.ready())).rejects.toBeInstanceOf(ClientClosedError)
+        expect(calls).toEqual(["setup cleaned up", "teardown"])
+    },
+)
 
 test.each(modes)("%s createTestBot rejects misuse like runBot before registering anything", async (mode) => {
     const events = { messageCreated: () => undefined } as never

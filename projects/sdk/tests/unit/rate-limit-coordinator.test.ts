@@ -1,4 +1,4 @@
-import { createServer } from "node:http"
+import { createServer, Server as HttpServer } from "node:http"
 import { createConnection, type AddressInfo } from "node:net"
 import { afterEach, expect, test, vi } from "vitest"
 import { ConfigurationError } from "../../src/errors.js"
@@ -442,7 +442,7 @@ test("HTTP coordinator factories validate URLs, authToken header safety and unkn
     )
 })
 
-test("HTTP coordinator aborts stalled response bodies, distinguishes body failure reasons, and guards sync listen throws", async () => {
+test("HTTP coordinator aborts stalled response bodies and distinguishes body failure reasons", async () => {
     const sampleRequest = {
         method: "GET",
         routeKey: "GET /channels/:id|1",
@@ -506,16 +506,27 @@ test("HTTP coordinator aborts stalled response bodies, distinguishes body failur
         expect(reasons).toHaveLength(1)
         expect(reasons[0]).toMatch(entry.expected)
     }
+})
 
-    // 3. Synchronous httpServer.listen() throw (e.g. NUL byte in host) rejects cleanly without wedging startPromise
-    const badServer = createRateLimitCoordinatorServer({ host: "127.0.0.1\0bad" })
-    const firstErr = await badServer.start().catch((error: unknown) => error)
-    expect(firstErr).toBeInstanceOf(Error)
-    const secondErr = await badServer.start().catch((error: unknown) => error)
-    expect(secondErr).toBeInstanceOf(Error)
-    // Distinct rejection proves startPromise was cleared rather than staying wedged on the first rejected Promise
-    expect(secondErr).not.toBe(firstErr)
-    await badServer.close()
+test("HTTP coordinator rejects NUL hosts before calling listen", async () => {
+    const listen = vi.spyOn(HttpServer.prototype, "listen")
+    await using server = createRateLimitCoordinatorServer({ host: "127.0.0.1\0bad" })
+    await expect(server.start()).rejects.toBeInstanceOf(TypeError)
+    expect(listen).not.toHaveBeenCalled()
+    expect(server.address()).toBeNull()
+})
+
+test("HTTP coordinator can start again after listen throws synchronously", async () => {
+    const host = await fixtureHost()
+    const failure = new Error("Listen failed")
+    vi.spyOn(HttpServer.prototype, "listen").mockImplementationOnce(() => {
+        throw failure
+    })
+    await using server = createRateLimitCoordinatorServer({ host })
+    await expect(server.start()).rejects.toBe(failure)
+    expect(server.address()).toBeNull()
+    await server.start()
+    expect(server.address()?.host).toBe(host)
 })
 
 test("HTTP coordinator server settles cleanly on abrupt client TCP close mid-body", async () => {
@@ -562,4 +573,151 @@ test("HTTP coordinator server settles cleanly on abrupt client TCP close mid-bod
     expect(await acquire.json()).toEqual({ delayMs: 0 })
 
     await server.close()
+})
+
+test("only the granted refill request can reopen a shared bucket after an out-of-order report", async () => {
+    let now = 0
+    await using server = createRateLimitCoordinatorServer({ host: await fixtureHost(), now: () => now })
+    const url = await server.start()
+    const first = createHttpRateLimitCoordinator({ url })
+    const second = createHttpRateLimitCoordinator({ url })
+    const route = {
+        method: "GET",
+        routeKey: "r:1|r:1",
+        routeTemplate: "/channels/:id/messages",
+        provisionalBucket: "r:1",
+        parameters: { channel_id: "77" },
+    }
+    const report = { ...route, bucket: "server-bucket", limit: 5, remaining: 2, resetAfterMs: 10_000, status: 200 }
+    const signal = AbortSignal.timeout(5000)
+    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0 })
+    expect(await second.acquire(route, signal)).toEqual({ delayMs: 0 })
+    await second.report({ ...report, remaining: 0 })
+    now = 3000
+    const grant = await second.acquire(route, signal)
+    expect(grant.requestId).toBeTypeOf("string")
+    expect((await first.acquire(route, signal)).delayMs).toBeGreaterThan(0)
+    now += 10
+    await first.report(report)
+    expect((await first.acquire(route, signal)).delayMs).toBeGreaterThan(0)
+    await first.report({ ...report, requestId: "stale" })
+    expect((await first.acquire(route, signal)).delayMs).toBeGreaterThan(0)
+    await second.report({ ...report, requestId: grant.requestId! })
+    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0 })
+})
+
+test("REST echoes the grant ID to the coordinator only", async () => {
+    const seen: (string | undefined)[] = []
+    const requests: string[] = []
+    await using client = createClient({
+        token: "fixture-only-not-a-credential",
+        rest: {
+            rateLimitCoordinator: {
+                async acquire() {
+                    return { delayMs: 0, requestId: "probe_1" }
+                },
+                async report(observation) {
+                    seen.push(observation.requestId)
+                },
+            },
+        },
+        transport: {
+            fetch: async (target, init) => {
+                if (target === discoveryUrl) return Response.json(hostedDiscoveryDocument)
+                requests.push(JSON.stringify([target, Array.from(new Headers(init?.headers)), init?.body]))
+                return Response.json({ ok: true })
+            },
+        },
+    })
+    await settle(client.rest.request({ method: "GET", path: "/channels/77/messages" }))
+    expect(seen).toEqual(["probe_1"])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).not.toContain("probe_1")
+})
+
+test("an unanswered remote probe spends one refill, and its late report cannot release the replacement", async () => {
+    let now = 0
+    await using server = createRateLimitCoordinatorServer({ host: await fixtureHost(), now: () => now })
+    const host = createHttpRateLimitCoordinator({ url: await server.start() })
+    const route = {
+        method: "GET",
+        routeKey: "a|a",
+        routeTemplate: "/users/:id",
+        provisionalBucket: "a",
+        parameters: {},
+    }
+    const report = { ...route, bucket: "users", limit: 10, remaining: 0, resetAfterMs: 2000, status: 200 }
+    const ask = () => host.acquire(route, AbortSignal.timeout(2000))
+    await host.report(report)
+    now = 200
+    const lost = await ask()
+    expect(lost.requestId).toBeTypeOf("string")
+    expect((await ask()).delayMs).toBe(223)
+    now += 222
+    expect((await ask()).delayMs).toBe(1)
+    now++
+    const next = await ask()
+    expect(next.requestId).toBeTypeOf("string")
+    expect(next.requestId).not.toBe(lost.requestId)
+    await host.report({ ...report, requestId: lost.requestId!, remaining: 5 })
+    expect((await ask()).delayMs).toBeGreaterThan(0)
+    await host.report({ ...report, requestId: next.requestId!, remaining: 1 })
+    expect(await ask()).toEqual({ delayMs: 0 })
+})
+
+test("shutdown cancels coordinator reports and waits for cleanup only up to the coordinator timeout", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const client = createClient({
+        token: "fixture-only-not-a-credential",
+        rest: {
+            coordinatorTimeoutMs: 1000,
+            rateLimitCoordinator: {
+                async acquire() {
+                    return { delayMs: 0 }
+                },
+                async report(_observation, signal) {
+                    signal!.addEventListener("abort", () => started.resolve(), { once: true })
+                    await release.promise
+                },
+            },
+        },
+        transport: {
+            fetch: async (target) => Response.json(target === discoveryUrl ? hostedDiscoveryDocument : { ok: true }),
+        },
+    })
+    await settle(client.rest.request({ method: "GET", path: "/users/1" }))
+    let complete = false
+    const close = client.shutdown().then(() => {
+        complete = true
+    })
+    await started.promise
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+        expect(complete).toBe(false)
+    } finally {
+        release.resolve()
+        await close
+    }
+    expect(complete).toBe(true)
+
+    const stuck = createClient({
+        token: "fixture-only-not-a-credential",
+        rest: {
+            coordinatorTimeoutMs: 50,
+            rateLimitCoordinator: {
+                async acquire() {
+                    return { delayMs: 0 }
+                },
+                report() {
+                    return new Promise<void>(() => {})
+                },
+            },
+        },
+        transport: {
+            fetch: async (target) => Response.json(target === discoveryUrl ? hostedDiscoveryDocument : { ok: true }),
+        },
+    })
+    await settle(stuck.rest.request({ method: "GET", path: "/users/1" }))
+    await stuck.shutdown()
 })

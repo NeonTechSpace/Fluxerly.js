@@ -102,6 +102,15 @@ describe("health subpath", () => {
         expect(recoveringReport.totalShards).toBe(2)
     })
 
+    test("createHealthProbe rejects NUL hosts before calling listen", async () => {
+        const listen = vi.spyOn(HttpServer.prototype, "listen")
+        onTestFinished(() => listen.mockRestore())
+        await using probe = createHealthProbe({ diagnostics: () => baseline }, { host: "127.0.0.1\0bad" })
+        await expect(probe.start()).rejects.toBeInstanceOf(TypeError)
+        expect(listen).not.toHaveBeenCalled()
+        expect(probe.address()).toBeNull()
+    })
+
     test("createHealthProbe serves /livez and /readyz with zero PII leakage and clean disposal", async () => {
         let currentState: ConnectionState = "Connecting"
         let dependencyHealthy = true

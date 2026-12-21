@@ -11,6 +11,7 @@ import { createClient as createDefaultClient, defineBot as defineDefaultBot } fr
 import { createClient as createNativeClient, defineBot as defineNativeBot } from "../../src/effect.js"
 import {
     createDryRunTransport,
+    createFixtures,
     createTestBot as createDefaultTestBot,
     createTestClient as createDefaultTestClient,
     TestTimeoutError,
@@ -24,6 +25,7 @@ import {
 } from "../../src/effect-testing.js"
 import { ClientClosedError } from "../../src/errors.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "../../src/internal/testing/discovery.js"
+import { TestHttp } from "../../src/internal/testing/http.js"
 
 class GreetingService extends Context.Service<GreetingService, { readonly prefix: string }>()("test/GreetingService") {}
 
@@ -146,6 +148,44 @@ describe("Effect-native responders for rest.respond, rest.respondOnce and gatewa
 })
 
 describe("rest.hold request gate", () => {
+    test.each(["release", "reject"] as const)(
+        "shutdown rejects an unmatched request after early %s",
+        async (answer) => {
+            await using test = createDefaultTestClient()
+            const gate = test.rest.hold("GET /users/@me")
+            gate[answer]()
+            await test.shutdown()
+            // A completed shutdown must already have settled the request, without waiting for a test timeout
+            await expect(Promise.race([gate.request, "still pending"])).rejects.toBeInstanceOf(ClientClosedError)
+        },
+    )
+
+    test("an early rejection reaches the next matching request without a responder failure", async () => {
+        await using test = createDefaultTestClient()
+        await test.ready()
+        const gate = test.rest.hold("POST /channels/:id/messages")
+        gate.reject(new Error("simulated disconnect"))
+        const result = await test.client.messages.send(test.fixtures.ids.channel, "rejected")
+        expect(result.isErr()).toBe(true)
+        expect(await gate.request).toMatchObject({ method: "POST", body: { content: "rejected" } })
+        expect(test.failures()).toEqual([])
+        expect((await test.client.messages.send(test.fixtures.ids.channel, "next")).isOk()).toBe(true)
+    })
+
+    test("transport shutdown rejects an unanswered hold without losing the intercepted request", async () => {
+        // No client AbortSignal here, so cancellation cannot hide a missing shutdown rejection
+        const fixtures = createFixtures()
+        const records: unknown[] = []
+        const http = new TestHttp((record) => records.push(record), { fixtures, author: fixtures.botUser() })
+        const gate = http.hold("GET /users/@me")
+        const pending = http.fetch(`${hostedDiscoveryDocument.endpoints.api_public}/v1/users/@me`, {})
+        const captured = await gate.request
+        http.close()
+        await expect(pending).rejects.toBeInstanceOf(ClientClosedError)
+        expect(await gate.request).toBe(captured)
+        expect(records).toEqual([])
+    })
+
     test("default rest.hold suspends, releases, rejects and cleans up on shutdown", async () => {
         await using test = createDefaultTestClient()
         await test.ready()
@@ -156,6 +196,7 @@ describe("rest.hold request gate", () => {
         expect(intercepted.method).toBe("POST")
         expect((intercepted.body as { content?: string }).content).toBe("held")
 
+        gate.remove() // After a match, removal must leave the pending response intact
         gate.release({
             status: 200,
             body: test.fixtures.message({ id: "777", content: "released" }),

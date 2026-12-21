@@ -8,7 +8,7 @@ import { modes } from "../support/both-apis.js"
 const sdk = fileURLToPath(new URL("../..", import.meta.url))
 const guard = fileURLToPath(new URL("../../../scripts/no-fluxer-network.mjs", import.meta.url))
 
-function child(script: string, args: readonly string[], env: Record<string, string> = {}) {
+function child(script: string, args: readonly string[]) {
     const result = spawnSync(
         process.execPath,
         [
@@ -21,7 +21,19 @@ function child(script: string, args: readonly string[], env: Record<string, stri
             ...args,
             "--smoke",
         ],
-        { cwd: sdk, encoding: "utf8", env: { ...process.env, ...env }, timeout: 120_000, windowsHide: true },
+        {
+            cwd: sdk,
+            encoding: "utf8",
+            // A developer's debug settings must not change the workload or corrupt its single JSON result
+            env: {
+                ...process.env,
+                FLUXERLY_DEBUG: "rest",
+                FLUXERLY_LOG_FORMAT: "unknown-format",
+                FLUXERLY_LOG_COLOR: "unknown-color",
+            },
+            timeout: 120_000,
+            windowsHide: true,
+        },
     )
     expect(result.error).toBeUndefined()
     expect(result.status, result.stderr).toBe(0)
@@ -30,15 +42,7 @@ function child(script: string, args: readonly string[], env: Record<string, stri
 
 // The configured-disabled variant asserts that no record reaches its sink, which a shell's debugging variables would break
 test.each(modes)("the %s logging benchmark child ignores the shell's FLUXERLY logging variables", (mode) => {
-    const row = child(
-        "performance-logging.js",
-        [mode === "native" ? "effect" : "default", "configured-disabled", "1"],
-        {
-            FLUXERLY_DEBUG: "rest",
-            FLUXERLY_LOG_FORMAT: "unknown-format",
-            FLUXERLY_LOG_COLOR: "unknown-color",
-        },
-    )
+    const row = child("performance-logging.js", [mode === "native" ? "effect" : "default", "configured-disabled", "1"])
     expect(row).toMatchObject({ variant: "configured-disabled" })
 })
 
@@ -49,4 +53,11 @@ test.each(modes)("the %s workload benchmark reports shutdown time apart from the
     expect(row.shutdownMs).toEqual(expect.any(Number))
     expect(row.collectionWaitMs).toEqual(expect.any(Number))
     expect(row.weakReferenceReleased).toBe(true)
+})
+
+test.each(modes)("the %s queue benchmark returns one JSON result even when the queue overflows", (mode) => {
+    const api = mode === "native" ? "effect" : "default"
+    const row = child("rest-queue-workload.js", [api, "4", "rate-limited", "1"])
+    expect(row).toMatchObject({ mode: api, workload: "rate-limited" })
+    expect(row.busy).toBeGreaterThan(0)
 })

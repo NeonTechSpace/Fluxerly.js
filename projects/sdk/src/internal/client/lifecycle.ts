@@ -106,7 +106,9 @@ function closeClientServices<M extends MessageCore>(host: LifecycleHost<M>): Eff
     host.events.stop()
     host.rest.stop()
     return closeAll([
-        ...(host.singleflight === undefined ? [] : [Effect.exit(host.singleflight.shutdown())]),
+        // REST already stopped the shared reads. Let their fibers publish the exact dispatch outcome to
+        // every waiter, since interrupting those fibers can replace or mask the typed closure
+        ...(host.singleflight === undefined ? [] : [Effect.exit(host.singleflight.shutdown({ interrupt: false }))]),
         Effect.exit(host.instance.shutdown()),
         Effect.exit(host.events.shutdown()),
         Effect.exit(host.tasks.shutdown()),

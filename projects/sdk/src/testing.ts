@@ -7,21 +7,25 @@
  * import assert from "node:assert/strict"
  * import { createTestClient } from "@neontechspace/fluxerly/testing"
  *
- * await using test = createTestClient()
- * const replies = test.rest.respond("POST /channels/:id/messages", { body: test.fixtures.message({ content: "Pong!" }) })
- * test.client.on("messageCreate", (message) =>
- *     message.content === "!ping" ? test.client.messages.reply(message, { content: "Pong!" }) : undefined,
- * )
- * await test.ready()
- * test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "!ping" }))
- * // Handlers run after emit returns, so wait for the reply before asserting on it
- * const request = await replies.next()
- * assert.equal((request.body as { content?: unknown }).content, "Pong!")
+ * const test = createTestClient()
+ * try {
+ *     const replies = test.rest.respond("POST /channels/:id/messages", { body: test.fixtures.message({ content: "Pong!" }) })
+ *     test.client.on("messageCreate", (message) =>
+ *         message.content === "!ping" ? test.client.messages.reply(message, { content: "Pong!" }) : undefined,
+ *     )
+ *     await test.ready()
+ *     test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "!ping" }))
+ *     // Handlers run after emit returns, so wait for the reply before asserting on it
+ *     const request = await replies.next()
+ *     assert.equal((request.body as { content?: unknown }).content, "Pong!")
  *
- * // A message the bot ignores sends nothing, which idle confirms without a fixed sleep
- * test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hello" }))
- * await test.idle()
- * assert.equal(replies.requests().length, 1)
+ *     // A message the bot ignores sends nothing, which idle confirms without a fixed sleep
+ *     test.emit("MESSAGE_CREATE", test.fixtures.message({ content: "hello" }))
+ *     await test.idle()
+ *     assert.equal(replies.requests().length, 1)
+ * } finally {
+ *     await test.shutdown()
+ * }
  * ```
  *
  * @remarks
@@ -372,13 +376,17 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
      * import assert from "node:assert/strict"
      * import { createTestClient } from "@neontechspace/fluxerly/testing"
      *
-     * await using test = createTestClient({ clock: "manual" })
-     * let runs = 0
-     * test.client.schedule(() => void runs++, { delayMs: 60_000, intervalMs: 60_000 })
-     * await test.advance(59_999)
-     * assert.equal(runs, 0)
-     * await test.advance(120_001)
-     * assert.equal(runs, 3)
+     * const test = createTestClient({ clock: "manual" })
+     * try {
+     *     let runs = 0
+     *     test.client.schedule(() => void runs++, { delayMs: 60_000, intervalMs: 60_000 })
+     *     await test.advance(59_999)
+     *     assert.equal(runs, 0)
+     *     await test.advance(120_001)
+     *     assert.equal(runs, 3)
+     * } finally {
+     *     await test.shutdown()
+     * }
      * ```
      */
     advance(ms: number): Promise<void>
@@ -389,14 +397,14 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
      *
      * @remarks
      * Resolves after both finish. Rejects with SdkDefect when client cleanup fails, and otherwise with
-     * UnhandledTestFailuresError. Disposal with `await using` calls it
+     * UnhandledTestFailuresError. On Node.js 24 and newer, disposal with `await using` calls it
      */
     shutdown(): Promise<void>
 }
 
 /**
  * Create a real default-API client wired to an in-memory Fluxer for application tests.
- * Creation opens no connection and starts no timers. Call ready to connect, and shutdown or `await using` to clean up.
+ * Creation opens no connection and starts no timers. Call ready to connect and shutdown to clean up.
  * The gateway enforces gateway.ignoredEvents, so register handlers before ready when automatic filtering is enabled
  *
  * @remarks
@@ -409,12 +417,16 @@ export interface TestClient<M extends MessageCore = Message> extends AsyncDispos
  * import { createTestClient } from "@neontechspace/fluxerly/testing"
  *
  * export async function greetingTest() {
- *     await using test = createTestClient({ cache: { members: true } })
- *     const joined = test.client.waitFor("guildMemberAdd")
- *     await test.ready()
- *     test.emit("GUILD_MEMBER_ADD", test.fixtures.member())
- *     const member = await joined
- *     return member.isOk() && test.client.members.get(member.value) !== undefined
+ *     const test = createTestClient({ cache: { members: true } })
+ *     try {
+ *         const joined = test.client.waitFor("guildMemberAdd")
+ *         await test.ready()
+ *         test.emit("GUILD_MEMBER_ADD", test.fixtures.member())
+ *         const member = await joined
+ *         return member.isOk() && test.client.members.get(member.value) !== undefined
+ *     } finally {
+ *         await test.shutdown()
+ *     }
  * }
  * ```
  *
@@ -598,7 +610,8 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      *
      * @remarks
      * A failed setup rejects with ApplicationError whose source is "runBot setup", before connecting, and a failed
-     * connection rejects with its connect failure
+     * connection rejects with its connect failure. Once shutdown starts, ready rejects with ClientClosedError without
+     * starting setup
      */
     ready(options?: OperationOptions): Promise<void>
     /**
@@ -626,15 +639,19 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      * import assert from "node:assert/strict"
      * import { createTestBot } from "@neontechspace/fluxerly/testing"
      *
-     * await using test = createTestBot({
+     * const test = createTestBot({
      *     commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } },
      * })
-     * await test.ready()
-     * const [reply] = await test.say("!ping")
-     * // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
-     * assert.deepEqual(test.failures(), [])
-     * assert.equal(reply?.content, "Pong!")
-     * assert.deepEqual(await test.say("hello"), [])
+     * try {
+     *     await test.ready()
+     *     const [reply] = await test.say("!ping")
+     *     // Check handler failures before asserting on replies
+     *     assert.deepEqual(test.failures(), [])
+     *     assert.equal(reply?.content, "Pong!")
+     *     assert.deepEqual(await test.say("hello"), [])
+     * } finally {
+     *     await test.shutdown()
+     * }
      * ```
      */
     say(content: string, options?: TestSayOptions): Promise<readonly WireMessage[]>
@@ -664,13 +681,18 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
      */
     react(target: TestReactionTarget, emoji: string, options?: TestReactOptions): Promise<readonly WireMessage[]>
     /**
-     * Shut the client down, close the test transport, and run any bot teardown once. Reports UnhandledTestFailuresError
-     * when application code failed without a handler and failures() did not return that failure, or ApplicationError
-     * whose source is "runBot teardown" when teardown fails. Each failure is reported once, so repeating it succeeds
+     * Signal pending setup to stop, shut down the client and close the test transport. Wait for setup to finish
+     * before running any bot teardown once. Reports UnhandledTestFailuresError when application code failed without
+     * a handler and failures() did not return that failure, or ApplicationError whose source is "runBot teardown"
+     * when teardown fails. Each failure is reported once, so repeating it succeeds
      *
      * @remarks
-     * Resolves after cleanup finishes. Rejects with SdkDefect when client cleanup fails, otherwise with
-     * UnhandledTestFailuresError or ApplicationError. Disposal with `await using` calls it
+     * Setup must honor its abort signal or settle on its own. Resolves after cleanup finishes.
+     * Rejects with SdkDefect when client cleanup fails, otherwise with
+     * UnhandledTestFailuresError or ApplicationError. If teardown also fails, its error becomes the shutdown
+     * error's cause when available. Otherwise a SuppressedError holds the teardown failure in `error` and the
+     * shutdown failure in `suppressed`. Node.js 22 uses an Error with the same name and fields.
+     * Disposal with `await using` calls shutdown on runtimes that support that syntax
      */
     shutdown(): Promise<void>
 }
@@ -683,7 +705,7 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
  * When setup returns a non-undefined value, resolved promise or Ok result, it flows into event handlers, commands and
  * teardown as typed state, matching runBot.
  * The setup signal aborts when shutdown starts, and teardown runs once after client shutdown finishes.
- * It returns the controls of createTestClient plus say, turn and react, and shutdown or `await using` cleans it up.
+ * It returns the controls of createTestClient plus say, turn and react, and shutdown cleans it up.
  * Automatic gateway filtering sees the bot's handlers, commands and setup registrations, and emit rejects dispatches
  * that list suppresses
  *
@@ -699,18 +721,22 @@ export interface TestBot<M extends MessageCore = Message> extends TestClient<M> 
  * import assert from "node:assert/strict"
  * import { createTestBot } from "@neontechspace/fluxerly/testing"
  *
- * await using test = createTestBot({
+ * const test = createTestBot({
  *     commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("Pong!") } } },
  * })
- * await test.ready()
- * // The test transport answers the reply with an echoed message, so no rest.respond fixture is needed
- * const replies = await test.say("!ping")
- * // Checked first, because a failed assertion and a failed cleanup together can hide the reason behind SuppressedError
- * assert.deepEqual(test.failures(), [])
- * assert.deepEqual(
- *     replies.map((message) => message.content),
- *     ["Pong!"],
- * )
+ * try {
+ *     await test.ready()
+ *     // The test transport answers the reply with an echoed message, so no rest.respond fixture is needed
+ *     const replies = await test.say("!ping")
+ *     // Check handler failures before asserting on replies
+ *     assert.deepEqual(test.failures(), [])
+ *     assert.deepEqual(
+ *         replies.map((message) => message.content),
+ *         ["Pong!"],
+ *     )
+ * } finally {
+ *     await test.shutdown()
+ * }
  * ```
  *
  * @category Testing
@@ -819,6 +845,8 @@ export function createTestBot<
     const stopping = new AbortController()
     let setupDone: Promise<void> | undefined
     const ready = async (readyOptions?: OperationOptions) => {
+        if (stopping.signal.aborted || test.client.state === "Closing" || test.client.state === "Closed")
+            throw new ClientClosedError()
         setupDone ??= runSetup(stopping.signal)
         await setupDone
         await test.ready(readyOptions)
@@ -876,11 +904,15 @@ export function createTestBot<
                         })
                         throw shutdownError
                     }
-                    throw new SuppressedError(
-                        outcome.error,
-                        shutdownError,
-                        "Both test shutdown and bot teardown failed",
-                    )
+                    const message = "Both test shutdown and bot teardown failed"
+                    if (typeof SuppressedError === "function")
+                        throw new SuppressedError(outcome.error, shutdownError, message)
+                    // Node.js 22 lacks SuppressedError. Keep both original failures non-enumerable as on newer Node
+                    throw Object.defineProperties(new Error(message), {
+                        name: { value: "SuppressedError", writable: true, configurable: true },
+                        error: { value: outcome.error, writable: true, configurable: true },
+                        suppressed: { value: shutdownError, writable: true, configurable: true },
+                    })
                 }
                 throw shutdownError
             }

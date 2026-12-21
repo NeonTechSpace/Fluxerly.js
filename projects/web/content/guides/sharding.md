@@ -139,6 +139,12 @@ await runBot({
 
 Coordinator calls never block Fluxer traffic if the sidecar has trouble. When a call exceeds `rest.coordinatorTimeoutMs` (default `250` ms, bounds 10 through 30,000 ms) or the sidecar is unreachable, the client logs `ratelimit.coordinatorUnavailable` at Warn at most once a minute and falls back to local pacing. The built-in server bounds JSON body size (`maxBodyBytes`, default 8,192 bytes) and checks `authToken` in constant time
 
+When a shared bucket runs out, the server can let one host test whether capacity has returned. Its immediate grant includes a `requestId`. Both clients echo it in that attempt's report, so an earlier response cannot release the waiting hosts. The ID stays between the client and coordinator
+
+Custom HTTP clients should copy the grant's `requestId` into the matching report when present. Without a matching report, the server counts the request as spent and waits for another whole refill interval. Incomplete rate information requires a full reset. Upgrade both the server and bot hosts to use this protection
+
+Reports run in the background. Shutdown cancels outstanding reports and waits up to the coordinator timeout for cleanup
+
 ## Warm caches across restarts with snapshots
 
 Resuming a session replays missed dispatches, and a persistent cache snapshot store avoids cold cache misses immediately after a restart. Pass `cache.snapshotStore` with `createFileCacheSnapshotStore(directory)` or a custom `CacheSnapshotStore` backed by Redis or SQLite:
