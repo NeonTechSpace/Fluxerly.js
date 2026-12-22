@@ -27,6 +27,7 @@
         { "date": "2026-12-20", "note": "Playground ticket starter, private channel, other member and access panel at 390 and 1440 pixels before compact label and action fixes", "scores": { "reviewer-z": 8, "reviewer-aa": 7.5 } },
         { "date": "2026-12-20", "note": "Playground private tickets after compact channel and member labels, clearer access states and 44px actions at 320, 390 and 1440 pixels", "scores": { "reviewer-z": 9, "reviewer-aa": 8.5 } },
         { "date": "2026-12-20", "note": "Homepage tool links, testing demo, command labels and docs first steps at 390 and 1440 pixels", "scores": { "reviewer-z": 9.5, "reviewer-aa": 9.5 } },
-        { "date": "2026-12-21", "note": "Your First Bot heading and ES modules line breaks in the homepage footnote and FAQ at 390, 1440 and 1920 pixels", "scores": { "reviewer-ab": 9.8, "reviewer-ac": 9.7 } }
+        { "date": "2026-12-21", "note": "Your First Bot heading and ES modules line breaks in the homepage footnote and FAQ at 390, 1440 and 1920 pixels", "scores": { "reviewer-ab": 9.8, "reviewer-ac": 9.7 } },
+        { "date": "2026-12-23", "note": "Homepage mascot placement during fast scrolling from Motion to Still, after settling and back at the top at 390, 1280 and 1440 pixels", "scores": { "reviewer-ad": 9, "reviewer-ae": 9 } }
     ]
 }

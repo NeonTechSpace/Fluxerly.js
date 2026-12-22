@@ -680,13 +680,14 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         const stageExit = Math.max(0, pageY - heroTop - runway)
         const land = landingY()
         const landSpan = Math.max(1, land - heroTop)
-        const rawDive = !layout.stacked && land > heroTop + 80 ? Math.min(1, Math.max(0, (scrollForDive - heroTop) / landSpan)) : 0
-        const activeDive = disposed ? 0 : rawDive
+        // During the fade to Still, the page already scrolls the conductor. Applying camera lift would undo that scroll.
+        const canDive = !disposed && !layout.stacked && land > heroTop + 80
+        const activeDive = canDive ? Math.min(1, Math.max(0, (scrollForDive - heroTop) / landSpan)) : 0
         const { landHorY } = getUnderwaterFrame(layout)
         // Symmetric linear horizon depth-parallax: smooth constant speed ratio both down and up (zero stall/lunge)
         let horizonScreenY = layout.horizon - stageExit
         let nextLift = 0
-        if (!layout.stacked && land > heroTop + 80) {
+        if (canDive) {
             if (scrollForDive <= land) {
                 horizonScreenY = layout.horizon - (layout.horizon - landHorY) * activeDive
                 nextLift = layout.horizon - (stageExit + horizonScreenY)

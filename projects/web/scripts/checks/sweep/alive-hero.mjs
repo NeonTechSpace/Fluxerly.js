@@ -816,6 +816,7 @@ export function heroEffectTasks(ctx, screen) {
                                     "/",
                                 )
                         }
+                        await checkStillScroll(page, report)
                     }
                 } finally {
                     await context.close()
@@ -823,4 +824,26 @@ export function heroEffectTasks(ctx, screen) {
             },
         },
     ]
+}
+
+// Reuse the live scene and paused clock to catch a jump halfway through the fade, before cleanup resets the transform
+async function checkStillScroll(page, report) {
+    await page.evaluate(() => {
+        document.querySelector(".motion[data-ready]").click()
+        scrollTo({ top: innerHeight / 2, behavior: "instant" })
+        // Deliver the new position before advancing the scene clock, regardless of the browser's paint schedule
+        window.dispatchEvent(new Event("scroll"))
+    })
+    await page.clock.runFor(250)
+    const offset = await page.evaluate(() => {
+        if (!document.documentElement.hasAttribute("data-still") || scrollY !== innerHeight / 2)
+            throw new Error("The hero never scrolled halfway in Still")
+        const center = (selector) => {
+            const box = document.querySelector(selector).getBoundingClientRect()
+            return box.top + box.height / 2
+        }
+        return center("[data-conductor]") - center("[data-conductor-slot]")
+    })
+    if (Math.abs(offset) > 24)
+        report(`the conductor moves ${Math.round(offset)} px out of place while switching to Still`, "/")
 }
