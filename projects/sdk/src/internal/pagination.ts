@@ -85,10 +85,12 @@ export class Pagination<A, E> {
     done = false
 
     constructor(
+        /* oxlint-disable no-unused-private-class-members -- next reads these fields inside an Effect.gen bound to this iterator */
         private readonly owner: Pick<ClientOwner<MessageCore>, "subscribe" | "state">,
         private readonly operation: PaginationOperation,
         private readonly settings: Settings,
         private readonly source: Source<A, E>,
+        /* oxlint-enable no-unused-private-class-members */
     ) {
         this.#cursor = settings.cursor
         this.#unsubscribe = owner.subscribe((state) => {

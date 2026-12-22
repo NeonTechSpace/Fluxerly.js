@@ -235,6 +235,7 @@ export class EmbedBuilder {
  * @category Builders and formatting
  */
 export class MessageBuilder<HasBody extends boolean = false> {
+    // oxlint-disable-next-line no-unused-private-class-members -- keeps empty and sendable builders distinct at compile time
     declare private readonly hasBodyState: HasBody
     private contentValue: string | null | undefined
     private readonly embedValues: EmbedInput[] = []

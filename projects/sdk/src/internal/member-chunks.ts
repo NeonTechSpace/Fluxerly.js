@@ -527,6 +527,7 @@ export class MemberChunkOwner {
     #warnedLocal = false
 
     constructor(
+        // oxlint-disable-next-line no-unused-private-class-members -- #admit reads this.budget inside an Effect.gen bound to this owner
         private readonly budget: GatewayRequestBudget,
         private readonly logical: LogicalScheduler,
         private readonly routeGuild: (guildId: string) => number | undefined = () => 0,
