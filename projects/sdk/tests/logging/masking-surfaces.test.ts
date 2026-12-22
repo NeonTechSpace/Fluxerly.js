@@ -16,6 +16,12 @@ import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
 import { unmaskedConversions } from "../support/output-boundary.js"
 import { settle } from "../support/settle.js"
 
+// Synchronous masking should pay for its own work, excluding time the runner gives other test workers
+function threadCpuMs(): number {
+    const { user, system } = process.threadCpuUsage()
+    return (user + system) / 1_000
+}
+
 afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -1135,12 +1141,12 @@ test("oauthFormCode and maskJsonKeys mask accurately and stay linear on long non
     const longSpaces = `Error: ${" ".repeat(40_000)}`
     const longWordThenSpaces = `x:${"a".repeat(20_000)}${" ".repeat(20_000)}`
 
-    const start = performance.now()
+    const start = threadCpuMs()
     expect(masking.maskText(longOauth)).toBe(longOauth)
     expect(masking.maskText(longOauthWithParams)).toBe(longOauthWithParams)
     expect(masking.maskText(longSpaces)).toBe(longSpaces)
     expect(masking.maskText(longWordThenSpaces)).toBe(longWordThenSpaces)
-    expect(performance.now() - start).toBeLessThan(500)
+    expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
 test("maskPayload, maskDetails and FluxerlyError.toJSON strip own enumerable toJSON and keep __proto__ as an own property", () => {
@@ -1276,10 +1282,10 @@ test("maskJsonKeys guards escaped quotes against O(N^2) backtracking while maski
     const escapedSingle = `{${Array.from({ length: 7_800 }, (_, index) => `\\'k${index}\\':\\'v${index}\\'`).join(",")}}`
     expect(escapedDouble.length).toBeGreaterThan(150_000)
 
-    const start = performance.now()
+    const start = threadCpuMs()
     expect(masking.maskText(escapedDouble)).toBe(escapedDouble)
     expect(masking.maskText(escapedSingle)).toBe(escapedSingle)
-    expect(performance.now() - start).toBeLessThan(500)
+    expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
 test("maskJsonKeys scanObjects handles balanced escaped quotes before real JSON without swallowing braces", () => {
@@ -1328,12 +1334,12 @@ test("quotedValue and headerQuoted mask truncated values with trailing backslash
     const longHeaderEof = `Authorization: "${'a"'.repeat(40_000)}\\`
     const longHeaderPairNewline = `["Authorization", "${"a".repeat(80_000)}\\\nnext`
 
-    const start = performance.now()
+    const start = threadCpuMs()
     expect(masking.maskText(longQuotedEof)).toBe('token: "[redacted]')
     expect(masking.maskText(longAssignNewline)).toBe('password="[redacted]\nnext')
     expect(masking.maskText(longHeaderEof)).toBe('Authorization: "[redacted]')
     expect(masking.maskText(longHeaderPairNewline)).toBe('["Authorization", "[redacted]\nnext')
-    expect(performance.now() - start).toBeLessThan(500)
+    expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
 test("arrayValue masks truncated quoted array elements, keeps multi-line arrays intact and stays linear on ReDoS input", () => {
@@ -1363,10 +1369,10 @@ test("arrayValue masks truncated quoted array elements, keeps multi-line arrays 
     const longTruncatedCrlf = `${"token: [".repeat(30_000)}"a\\\r\nb`
     expect(longTruncated.length).toBeGreaterThan(240_000)
 
-    const start = performance.now()
+    const start = threadCpuMs()
     expect(masking.maskText(longTruncated)).toBe("token: [redacted]")
     expect(masking.maskText(longTruncatedCrlf)).toBe("token: [redacted]\nb")
-    expect(performance.now() - start).toBeLessThan(500)
+    expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
 test("oauthFormCode masks parenthesized OAuth bodies and stays linear on repeated (code=x& input", () => {
@@ -1381,9 +1387,9 @@ test("oauthFormCode masks parenthesized OAuth bodies and stays linear on repeate
     const repeatedParenCode = "(code=x&".repeat(30_000)
     expect(repeatedParenCode.length).toBe(240_000)
 
-    const start = performance.now()
+    const start = threadCpuMs()
     expect(masking.maskText(repeatedParenCode)).toBe(repeatedParenCode)
-    expect(performance.now() - start).toBeLessThan(500)
+    expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
 test("maskDetails preserves sibling context and companion redaction across throwing getters, hostile proxies and nested failures", () => {
@@ -1663,9 +1669,9 @@ test("maskDetails and maskPayload preserve shared objects, ISO dates and masked 
     // A hostile 30-level binary diamond DAG stays bounded instead of visiting 2^30 nodes
     let dag: Record<string, unknown> = { leaf: "ok" }
     for (let level = 0; level < 30; level++) dag = { left: dag, right: dag }
-    const start = performance.now()
+    const start = threadCpuMs()
     const bounded = masking.maskDetails({ dag })
-    expect(performance.now() - start).toBeLessThan(1000)
+    expect(threadCpuMs() - start).toBeLessThan(1000)
     expect(JSON.stringify(bounded)).toContain("[truncated]")
 })
 
