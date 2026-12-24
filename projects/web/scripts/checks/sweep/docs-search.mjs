@@ -103,13 +103,14 @@ export function docsPinAndEndpointTasks(ctx, openPage, wide) {
 
     return [
         // Every docs page names the Fluxer commit its docs were checked against, in the sidebar on a wide screen and in the docs
-        // menu on a phone, and the overview names it again in the page. That is the repository's pin, except on the public site,
+        // menu on a phone. The overview names it in the page, which is its only place on a wide screen, where it has no sidebar. That is the repository's pin, except on the public site,
         // whose docs at /docs/ come from the newest published version's snapshot and so name that version's own pin
         ...[
-            [wide, "/docs/"],
+            [wide, "/docs/", false],
+            [{ width: 390, height: 844 }, "/docs/"],
             [wide, "/docs/api/"],
             [{ width: 390, height: 844 }, "/docs/commands/"],
-        ].map(([size, path]) => ({
+        ].map(([size, path, sidebar = true]) => ({
             priority: 120,
             run: async () => {
                 const { pinned, pinUrl } = await getPinInfo()
@@ -130,12 +131,12 @@ export function docsPinAndEndpointTasks(ctx, openPage, wide) {
                         (await link.isVisible()) &&
                         (await link.getAttribute("href")) === pinUrl &&
                         (await link.textContent()).trim() === pinned.slice(0, 7)
-                    if (!shown)
+                    if (sidebar && !shown)
                         report(
                             "the docs sidebar doesn't show the pinned Fluxer commit",
                             `${path} ${size.width}x${size.height}`,
                         )
-                    if (path === "/docs/" && (await page.locator(`.fluxer-pin-note a[href="${pinUrl}"]`).count()) !== 1)
+                    if (path === "/docs/" && !(await page.locator(`.fluxer-pin-note a[href="${pinUrl}"]`).isVisible()))
                         report("the docs overview doesn't name the pinned Fluxer commit", path)
                 } finally {
                     await context.close()

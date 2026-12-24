@@ -107,7 +107,7 @@ const searchDescription = declaration
                             {section.id === "constructor" ? (
                                 section.members.flatMap((member) => member.signatures ?? []).map((signature) => <Callable signature={signature} name={declaration.name} isConstructor self={declaration.url} />)
                             ) : (
-                                <Members members={section.members} level={3} sections links={memberLinks} />
+                                <Members members={section.members} level={3} sections links={memberLinks} owner={declaration.name} />
                             )}
                         </section>
                     ))}

@@ -546,8 +546,8 @@ function cutAboveFooter() {
         }
         if (current === shown) return
         shown = current
-        for (const entry of outlineEntries) {
-            if (entry === current) entry.link.setAttribute("aria-current", "location")
+        for (const entry of [...outlineEntries, ...foldEntries]) {
+            if (entry.heading === current.heading) entry.link.setAttribute("aria-current", "location")
             else entry.link.removeAttribute("aria-current")
         }
         placeMark()
@@ -624,8 +624,11 @@ function cutAboveFooter() {
     }
 }
 
-// The dock's list closes on a press elsewhere or Escape, like any menu
+// The dock's list opens at the section on screen, and closes on a press elsewhere or Escape, like any menu
 if (fold) {
+    fold.addEventListener("toggle", () => {
+        if (fold.open) fold.querySelector("[data-fold-link][aria-current]")?.scrollIntoView({ block: "nearest" })
+    })
     document.addEventListener("click", (event) => {
         if (fold.open && !fold.contains(event.target as Node)) fold.open = false
     })

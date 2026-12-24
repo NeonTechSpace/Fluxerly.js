@@ -198,7 +198,7 @@ const searchText = (route: EndpointRoute) =>
 </Docs>
 
 <script>
-    import { settle } from "../../../lib/docs-settle"
+    import { bringOnAsk, settle } from "../../../lib/docs-settle"
 
     // Filters the rows as the reader types or picks an area or coverage kind. A pasted request URL or path, such as
     // https://fluxer.com/api/v1/channels/123/messages, finds the route template it calls. The filter lives in the
@@ -311,6 +311,7 @@ const searchText = (route: EndpointRoute) =>
         if (kind && kindPills.some((pill) => (pill.dataset.epKindPick ?? "") === kind)) activeKind = kind
         syncPills()
         query.addEventListener("input", () => apply())
+        bringOnAsk(query, () => rows.find((item) => !item.row.hidden)?.row)
         pick.addEventListener("change", () => apply())
         for (const pill of kindPills) {
             pill.addEventListener("click", () => {

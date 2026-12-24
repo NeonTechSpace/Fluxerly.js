@@ -20,8 +20,8 @@
     --room-gap: 56px;
     --outline-gap: 48px;
     /* Where the page's words start */
-    --main-top: 148px;
-    --object-top: 84px;
+    --main-top: 112px;
+    --object-top: 76px;
     --object: clamp(200px, min(24vw, 42svh / var(--page-zoom, 1)), 360px);
     /* How far a window or a table reaches past the reading column, in the room the outline leaves */
     --room-w: calc(min(100vw / var(--page-zoom, 1), var(--frame)) - 2 * var(--site-margin) - 16px);
@@ -1212,7 +1212,7 @@ html[data-course-settling] .course-station::details-content {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 0;
-    margin-bottom: 18px;
+    margin-bottom: 12px;
     font-size: var(--type-small);
 }
 
@@ -1245,7 +1245,7 @@ html[data-course-settling] .course-station::details-content {
 
 .docs-title {
     margin: 0;
-    font-size: clamp(40px, min(5vw, 9.4svh / var(--page-zoom, 1)), 72px);
+    font-size: clamp(38px, min(4.6vw, 8.4svh / var(--page-zoom, 1)), 66px);
     font-weight: var(--weight-poster);
     line-height: 1;
     letter-spacing: var(--tracking-poster);
@@ -1253,12 +1253,13 @@ html[data-course-settling] .course-station::details-content {
     text-wrap: balance;
 }
 
+/* A usual guide's title stays on one line of the reading column */
 .docs-title[data-step="medium"] {
-    font-size: clamp(38px, min(4.6vw, 8.8svh / var(--page-zoom, 1)), 66px);
+    font-size: clamp(36px, min(3.3vw, 7.2svh / var(--page-zoom, 1)), 52px);
 }
 
 .docs-title[data-step="long"] {
-    font-size: clamp(36px, min(4vw, 7.8svh / var(--page-zoom, 1)), 58px);
+    font-size: clamp(34px, min(3.3vw, 6.4svh / var(--page-zoom, 1)), 50px);
 }
 
 /* The name of a class or an interface, in the code's own typeface, as large as its line allows */
@@ -1272,10 +1273,10 @@ html[data-course-settling] .course-station::details-content {
 }
 
 .docs-lead {
-    margin: 22px 0 0;
-    font-size: clamp(19px, min(1.75vw, 3.4svh / var(--page-zoom, 1)), 25px);
+    margin: 14px 0 0;
+    font-size: clamp(18px, min(1.5vw, 2.9svh / var(--page-zoom, 1)), 22px);
     font-weight: var(--weight-regular);
-    line-height: 1.45;
+    line-height: 1.42;
     letter-spacing: var(--tracking-snug);
     color: var(--ink-soft);
     text-wrap: pretty;
@@ -1307,6 +1308,15 @@ html[data-course-settling] .course-station::details-content {
         color var(--speed-fast) var(--ease-out),
         background-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
+}
+
+/* On a wide screen it stands in the free line over a guide's title, where it holds nothing up */
+@media (min-width: 1280px) {
+    .docs[data-section="guides"]:not([data-shape]) .docs-copy-page {
+        position: absolute;
+        top: calc(var(--main-top) - 42px);
+        margin: 0;
+    }
 }
 
 /* A clear layer makes the touch target 44 px without moving the text below */
@@ -1378,9 +1388,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose {
-    margin-top: 56px;
+    margin-top: 30px;
     font-size: var(--read-size);
-    line-height: 1.68;
+    line-height: 1.62;
     color: var(--ink-body);
 }
 
@@ -1406,10 +1416,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 /* A section starts the way the page did: large, tight and with a clear breath before it */
 .docs-prose h2 {
-    margin: 2.5em 0 0.62em;
-    font-size: clamp(30px, min(2.9vw, 5.6svh / var(--page-zoom, 1)), 44px);
+    margin: 2.1em 0 0.55em;
+    font-size: clamp(28px, min(2.5vw, 5svh / var(--page-zoom, 1)), 38px);
     font-weight: var(--weight-poster);
-    line-height: 1.06;
+    line-height: 1.1;
     letter-spacing: -0.034em;
 }
 
@@ -1423,6 +1433,11 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     font-weight: var(--weight-display);
     line-height: 1.18;
     letter-spacing: var(--tracking-tight);
+}
+
+/* The first section starts closer, so a guide's first sample comes with its first screen or right after it */
+.docs-prose > h2:nth-of-type(1) {
+    margin-top: 1.25em;
 }
 
 .docs-prose h2 + h3 {
@@ -1530,6 +1545,11 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 .docs-prose :not(pre, .cmd-chip, a) > code {
     color: var(--ink-soft);
     background: var(--tint);
+}
+
+/* A flag such as --template, or a short word with a hyphen, never breaks at its hyphens */
+.docs-prose .code-word {
+    white-space: nowrap;
 }
 
 /* A wrapped span leaves room at the line's end for the comma or period after it. Flex items and table cells size to their
@@ -2029,20 +2049,15 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     grid-area: 1 / 1;
 }
 
-.code-variants {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+/* The window is as tall as the version it shows. The head script knows the choice before the first paint, so nothing moves at load, and
+   docs-client.ts keeps the pressed switch in its place */
+html:not([data-lang="ts"]) .code-variants > [data-lang-variant="ts"],
+html[data-lang="ts"] .code-variants > [data-lang-variant="js"] {
+    display: none;
 }
 
 .code-variants > .code-variant {
-    grid-area: 1 / 1;
-    display: flex;
-    flex-direction: column;
     min-width: 0;
-}
-
-.code-variants > .code-variant > pre.astro-code {
-    flex: 1;
 }
 
 /* Runs the example in the browser Playground */
@@ -3263,6 +3278,25 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     outline-offset: -2px;
 }
 
+/* On a phone the bar is almost as wide as the page. The words sink into the dark before they reach it, so no line is cut by its edge or
+   peeks out under it */
+.docs-main:has(> .dock)::after {
+    content: "";
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 29;
+    display: none;
+    height: calc(118px + env(safe-area-inset-bottom));
+    background: linear-gradient(to top, var(--color-night) 62%, transparent);
+    pointer-events: none;
+}
+
+/* The header's menu reaches down to the dock on a phone, so the dock leaves while it is open */
+.docs:has([data-discover-trigger][aria-expanded="true"]) .dock,
+.docs:has([data-discover-trigger][aria-expanded="true"]) .docs-main::after {
+    visibility: hidden;
+}
+
 @media (hover: hover) {
     .dock :is(.dock-search, summary):hover {
         background: var(--tint);
@@ -3288,6 +3322,25 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* The section on screen is marked in the open list as it is in the outline */
+.toc-fold .toc-list a {
+    position: relative;
+}
+
+.toc-fold .toc-list a[aria-current] {
+    font-weight: var(--weight-semibold);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.toc-fold .toc-list a[aria-current]::before {
+    content: "";
+    position: absolute;
+    inset: 11px auto 11px 5px;
+    width: 4px;
+    background: var(--accent-bright);
+    border-radius: 2px;
 }
 
 /* While reading, the bar names the section on screen in place of the list's name */
@@ -3912,8 +3965,8 @@ a[aria-selected="true"] > .search-hit-enter {
         --outline-w: 280px;
         --room-gap: 76px;
         --outline-gap: 64px;
-        --main-top: 172px;
-        --object-top: 92px;
+        --main-top: 128px;
+        --object-top: 84px;
         --object: clamp(240px, min(22vw, 40svh / var(--page-zoom, 1)), 400px);
     }
 }
@@ -3933,8 +3986,8 @@ a[aria-selected="true"] > .search-hit-enter {
 /* A screen of little height: the page starts closer to the header */
 @media (min-width: 900px) and (max-height: 820px) {
     .docs {
-        --main-top: 112px;
-        --object-top: 70px;
+        --main-top: 96px;
+        --object-top: 68px;
     }
 
     .docs-side {
@@ -3942,7 +3995,7 @@ a[aria-selected="true"] > .search-hit-enter {
     }
 
     .docs-prose {
-        margin-top: 40px;
+        margin-top: 24px;
     }
 }
 
@@ -3973,7 +4026,7 @@ a[aria-selected="true"] > .search-hit-enter {
 
     /* The object stands over the title's end. The title only meets its lower edge, which is dark, so every letter stays clear */
     .docs-room:has(> .docs-object) .docs-main {
-        padding-top: calc(var(--object-top) + var(--object) * 0.92);
+        padding-top: calc(var(--object-top) + var(--object));
     }
 
     .pager:not([data-turns]) {
@@ -4006,7 +4059,7 @@ a[aria-selected="true"] > .search-hit-enter {
         --room-gap: 0px;
         --object-top: 62px;
         --main-top: 92px;
-        --object: clamp(132px, min(46vw, 26svh), 240px);
+        --object: clamp(112px, min(46vw, 22svh), 240px);
         --read-size: var(--type-body);
     }
 
@@ -4029,18 +4082,34 @@ a[aria-selected="true"] > .search-hit-enter {
         margin-right: -26px;
     }
 
-    /* The way back stands at the top, beside the object */
+    /* The way back is one line that a thumb can push along. The page's own name stands right under it, so the line ends before it.
+       Beside an object it takes the height the object has, and the title follows it in the page's flow, so the two never meet */
+    .crumbs {
+        flex-wrap: nowrap;
+        margin: 0 0 8px;
+        overflow-x: auto;
+        white-space: nowrap;
+        scrollbar-width: none;
+        mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    }
+
+    .crumbs .crumb-current,
+    .crumbs a:nth-last-of-type(1)::after {
+        display: none;
+    }
+
+    .docs-room:has(> .docs-object) .docs-main:has(.crumbs) {
+        padding-top: calc(var(--object-top) + 4px);
+    }
+
     .docs-room:has(> .docs-object) .crumbs {
-        position: absolute;
-        top: calc(var(--object-top) + 12px);
-        left: 0;
-        max-width: 54%;
-        gap: 0;
-        margin: 0;
+        align-items: flex-start;
+        max-width: calc(100% - var(--object) + 14px);
+        min-height: calc(var(--object) - 12px);
     }
 
     .docs-prose {
-        margin-top: 36px;
+        margin-top: 26px;
     }
 
     .docs-prose h2 {
@@ -4053,6 +4122,10 @@ a[aria-selected="true"] > .search-hit-enter {
 
     .docs-prose ol > li::before {
         left: -40px;
+    }
+
+    .docs-main:has(> .dock)::after {
+        display: block;
     }
 
     .dock {
@@ -4228,25 +4301,57 @@ a[aria-selected="true"] > .search-hit-enter {
     }
 }
 
-/* A phone on its side: the title takes the whole height it can, so the object steps back beside it, and the dock leaves with the
-   header while the reader moves down */
+/* A phone on its side, or a laptop zoomed to twice its size: The height is for the words, so the object stays away, and the dock leaves
+   with the header while the reader moves down */
 @media (max-width: 1000px) and (max-height: 480px) {
     .docs {
-        --object: min(38svh, 150px);
-        --object-top: 60px;
-        --main-top: 74px;
+        --main-top: 70px;
     }
 
-    .docs-room:has(> .docs-object) .docs-main {
-        padding-top: 78px;
+    .docs-object {
+        display: none;
     }
 
-    .docs-heading {
-        padding-right: calc(var(--object) * 0.8);
+    .docs-room:has(> .docs-object) .docs-main,
+    .docs-room:has(> .docs-object) .docs-main:has(.crumbs) {
+        padding-top: var(--main-top);
+    }
+
+    .docs-room:has(> .docs-object) .crumbs {
+        max-width: none;
+        min-height: 0;
+    }
+
+    /* Copying the page shares the line of the way back, so a search field is on the first screen, and the bar stands beside it */
+    .docs-main:has(.crumbs) .docs-copy-page {
+        position: absolute;
+        top: calc(var(--main-top) - 7px);
+        right: 0;
+        margin: 0;
+    }
+
+    .docs-room:has(> .docs-object) .docs-main:has(.docs-copy-page) .crumbs {
+        max-width: calc(100% - 160px);
+    }
+
+    /* The way back is taller for a finger, and both keep one line */
+    @media (any-pointer: coarse) {
+        .docs-main:has(.crumbs) .docs-copy-page {
+            top: calc(var(--main-top) + 5px);
+        }
+    }
+
+    .dock {
+        max-width: 380px;
+        margin-inline-end: 0;
     }
 
     .docs:has(.site-header[data-hidden]) .dock:not(:has(.toc-fold[open], :focus-visible)) {
         translate: 0 calc(100% + 24px + env(safe-area-inset-bottom));
+    }
+
+    .docs-main:has(> .dock)::after {
+        content: none;
     }
 
 }
@@ -4288,8 +4393,8 @@ a[aria-selected="true"] > .search-hit-enter {
     }
 }
 
-/* The start page is a map as wide as the site's frame. Its course is a sheet on every screen, and the dock keeps it, the page's
-   places and search at hand */
+/* The start page is a map as wide as the site's frame, with the whole course in its directory. On a phone the course is a sheet too,
+   and the dock keeps it, the page's places and search at hand */
 .docs[data-shape="start"] {
     padding-bottom: calc(82px + env(safe-area-inset-bottom));
     --bleed: 0px;
@@ -4302,7 +4407,7 @@ a[aria-selected="true"] > .search-hit-enter {
 
 .docs[data-shape="start"] :is(.docs-main, .pager) {
     grid-column: 1;
-    padding: 0 0 clamp(96px, 12vw, 180px);
+    padding: 0 0 clamp(56px, 6vw, 96px);
 }
 
 .docs[data-shape="start"] .docs-article {
@@ -4317,12 +4422,15 @@ a[aria-selected="true"] > .search-hit-enter {
     display: none;
 }
 
-.docs[data-shape="start"] .dock {
-    right: 0;
-    left: 0;
-    display: flex;
-    width: min(500px, calc(100vw / var(--page-zoom, 1) - 24px));
-    margin-inline: auto;
+/* On a wide screen the directory shows the whole course and the header leads back to it, so no bar floats over the page */
+@media (min-width: 900px) {
+    .docs[data-shape="start"] {
+        padding-bottom: 0;
+    }
+
+    .docs[data-shape="start"] .dock {
+        display: none;
+    }
 }
 
 @media (max-width: 899px) {

@@ -10,16 +10,18 @@ interface Props {
     first?: boolean
     /** How wide it stands, as a picture's sizes, where it is small enough for the half size file */
     sizes?: string
+    /** Turns into the object of the page a reader points at, see src/acts/map.ts */
+    turned?: boolean
 }
 
-const { name, class: className, first = false, sizes } = Astro.props
+const { name, class: className, first = false, sizes, turned = false } = Astro.props
 // The icons of the homepage's sky, which scripts/prepare-art.mjs also cuts at half size
 const halves: ReadonlySet<IconName> = new Set<IconName>(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
 const whole = iconAvifSrc(name, 640)
 const srcset = sizes && halves.has(name) ? `${iconAvifSrc(name, 320)} 320w, ${whole} 640w` : whole
 ---
 
-<span class:list={["painted", className]} aria-hidden="true" data-painted={name} data-pagefind-ignore="all">
+<span class:list={["painted", className]} aria-hidden="true" data-painted={name} data-turned={turned ? "" : undefined} data-pagefind-ignore="all">
     <picture>
         <source type="image/avif" srcset={srcset} sizes={srcset === whole ? undefined : sizes} />
         <img src={iconSrc(name, 640)} alt="" width="640" height="640" loading={first ? "eager" : "lazy"} fetchpriority={first ? "high" : undefined} decoding="async" draggable="false" />

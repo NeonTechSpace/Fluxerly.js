@@ -2,6 +2,7 @@
 // Members of an interface, class or object type. Properties form a list of name, summary, type and further text.
 // Methods get a heading each, with their signatures in full. Nested members have no anchors
 import type { InheritedGroup, Member, Signature } from "../../../lib/reference"
+import { memberOwner } from "../../../lib/docs-owner"
 import { documentedFields as fieldsOf, fitted, narrowTypeWidth, propertyHtml, signatureHtml, typeHtml } from "../../../lib/reference-format"
 import Code from "../Code.astro"
 import Callable from "./Callable.astro"
@@ -20,9 +21,12 @@ interface Props {
     links?: Record<string, { href: string; text: string }>
     /** Leaves the members out of the search index, where another page already makes their text findable */
     unindexed?: boolean
+    /** The name of what declares the members, shown before a method's name, and before a property's once a link has led to it */
+    owner?: string
 }
 
-const { members, inherited = [], level = 4, sections = false, nested = false, links = {}, unindexed = false } = Astro.props
+const { members, inherited = [], level = 4, sections = false, nested = false, links = {}, unindexed = false, owner } = Astro.props
+const ownerOf = (member: Member) => (owner && member.anchor ? memberOwner(selfOf(member), owner) : undefined)
 const linkOf = (member: Member) => (Object.hasOwn(links, member.name) ? links[member.name] : undefined)
 const callable = (member: Member) => !!member.signatures?.length
 const order = (member: Member) => (member.kind === "constructor" ? 0 : callable(member) ? 2 : 1)
@@ -45,7 +49,7 @@ const documentedFields = (member: Member) => (member.signatures ? undefined : fi
                 return (
                     <div class="ref-row" id={member.anchor}>
                         <dt data-pagefind-weight="4">
-                            <Code class="ref-name" text={member.name} />
+                            <Code class="ref-name" text={member.name} owner={ownerOf(member)} />
                             {member.optional && <> <span class="ref-flag" data-pagefind-weight="1">optional</span></>}
                             {member.static && <> <span class="ref-flag" data-pagefind-weight="1">static</span></>}
                             {member.anchor && <a class="ref-mark" href={`#${member.anchor}`} data-pagefind-ignore aria-label={`Link to ${member.name}`}>#</a>}
@@ -72,7 +76,7 @@ const documentedFields = (member: Member) => (member.signatures ? undefined : fi
 {
     blocks.map((member) => (
         <section class="ref-member">
-            <Heading level={level} id={member.anchor ?? member.name} code>
+            <Heading level={level} id={member.anchor ?? member.name} owner={member.static ? undefined : ownerOf(member)} code>
                 {member.static ? `static ${member.name}` : member.name}
             </Heading>
             {member.signatures ? (
