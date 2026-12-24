@@ -199,6 +199,29 @@ export function playgroundCommands(code: string, preParsed?: SyntaxNode): Playgr
     return prompts
 }
 
+/** Where the code answers this message or event, so the editor can show which lines are at work */
+export function handlerSpan(
+    code: string,
+    cause: { readonly message: string } | { readonly event: string },
+    preParsed?: SyntaxNode,
+): { readonly from: number; readonly to: number } | undefined {
+    const source = botOptions(code, preParsed)
+    if (!source) return
+    const property = (object: SyntaxNode | null | undefined, name: string) =>
+        object?.getChildren("Property").find((entry) => key(code, entry) === name)
+    const span = (found: SyntaxNode | undefined) => found && { from: found.from, to: found.to }
+    const events = field(code, source.object, "events")
+    if ("event" in cause) return span(property(events, cause.event))
+    const router = field(code, source.object, "commands")
+    const prefix = literal(code, field(code, router, "prefix"))
+    if (prefix && cause.message.startsWith(prefix)) {
+        const name = cause.message.slice(prefix.length).split(/\s/, 1)[0]!
+        const command = property(field(code, router, "commands"), name)
+        if (command) return span(command)
+    }
+    return span(property(events, "messageCreate"))
+}
+
 /** Preserve the curated messages and fault injections only while the matching preset is loaded */
 export function playgroundPrompts(code: string, preset: PlaygroundPreset, memberId?: string, preParsed?: SyntaxNode) {
     // Moderation needs a real target in the running community, whose IDs can change between runs

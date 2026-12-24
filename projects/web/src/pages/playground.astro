@@ -6,7 +6,9 @@ import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
 import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import PlaygroundIsland from "../islands/Playground"
+import { iconSrc, type IconName } from "../lib/art"
 import { guide } from "../lib/links"
+import { iconSrcset } from "../islands/playground-presets"
 import {
     defaultWideMidPct,
     defaultWideSplitPct,
@@ -86,18 +88,21 @@ interface GuideLink {
 }
 
 interface PresetGuideCard {
+    // The bot this opens in the studio above, and its painted object, the one the studio shows it with
+    readonly id: string
+    readonly icon: IconName
     readonly title: string
     readonly file: string
-    readonly accent: "cyan" | "violet"
     readonly summary: string
     readonly links: readonly GuideLink[]
 }
 
 const presetCards: readonly PresetGuideCard[] = [
     {
+        id: "commands",
+        icon: "commands-key",
         title: "Commands",
         file: "bot.ts",
-        accent: "cyan",
         summary: "Registers prefix commands with quoted parsing, typed user mentions, integer bounds, rest text arguments and generated help output",
         links: [
             { label: "Commands Guide", href: guide("commands") },
@@ -105,9 +110,10 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
+        id: "results",
+        icon: "results-signpost",
         title: "Results",
         file: "results.ts",
-        accent: "violet",
         summary: "Returns typed Result failures instead of crashing handlers on expected Fluxer rejections, with recovery hints, retry checks and clean 404 lookups",
         links: [
             { label: "Reliability Guide", href: guide("reliability") },
@@ -115,9 +121,10 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
+        id: "resilience",
+        icon: "retry-loop",
         title: "429 & Resume",
         file: "resilience.ts",
-        accent: "cyan",
         summary: "Demonstrates automatic HTTP 429 rate-limit waits, safe REST retries and WebSocket session resume tracked in live diagnostics counters",
         links: [
             { label: "Reliability Guide", href: guide("reliability") },
@@ -125,16 +132,18 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
+        id: "embeds",
+        icon: "announce-megaphone",
         title: "Builders",
         file: "embeds.ts",
-        accent: "cyan",
         summary: "Builds validated release embeds with fields, relative Fluxer timestamps and safe user mentions using EmbedBuilder and format helpers",
         links: [{ label: "Messages Guide", href: guide("messages") }],
     },
     {
+        id: "effect",
+        icon: "effect-plug",
         title: "Effect 4",
         file: "bot-effect.ts",
-        accent: "violet",
         summary: "Runs the native Effect 4 entry point with Effect.gen command handlers, typed error channels, scoped cleanup and on-demand Effect types",
         links: [
             { label: "Effect Guide", href: guide("effect-first-bot") },
@@ -142,16 +151,18 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
+        id: "guards",
+        icon: "guard-shield",
         title: "Guards & Roles",
         file: "guards.ts",
-        accent: "cyan",
         summary: "Tests community-only, direct-message, owner-only and permission guards alongside per-user cooldowns across Owner, Moderator, Member and DM personas",
         links: [{ label: "Guilds and Permissions", href: guide("guilds-and-permissions") }],
     },
     {
+        id: "collectors",
+        icon: "events-bell",
         title: "Confirm & Pages",
         file: "collectors.ts",
-        accent: "violet",
         summary: "Handles clickable reaction confirmations and multi-page embeds that edit messages in place and clean up bot reactions automatically",
         links: [
             { label: "Events and Collectors", href: guide("events-and-collectors") },
@@ -159,9 +170,10 @@ const presetCards: readonly PresetGuideCard[] = [
         ],
     },
     {
+        id: "small-bot",
+        icon: "neonflux-bot",
         title: "Complete Bots",
         file: "bot.ts",
-        accent: "cyan",
         summary: "Choose Small Bot, Tickets, Welcome, Reaction Roles or Moderation in JavaScript, TypeScript or Effect. Edit the code and download the project with its tests",
         links: [
             { label: "Example Bots", href: guide("examples") },
@@ -172,13 +184,11 @@ const presetCards: readonly PresetGuideCard[] = [
 
 const capabilityCards: readonly {
     readonly title: string
-    readonly accent: "cyan" | "violet"
     readonly summary: string
     readonly links: readonly GuideLink[]
 }[] = [
     {
         title: "Test a Private Ticket",
-        accent: "cyan",
         summary:
             "Choose Tickets and send !ticket as Member. Open the new channel and switch to Other Member to check that the conversation disappears. Inspect access in World, then switch to Moderator and send !close",
         links: [
@@ -188,7 +198,6 @@ const capabilityCards: readonly {
     },
     {
         title: "Structured Logs and Wire Traces",
-        accent: "violet",
         summary:
             "Trigger an HTTP 429 rate limit, an HTTP 403 permission error or a WebSocket disconnect. Inspect the Logs, REST and WS tabs to trace retries and recovery. Each reply links to its request",
         links: [
@@ -198,7 +207,6 @@ const capabilityCards: readonly {
     },
     {
         title: "Share Links and Starter Export",
-        accent: "cyan",
         summary:
             "Share code alone or include a conversation. Check for private details first. Shared bots wait for Run or Replay. Download the starter ZIP to run the tests locally or check the project with fluxerly audit",
         links: [{ label: "Quick Start Guide", href: guide("quick-start") }, { label: "CLI Tools", href: "/cli/" }],
@@ -210,7 +218,6 @@ const capabilityCards: readonly {
     <link slot="head" rel="preload" href={stableRuntimeUrl} as="fetch" crossorigin="anonymous" />
     <Space accent="cyan">
         <section class="playground-page" aria-labelledby="page-title" data-accent="cyan">
-            <div class="pg-ambient-aurora" aria-hidden="true"></div>
             <div class="playground-shell">
                 <!-- Applies saved pane layout and split ratios before first paint without mutating React island DOM -->
                 <script
@@ -250,7 +257,10 @@ const capabilityCards: readonly {
                                     const wide = readPercent(wideSplitKey, minTri, maxWide, defaultWide)
                                     const mid = readPercent(wideMidKey, minTri, maxWide, defaultMid)
                                     shell.style.setProperty("--pg-init-split-wide", `${wide}%`)
-                                    shell.style.setProperty("--pg-init-split-mid", `${Math.min(mid, maxTriCombined - wide)}%`)
+                                    const channel = Math.min(mid, maxTriCombined - wide)
+                                    shell.style.setProperty("--pg-init-split-mid", `${channel}%`)
+                                    // On an upright screen the two share the row below the code, see tallChannelPct
+                                    shell.style.setProperty("--pg-init-tall-mid", `${Math.round((channel / (100 - wide)) * 1000) / 10}%`)
                                 }
                             } catch {
                                 // Blocked storage keeps the responsive default.
@@ -350,7 +360,7 @@ const capabilityCards: readonly {
                 </script>
 
                 <noscript>
-                    <div class="playground-noscript glass">
+                    <div class="playground-noscript">
                         <h2>JavaScript Needed for the Playground</h2>
                         <p>
                             The interactive Fluxerly SDK sandbox executes real bot code inside an isolated browser iframe with no backend. Enable JavaScript to try it, or jump straight to the written guides
@@ -366,65 +376,68 @@ const capabilityCards: readonly {
         </section>
 
         <section class="playground-guide" aria-labelledby="sandbox-guide-title" data-accent="cyan">
-            <div class="pg-guide-shell">
-                <header class="pg-guide-intro">
-                    <h2 id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
+            <header class="guide-opening">
+                <div class="glow opening-glow" aria-hidden="true"></div>
+                <h2 class="scene-title" id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
+                <img class="opening-object" src={iconSrc("testing-flask", 640)} fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                <div class="opening-words">
                     <p>
                         The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
                     </p>
                     <p>
                         Under the hood, <code class="inline-code">createTestBot</code> provides an in-memory gateway and HTTP server. The editor checks types and offers completions for the selected SDK version. The Starter download keeps the edited code and leaves live credentials blank
                     </p>
-                </header>
-
-                <div class="pg-guide-block">
-                    <div class="pg-guide-block-head">
-                        <h3>Choose a Bot or a Short Example</h3>
-                        <p>Start with a single command or pick a complete project from the bot menu</p>
-                    </div>
-                    <div class="pg-guide-presets">
-                        {
-                            presetCards.map((preset) => (
-                                <article class="pg-guide-card" data-tone={preset.accent}>
-                                    <div class="pg-guide-card-head">
-                                        <h4>{preset.title}</h4>
-                                        <span class="pg-guide-file">{preset.file}</span>
-                                    </div>
-                                    <p class="pg-guide-card-body">{preset.summary}</p>
-                                    <div class="pg-guide-links">
-                                        {preset.links.map((item) => (
-                                            <a class="prose-link pg-guide-link" href={item.href}>
-                                                {item.label}
-                                            </a>
-                                        ))}
-                                    </div>
-                                </article>
-                            ))
-                        }
-                    </div>
                 </div>
+            </header>
 
-                <div class="pg-guide-block">
-                    <div class="pg-guide-block-head">
-                        <h3>Check Access, Trace Requests and Share a Test</h3>
-                    </div>
-                    <div class="pg-guide-capabilities">
-                        {
-                            capabilityCards.map((item) => (
-                                <article class="pg-guide-card" data-tone={item.accent}>
-                                    <h4>{item.title}</h4>
-                                    <p class="pg-guide-card-body">{item.summary}</p>
-                                    <div class="pg-guide-links">
-                                        {item.links.map((link) => (
-                                            <a class="prose-link pg-guide-link" href={link.href}>
-                                                {link.label}
-                                            </a>
-                                        ))}
-                                    </div>
-                                </article>
-                            ))
-                        }
-                    </div>
+            <div class="shelf-scene">
+                <div class="shelf-head">
+                    <h3>Choose a Bot or a Short Example</h3>
+                    <p>Start with a single command or pick a complete project from the bot menu</p>
+                </div>
+                <!-- One long shelf, moved sideways by hand, wheel or keyboard. A bot's name opens it in the studio above -->
+                <div class="shelf" role="region" aria-label="Bots and Short Examples" tabindex="0">
+                    {
+                        presetCards.map((preset) => (
+                            <article class="shelf-item">
+                                <img src={iconSrc(preset.icon, 640)} srcset={iconSrcset(preset.icon)} sizes="(max-width: 899px) min(65vw, 264px), min(20vw, 308px)" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                                <h4>
+                                    <a href={`#${preset.id}`}>{preset.title}</a>
+                                </h4>
+                                <span class="shelf-file">{preset.file}</span>
+                                <p>{preset.summary}</p>
+                                <div class="guide-links">
+                                    {preset.links.map((item) => (
+                                        <a class="prose-link" href={item.href}>
+                                            {item.label}
+                                        </a>
+                                    ))}
+                                </div>
+                            </article>
+                        ))
+                    }
+                </div>
+            </div>
+
+            <div class="steps-scene">
+                <div class="glow steps-glow" aria-hidden="true"></div>
+                <h3>Check Access, Trace Requests and Share a Test</h3>
+                <div class="steps">
+                    {
+                        capabilityCards.map((item) => (
+                            <article>
+                                <h4>{item.title}</h4>
+                                <p>{item.summary}</p>
+                                <div class="guide-links">
+                                    {item.links.map((link) => (
+                                        <a class="prose-link" href={link.href}>
+                                            {link.label}
+                                        </a>
+                                    ))}
+                                </div>
+                            </article>
+                        ))
+                    }
                 </div>
             </div>
         </section>
@@ -432,157 +445,49 @@ const capabilityCards: readonly {
 </Site>
 
 <style>
+    /* The studio takes the whole screen, so the header above it opens up to the same edges */
     :global(html:root:has(.playground-page)) {
-        --pg-pad: clamp(16px, 2vw, 32px);
+        --pg-pad: clamp(16px, 2vw, 40px);
+        --pg-top: 76px;
+        --studio-inline: max(var(--pg-pad), calc((100% - 2400px) / 2));
         --page-margin: var(--pg-pad);
-        --frame-pad: var(--pg-pad);
-        --frame-inline: max(var(--pg-pad), calc((100% - var(--frame)) / 2 + var(--pg-pad)));
     }
 
-    .playground-page {
-        position: relative;
-        padding-top: 84px;
-        padding-bottom: 28px;
+    :global(html:root:has(.playground-page) .site-header) {
+        --frame-inline: var(--studio-inline);
     }
 
-    /* Calm cosmic backdrop framing the floating workbench with two slow GPU-compositor aurora drapes */
-    .pg-ambient-aurora {
-        position: absolute;
-        inset: 0;
-        z-index: 0;
-        overflow: hidden;
-        pointer-events: none;
-        background-image: radial-gradient(64% 48% at 50% 10%, rgb(70 227 239 / 0.08), transparent 72%);
-    }
-
-    .pg-ambient-aurora::before,
-    .pg-ambient-aurora::after {
-        content: "";
-        position: absolute;
-        border-radius: 50%;
-        pointer-events: none;
-        transform: translate3d(0, 0, 0) scale(1);
-    }
-
-    .pg-ambient-aurora::before {
-        left: -10vw;
-        top: 6vh;
-        width: 58vw;
-        height: 68vh;
-        background: radial-gradient(
-            closest-side,
-            rgb(113 82 214 / 0.28),
-            rgb(165 124 255 / 0.14) 44%,
-            rgb(13 17 49 / 0.08) 72%,
-            transparent 100%
-        );
-    }
-
-    .pg-ambient-aurora::after {
-        right: -10vw;
-        bottom: -14vh;
-        width: 60vw;
-        height: 68vh;
-        background: radial-gradient(
-            closest-side,
-            rgb(70 227 239 / 0.22),
-            rgb(127 176 255 / 0.12) 42%,
-            rgb(165 124 255 / 0.08) 70%,
-            transparent 100%
-        );
-    }
-
-    :global(html:not([data-still])) :global(.space:not([data-still])) .pg-ambient-aurora::before {
-        will-change: transform;
-        animation: pg-aurora-west 16s ease-in-out infinite;
-    }
-
-    :global(html:not([data-still])) :global(.space:not([data-still])) .pg-ambient-aurora::after {
-        will-change: transform;
-        animation: pg-aurora-east 20s ease-in-out infinite;
-    }
-
-    :global(html[data-still]) .pg-ambient-aurora::before,
-    :global(html[data-still]) .pg-ambient-aurora::after,
-    :global(.space[data-still]) .pg-ambient-aurora::before,
-    :global(.space[data-still]) .pg-ambient-aurora::after {
-        animation: none;
-        will-change: auto;
-    }
-
-    @keyframes pg-aurora-west {
-        0%,
-        100% {
-            transform: translate3d(0, 0, 0) scale(1);
-        }
-        50% {
-            transform: translate3d(7vw, -5vh, 0) scale(1.1);
-        }
-    }
-
-    @keyframes pg-aurora-east {
-        0%,
-        100% {
-            transform: translate3d(0, 0, 0) scale(1);
-        }
-        50% {
-            transform: translate3d(-7vw, 5vh, 0) scale(1.09);
-        }
-    }
-
-    .playground-shell {
-        position: relative;
-        z-index: 5;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 12px;
-        max-width: 1580px;
-        margin-inline: auto;
-        padding-inline: var(--pg-pad, clamp(16px, 2vw, 32px));
-        box-sizing: border-box;
-        width: 100%;
-    }
-
-    @media (min-width: 1840px) and (min-aspect-ratio: 4/5) {
-        .playground-shell {
-            max-width: min(1860px, calc(100% - 96px));
-        }
-    }
-
-    @media (max-width: 1440px), (max-height: 740px) {
-        .playground-page {
-            padding-top: 66px;
-            padding-bottom: 12px;
-        }
-
-        .playground-shell {
-            gap: 8px;
+    @media (max-width: 1440px), (max-height: 820px) {
+        :global(html:root:has(.playground-page)) {
+            --pg-top: 62px;
         }
     }
 
     @media (max-width: 640px) {
         :global(html:root:has(.playground-page)) {
             --pg-pad: 12px;
-        }
-
-        .playground-page {
-            padding-top: 58px;
-            padding-bottom: 8px;
-        }
-
-        .playground-shell {
-            padding-inline: 12px;
+            --pg-top: 58px;
         }
     }
 
-    .playground-noscript.glass {
-        background: var(--glass-fill) var(--color-night);
+    .playground-page {
+        position: relative;
+        z-index: 5;
+        padding-top: var(--pg-top);
+    }
+
+    .playground-shell {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+        padding-inline: var(--studio-inline);
     }
 
     .playground-noscript {
         display: grid;
         gap: 14px;
         padding: 24px;
+        background: #0b0e2a;
         border-radius: var(--corner-large);
         corner-shape: squircle;
     }
@@ -605,184 +510,51 @@ const capabilityCards: readonly {
     }
 
     .playground-guide {
+        --inside: max(var(--pg-pad), calc((100% - 1720px) / 2 + 56px));
+
         position: relative;
         z-index: 5;
-        padding-top: clamp(28px, 3.2vw, 48px);
-        padding-bottom: clamp(24px, 3vw, 44px);
-        content-visibility: auto;
-        contain-intrinsic-size: auto 760px;
+        padding-top: clamp(72px, 12svh, 150px);
+        overflow: clip;
     }
 
-    .pg-guide-shell {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: clamp(28px, 3vw, 44px);
-        max-width: 1580px;
-        margin-inline: auto;
-        padding-top: clamp(24px, 2.8vw, 40px);
-        padding-inline: var(--pg-pad, clamp(16px, 2vw, 32px));
-        border-top: 1px solid rgb(160 190 255 / 0.16);
-        box-sizing: border-box;
-        width: 100%;
-    }
-
-    @media (min-width: 1840px) and (min-aspect-ratio: 4/5) {
-        .pg-guide-shell {
-            max-width: min(1860px, calc(100% - 96px));
+    @media (min-width: 900px) and (max-width: 1919px) {
+        .playground-guide {
+            --inside: 56px;
         }
     }
 
-    .pg-guide-intro {
-        display: grid;
-        gap: 14px;
-        max-width: 78ch;
-        min-width: 0;
+    .playground-guide :is(h2, h3, h4, p) {
+        margin: 0;
     }
 
-    .pg-guide-intro h2 {
-        margin: 0;
-        font-size: var(--type-heading);
-        font-weight: var(--weight-semibold);
-        line-height: 1.18;
-        letter-spacing: var(--tracking-tight);
-        color: var(--color-ink);
-        text-wrap: balance;
-    }
-
-    .pg-guide-intro p {
-        margin: 0;
+    .playground-guide p {
         font-size: var(--type-body);
         line-height: 1.6;
         color: var(--color-muted);
         text-wrap: pretty;
     }
 
-    .pg-guide-block {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 16px;
-        min-width: 0;
-    }
-
-    .pg-guide-block-head {
-        display: grid;
-        gap: 8px;
-        max-width: 72ch;
-        min-width: 0;
-    }
-
-    .pg-guide-block-head h3 {
-        margin: 0;
-        font-size: var(--type-title);
-        font-weight: var(--weight-semibold);
-        line-height: 1.24;
-        letter-spacing: var(--tracking-snug);
+    .playground-guide :is(h3, h4) {
         color: var(--color-ink);
+        text-wrap: balance;
     }
 
-    .pg-guide-block-head p {
-        margin: 0;
-        font-size: var(--type-body);
-        line-height: 1.55;
-        color: var(--color-muted);
+    .playground-guide h3 {
+        max-width: 16em;
+        font-size: clamp(32px, 4.2vw, 66px);
+        font-weight: var(--weight-poster);
+        line-height: 1;
+        letter-spacing: var(--tracking-poster);
     }
 
-    .pg-guide-presets {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-        min-width: 0;
-    }
-
-    @media (max-width: 1159px) {
-        .pg-guide-presets {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-    }
-
-    @media (max-width: 639px) {
-        .pg-guide-presets {
-            grid-template-columns: minmax(0, 1fr);
-        }
-    }
-
-    .pg-guide-capabilities {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-        min-width: 0;
-    }
-
-    @media (max-width: 959px) {
-        .pg-guide-capabilities {
-            grid-template-columns: minmax(0, 1fr);
-        }
-    }
-
-    .pg-guide-card {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-width: 0;
-        padding: 18px 20px;
-        background: var(--glass-fill);
-        border: 1px solid var(--glass-border);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
-        box-shadow: var(--glass-highlight);
-    }
-
-    .pg-guide-card[data-tone="violet"] {
-        --accent: var(--color-violet);
-    }
-
-    .pg-guide-card-head {
+    .guide-links {
         display: flex;
         flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px 12px;
-        min-width: 0;
+        gap: 0 20px;
     }
 
-    .pg-guide-card h4 {
-        margin: 0;
-        font-size: var(--type-lead);
-        font-weight: var(--weight-semibold);
-        line-height: 1.28;
-        color: var(--color-ink);
-    }
-
-    .pg-guide-file {
-        padding: 2px 9px;
-        font-family: var(--font-mono);
-        font-size: var(--type-small);
-        line-height: 1.4;
-        color: var(--accent, var(--color-cyan));
-        background: color-mix(in srgb, var(--accent, var(--color-cyan)) 12%, transparent);
-        border: 1px solid color-mix(in srgb, var(--accent, var(--color-cyan)) 28%, transparent);
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-    }
-
-    .pg-guide-card-body {
-        margin: 0;
-        font-size: var(--type-small);
-        line-height: 1.55;
-        color: var(--color-muted);
-        text-wrap: pretty;
-    }
-
-    .pg-guide-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 2px 18px;
-        margin-top: auto;
-        margin-bottom: -10px;
-        padding-top: 2px;
-    }
-
-    .pg-guide-link {
+    .guide-links a {
         display: inline-flex;
         align-items: center;
         min-height: 44px;
@@ -790,70 +562,247 @@ const capabilityCards: readonly {
         font-weight: var(--weight-medium);
     }
 
-    @media (max-width: 640px) {
-        .pg-guide-shell {
-            padding-inline: 12px;
+    /* The flask the whole thing happens in, half under the title */
+    .guide-opening {
+        position: relative;
+        isolation: isolate;
+        display: grid;
+        grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+        align-items: end;
+        column-gap: 40px;
+        padding-inline: var(--inside);
+    }
+
+    .guide-opening .scene-title {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        z-index: 1;
+        max-width: 8.6em;
+        padding-bottom: clamp(20px, 5svh, 56px);
+    }
+
+    .opening-object {
+        grid-column: 2;
+        grid-row: 1 / 3;
+        justify-self: center;
+        width: clamp(300px, 34vw, 520px);
+        height: auto;
+        transform: rotate(9deg);
+    }
+
+    .opening-glow {
+        --glow: rgb(70 227 239 / 0.22);
+        --glow-size: 62vw;
+
+        top: -20%;
+        right: -14vw;
+    }
+
+    .opening-words {
+        grid-column: 1;
+        grid-row: 2;
+        display: grid;
+        gap: 16px;
+        max-width: 62ch;
+    }
+
+    /* Read and drawn, with its eight pictures, only once the reader comes near */
+    .shelf-scene {
+        padding-top: clamp(96px, 16svh, 190px);
+        content-visibility: auto;
+        contain-intrinsic-size: auto 960px;
+    }
+
+    .shelf-head {
+        display: grid;
+        gap: 14px;
+        padding-inline: var(--inside);
+    }
+
+    .playground-guide .shelf-head p {
+        font-size: var(--type-title);
+        line-height: 1.4;
+        color: var(--color-ink-soft);
+    }
+
+    .shelf {
+        display: grid;
+        grid-auto-columns: clamp(250px, 23vw, 350px);
+        grid-auto-flow: column;
+        gap: clamp(24px, 3vw, 56px);
+        padding: 28px var(--inside) 26px;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scroll-padding-inline: var(--inside);
+        scroll-snap-type: x proximity;
+        scrollbar-width: thin;
+        scrollbar-color: rgb(160 190 255 / 0.4) transparent;
+    }
+
+    .shelf:focus-visible {
+        outline-offset: -3px;
+    }
+
+    .shelf-item {
+        display: grid;
+        align-content: start;
+        justify-items: start;
+        gap: 6px;
+        scroll-snap-align: start;
+    }
+
+    .shelf-item img {
+        justify-self: center;
+        width: 88%;
+        height: auto;
+        aspect-ratio: 1;
+        object-fit: contain;
+        margin-bottom: 14px;
+        transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    .shelf-item h4 {
+        font-size: var(--type-heading);
+        font-weight: var(--weight-display);
+        line-height: 1.15;
+        letter-spacing: var(--tracking-tight);
+    }
+
+    .shelf-item h4 a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        text-decoration: underline;
+        text-decoration-color: rgb(70 227 239 / 0.5);
+        text-decoration-thickness: 2px;
+        text-underline-offset: 7px;
+        transition: text-decoration-color var(--speed-fast) var(--ease-out);
+    }
+
+    .shelf-item h4 a:hover {
+        text-decoration-color: var(--color-cyan);
+    }
+
+    @media (hover: hover) {
+        :global(html:not([data-still])) .shelf-item:has(h4 a:hover) img {
+            transform: translateY(-12px) rotate(-3deg) scale(1.04);
+        }
+    }
+
+    .shelf-file {
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        color: var(--color-cyan-light);
+    }
+
+    .steps-scene {
+        position: relative;
+        /* Over the bubbles that rise from the page's end, with room below the words for them */
+        z-index: 2;
+        padding: clamp(96px, 16svh, 190px) var(--inside) clamp(150px, 27svh, 300px);
+    }
+
+    .steps-glow {
+        --glow: rgb(165 124 255 / 0.26);
+        --glow-size: min(58vw, 900px);
+
+        bottom: 0;
+        left: -16vw;
+    }
+
+    /* Each step stands lower than the one before it, the way a message goes down */
+    .steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0 clamp(28px, 4vw, 72px);
+        margin-top: clamp(36px, 6svh, 72px);
+    }
+
+    .steps article {
+        display: grid;
+        align-content: start;
+        gap: 12px;
+    }
+
+    .steps article:nth-child(2) {
+        margin-top: 72px;
+    }
+
+    .steps article:nth-child(3) {
+        margin-top: 144px;
+    }
+
+    .steps h4 {
+        font-size: var(--type-heading);
+        font-weight: var(--weight-display);
+        line-height: 1.12;
+        letter-spacing: var(--tracking-tight);
+    }
+
+    @media (max-width: 899px) {
+        .guide-opening {
+            grid-template-columns: minmax(0, 1fr);
         }
 
-        .pg-guide-card {
-            padding: 16px;
+        .guide-opening > * {
+            grid-column: 1;
+        }
+
+        .guide-opening .scene-title {
+            padding-bottom: 0;
+        }
+
+        .opening-object {
+            grid-row: 2;
+            justify-self: end;
+            width: min(66vw, 380px);
+            margin: 10px -6vw -6px 0;
+        }
+
+        .opening-words {
+            grid-row: 3;
+        }
+
+        .shelf {
+            grid-auto-columns: min(74vw, 300px);
+            scroll-snap-type: x mandatory;
+        }
+
+        .steps {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 48px;
+        }
+
+        .steps article:nth-child(n) {
+            margin-top: 0;
+        }
+    }
+
+    @media (min-width: 560px) and (max-width: 899px) {
+        .steps article {
+            max-width: 480px;
+        }
+
+        .steps article:nth-child(2) {
+            margin-left: 12%;
+        }
+
+        .steps article:nth-child(3) {
+            margin-left: 24%;
         }
     }
 </style>
 
 <style is:global>
-    /* Deep cosmic studio canvas: frames the floating glass workbench with stars, aurora drapes and rising motes */
+    /* The night around the studio: quiet, so the lit channel stays the one bright place */
     .night.space:has(.playground-page) {
-        padding-bottom: 24px;
-        background: linear-gradient(180deg, #02040e 0%, #04061c 48%, #03051a 100%);
+        padding-bottom: 0;
+        background: linear-gradient(180deg, #04061c, #02040e 1200px, var(--color-night));
     }
 
     .night.space:has(.playground-page)::before,
-    .night.space:has(.playground-page) > .near {
+    .night.space:has(.playground-page) > .near,
+    .night.space:has(.playground-page) > .motes {
         display: none;
-    }
-
-    .night.space:has(.playground-page) > .field {
-        z-index: 1;
-        opacity: 0.92;
-    }
-
-    .night.space:has(.playground-page):not([data-still]) .motes {
-        z-index: 2;
-        opacity: 0.9;
-    }
-
-    /* Tune mote travel height and speed for the 1-screen Playground so rising starlight stays visible in the margins */
-    .night.space:has(.playground-page) .mote {
-        width: calc(var(--s) * 1.35);
-        height: calc(var(--s) * 1.35);
-        box-shadow: 0 0 10px 2px rgb(70 227 239 / 0.45);
-        animation-name: pg-mote-rise;
-        animation-duration: calc(var(--d) * 0.42);
-    }
-
-    .night.space:has(.playground-page) .mote:nth-child(even) {
-        background: rgb(200 180 255 / 0.9);
-        box-shadow: 0 0 10px 2px rgb(165 124 255 / 0.42);
-    }
-
-    @keyframes pg-mote-rise {
-        0% {
-            transform: translate3d(0, 0, 0);
-            opacity: 0;
-        }
-        14% {
-            opacity: 0.78;
-        }
-        52% {
-            transform: translate3d(var(--sway), -560px, 0);
-        }
-        86% {
-            opacity: 0.45;
-        }
-        100% {
-            transform: translate3d(0, -1120px, 0);
-            opacity: 0;
-        }
     }
 </style>

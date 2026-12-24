@@ -99,7 +99,7 @@ export function registerChromeParts(ctx) {
                             `first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`,
                         )
                     const light = document.querySelector(".tour-light").getBoundingClientRect()
-                    const toggle = document.querySelector(".motion").getBoundingClientRect()
+                    const toggle = document.querySelector(".motion-track").getBoundingClientRect()
                     if (
                         light.left > toggle.left ||
                         light.right < toggle.right ||
@@ -109,11 +109,16 @@ export function registerChromeParts(ctx) {
                         list.push("first visit light misses the switch")
                     const at = document.elementFromPoint(toggle.left + toggle.width / 2, toggle.top + toggle.height / 2)
                     if (!at?.closest(".motion")) list.push("the switch can't be pressed through the first visit tip")
+                    // The tip stands beside the page, not in front of it
+                    if (document.elementFromPoint(innerWidth / 2, innerHeight * 0.7)?.closest(".tour"))
+                        list.push("the first visit tip catches presses meant for the page")
+                    if (document.querySelector(".tour").contains(document.activeElement))
+                        list.push("the first visit tip takes the focus")
                     return list
                 })
                 for (const problem of problems) report(problem, where)
-                // A press anywhere puts it away
-                await page.mouse.click(screen.width / 2, screen.height - 8)
+                // A press anywhere else puts it away. At the page's very edge, where nothing else answers one
+                await page.mouse.click(1, screen.height - 8)
                 await page.clock.fastForward(400)
                 await page.clock.resume()
                 const gone = await page
@@ -293,9 +298,46 @@ export function registerChromeParts(ctx) {
                             )
                             if (!panel) return "did not open"
                             const rect = panel.getBoundingClientRect()
-                            return rect.right > innerWidth + 1 || rect.left < -1 ? "off screen" : ""
+                            if (rect.right > innerWidth + 1 || rect.left < -1 || rect.bottom > innerHeight + 1)
+                                return "off screen"
+                            const objects = [...panel.querySelectorAll("img")].map((image) => image.getBoundingClientRect())
+                            if (objects.length !== 10) return `shows ${objects.length} of ten pages`
+                            if (objects.some((object) => object.width < 60)) return "shows its objects small"
+                            // Two that touch would read as one
+                            const links = [...panel.querySelectorAll("a")].map((link) => link.getBoundingClientRect())
+                            return links.some((a, i) =>
+                                links.some(
+                                    (b, j) =>
+                                        j > i &&
+                                        a.left < b.right - 1 &&
+                                        b.left < a.right - 1 &&
+                                        a.top < b.bottom - 1 &&
+                                        b.top < a.bottom - 1,
+                                ),
+                            )
+                                ? "has pages over each other"
+                                : ""
                         })
                         if (problem) report(`Discover menu ${problem}`, screen.name)
+                        // The arrow keys go along a row and down a column, whatever the row's length on this screen
+                        await page.locator("header .trigger").focus()
+                        await page.keyboard.press("ArrowDown")
+                        const steps = []
+                        for (const key of ["ArrowRight", "ArrowDown", "ArrowUp", "ArrowLeft", "End"]) {
+                            await page.keyboard.press(key)
+                            steps.push(
+                                await page.evaluate(() => {
+                                    const box = document.activeElement.getBoundingClientRect()
+                                    return [
+                                        [...document.querySelectorAll("header .panel a")].indexOf(document.activeElement),
+                                        Math.round(box.left),
+                                    ]
+                                }),
+                            )
+                        }
+                        const [right, down, up, left, end] = steps
+                        if (right[0] !== 1 || down[1] !== right[1] || down[0] <= 1 || up[0] !== 1 || left[0] !== 0 || end[0] !== 9)
+                            report(`Discover menu's arrow keys go astray: ${JSON.stringify(steps)}`, screen.name)
                         await page.keyboard.press("Escape")
                         await page
                             .waitForFunction(
@@ -715,6 +757,82 @@ export function registerChromeParts(ctx) {
                     await context.close()
                 }
             }),
+
+            // From the Discover menu to a page: the painted object goes along, the header stays, a press lands on the new page at
+            // once, and in Still the page simply changes
+            ...["immersive", "still"].map((mode) => async () => {
+                const { context, page } = await openPage({ width: 1366, height: 768 }, mode, { webgl: false })
+                try {
+                    await page.addInitScript(() => {
+                        addEventListener("pagereveal", (event) => {
+                            window.change = { on: Boolean(event.viewTransition) }
+                            event.viewTransition?.ready.then(
+                                () => {
+                                    window.change.parts = document
+                                        .getAnimations()
+                                        .map((animation) => animation.effect.pseudoElement)
+                                        .filter((name) => name?.startsWith("::view-transition"))
+                                    window.change.press = getComputedStyle(document.documentElement, "::view-transition").pointerEvents
+                                },
+                                () => (window.change.on = false),
+                            )
+                            event.viewTransition?.finished.then(() => (window.change.done = true))
+                        })
+                    })
+                    await page.goto(`${ctx.site.url}/results/`, { waitUntil: "load" })
+                    await page.waitForSelector(".motion[data-ready]")
+                    const place = () =>
+                        page.evaluate(() => {
+                            const { x, y, width } = document.querySelector(".site-header .home").getBoundingClientRect()
+                            return [x, y, width].map(Math.round).join()
+                        })
+                    const before = await place()
+                    await page.click("[data-discover-trigger]")
+                    await page.click('header .panel a[href="/logs/"]')
+                    await page.waitForURL(`${ctx.site.url}/logs/`)
+                    await page.waitForFunction(() => window.change && (!window.change.on || window.change.done), null, { timeout: 15000 })
+                    const change = await page.evaluate(() => window.change)
+                    if (mode === "still" && change.on) report("Still moves from page to page", "/logs/")
+                    if (mode === "immersive") {
+                        if (!change.parts?.some((name) => name.includes("(page-object)")))
+                            report(`the painted object doesn't travel to its page: ${JSON.stringify(change)}`, "/logs/")
+                        if (change.press !== "none") report("the way to the next page catches presses", "/logs/")
+                        if (await page.evaluate(() => Boolean(document.querySelector('[style*="view-transition-name"]'))))
+                            report("a page keeps the name of its travelling object", "/logs/")
+                    }
+                    if ((await place()) !== before) report("the header moves from page to page", "/logs/")
+                } finally {
+                    await context.close()
+                }
+            }),
+
+            // The lost plane: nothing of its toy loads before it is touched, three stations light the way, and it ends on the home page
+            async () => {
+                const { context, page } = await openPage({ width: 1366, height: 768 }, "immersive", { webgl: false })
+                try {
+                    const loaded = []
+                    page.on("request", (request) => /paper-plane|p5/.test(request.url()) && loaded.push(request.url()))
+                    await page.goto(`${ctx.site.url}/no-such-page/`, { waitUntil: "load" })
+                    await page.waitForTimeout(400)
+                    if (loaded.length) report(`the lost plane loads ${loaded.length} files before a touch`, "/no-such-page/")
+                    await page.getByRole("button", { name: "Guide the Plane Home" }).click()
+                    await page.waitForSelector(".air[data-sketch]", { timeout: 30000 })
+                    for (let stop = 0; stop < 3; stop++) {
+                        const spot = await page.locator("[data-stop]").nth(stop).boundingBox()
+                        await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2, { steps: 5 })
+                        await page.waitForFunction(
+                            (count) => document.querySelectorAll("[data-stop][data-lit]").length > count || location.pathname === "/",
+                            stop,
+                            { timeout: 30000 },
+                        )
+                    }
+                    await page.waitForURL(`${ctx.site.url}/`, { timeout: 30000 })
+                } catch (error) {
+                    report(`the lost plane never comes home: ${String(error.message).split("\n")[0]}`, "/no-such-page/")
+                } finally {
+                    await context.close()
+                }
+            },
 
             // The missing page fills one screen with whatever height its footer wraps to, without a scroll or a gap
             ...[

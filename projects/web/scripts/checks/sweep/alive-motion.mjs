@@ -256,31 +256,55 @@ function pageInteractionTasks(ctx, screen) {
             },
         },
 
-        // A page change is a plain change. The browser's own page transitions went blank for their whole length about one time in three
-        {
+        // A page change never goes blank. The browser's own page transitions did, for their whole length and now and then, whenever
+        // the page being left had animations running while its picture was taken. So it holds still for that moment: 4 of 40
+        // changes were blank without, none of 190 with it. A page come back to moves again
+        ...[
+            ["/docs/commands/", '.docs-side a[href*="/docs/messages"]', "/docs/messages/"],
+            ["/commands/", '.site-header .nav-item[href="/docs/"]', "/docs/"],
+        ].map(([from, link, to]) => ({
             priority: 170,
             run: async () => {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
-                    await page.addInitScript(() =>
-                        addEventListener(
-                            "pagereveal",
-                            (event) => (window.revealedWithTransition = Boolean(event.viewTransition)),
-                        ),
-                    )
-                    await page.goto(`${ctx.site.url}/docs/commands/`, { waitUntil: "load" })
-                    await page.locator('.docs-side a[href*="/docs/messages"]').first().click()
-                    await page.waitForURL("**/docs/messages/")
-                    if (await page.evaluate(() => window.revealedWithTransition))
-                        report(
-                            "a page change uses the browser's page transition, which can go blank",
-                            "/docs/messages/",
+                    await page.goto(ctx.site.url + from, { waitUntil: "load" })
+                    // Added after the page's own listener, so it reads the page the way its picture is taken
+                    const moving = await page.evaluate(() => {
+                        const running = () =>
+                            document
+                                .getAnimations()
+                                .filter((animation) => animation instanceof CSSAnimation && animation.playState === "running").length
+                        addEventListener("pageswap", (event) =>
+                            sessionStorage.setItem("left", JSON.stringify({ taken: Boolean(event.viewTransition), running: running() })),
                         )
+                        return running()
+                    })
+                    if (!moving) report("nothing moves on the page to leave, so the check proves nothing", from)
+                    await page.locator(link).first().click()
+                    await page.waitForURL(`**${to}`)
+                    const left = await page.evaluate(() => JSON.parse(sessionStorage.getItem("left")))
+                    if (left?.taken && left.running)
+                        report(`${left.running} animations run while a page's picture is taken, which can leave the change blank`, from)
+                    await page.goBack()
+                    await page.waitForURL(`**${from}`)
+                    const back = await page.waitForFunction(
+                        () =>
+                            !document.documentElement.hasAttribute("data-leaving") &&
+                            document
+                                .getAnimations()
+                                .some((animation) => animation instanceof CSSAnimation && animation.playState === "running"),
+                        null,
+                        { timeout: 15000 },
+                    ).then(
+                        () => true,
+                        () => false,
+                    )
+                    if (!back) report("a page come back to stays held", from)
                 } finally {
                     await context.close()
                 }
             },
-        },
+        })),
 
         // No code block anywhere in the docs is long and uncut, and its two languages are cut alike
         {

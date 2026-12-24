@@ -1,10 +1,19 @@
 ---
-// Moving between pages. A page simply replaces the last, the pages a reader is about to open are fetched ahead,
-// and a slow navigation shows that the next page is on its way. Every layout includes this in its head
+// Moving between pages. The header holds still, the page under it changes, and the painted object of a feature page travels from
+// the link that was pressed to the opening of its page, all of it without holding up a click, see transitions.css. The pages a
+// reader is about to open are fetched ahead, and a slow navigation shows that the next page is on its way. Every layout includes
+// this in its head. A browser without page transitions simply shows the next page
 import "../styles/transitions.css"
+import { featureIcons } from "../lib/art"
 import { experienceKey } from "../lib/experience"
 ---
 
+<!-- In the page itself, since both pages have to agree before a stylesheet can have arrived -->
+<style is:inline>
+    @view-transition {
+        navigation: auto;
+    }
+</style>
 <!-- Without script nothing can read a saved choice or set data-still, so the system setting stops everything here -->
 <noscript>
     <style is:inline>
@@ -21,6 +30,10 @@ import { experienceKey } from "../lib/experience"
                 transition: none !important;
             }
 
+            @view-transition {
+                navigation: none;
+            }
+
             /* Drawn by SVG's own animation, which no stylesheet can stop */
             .scope-bead {
                 display: none !important;
@@ -28,7 +41,7 @@ import { experienceKey } from "../lib/experience"
         }
     </style>
 </noscript>
-<script is:inline define:vars={{ key: experienceKey }}>
+<script is:inline define:vars={{ key: experienceKey, objects: featureIcons }}>
     // Docs pages are light, so the one under the pointer renders ahead in full. Other pages carry live scenes and are only
     // fetched on interaction. Selector-based rules target real links without wildcard URL patterns or passive background fetches
     if (HTMLScriptElement.supports?.("speculationrules")) {
@@ -71,9 +84,44 @@ import { experienceKey } from "../lib/experience"
         waitFor.setAttribute("blocking", "render")
         document.head.append(waitFor)
     }
-    addEventListener("pagereveal", () => {
+    // The painted object two pages share: the one of the page that is opened, or on the way out of a feature page its own
+    const objectBetween = (to, from) => {
+        const of = (url) => url && objects[new URL(url).pathname.split("/")[1]]
+        return of(to) ?? of(from)
+    }
+    // Where this page shows it: in the open menu, or else its largest picture on screen. An element with data-page-object, a
+    // companion or an object is taken as a whole, since its picture may be standing in parts
+    const nameObject = (object, transition) => {
+        if (!object) return
+        const picture = `img[src*="/art/icons/${object}-"]`
+        const inMenu = document.querySelector(`[data-discover-panel]:not([hidden]) ${picture}`)
+        let shown = inMenu
+        let area = 60 * 60
+        for (const found of inMenu ? [] : document.querySelectorAll(`[data-page-object="${object}"], main ${picture}`)) {
+            const whole = found.closest("[data-page-object], .companion, .object, .pg-object") ?? found
+            const box = whole.getBoundingClientRect()
+            const onScreen = box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth
+            if (!onScreen || box.width * box.height <= area) continue
+            shown = whole
+            area = box.width * box.height
+        }
+        if (!shown) return
+        shown.style.viewTransitionName = "page-object"
+        transition.finished.finally(() => (shown.style.viewTransitionName = ""))
+    }
+    addEventListener("pagereveal", (event) => {
         delete document.documentElement.dataset.navigating
+        delete document.documentElement.dataset.leaving
         if (arriving) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView({ behavior: "instant" })
+        const transition = event.viewTransition
+        if (!transition) return
+        // Still and a page in a tab nobody looks at change at once
+        if (document.documentElement.hasAttribute("data-still") || document.hidden) return transition.skipTransition()
+        const from = window.navigation?.activation?.from?.url
+        const inDocs = (url) => Boolean(url) && new URL(url).pathname.startsWith("/docs/")
+        if (inDocs(location.href) && inDocs(from)) transition.types?.add("reading")
+        else if (window.navigation?.activation?.navigationType === "traverse") transition.types?.add("returning")
+        nameObject(objectBetween(location.href, from), transition)
     })
 
     // The signal along the top edge, only after a short wait so fast navigations stay clean
@@ -81,6 +129,7 @@ import { experienceKey } from "../lib/experience"
     const settle = () => {
         clearTimeout(waiting)
         delete document.documentElement.dataset.navigating
+        delete document.documentElement.dataset.leaving
     }
     window.navigation?.addEventListener("navigate", (event) => {
         const url = new URL(event.destination.url)
@@ -90,7 +139,17 @@ import { experienceKey } from "../lib/experience"
     })
     // A page that answered quickly but is still loading its parts shows the old page held still. The held page carries
     // a steady signal, so even that wait reads as on its way
-    addEventListener("pageswap", () => {
+    addEventListener("pageswap", (event) => {
+        const transition = event.viewTransition
+        if (transition && document.documentElement.hasAttribute("data-still")) transition.skipTransition()
+        else if (transition) {
+            // Chromium now and then loses the picture of a page whose own animations run while it is taken, and then the whole
+            // change is blank. Read off the screen of a real window, 4 of 40 changes were, and none of 190 once the page holds still
+            document.documentElement.dataset.leaving = ""
+            nameObject(objectBetween(event.activation?.entry?.url, location.href), transition)
+            // The next page is here already, so the signal only stays where the wait was long enough to show it
+            return clearTimeout(waiting)
+        }
         if (document.documentElement.dataset.navigating) return
         clearTimeout(waiting)
         document.documentElement.dataset.navigating = "held"

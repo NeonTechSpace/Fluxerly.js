@@ -1,40 +1,40 @@
 ---
 import { XIcon } from "../lib/icons-ssr"
 
-// The first visit's one tip, on whichever page the visit starts: the page dims around the header's motion switch and one
-// short line points at it. It shows once and only while the site is moving, since a visitor who has it still has found the
-// switch or asked their system for less motion. Any press, Escape or a scroll puts it away and the page goes on as usual
+// The first visit's one hint, on whichever page the visit starts: a ring of light around the header's motion switch and a short
+// line under it, with a button that does what the switch does. It never darkens the page, takes the focus or catches a press.
+// It shows once and only while the site is moving, since a visitor who has it still has found the switch or asked their system
+// for less motion. A press anywhere else, Escape or a scroll puts it away
 ---
 
 <div class="tour" popover="manual" data-tour>
-    <div class="tour-catch" data-tour-catch></div>
-    <div class="tour-light"></div>
-    <div class="tour-card" role="dialog" aria-labelledby="tour-words" data-tour-card>
-        <p class="tour-words" id="tour-words">Prefer it still? Press here</p>
+    <div class="tour-light" aria-hidden="true"></div>
+    <div class="tour-card" role="status" data-tour-card>
+        <span class="tour-words">Prefer it still?</span>
+        <button class="tour-still" type="button" data-tour-still>Hold Still</button>
         <button class="tour-dismiss" type="button" aria-label="Dismiss tip" data-tour-dismiss>
-            <XIcon size={15} weight="bold" aria-hidden="true" />
+            <XIcon size={17} weight="bold" aria-hidden="true" />
         </button>
     </div>
 </div>
 
 <script>
-    import { getExperience, prefersReducedMotion, subscribeExperience } from "../lib/experience"
+    import { getExperience, prefersReducedMotion, setExperience, subscribeExperience } from "../lib/experience"
 
     const seenKey = "fluxerly.tour.v1"
-    // The page has a moment to arrive before it darkens
+    // The page has a moment to arrive before the hint does
     const openDelay = 1100
-    const closeTime = 360
+    const closeTime = 240
     // How far a scroll goes before the reader has clearly moved on
     const scrollAway = 24
-    const pad = 4
     const edge = 12
-    const gap = 12
+    const gap = 14
 
     const tour = document.querySelector<HTMLElement>("[data-tour]")
     const toggle = document.querySelector<HTMLElement>(".motion")
     const header = document.querySelector<HTMLElement>("[data-site-header]")
 
-    // Blocked storage can't remember the tip, so it counts as seen rather than coming back on every page
+    // Blocked storage can't remember the hint, so it counts as seen rather than coming back on every page
     const seen = () => {
         try {
             return localStorage.getItem(seenKey) !== null
@@ -46,28 +46,19 @@ import { XIcon } from "../lib/icons-ssr"
     if (tour && toggle && header && "showPopover" in tour && !seen() && getExperience() !== "still" && !prefersReducedMotion()) start(tour, toggle, header)
 
     function start(tour: HTMLElement, toggle: HTMLElement, header: HTMLElement) {
-        const catcher = tour.querySelector<HTMLElement>("[data-tour-catch]")!
         const card = tour.querySelector<HTMLElement>("[data-tour-card]")!
-        const dismiss = tour.querySelector<HTMLButtonElement>("[data-tour-dismiss]")!
+        const track = toggle.querySelector<HTMLElement>(".motion-track") ?? toggle
+        // The studio's own Run button lies under the hint, so it waits until the visitor is done there
         const playground = document.querySelector(".playground-shell")
-        const interaction = new AbortController()
-        let usingPlayground = false
-        let open = false
-        let done = false
+        const waiting = new AbortController()
+        let shown: AbortController | undefined
         let timer = 0
-        let closeTimer = 0
+        let usingPlayground = false
         let fromY = 0
-        let before: Element | null = null
-
-        const hasOpenDialog = () => document.querySelector("dialog[open]") !== null
-        const isEditable = (target: EventTarget | null) =>
-            target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .cm-editor'))
-        let waitingForBlur = false
-        let blurTimer = 0
 
         const remember = () => {
-            done = true
-            interaction.abort()
+            waiting.abort()
+            clearTimeout(timer)
             try {
                 localStorage.setItem(seenKey, "1")
             } catch {
@@ -75,200 +66,87 @@ import { XIcon } from "../lib/icons-ssr"
             }
         }
 
-        // Places everything around the switch. The page's zoom on wide screens also scales what is placed here, so
-        // screen pixels are divided back out of it
+        // The page's zoom on wide screens also scales what is placed here, so screen pixels are divided back out of it
         const place = () => {
             const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
-            const box = toggle.getBoundingClientRect()
-            const x = box.left / zoom
-            const y = box.top / zoom
-            const w = box.width / zoom
-            const h = box.height / zoom
-            const screen = window.innerWidth / zoom
-            tour.style.setProperty("--x", `${x - pad}px`)
-            tour.style.setProperty("--y", `${y - pad}px`)
-            tour.style.setProperty("--w", `${w + pad * 2}px`)
-            tour.style.setProperty("--h", `${h + pad * 2}px`)
-            const left = Math.max(edge, Math.min(screen - edge - card.offsetWidth, x + w + pad - card.offsetWidth))
+            const box = track.getBoundingClientRect()
+            const [x, y, w, h] = [box.left / zoom, box.top / zoom, box.width / zoom, box.height / zoom]
+            tour.style.setProperty("--x", `${x}px`)
+            tour.style.setProperty("--y", `${y}px`)
+            tour.style.setProperty("--w", `${w}px`)
+            tour.style.setProperty("--h", `${h}px`)
+            const left = Math.max(edge, Math.min(window.innerWidth / zoom - edge - card.offsetWidth, x + w + 6 - card.offsetWidth))
             card.style.left = `${left}px`
-            card.style.top = `${y + h + pad + gap}px`
+            card.style.top = `${y + h + gap}px`
             card.style.setProperty("--caret", `${x + w / 2 - left}px`)
-            // The switch's own place is left open, so it can be pressed through the dark
-            const [x1, y1, x2, y2] = [x - pad, y - pad, x + w + pad, y + h + pad]
-            catcher.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`
         }
 
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault()
-                close()
-            }
-        }
-        // Moving focus past the switch and the tip closes the non-modal dialog without trapping Tab
-        const onFocusIn = (event: FocusEvent) => {
-            const target = event.target as Node | null
-            if (!target || card.contains(target) || toggle.contains(target)) return
-            close(false)
-        }
-        const onScroll = () => {
-            if (Math.abs(window.scrollY - fromY) > scrollAway) close()
-        }
-
-        const onDialogClose = () => {
-            if (hasOpenDialog()) return
-            document.removeEventListener("close", onDialogClose, true)
-            if (!done && !open) show()
-        }
-
-        const onEditorBlur = () => {
-            window.clearTimeout(blurTimer)
-            // Focus moves to the newly focused element right after focusout, so check on the next tick
-            blurTimer = window.setTimeout(() => {
-                if (done || open || isEditable(document.activeElement)) return
-                waitingForBlur = false
-                document.removeEventListener("focusout", onEditorBlur, true)
-                show()
-            }, 0)
-        }
-
-        const dialogObserver = new MutationObserver(() => {
-            if (open && hasOpenDialog()) close(false, true)
-        })
-
-        const close = (restoreFocus = true, immediate = false) => {
-            if (!open) return
-            open = false
-            dialogObserver.disconnect()
-            window.removeEventListener("resize", place)
-            window.removeEventListener("scroll", onScroll)
-            document.removeEventListener("keydown", onKey)
-            document.removeEventListener("focusin", onFocusIn)
+        const close = () => {
+            if (!shown) return
+            shown.abort()
+            shown = undefined
             tour.removeAttribute("data-on")
-            if (tour.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
-            if (restoreFocus && before instanceof HTMLElement && before !== document.body) before.focus({ preventScroll: true })
-            window.clearTimeout(closeTimer)
-            if (immediate) {
-                if (tour.matches(":popover-open")) tour.hidePopover()
-            } else {
-                closeTimer = window.setTimeout(() => {
-                    if (!open && tour.matches(":popover-open")) tour.hidePopover()
-                }, closeTime)
-            }
+            setTimeout(() => tour.matches(":popover-open") && !shown && tour.hidePopover(), closeTime)
         }
 
         const show = () => {
-            if (open || done || usingPlayground) return
-            // Do not open the spotlight over an open modal dialog, wait until no dialog is open
-            if (hasOpenDialog()) {
-                document.addEventListener("close", onDialogClose, true)
-                return
-            }
-            // Do not steal focus while typing in a form field or the Playground editor
-            if (isEditable(document.activeElement)) {
-                if (!waitingForBlur) {
-                    waitingForBlur = true
-                    document.addEventListener("focusout", onEditorBlur, true)
-                }
-                return
-            }
-            // Read down the page already, the header has gone, and the switch with it. The tip waits for it to come back
-            if (header.hasAttribute("data-hidden") || toggle.getBoundingClientRect().width === 0) {
-                window.addEventListener("scroll", wait, { passive: true })
-                return
-            }
+            timer = 0
+            if (shown || waiting.signal.aborted || usingPlayground) return
+            // Nothing opens beside a dialog or a menu, or while the header is away. The next move of the visitor asks again
+            const busy = document.querySelector("dialog[open]") ?? header.querySelector('[aria-expanded="true"]')
+            if (busy || header.hasAttribute("data-hidden") || track.getBoundingClientRect().width === 0) return
             remember()
-            open = true
-            before = document.activeElement
+            shown = new AbortController()
+            const { signal } = shown
             fromY = window.scrollY
-            window.clearTimeout(closeTimer)
             tour.showPopover()
             place()
-            dialogObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] })
-            // A frame in the closed state first, so the dark and the card have somewhere to come from
-            requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                    if (!open) return
-                    tour.setAttribute("data-on", "")
-                    dismiss.focus({ preventScroll: true })
-                    document.addEventListener("focusin", onFocusIn)
-                })
-            })
-            window.addEventListener("resize", place)
-            window.addEventListener("scroll", onScroll, { passive: true })
-            document.addEventListener("keydown", onKey)
-        }
-        const wait = () => {
-            if (header.hasAttribute("data-hidden")) return
-            window.removeEventListener("scroll", wait)
-            show()
+            // A frame in the closed state first, so the ring and the card have somewhere to come from
+            requestAnimationFrame(() => requestAnimationFrame(() => shown && tour.setAttribute("data-on", "")))
+            window.addEventListener("resize", place, { signal })
+            window.addEventListener("scroll", () => Math.abs(window.scrollY - fromY) > scrollAway && close(), { passive: true, signal })
+            // The press goes on to whatever it was meant for
+            document.addEventListener("pointerdown", (event) => !card.contains(event.target as Node) && close(), { signal })
+            document.addEventListener("keydown", (event) => event.key === "Escape" && close(), { signal })
         }
 
-        const onDismiss = () => {
-            if (open) close(true, true)
-        }
-        window.addEventListener("fluxerly:dismiss-tour", onDismiss)
+        tour.querySelector("[data-tour-dismiss]")!.addEventListener("click", close)
+        tour.querySelector("[data-tour-still]")!.addEventListener("click", () => {
+            close()
+            setExperience("still")
+        })
+        window.addEventListener("fluxerly:dismiss-tour", close)
 
-        catcher.addEventListener("click", () => close())
-        card.addEventListener("click", () => close())
-        dismiss.addEventListener("click", (event) => {
-            event.stopPropagation()
+        // Pressing the switch does what the hint says. There is nothing more to tell, before or after it shows
+        subscribeExperience(() => {
+            remember()
             close()
         })
-        let moveOrigin: [number, number] | null = null
 
-        const arm = () => {
-            if (done || open || timer || usingPlayground) return
-            timer = window.setTimeout(show, openDelay)
-        }
-
-        const onInteract = (event: Event) => {
-            if (!event.isTrusted || done) return
-            // A quick command can lose focus while sending. Keep the next tap free until the visitor
-            // interacts outside the Playground, even if a previous interaction armed the tip
+        // A first real move of the visitor starts it, so arrivals nobody makes, such as a search engine's, see the plain page
+        let origin: [number, number] | undefined
+        const onMove = (event: Event) => {
+            if (!event.isTrusted) return
             if (playground && event.target instanceof Node && playground.contains(event.target)) {
-                if (!usingPlayground) {
-                    usingPlayground = true
-                    window.clearTimeout(timer)
-                    timer = 0
-                }
+                usingPlayground = true
+                clearTimeout(timer)
+                timer = 0
                 return
             }
-            if (event.type === "pointermove") {
-                if (usingPlayground || timer) return
-                const { clientX, clientY } = event as PointerEvent
-                // Browsers synthesize a pointermove at (0, 0) during layout with no real input, so require actual travel
-                if (!moveOrigin) {
-                    moveOrigin = [clientX, clientY]
-                    return
-                }
-                if (Math.hypot(clientX - moveOrigin[0], clientY - moveOrigin[1]) < 6) return
+            if (event instanceof PointerEvent && event.type === "pointermove") {
+                if (usingPlayground) return
+                // Browsers make up a pointermove at (0, 0) during layout with no real input, so it has to travel
+                origin ??= [event.clientX, event.clientY]
+                if (Math.hypot(event.clientX - origin[0], event.clientY - origin[1]) < 6) return
             }
             usingPlayground = false
-            if (!playground) interaction.abort()
+            if (timer || shown) return
+            const arm = () => (timer ||= window.setTimeout(show, openDelay))
             if (document.readyState === "complete") arm()
-            else window.addEventListener("load", arm, { once: true })
+            else window.addEventListener("load", arm, { once: true, signal: waiting.signal })
         }
-
-        // Pressing the switch does what the tip says. There is nothing more to tell, before or after it shows
-        subscribeExperience(() => {
-            interaction.abort()
-            window.clearTimeout(timer)
-            window.clearTimeout(blurTimer)
-            waitingForBlur = false
-            window.removeEventListener("load", arm)
-            window.removeEventListener("scroll", wait)
-            document.removeEventListener("keydown", onKey)
-            document.removeEventListener("focusin", onFocusIn)
-            document.removeEventListener("close", onDialogClose, true)
-            document.removeEventListener("focusout", onEditorBlur, true)
-            if (open) close()
-            else remember()
-        })
-
-        // Wait for a first real user interaction before arming the spotlight so zero-interaction
-        // arrivals and search-engine snapshots see the unobstructed page
-        for (const kind of ["pointermove", "pointerdown", "touchstart", "wheel", "keydown"] as const) {
-            window.addEventListener(kind, onInteract, { passive: true, signal: interaction.signal })
+        for (const kind of ["pointermove", "pointerdown", "wheel", "keydown"]) {
+            window.addEventListener(kind, onMove, { passive: true, signal: waiting.signal })
         }
     }
 </script>
@@ -294,116 +172,88 @@ import { XIcon } from "../lib/icons-ssr"
         display: none;
     }
 
-    /* Takes a press anywhere but on the switch */
-    .tour-catch {
+    /* Two rings leave the switch and fade, and one stays */
+    .tour-light,
+    .tour-light::before,
+    .tour-light::after {
         position: absolute;
-        inset: 0;
-        pointer-events: auto;
+        border: 2px solid var(--color-cyan);
+        border-radius: var(--corner-round);
     }
 
-    /* The dark is the shadow of the switch's own lit place, so the hole has the switch's corners */
     .tour-light {
-        position: absolute;
-        left: var(--x);
-        top: var(--y);
-        width: var(--w);
-        height: var(--h);
-        border-radius: calc(var(--corner-medium) + 4px);
-        corner-shape: squircle;
-        box-shadow:
-            0 0 0 1px rgb(70 227 239 / 0.7),
-            0 0 0 200vmax rgb(2 3 18 / 0.62);
+        top: calc(var(--y) - 5px);
+        left: calc(var(--x) - 5px);
+        box-sizing: border-box;
+        width: calc(var(--w) + 10px);
+        height: calc(var(--h) + 10px);
         opacity: 0;
-        transition: opacity var(--speed-slow) var(--ease-out);
+        transition: opacity var(--speed-normal) var(--ease-out);
     }
 
-    /* The look of the header's own tooltips, with the same notch pointing up at the switch */
+    .tour-light::before,
+    .tour-light::after {
+        content: "";
+        inset: -2px;
+        opacity: 0;
+    }
+
+    .tour[data-on] .tour-light {
+        opacity: 1;
+    }
+
+    .tour[data-on] .tour-light::before,
+    .tour[data-on] .tour-light::after {
+        animation: tour-ring 1100ms var(--ease-out) 2;
+    }
+
+    .tour[data-on] .tour-light::after {
+        animation-delay: 280ms;
+    }
+
+    @keyframes tour-ring {
+        from {
+            opacity: 0.9;
+            transform: none;
+        }
+        to {
+            opacity: 0;
+            transform: scale(1.7, 2.1);
+        }
+    }
+
     .tour-card {
         position: absolute;
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 2px;
         width: max-content;
         max-width: calc(100vw - 24px);
-        padding: 7px 8px 7px 12px;
-        cursor: pointer;
-        background: rgb(8 11 40 / 0.96);
-        border: 1px solid rgb(160 190 255 / 0.24);
-        border-radius: var(--corner-medium);
+        padding: 4px 4px 4px 18px;
+        background: #0d1131;
+        border-radius: var(--corner-large);
         corner-shape: squircle;
-        outline: none;
+        box-shadow:
+            inset 0 1px 0 rgb(190 215 255 / 0.28),
+            0 20px 44px -14px rgb(0 0 0 / 0.95);
         pointer-events: auto;
         opacity: 0;
-        transform: translate3d(0, -6px, 0) scale(0.96);
-        transform-origin: top right;
+        transform: translateY(-8px) scale(0.96);
+        transform-origin: var(--caret, 80%) 0;
         transition:
             opacity var(--speed-fast) var(--ease-out),
             transform var(--speed-normal) var(--ease-spring);
-    }
-
-    .tour-dismiss {
-        position: relative;
-        display: grid;
-        flex: none;
-        place-items: center;
-        width: 24px;
-        height: 24px;
-        padding: 0;
-        color: var(--color-muted);
-        background: none;
-        border: 0;
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
-    }
-
-    /* Invisible hit area keeps a 44x44 px touch target without widening the tip card */
-    .tour-dismiss::before {
-        content: "";
-        position: absolute;
-        inset: -10px;
-    }
-
-    .tour-dismiss:hover,
-    .tour-dismiss:focus-visible {
-        color: var(--color-ink);
-        background: rgb(195 200 230 / 0.14);
-    }
-
-    /* Hide the switch's own tooltip while the first-visit tip is open over the same spot */
-    :global(body:has(.tour[data-on]) .modes .mode-tip),
-    :global(body:has(.tour[data-on]) .modes .mode-control::after) {
-        visibility: hidden;
-        opacity: 0;
     }
 
     .tour-card::before {
         content: "";
         position: absolute;
         top: -5px;
-        left: calc(var(--caret, 50%) - 4.5px);
-        width: 9px;
-        height: 9px;
-        background: rgb(8 11 40);
-        border: 1px solid rgb(160 190 255 / 0.24);
-        border-width: 1px 0 0 1px;
+        left: calc(var(--caret, 50%) - 6px);
+        width: 12px;
+        height: 12px;
+        background: #0d1131;
         transform: rotate(45deg);
-    }
-
-    .tour-words {
-        margin: 0;
-        font-size: var(--type-small);
-        font-weight: var(--weight-medium);
-        line-height: 1.3;
-        color: var(--color-ink);
-    }
-
-    .tour[data-on] .tour-light {
-        opacity: 1;
     }
 
     .tour[data-on] .tour-card {
@@ -411,13 +261,45 @@ import { XIcon } from "../lib/icons-ssr"
         transform: none;
     }
 
-    :global(html[data-still]) .tour-light,
-    :global(html[data-still]) .tour-card,
-    :global(html[data-still]) .tour-dismiss {
+    .tour-words {
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        white-space: nowrap;
+    }
+
+    .tour-still,
+    .tour-dismiss {
+        display: inline-grid;
+        place-items: center;
+        min-height: 44px;
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+        cursor: pointer;
+    }
+
+    .tour-still {
+        padding: 0 12px;
+        font-size: var(--type-body);
+        font-weight: var(--weight-semibold);
+        color: var(--color-cyan-light);
+        white-space: nowrap;
+    }
+
+    .tour-dismiss {
+        width: 40px;
+        color: var(--color-faint);
+    }
+
+    :is(.tour-still, .tour-dismiss):hover {
+        color: var(--color-ink);
+        background: rgb(160 190 255 / 0.12);
+    }
+
+    :global(html[data-still]) .tour :is(.tour-light, .tour-card) {
         transition: none;
     }
 
-    :global(html[data-still]) .tour-card {
-        transform: none;
+    :global(html[data-still]) .tour .tour-light:is(::before, ::after) {
+        animation: none;
     }
 </style>

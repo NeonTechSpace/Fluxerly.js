@@ -3,11 +3,11 @@ import { CaretDownIcon, CompassIcon } from "../../lib/icons-ssr"
 import { iconSrc, type IconName } from "../../lib/art"
 import { featurePages, type FeatureSlug } from "../../lib/links"
 
-// The header's Discover menu: a button that opens one calm column of the feature pages. Each page is marked by its own
-// icon, the one its hero carries, with its name and one short line. The page being read has its station
-// lit beside its name. A pointer resting on the button opens it and leaving the button and the menu closes it, a
-// click or the arrow keys open it too. Escape, moving focus away or a click outside closes the menu, and the arrow
-// keys move up and down the column. On a phone the button shows a compass and keeps its word as its name
+// The header's Discover menu: a button that opens a shelf across the page with the painted object of every feature page, large
+// enough to know each by its shape, with its name and one short line under it. A pressed object travels on to the opening of its
+// page, see PageTransitions.astro. A pointer resting on the button opens the menu and leaving the button and the menu closes it, a
+// click or the arrow keys open it too. Escape, moving focus away or a click outside closes it, and the arrow keys move along the
+// shelf and between its rows. On a phone the button shows a compass and keeps its word as its name
 const current = Astro.url.pathname.replace(/\/$/, "")
 const activeFeature = featurePages.find((page) => current === `/${page.slug}`)
 
@@ -40,27 +40,19 @@ const marks = {
         <CompassIcon className="compass" size={22} aria-hidden="true" />
         <span class="word">Discover</span>
         <CaretDownIcon className="caret" size={14} weight="bold" aria-hidden="true" />
+        {activeFeature && <span class="nav-here" aria-hidden="true" />}
     </button>
-    <!-- Dims the page while the menu is open, so the menu is the one thing to take in. A press on it only closes -->
-    <div class="scrim" aria-hidden="true" data-discover-scrim></div>
     <!-- Spans the gap between the button and the open menu, so a pointer crossing it never leaves the menu -->
     <div class="bridge" aria-hidden="true" data-discover-bridge></div>
     <div class="panel" id="discover-menu" hidden data-discover-panel>
         <ul>
             {
-                featurePages.map((page) => (
-                    <li>
+                featurePages.map((page, index) => (
+                    <li style={`--i: ${index}`}>
                         <a href={`/${page.slug}/`} data-accent={page.accent} aria-current={current === `/${page.slug}` ? "page" : undefined}>
-                            <span class="mark" aria-hidden="true">
-                                <img src={iconSrc(marks[page.slug].icon, 160)} alt="" width="160" height="160" loading="lazy" fetchpriority="low" decoding="async" />
-                            </span>
-                            <span class="text">
-                                <span class="title">
-                                    {page.title}
-                                    {current === `/${page.slug}` && <span class="here" aria-hidden="true" />}
-                                </span>
-                                <span class="line">{marks[page.slug].line}</span>
-                            </span>
+                            <img src={iconSrc(marks[page.slug].icon, 160)} srcset={`${iconSrc(marks[page.slug].icon, 160)} 160w, ${iconSrc(marks[page.slug].icon, 640)} 640w`} sizes="(max-width: 640px) 90px, 136px" alt="" width="160" height="160" loading="lazy" fetchpriority="low" decoding="async" />
+                            <span class="title">{page.title}</span>
+                            <span class="line">{marks[page.slug].line}</span>
                         </a>
                     </li>
                 ))
@@ -132,7 +124,7 @@ const marks = {
             window.clearTimeout(closeTimer)
             closeTimer = window.setTimeout(() => {
                 if (!root.contains(document.activeElement)) close()
-            }, 90)
+            }, 200)
         }
         for (const part of [trigger, bridge, panel]) {
             if (!part) continue
@@ -160,8 +152,13 @@ const marks = {
                 event.preventDefault()
                 items[(to + items.length) % items.length]?.focus()
             }
-            if (event.key === "ArrowDown") move(index + 1)
-            else if (event.key === "ArrowUp") move(index - 1)
+            // How many stand in a row changes with the screen
+            const top = items[0]!.offsetParent === null ? 0 : items[0]!.getBoundingClientRect().top
+            const row = items.filter((item) => item.getBoundingClientRect().top === top).length || 1
+            if (event.key === "ArrowRight") move(index + 1)
+            else if (event.key === "ArrowLeft") move(index - 1)
+            else if (event.key === "ArrowDown") move(index + row < items.length ? index + row : index % row)
+            else if (event.key === "ArrowUp") move(index >= row ? index - row : Math.min(items.length - 1, index + row * (Math.ceil(items.length / row) - 1)))
             else if (event.key === "Home") move(0)
             else if (event.key === "End") move(items.length - 1)
         })
@@ -177,7 +174,7 @@ const marks = {
         root.addEventListener("focusout", (event) => {
             if (!root.contains(event.relatedTarget as Node | null)) close()
         })
-        const scrim = root.querySelector("[data-discover-scrim]")
+        const scrim = document.querySelector("[data-discover-scrim]")
         document.addEventListener("pointerdown", (event) => {
             if (!root.contains(event.target as Node) || event.target === scrim) close()
         })
@@ -193,23 +190,14 @@ const marks = {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 2px;
-        font: inherit;
+        min-height: 44px;
+        padding: 0 2px;
         font-size: var(--type-body);
-        font-weight: var(--weight-regular);
         color: var(--color-muted);
-        background: none;
-        border: 0;
         border-radius: var(--corner-small);
         corner-shape: squircle;
         cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
-    }
-
-    .trigger[data-accent="cyan"] {
-        --accent: var(--color-cyan);
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .trigger[data-accent="violet"] {
@@ -220,15 +208,6 @@ const marks = {
     .trigger[aria-expanded="true"],
     .trigger[data-active] {
         color: var(--color-ink);
-    }
-
-    .trigger[data-active]::after {
-        content: "";
-        position: absolute;
-        inset: auto 2px 0;
-        height: 2px;
-        border-radius: 1px;
-        background: var(--accent, var(--color-cyan));
     }
 
     .trigger :global(.caret) {
@@ -246,126 +225,96 @@ const marks = {
         flex: none;
     }
 
-    /* The panel opens under the Discover button it belongs to, its left edge in line with the button's. It is fully
-       opaque: the header is a view transition part, and a backdrop blur inside it would only see the header's own
-       empty layer, so any translucency would let the page's text show through sharp */
-    .discover {
-        position: relative;
-    }
-
+    /* The shelf hangs under the header across its whole frame. It is opaque, so the page never shows through it while it moves */
     .panel {
-        /* The panel unrolls down from under the header and rolls back up into it, opaque the whole way, so the page
-           never shows through it mid-motion. The open clip reaches past the edges to keep the shadow. Still and reduced
-           motion keep the panel where it is and fade it instead */
-        --shown: inset(-24px -64px -72px);
-        --shut: inset(0 0 100% 0 round 16px);
-        --lift: translateY(-6px) scale(0.985);
-        --fade: 1;
+        --head: 76px;
 
-        position: absolute;
-        top: calc(100% + 14px);
-        left: -10px;
-        width: min(392px, calc(100vw - 2 * var(--page-margin)));
+        position: fixed;
+        top: calc(var(--head) - 2px);
+        right: calc(var(--frame-inline) - 16px);
+        left: calc(var(--frame-inline) - 16px);
         box-sizing: border-box;
-        max-height: calc(100dvh / var(--page-zoom, 1) - 100% - 16px);
-        padding: 8px;
-        overflow-y: auto;
+        max-height: calc(100svh / var(--page-zoom, 1) - var(--head) - 8px);
+        padding: 20px 20px 26px;
+        overflow: hidden auto;
         overscroll-behavior: contain;
         scrollbar-width: thin;
-        background: linear-gradient(180deg, #0d1131, #080a22 70%);
-        border: 1px solid rgb(160 190 255 / 0.22);
+        scrollbar-color: rgb(160 190 255 / 0.25) transparent;
+        background:
+            radial-gradient(60% 90% at 84% 0%, rgb(165 124 255 / 0.2), transparent),
+            radial-gradient(54% 80% at 10% 0%, rgb(70 227 239 / 0.14), transparent),
+            linear-gradient(180deg, #0d1131, #080a22);
         border-radius: var(--corner-large);
         corner-shape: squircle;
         box-shadow:
-            inset 0 1px 0 rgb(255 255 255 / 0.06),
-            0 30px 60px -28px rgb(0 0 0 / 0.95);
-        clip-path: var(--shown);
-        transform-origin: top left;
+            inset 0 1px 0 rgb(190 215 255 / 0.28),
+            0 40px 80px -24px rgb(0 0 0 / 0.95);
+        transform-origin: top;
+        view-transition-name: discover-menu;
         transition:
-            clip-path var(--speed-normal) var(--ease-fluid),
             transform var(--speed-normal) var(--ease-fluid),
             opacity var(--speed-fast) var(--ease-out),
-            display var(--speed-normal) allow-discrete;
+            display var(--speed-fast) allow-discrete;
     }
 
     @starting-style {
         .panel {
-            clip-path: var(--shut);
-            transform: var(--lift);
-            opacity: var(--fade);
+            opacity: 0;
+            transform: translateY(-14px);
         }
     }
 
-    /* Closing plays the opening backwards and quicker, easing in where the opening eased out */
     .panel[hidden] {
         display: none;
-        clip-path: var(--shut);
-        transform: var(--lift);
-        opacity: var(--fade);
+        opacity: 0;
+        transform: translateY(-8px);
         pointer-events: none;
-        transition-duration: var(--speed-fast), var(--speed-fast), var(--speed-fast), var(--speed-fast);
-        transition-timing-function: var(--ease-in), var(--ease-in), var(--ease-in), linear;
+        transition-duration: var(--speed-fast);
+        transition-timing-function: var(--ease-in);
     }
 
-    /* Covers the 14px between the button and the panel, as wide as the panel, while the menu is open */
+    /* The way from the button to the shelf, as wide as the shelf */
     .bridge {
         display: none;
-        position: absolute;
-        top: 100%;
-        left: -10px;
-        width: min(392px, calc(100vw - 2 * var(--page-margin)));
-        height: 14px;
+        position: fixed;
+        top: 46px;
+        right: var(--frame-inline);
+        left: var(--frame-inline);
+        z-index: -1;
+        height: 34px;
     }
 
     .trigger[aria-expanded="true"] ~ .bridge {
         display: block;
     }
 
-    :global(.site-header[data-instant]) .panel {
-        --shut: var(--shown);
-        --lift: none;
-        --fade: 0;
-    }
-
-    /* Under the header's own links, over the page. It fades with the panel, and only catches presses while open */
-    .scrim {
-        position: fixed;
-        inset: 0;
-        z-index: -1;
-        background: rgb(2 3 14 / 0.6);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity var(--speed-normal) var(--ease-out);
-    }
-
-    .trigger[aria-expanded="true"] ~ .scrim {
-        opacity: 1;
-        pointer-events: auto;
-    }
-
-    :global(.site-header[data-instant]) .trigger :global(.caret) {
-        transition: none;
-    }
-
     ul {
         display: grid;
-        gap: 2px;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 8px;
         margin: 0;
         padding: 0;
         list-style: none;
     }
 
-    a {
+    li {
         display: grid;
-        grid-template-columns: 44px minmax(0, 1fr);
-        align-items: center;
-        column-gap: 14px;
-        padding: 10px 14px 10px 10px;
+    }
+
+    a {
+        --object: clamp(76px, 15svh / var(--page-zoom, 1), 136px);
+
+        position: relative;
+        display: grid;
+        align-content: start;
+        justify-items: center;
+        gap: 3px;
+        padding: 12px 12px 16px;
         color: inherit;
+        text-align: center;
         text-decoration: none;
-        border-radius: var(--corner-medium);
+        border-radius: var(--corner-large);
         corner-shape: squircle;
-        transition: background-color var(--speed-fast) var(--ease-out);
     }
 
     a[data-accent="cyan"] {
@@ -376,81 +325,72 @@ const marks = {
         --accent: var(--color-violet);
     }
 
-    a:hover,
-    a:focus-visible {
-        background: color-mix(in srgb, var(--accent) 13%, transparent);
+    /* Each object's own light, in its page's voice. The page being read keeps it on */
+    a::before {
+        content: "";
+        position: absolute;
+        top: calc(var(--object) * -0.12);
+        left: 50%;
+        width: calc(var(--object) * 1.7);
+        aspect-ratio: 1;
+        background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 44%, transparent), transparent);
+        opacity: 0;
+        transform: translateX(-50%) scale(0.7);
+        transition:
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-slow) var(--ease-fluid);
+    }
+
+    a:is(:hover, :focus-visible, [aria-current="page"])::before {
+        opacity: 1;
+        transform: translateX(-50%);
     }
 
     a:focus-visible {
-        outline: 2px solid var(--accent, var(--color-cyan));
+        outline: 2px solid var(--accent);
         outline-offset: -2px;
     }
 
-    /* The icon. When the reader points at it, it brightens and glows in its page's voice, as the companions do
-       when the reader's light reaches them on the homepage */
-    .mark {
+    a img {
         position: relative;
-        display: grid;
-        place-items: center;
-        width: 44px;
-        height: 44px;
-    }
-
-    .mark::before {
-        content: "";
-        position: absolute;
-        inset: 0;
-        border-radius: 50%;
-        background: radial-gradient(circle, color-mix(in srgb, var(--accent) 34%, transparent), transparent 68%);
-        opacity: 0;
-        transform: scale(0.84);
-        transition:
-            opacity var(--speed-normal) var(--ease-out),
-            transform var(--speed-normal) var(--ease-spring);
-    }
-
-    .mark img {
-        position: relative;
-        width: 44px;
-        height: 44px;
+        width: var(--object);
+        height: var(--object);
+        margin-bottom: 10px;
         object-fit: contain;
-        filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.5));
-        transition:
-            filter var(--speed-normal) var(--ease-out),
-            transform var(--speed-normal) var(--ease-spring);
+        transition: transform var(--speed-slow) var(--ease-spring);
     }
 
-    a:hover .mark::before,
-    a:focus-visible .mark::before {
-        opacity: 1;
-        transform: scale(1);
+    :global(html:not([data-still])) a:is(:hover, :focus-visible) img {
+        transform: translateY(-6px) scale(1.12) rotate(-3deg);
     }
 
-    a:hover .mark img,
-    a:focus-visible .mark img {
-        filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.5)) brightness(1.16);
-    }
-
-    @media (hover: hover) and (pointer: fine) {
-        :global(html:not([data-still])) a:hover .mark img {
-            transform: scale(1.08);
+    /* The objects rise onto the shelf one after the other, all of them within a quarter of a second */
+    @starting-style {
+        .panel:not([hidden]) a img {
+            opacity: 0;
+            transform: translateY(22px) scale(0.86);
         }
     }
 
-    :global(html:not([data-still])) a:focus-visible .mark img {
-        transform: scale(1.08);
+    :global(html:not([data-still])) .panel:not([hidden]) li img {
+        transition:
+            opacity var(--speed-fast) var(--ease-out) calc(var(--i) * 12ms),
+            transform var(--speed-slow) var(--ease-spring) calc(var(--i) * 12ms);
     }
 
-    .text {
-        display: grid;
-        gap: 1px;
+    :global(html:not([data-still])) .panel:not([hidden]) a:is(:hover, :focus-visible) img {
+        transition-delay: 0ms;
     }
 
     .title {
+        position: relative;
+        max-width: 15em;
         font-size: var(--type-body);
-        font-weight: var(--weight-medium);
-        line-height: 1.3;
+        font-weight: var(--weight-semibold);
+        line-height: 1.22;
+        letter-spacing: var(--tracking-snug);
         color: var(--color-ink);
+        text-wrap: balance;
     }
 
     a[aria-current="page"] .title {
@@ -458,86 +398,47 @@ const marks = {
     }
 
     .line {
+        position: relative;
+        max-width: 24ch;
         font-size: var(--type-small);
-        line-height: 1.4;
-        color: rgb(195 200 230 / 0.78);
-        text-wrap: pretty;
+        line-height: 1.35;
+        color: var(--color-muted);
+        text-wrap: balance;
     }
 
-    /* The page being read: its station, lit beside its name, as the signal line lights it beside the page's title */
-    .here {
-        display: inline-block;
-        width: 10px;
-        height: 10px;
-        margin-left: 10px;
-        vertical-align: 0.06em;
-        box-sizing: border-box;
-        border: 2px solid var(--accent);
-        border-radius: 50%;
-        box-shadow:
-            0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent),
-            0 0 12px color-mix(in srgb, var(--accent) 60%, transparent);
-    }
-
-    :global(html[data-still]) .panel {
-        --shut: var(--shown);
-        --lift: none;
-        --fade: 0;
-    }
-
-    :global(html[data-still]) .trigger :global(.caret),
-    :global(html[data-still]) .scrim,
-    :global(html[data-still]) .mark::before,
-    :global(html[data-still]) .mark img,
-    :global(.site-header[data-instant]) .scrim,
-    :global(.site-header[data-instant]) .mark::before,
-    :global(.site-header[data-instant]) .mark img {
+    :global(.site-header[data-instant]) .panel,
+    :global(html[data-still]) .panel,
+    :global(html[data-still]) .panel :is(a::before, img),
+    :global(.site-header[data-instant]) .trigger :global(.caret),
+    :global(html[data-still]) .trigger :global(.caret) {
         transition: none;
     }
 
-    :global(html[data-still]) .mark::before,
-    :global(html[data-still]) a:is(:hover, :focus-visible) .mark::before,
-    :global(html[data-still]) .mark img,
-    :global(html[data-still]) a:is(:hover, :focus-visible) .mark img,
-    :global(.site-header[data-instant]) .mark::before,
-    :global(.site-header[data-instant]) a:is(:hover, :focus-visible) .mark::before,
-    :global(.site-header[data-instant]) .mark img,
-    :global(.site-header[data-instant]) a:is(:hover, :focus-visible) .mark img {
+    :global(html[data-still]) .panel,
+    :global(html[data-still]) .panel img {
         transform: none;
     }
 
-    /* On a phone the button shows its compass with the word kept for assistive technology, and the panel becomes a
-       sheet across nearly the whole width under the header, so every name and line keeps to one line */
-    /* Between a phone's sheet and a wide screen the button sits too far right for the panel to open rightward, and
-       with Playground beside Discover a button-anchored right edge can push the panel past the left edge on foldables */
-    @media (min-width: 641px) and (max-width: 1500px) {
-        .discover {
-            position: static;
-        }
-
+    @media (max-width: 1440px), (max-height: 820px) {
         .panel {
-            top: calc(100% - 6px);
-            left: auto;
-            right: var(--frame-inline);
-            transform-origin: top right;
-        }
-
-        .bridge {
-            top: 52px;
-            left: auto;
-            right: var(--frame-inline);
-            width: min(392px, calc(100vw - 2 * var(--page-margin)));
-            height: 24px;
+            --head: 62px;
         }
     }
 
+    @media (max-width: 1100px) {
+        .line {
+            display: none;
+        }
+
+        .title {
+            font-size: var(--type-small);
+        }
+    }
+
+    /* A phone: two in a row under a full wide header, all ten on one screen */
     @media (max-width: 640px) {
         .trigger {
             gap: 2px;
-        }
-
-        .trigger[data-active]::after {
-            inset: auto 8px 6px;
         }
 
         .trigger :global(.compass) {
@@ -553,35 +454,28 @@ const marks = {
             white-space: nowrap;
         }
 
-        /* The sheet hangs from the header here, across the screen, not from the button */
-        .discover {
-            position: static;
-        }
-
         .panel {
-            top: calc(100% - 6px);
-            left: 10px;
-            right: 10px;
-            width: auto;
-            padding: 6px;
-            transform-origin: top center;
+            --head: 58px;
+
+            right: 6px;
+            left: 6px;
+            padding: 8px 6px 14px;
         }
 
-        /* The sheet covers most of the screen, so the page under it steps further back */
-        .scrim {
-            background: rgb(2 3 14 / 0.72);
+        ul {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 2px;
         }
 
         a {
-            grid-template-columns: 40px minmax(0, 1fr);
-            column-gap: 12px;
-            padding: 11px 10px 11px 8px;
+            --object: clamp(66px, 9.6svh, 96px);
+
+            gap: 0;
+            padding: 8px 6px 10px;
         }
 
-        .mark,
-        .mark img {
-            width: 40px;
-            height: 40px;
+        a img {
+            margin-bottom: 6px;
         }
     }
 </style>

@@ -2,10 +2,10 @@
     display: grid;
     gap: 6px;
     min-width: 0;
-    padding: 12px;
+    max-width: 560px;
+    padding: 14px;
     color: var(--color-ink);
-    background: var(--color-night-2);
-    border: 1px solid var(--color-divider);
+    background: rgb(4 6 28 / 0.62);
     border-radius: var(--corner-large);
     corner-shape: squircle;
     overflow-wrap: anywhere;
@@ -32,10 +32,10 @@
     min-height: 44px;
     padding: 8px 12px;
     text-align: left;
-    border: 1px solid var(--color-divider);
+    background: rgb(160 190 255 / 0.1);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    font-size: var(--type-small);
+    font-size: var(--type-body);
 }
 
 .pg-poll-answer:enabled {
@@ -44,8 +44,8 @@
 
 .pg-poll-answer:enabled:hover,
 .pg-poll-answer[aria-pressed="true"] {
-    border-color: var(--color-cyan);
     color: var(--color-cyan-pale);
+    box-shadow: inset 0 0 0 1.5px var(--color-cyan);
 }
 
 .pg-poll-answer:focus-visible {

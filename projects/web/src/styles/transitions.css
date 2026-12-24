@@ -1,3 +1,134 @@
+/* From page to page. The header holds still: its name and its links keep their own names, set in Header.astro, and so does the light
+   under the current link, which slides to the next one. The painted object of a feature page flies to its new place, named for the
+   moment by PageTransitions.astro, which also turns the transitions on. The rest changes in about a quarter of a second, and never
+   holds up a click. The docs' sidebar may take the name docs-side to hold still between two docs pages */
+
+/* The page being left, while its picture is taken. See the pageswap handler in PageTransitions.astro */
+html[data-leaving] *,
+html[data-leaving] *::before,
+html[data-leaving] *::after {
+    animation-play-state: paused !important;
+    transition: none !important;
+    will-change: auto !important;
+}
+
+/* The next page takes presses from its first frame, also through the pictures still moving over it */
+::view-transition {
+    pointer-events: none;
+    background: var(--color-night);
+}
+
+::view-transition-group(*) {
+    animation-duration: 300ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The old page stays whole under the new one until that covers it, so nothing dips into the dark on the way */
+::view-transition-image-pair(*) {
+    isolation: auto;
+}
+
+::view-transition-old(*),
+::view-transition-new(*) {
+    mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+    animation: none;
+}
+
+::view-transition-new(root) {
+    animation: page-arrive 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Going on, the next page comes up from below, the way the message travels. Going back it comes down again */
+@keyframes page-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+}
+
+@keyframes page-return {
+    from {
+        opacity: 0;
+        transform: translateY(-12px);
+    }
+}
+
+@keyframes page-fade {
+    from {
+        opacity: 0;
+    }
+}
+
+html:active-view-transition-type(returning)::view-transition-new(root) {
+    animation-name: page-return;
+}
+
+/* Between two docs pages only the words change */
+html:active-view-transition-type(reading)::view-transition-new(root) {
+    animation: page-fade 160ms ease-out both;
+}
+
+/* These are the same on both pages, so both pictures stand and only their place may change */
+::view-transition-old(site-home),
+::view-transition-old(site-nav),
+::view-transition-old(site-here),
+::view-transition-old(docs-side),
+::view-transition-new(site-home),
+::view-transition-new(site-nav),
+::view-transition-new(site-here),
+::view-transition-new(docs-side) {
+    animation: none;
+}
+
+::view-transition-group(site-home),
+::view-transition-group(site-nav) {
+    z-index: 3;
+}
+
+::view-transition-group(site-here) {
+    z-index: 4;
+}
+
+::view-transition-group(discover-menu) {
+    z-index: 1;
+}
+
+::view-transition-old(discover-menu) {
+    animation: page-leave 180ms ease-in both;
+}
+
+@keyframes page-leave {
+    to {
+        opacity: 0;
+        transform: translateY(-16px);
+    }
+}
+
+::view-transition-group(page-object) {
+    z-index: 2;
+    animation-duration: 420ms;
+}
+
+::view-transition-old(page-object),
+::view-transition-new(page-object) {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    animation: none;
+}
+
+/* An object only one of the two pages shows leaves or comes with its page */
+::view-transition-old(page-object):only-child {
+    animation: page-leave 160ms ease-in both;
+}
+
+::view-transition-new(page-object):only-child {
+    animation: page-fade 200ms ease-out both;
+}
+
 /* While the next page is on its way, a signal runs along the top edge. It shows only when the wait is long enough
    to notice, so a fast navigation never flickers */
 html[data-navigating]::after {

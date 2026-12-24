@@ -1,135 +1,169 @@
-/* A small pill: the waves, then the pause or play mark for what a press does next */
+/* The switch: a word and a track of water with a knob on it */
 .motion {
+    position: relative;
     display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 6px;
-    height: 36px;
-    padding: 0 10px 0 8px;
-    color: var(--color-cyan);
-    background: rgb(70 227 239 / 0.06);
-    border: 1px solid rgb(70 227 239 / 0.45);
+    gap: 10px;
+    min-height: 44px;
+    padding: 0;
+    font-size: var(--type-body);
+    color: var(--color-muted);
+    cursor: pointer;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    cursor: pointer;
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
-        scale var(--speed-fast) var(--ease-spring);
-}
-
-/* Before the module script reconciles the visitor's choice, hold transitions so Still never animates into place */
-.motion:not([data-ready]),
-html[data-still] .motion {
-    transition: none;
-}
-
-html[data-still] .motion:not([data-ready]) {
-    color: var(--color-muted);
-    background: rgb(195 200 230 / 0.04);
-    border-color: rgb(195 200 230 / 0.45);
-    transition: none;
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .motion:hover {
-    background: rgb(70 227 239 / 0.12);
-    border-color: rgb(70 227 239 / 0.55);
+    color: var(--color-ink);
 }
 
 .motion:focus-visible {
-    outline: 2px solid var(--color-cyan);
-    outline-offset: 2px;
+    outline: 2px solid var(--accent, var(--color-cyan));
+    outline-offset: 3px;
 }
 
-/* The waves are longer than the icon. The window shows the middle and lets them flow in and out softly
-   at both sides, the way a signal passes through */
-.motion-waves {
+/* Both words share one place, so the header never moves when they change */
+.motion-words {
+    display: grid;
+    justify-items: end;
+}
+
+.motion-words > span {
+    grid-area: 1 / 1;
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-normal) var(--ease-fluid);
+}
+
+.motion[aria-checked="true"] .motion-word-off {
+    opacity: 0;
+    transform: translateY(8px);
+}
+
+.motion[aria-checked="false"] .motion-word-on {
+    opacity: 0;
+    transform: translateY(-8px);
+}
+
+.motion-track {
+    --track: var(--accent, var(--color-cyan));
+
     position: relative;
-    display: block;
     flex: none;
-    width: 20px;
-    height: 20px;
-    mask-image: linear-gradient(to right, transparent, #000 16%, #000 84%, transparent);
-    mask-repeat: no-repeat;
+    width: 54px;
+    height: 28px;
+    background: color-mix(in srgb, var(--track) 20%, #050820);
+    border-radius: var(--corner-round);
+    transition: background-color var(--speed-normal) var(--ease-out);
 }
 
-/* The waves at the icon's scale, 20 px for its 24 units, placed so the icon's first unit is the window's left edge */
+.motion:hover .motion-track {
+    background: color-mix(in srgb, var(--track) 32%, #050820);
+}
+
+.motion[aria-checked="false"] .motion-track {
+    --track: rgb(160 190 255);
+}
+
+.motion-water {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: var(--corner-round);
+}
+
 .motion-strip {
     position: absolute;
     top: 0;
-    left: -12.5px;
-    width: 45px;
-    height: 20px;
-    overflow: visible;
-}
-
-/* The wave rolls while motion is on, a slow travel of the crests from left to right. It waits until the
-   script reconciles the state, so a visit that chose Still never sees it move */
-.motion-wave {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-}
-
-.motion-strip {
-    animation: motion-roll 2.4s linear infinite paused;
+    left: 0;
+    width: 72px;
+    height: 28px;
+    animation: motion-roll 1.8s linear infinite paused;
 }
 
 .motion[data-ready][aria-checked="true"] .motion-strip {
     animation-play-state: running;
 }
 
-/* The two Fluxer waves ride in step, parallel as in the mark, so they never cross */
-.motion-wave-low {
-    opacity: 0.6;
-}
-
-/* One full period, 18 units of the 24 unit icon, 15 px, so the last frame is the first again */
-@keyframes motion-roll {
-    from {
-        transform: translateX(-15px);
-    }
-    to {
-        transform: translateX(0);
-    }
-}
-
-/* The mark for the next press, drawn in the waves' own stroke */
-.motion-next {
-    width: 11px;
-    height: 11px;
-}
-
-.motion[aria-checked="true"] .motion-play,
-.motion[aria-checked="false"] .motion-pause {
-    display: none;
-}
-
-.motion-pause {
+.motion-wave {
     fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
+    stroke: var(--track);
+    stroke-width: 2;
     stroke-linecap: round;
 }
 
-.motion-play {
-    fill: currentColor;
-    stroke: currentColor;
-    stroke-width: 1.4;
-    stroke-linejoin: round;
+.motion-wave-low {
+    opacity: 0.55;
 }
 
-/* Motion off: the waves stop where they are, keeping their shape so they still read as waves, and the
-   control goes quiet */
-.motion[aria-checked="false"] {
-    color: var(--color-muted);
-    background: rgb(195 200 230 / 0.04);
-    border-color: rgb(195 200 230 / 0.45);
+/* One period, 18 units of a picture drawn at its own size, so the last frame is the first again */
+@keyframes motion-roll {
+    from {
+        transform: translateX(-18px);
+    }
+    to {
+        transform: none;
+    }
 }
 
-.motion[aria-checked="false"]:hover {
-    color: var(--color-ink);
-    background: rgb(195 200 230 / 0.09);
-    border-color: rgb(195 200 230 / 0.65);
+/* Calm water, one straight line where the waves were */
+.motion-calm {
+    position: absolute;
+    top: 13px;
+    right: 9px;
+    left: 30px;
+    height: 2px;
+    background: rgb(195 200 230 / 0.75);
+    border-radius: 1px;
+    opacity: 0;
+}
+
+.motion[aria-checked="false"] .motion-strip {
+    display: none;
+}
+
+.motion[aria-checked="false"] .motion-calm {
+    opacity: 1;
+}
+
+.motion-knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 22px;
+    height: 22px;
+    background: var(--color-ink);
+    border-radius: 50%;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--track) 20%, #050820);
+    transition: transform var(--speed-normal) var(--ease-spring);
+}
+
+.motion[aria-checked="true"] .motion-knob {
+    transform: translateX(26px);
+}
+
+/* Before the script knows the visitor's choice nothing may slide, so Still never animates into place */
+.motion:not([data-ready]) *,
+html[data-still] .motion,
+html[data-still] .motion * {
+    transition: none;
+}
+
+/* The track speaks for itself where the row is full */
+@media (max-width: 1023px) {
+    .motion-words {
+        display: none;
+    }
+}
+
+@media (max-width: 420px) {
+    .motion-track {
+        width: 48px;
+    }
+
+    .motion[aria-checked="true"] .motion-knob {
+        transform: translateX(20px);
+    }
 }

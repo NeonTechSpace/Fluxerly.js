@@ -15,6 +15,8 @@ import {
     type RightTab,
 } from "./PlaygroundRenderers"
 
+import { tripAt, type PlaygroundTrip } from "./playground-trips"
+
 export type LogFilter = "info" | "all" | "warn" | "console"
 
 export interface InspectorFilterFloor {
@@ -47,6 +49,7 @@ interface WirePayloadSection {
 interface WirePayloadCardProps {
     readonly rowRef?: (node: HTMLDivElement | null) => void
     readonly level: "info" | "warn" | "error"
+    readonly trip?: number
     readonly animate?: boolean
     readonly isFocused?: boolean
     readonly focusSeq?: number
@@ -62,6 +65,7 @@ interface WirePayloadCardProps {
 function WirePayloadCard({
     rowRef,
     level,
+    trip,
     animate,
     isFocused,
     focusSeq,
@@ -80,6 +84,7 @@ function WirePayloadCard({
             ref={rowRef}
             className="pg-log-row"
             data-level={level}
+            data-trip={trip}
             data-animate={animate ? "true" : undefined}
             data-focused={isFocused ? "true" : undefined}
             data-focus-pulse={focusPulse}
@@ -143,12 +148,26 @@ function WirePayloadCard({
     )
 }
 
+/** Rows of one trip stand under the number and the message they belong to, the same number the channel shows */
+function TripHead({ trip, previous }: { readonly trip: PlaygroundTrip | undefined; readonly previous: PlaygroundTrip | undefined }) {
+    if (!trip || trip.id === previous?.id) return null
+    return (
+        <p className="pg-trip-head" data-trip={trip.id}>
+            <span className="pg-msg-number">{String(trip.id).padStart(2, "0")}</span>
+            <span>{trip.label}</span>
+        </p>
+    )
+}
+
 export interface PlaygroundInspectorProps {
     readonly baseId: string
     readonly rightTab: RightTab
     readonly still: boolean
     readonly consoleEntries: readonly SandboxConsoleEntry[]
     readonly telemetry: SandboxTelemetry
+    readonly trips?: readonly PlaygroundTrip[]
+    /** How many log lines came before the first one shown here */
+    readonly logBase?: number
     readonly runResetSeq: number
     readonly minAnimate: InspectorAnimateFloor
     readonly logFilter: LogFilter
@@ -172,6 +191,8 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
     still,
     consoleEntries,
     telemetry,
+    trips = [],
+    logBase = 0,
     runResetSeq,
     minAnimate,
     logFilter,
@@ -294,11 +315,14 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                 if (item.kind === "console") return item.entry.level === "warn" || item.entry.level === "error"
                 return item.record.level === "warn" || item.record.level === "error" || item.record.level === "fatal"
             }
-            // "info" default hides noisy SDK debug and trace frames while keeping info, warn, error, fatal and console.*
+            // "info" hides noisy SDK debug and trace frames while keeping info, warn, error, fatal and console.*
             if (item.kind === "console") return true
             return item.record.level !== "debug" && item.record.level !== "trace"
         })
     }, [mergedLogs, logFilter])
+
+    const tripOfLog = (item: MergedLogItem) =>
+        item.kind === "console" ? tripAt(trips, "console", item.entry.id) : tripAt(trips, "logs", logBase + item.index)
 
     return (
         <>
@@ -317,8 +341,8 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                         <div className="pg-logs-filter-bar" role="group" aria-label="Log Level Filters">
                             {(
                                 [
-                                    ["info", "Info+"],
                                     ["all", "All"],
+                                    ["info", "Info+"],
                                     ["warn", "Warn & Error"],
                                     ["console", "Console"],
                                 ] as const
@@ -336,29 +360,35 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                             ))}
                         </div>
                         <div className="pg-log-list">
-                            {visibleLogs.map((item) => {
+                            {visibleLogs.map((item, position) => {
+                                const trip = tripOfLog(item)
+                                const head = <TripHead trip={trip} previous={position > 0 ? tripOfLog(visibleLogs[position - 1]!) : undefined} />
                                 const sdkAnimateFloor = Math.max(minAnimate.sdkLogs, filterFloor.sdkLogs)
                                 const consoleAnimateFloor = Math.max(minAnimate.consoleId, filterFloor.consoleId)
                                 if (item.kind === "console") {
                                     const entry = item.entry
                                     return (
+                                        <Fragment key={`c-${entry.id}`}>
+                                        {head}
                                         <div
-                                            key={`c-${entry.id}`}
                                             className="pg-log-row"
                                             data-level={entry.level}
+                                            data-trip={trip?.id}
                                             data-animate={!still && entry.id >= consoleAnimateFloor ? "true" : undefined}
                                         >
                                             <span className="pg-log-tag">console.{entry.level}</span>
                                             <pre className="pg-log-text">{entry.text}</pre>
                                         </div>
+                                        </Fragment>
                                     )
                                 }
                                 const { record, index } = item
                                 const retrySummary = formatRetrySummary(record)
                                 const isFocused = focusedRequestId !== null && record.requestId === focusedRequestId
                                 return (
+                                    <Fragment key={`l-${index}`}>
+                                    {head}
                                     <div
-                                        key={`l-${index}`}
                                         ref={(node) => {
                                             if (record.requestId !== undefined) {
                                                 if (node) logRowRefs.current.set(record.requestId, node)
@@ -367,6 +397,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         }}
                                         className="pg-log-row"
                                         data-level={record.level}
+                                        data-trip={trip?.id}
                                         data-animate={!still && index >= sdkAnimateFloor ? "true" : undefined}
                                         data-focused={isFocused ? "true" : undefined}
                                         data-focus-pulse={
@@ -423,6 +454,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                             )}
                                         </div>
                                     </div>
+                                    </Fragment>
                                 )
                             })}
                             {visibleLogs.length === 0 && (
@@ -450,7 +482,9 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                         {telemetry.requests.length === 0 ? (
                             <p className="pg-empty">No REST requests sent yet. Send a command in # Channel</p>
                         ) : (
-                            telemetry.requests.map((req: SandboxRestEntry) => {
+                            telemetry.requests.map((req: SandboxRestEntry, position) => {
+                                const trip = tripAt(trips, "requests", req.index)
+                                const before = telemetry.requests[position - 1]
                                 const tone = statusToneForCode(req.status)
                                 const cardKey = `rest-${req.index}`
                                 const sections: WirePayloadSection[] = []
@@ -461,8 +495,10 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         ? `// Request\n${req.body}\n\n// Response\n${req.responseBody}`
                                         : (req.body ?? req.responseBody ?? "")
                                 return (
+                                    <Fragment key={req.index}>
+                                    <TripHead trip={trip} previous={before && tripAt(trips, "requests", before.index)} />
                                     <WirePayloadCard
-                                        key={req.index}
+                                        trip={trip?.id}
                                         rowRef={(node) => {
                                             if (req.requestId !== undefined) {
                                                 if (node) restRowRefs.current.set(req.requestId, node)
@@ -510,6 +546,7 @@ export const PlaygroundInspector = memo(function PlaygroundInspector({
                                         onToggle={() => onToggleRestRow(req.index)}
                                         onCopy={() => void copyCardJson(cardKey, copyPayload)}
                                     />
+                                    </Fragment>
                                 )
                             })
                         )}

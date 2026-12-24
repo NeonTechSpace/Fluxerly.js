@@ -1,5 +1,6 @@
 // Verified, runnable SDK presets executed on the real @neontechspace/fluxerly + createTestBot runtime
 import { starterBots, starterTemplates, starterTests, type StarterExample, type StarterTemplate } from "../../../sdk/src/internal/starter-data.ts"
+import { iconSrc, type IconName } from "../lib/art.ts"
 import type { SandboxMode } from "../playground-runtime/protocol"
 
 type CompleteBot = Exclude<StarterExample, "starter">
@@ -103,7 +104,7 @@ export default defineBot({
         ],
         code: `import { defineBot, describeError, errors } from "@neontechspace/fluxerly"
 
-// Click 403 in the channel bar, then send !announce
+// Choose Events, then 403, and send !announce
 export default defineBot({
     commands: {
         prefix: "!",
@@ -159,7 +160,7 @@ export default defineBot({
         ],
         code: `import { builders, colors, defineBot } from "@neontechspace/fluxerly"
 
-// Click 429 then !ping, then !status to see live recovery counters
+// Choose Events, then 429. Send !ping, then !status to see live recovery counters
 export default defineBot({
     commands: {
         prefix: "!",
@@ -257,7 +258,7 @@ export default defineBot({
         code: `import { Effect } from "effect"
 import { builders, colors, commands, defineBot, describeError } from "@neontechspace/fluxerly/effect"
 
-// Try clicking 403 then !ping to watch Effect.catch handle the typed failure
+// Choose Events, then 403, and send !ping to watch Effect.catch handle the typed failure
 export default defineBot({
     commands: {
         prefix: "!",
@@ -472,6 +473,35 @@ export const completeBotPresets = [
     { id: "reaction-roles", label: "Reaction Roles" },
     { id: "moderation", label: "Moderation" },
 ] as const satisfies readonly { id: CompleteBot; label: string }[]
+
+// The painted object each bot goes by, in the library, on the empty stage and beside its replies
+const presetIcons: Readonly<Record<string, IconName>> = {
+    commands: "commands-key",
+    results: "results-signpost",
+    resilience: "retry-loop",
+    embeds: "announce-megaphone",
+    effect: "effect-plug",
+    guards: "guard-shield",
+    collectors: "events-bell",
+    "small-bot": "neonflux-bot",
+    tickets: "support-lifebuoy",
+    welcome: "messages-plane",
+    "reaction-roles": "star-drop",
+    moderation: "errors-beacon",
+}
+
+export const presetIcon = (preset: { readonly id: string; readonly example?: string }): IconName =>
+    presetIcons[preset.example ?? preset.id] ?? "testing-flask"
+
+// The objects of the homepage's sky are cut at 320 pixels as well, the others at 160 and 640 only
+const midSized: ReadonlySet<IconName> = new Set(["announce-megaphone", "commands-key", "events-bell", "messages-plane", "star-drop"])
+
+/** Every width an object is cut at, so a screen takes the smallest file that is sharp on it */
+export const iconSrcset = (name: IconName): string =>
+    ([160, 320, 640] as const)
+        .filter((width) => width !== 320 || midSized.has(name))
+        .map((width) => `${iconSrc(name, width)} ${width}w`)
+        .join(", ")
 
 const guides: Record<CompleteBot, string> = {
     "small-bot": "Try !greet twice to see the cooldown, then switch to a moderator for !announce",

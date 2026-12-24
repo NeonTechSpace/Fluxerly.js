@@ -5,7 +5,7 @@ export async function checkPlaygroundTour({ site, openPage, report }) {
     try {
         await page.clock.install()
         await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
-        await page.locator(".pg[data-layout-ready] .pg-quick-chip").first().waitFor({ state: "attached" })
+        await page.locator(".pg[data-layout-ready] .pg-try-card:enabled").first().waitFor({ state: "attached" })
         // A slow tap can otherwise take longer than the tip delay and dismiss the tip itself
         await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
         await page.keyboard.press("Shift")
@@ -17,7 +17,7 @@ export async function checkPlaygroundTour({ site, openPage, report }) {
         }
         await advance()
         if (await tip.count()) return report("first visit tip covered the active channel", "Playground")
-        await page.locator(".pg-quick-chip").first().tap()
+        await page.locator(".pg-try-card").first().tap()
         await page.locator(".pg-chat-log .pg-msg-bot").first().waitFor()
         await advance()
         if (await tip.count()) return report("first visit tip intercepted a follow-up command", "Playground")
@@ -71,15 +71,29 @@ export async function checkCompleteBots({ site, openPage, report }) {
         await page.locator(".pg[data-layout-ready]").waitFor()
         const pane = (name) => page.locator(".pg-mobile-switcher").getByRole("button", { name, exact: true })
         await pane("Channel").click()
-        const bots = page.getByLabel("Complete Bots", { exact: true })
+        // The library is one step away behind the name of the bot in the editor
+        const library = page.locator(".pg-library-btn")
+        const openBot = async (name, language) => {
+            await library.click()
+            const shelf = page.getByRole("group", { name: "Complete Bots", exact: true })
+            await shelf.getByRole("button", { name: language, exact: true }).click()
+            await shelf.getByRole("button", { name, exact: true }).click()
+            await page.locator(".pg-library-btn", { hasText: name }).and(page.locator('[aria-busy="false"]')).waitFor()
+        }
         const channel = page.getByLabel("Simulated Channel", { exact: true })
         const persona = page.getByLabel("Send Message As", { exact: true })
-        const command = (text) => page.locator(".pg-quick-row").getByRole("button", { name: text, exact: true })
+        // The empty channel offers the commands on its stage, and the row under a conversation has them after that
+        const command = (text) =>
+            page
+                .locator(".pg-try-card, .pg-quick-chip")
+                .filter({ hasText: text })
+                .and(page.locator(":visible"))
+                .first()
         const reply = page.locator(".pg-chat-log .pg-msg-bot")
         const world = page.locator(".pg-world-btn")
         const history = page.locator(".pg-chat-log")
         await channel.waitFor()
-        if ((await bots.inputValue()) !== "tickets" || (await persona.inputValue()) !== "member")
+        if (!(await library.textContent()).includes("Tickets") || (await persona.inputValue()) !== "member")
             report("Linked ticket bot did not start as the requesting member", where)
         const lobby = await channel.inputValue()
         await command("!ticket").click()
@@ -109,8 +123,12 @@ export async function checkCompleteBots({ site, openPage, report }) {
         )
             report("Deleted ticket content stayed visible after returning to the lobby", where)
 
-        await page.getByLabel("Simulate Event").selectOption("60000")
-        await page.locator(".pg-world-event:enabled").waitFor()
+        await page.locator(".pg-events-btn").click()
+        await page
+            .getByRole("group", { name: "Simulate Event", exact: true })
+            .getByRole("button", { name: "Skip 1 Minute", exact: true })
+            .click()
+        await history.getByText("Advanced bot timers by 1 min").waitFor()
         await world.click()
         await page
             .locator(".pg-world-panel p")
@@ -127,20 +145,21 @@ export async function checkCompleteBots({ site, openPage, report }) {
         )
             report("World controls overflow the phone", where)
 
-        await bots.selectOption("reaction-roles-js")
+        await openBot("Reaction Roles", "JavaScript")
         const reaction = page.locator(".pg-reaction-pill")
         await reaction.waitFor()
         await reaction.click()
         await page.locator('.pg-reaction-pill[aria-pressed="true"]').waitFor()
         await world.click()
         await page.locator(".pg-world-panel dd span").filter({ hasText: "Notifications" }).waitFor()
-        await bots.selectOption("welcome-effect")
+        await openBot("Welcome", "Effect")
         await command("Member Joined").click()
         await reply.first().waitFor()
         if ((await reaction.count()) || (await page.locator(".pg-world-panel").count()))
             report("The next bot kept the previous inspector or panel", where)
 
         await pane("Code").click()
+        await page.locator(".pg-code-menu-btn").click()
         const [archive] = await Promise.all([
             page.waitForEvent("download"),
             page.getByRole("button", { name: "Download Starter (.zip)" }).click(),
@@ -148,6 +167,13 @@ export async function checkCompleteBots({ site, openPage, report }) {
         if (!archive.suggestedFilename().endsWith(".zip") || (await archive.failure()))
             report("The starter archive did not download", where)
         await archive.delete()
+
+        // A bot's name on the shelf below the studio opens it up there, for a finger as for the keyboard
+        await page.locator('.shelf-item a[href="#results"]').press("Enter")
+        await page.locator(".pg-library-btn", { hasText: "Results" }).waitFor()
+        await page.waitForFunction(() => scrollY < 2)
+        if (!(await page.locator(".pg-file-name").textContent()).includes("results.ts"))
+            report("A bot opened from the shelf leaves the last one in the editor", where)
     } finally {
         await context.close()
     }

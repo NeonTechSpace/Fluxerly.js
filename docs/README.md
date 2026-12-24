@@ -40,7 +40,7 @@
 
 ## Test a Fluxer bot in the browser
 
-1. In the Playground, select **Complete Bots** and **Tickets**. Choose **Run** and send `!ticket` as **Member**
+1. In the Playground, open the list of bots and select **Tickets** under **Complete Bots**. Choose **Run** and send `!ticket` as **Member**
 2. Open **World** to check [who can see the ticket](https://fluxerly.neontechspace.com/docs/examples/#support-tickets). The requester and staff should see it. **Other Member** should have no access
 3. Return to **Chat**, select the ticket channel and send `!close`. Open **Share** to replay the session or choose **Download Tests** to keep a regression test
 

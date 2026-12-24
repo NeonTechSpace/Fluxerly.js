@@ -1,8 +1,14 @@
 // Shared storage keys, viewport breakpoints and clamped preference parsers for the Playground pane layout
 export type PanePref = "1" | "2" | "3"
 
-export const narrowViewportQuery = "(max-width: 1080px)"
-export const wideTriPaneQuery = "(min-width: 1840px) and (min-aspect-ratio: 4/5)"
+// An upright tablet or monitor: The code stands above what it does, across the whole width
+export const tallQuery = "(min-width: 700px) and (min-height: 960px) and (max-aspect-ratio: 799/1000)"
+// A phone, or a tablet with no room for two views: One view at a time. Exactly the screens up to 1080 px that aren't tall
+export const narrowViewportQuery =
+    "(max-width: 699px), (max-width: 1080px) and (max-height: 959px), (max-width: 1080px) and (min-aspect-ratio: 7991/10000)"
+// Room for the inspector beside the channel, side by side with the code or below it. playground.css repeats these three
+export const wideTriPaneQuery =
+    "(min-width: 1600px) and (min-aspect-ratio: 7991/10000), (min-width: 1000px) and (min-height: 1200px) and (max-aspect-ratio: 799/1000)"
 
 export const layoutStorageKey = "fluxerly.playground.layout.v1"
 export const splitStorageKey = "fluxerly.playground.split.v1"
@@ -21,6 +27,11 @@ export const maxWideSplitPct = maxTriCombinedPct - minTriPanePct
 
 export function clampSplit(value: number, min = minSplitPct, max = maxSplitPct): number {
     return Math.round(Math.max(min, Math.min(max, value)) * 10) / 10
+}
+
+// The channel's share of the row it splits with the inspector on a tall screen, from the same two stored widths
+export function tallChannelPct(wideSplitPct: number, wideMidPct: number): number {
+    return Math.round((wideMidPct / (100 - wideSplitPct)) * 1000) / 10
 }
 
 export function parseStoredPanePref(raw: string | null): PanePref | null {

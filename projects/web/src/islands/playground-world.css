@@ -1,169 +1,177 @@
-.pg-world-select {
-    min-width: 0;
-    max-width: none;
-    font-family: inherit;
-    text-overflow: ellipsis;
-    border-color: var(--color-divider);
-}
-
-.pg-world-select:disabled {
-    cursor: default;
-    color: var(--color-faint);
-}
-
-.pg-bots-picker {
-    flex: none;
-    width: min(154px, 46%);
-    color: var(--color-cyan-pale);
-    font-weight: var(--weight-medium);
-    border-color: rgb(70 227 239 / 0.4);
-}
-
-.pg-bots-picker[data-active] {
-    background-color: rgb(70 227 239 / 0.14);
-    border-color: var(--color-cyan);
-}
-
-.pg-world-bar,
-.pg-world-note {
+/* The channel's own bar: where the message goes, what else can happen, and the community behind it */
+.pg-world-bar {
+    position: relative;
+    z-index: 10;
     display: flex;
     flex: none;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border-bottom: 1px solid rgb(160 190 255 / 0.16);
-    background-color: rgb(4 6 24 / 0.56);
+    gap: 2px;
+    padding: 0 10px 0 6px;
 }
 
-.pg-world-note {
-    justify-content: space-between;
-    font-size: var(--type-small);
-    color: var(--color-gold);
-    padding-left: 14px;
+.pg-right-head > .pg-world-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: -12px;
+    padding: 0;
 }
 
-.pg-world-room {
-    flex: 1 1 0;
+.pg-world-room,
+.pg-world-select.pg-world-room:disabled {
+    flex: 0 1 auto;
+    margin-right: auto;
+    font-size: var(--type-lead);
+    font-weight: var(--weight-semibold);
+    color: var(--color-ink);
 }
 
-.pg-world-event {
-    width: 82px;
+span.pg-world-room {
+    padding: 8px 12px;
 }
 
-.pg-world-btn {
-    flex: none;
-    min-height: 44px;
-    width: 62px;
-    border-radius: var(--corner-medium);
-    corner-shape: squircle;
-    border: 1px solid rgb(165 124 255 / 0.36);
-    background-color: rgb(165 124 255 / 0.1);
-    color: var(--color-violet-mist);
+.pg-events-btn[data-armed="true"],
+.pg-events-btn[data-armed="true"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
+    font-weight: var(--weight-semibold);
+    color: var(--color-night);
+    background-color: var(--color-gold);
+}
+
+.pg-events-panel {
+    max-height: min(480px, 58cqh, calc(100svh - 240px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(160 190 255 / 0.25) transparent;
+}
+
+/* On a phone the panel hangs from the whole bar, since the button stands too far from the edge for it */
+@container (max-width: 420px) {
+    .pg-events {
+        position: static;
+    }
+
+    .pg-events-panel {
+        right: 4px;
+    }
+}
+
+.pg-events-name {
+    margin: 0;
+    padding: 12px 12px 4px;
     font-size: var(--type-small);
     font-weight: var(--weight-medium);
-    cursor: pointer;
-    transition: border-color var(--speed-fast) var(--ease-out);
+    color: var(--color-faint);
 }
 
-.pg-world-btn:is(:hover, [aria-expanded="true"]) {
-    border-color: var(--color-violet-pale);
+.pg-events-name:first-child {
+    padding-top: 4px;
+}
+
+.pg-event-btn,
+.pg-fault-btn {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: var(--type-body);
+    font-weight: var(--weight-medium);
+    color: var(--color-ink);
+    text-align: left;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    cursor: pointer;
+    transition: background-color var(--speed-fast) var(--ease-out);
+}
+
+:is(.pg-event-btn, .pg-fault-btn):hover:not(:disabled) {
+    background-color: rgb(160 190 255 / 0.1);
+}
+
+:is(.pg-event-btn, .pg-fault-btn):disabled {
+    color: var(--color-faint);
+}
+
+.pg-fault-btn b {
+    min-width: 3ch;
+    font-family: var(--font-mono);
+    font-weight: var(--weight-semibold);
+    color: var(--color-gold);
+}
+
+.pg-fault-btn[data-armed="true"],
+.pg-fault-btn[data-armed="true"]:hover:not(:disabled) {
+    color: var(--color-night);
+    background-color: var(--color-gold);
+}
+
+.pg-fault-btn[data-armed="true"] b {
+    color: inherit;
 }
 
 .pg-world-panel {
     flex: 1 1 0;
     min-height: 0;
-    padding: 14px 16px;
-    color: var(--color-muted);
-    font-size: var(--type-small);
+    padding: 14px 24px 22px 18px;
     overflow: auto;
+    font-size: var(--type-body);
+    color: var(--color-muted);
     overflow-wrap: anywhere;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    scrollbar-color: var(--color-divider) transparent;
+    scrollbar-color: rgb(160 190 255 / 0.25) transparent;
 }
 
 .pg-world-panel h2 {
     margin: 0 0 8px;
-    color: var(--color-ink);
-    font-size: var(--type-body);
+    font-size: var(--type-title);
     font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-snug);
+    color: var(--color-ink);
 }
 
 .pg-world-panel dl,
 .pg-world-rights {
-    margin: 0 0 18px;
+    margin: 0 0 28px;
 }
 
 .pg-world-panel dl > div {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 8px;
+    gap: 4px 12px;
     padding: 6px 0;
-    border-bottom: 1px solid rgb(160 190 255 / 0.14);
 }
 
 .pg-world-panel dt {
-    flex: 1 1 110px;
-    color: var(--color-cyan-pale);
+    flex: 1 1 130px;
+    font-weight: var(--weight-medium);
+    color: var(--color-ink-soft);
 }
 
 .pg-world-panel dd,
 .pg-world-rights {
     display: flex;
-    flex: 3 1 150px;
+    flex: 3 1 180px;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 6px;
     margin-inline-start: 0;
 }
 
 .pg-world-panel span {
-    padding: 2px 6px;
+    padding: 2px 9px;
+    font-size: var(--type-small);
+    color: var(--color-violet-mist);
+    background: rgb(165 124 255 / 0.22);
     border-radius: var(--corner-small);
     corner-shape: squircle;
-    color: var(--color-violet-mist);
-    background: rgb(165 124 255 / 0.12);
 }
 
 .pg-world-panel span[data-current] {
-    color: var(--color-cyan-pale);
-    background: rgb(70 227 239 / 0.16);
+    color: var(--color-night);
+    background: var(--color-cyan);
 }
 
-.pg-world-denied {
+.pg-chat-log > .pg-world-denied {
     color: var(--color-gold);
-}
-
-.pg-channel-view > [hidden] {
-    display: none;
-}
-
-.pg-persona-select:has(option[value="outsider"]) {
-    font-family: inherit;
-    padding-right: 22px;
-}
-
-@container (max-width: 334px) {
-    .pg-world-bar {
-        gap: 4px;
-        padding-inline: 5px;
-    }
-
-    .pg-world-event {
-        width: 76px;
-    }
-
-    .pg-world-room {
-        padding-inline: 6px 21px;
-    }
-
-    .pg-world-btn {
-        width: 54px;
-    }
-}
-
-@media (max-height: 480px) and (max-width: 1080px) {
-    .pg-right-pane:has(.pg-channel-view:not([hidden]) .pg-world-bar) {
-        min-height: 364px;
-    }
 }

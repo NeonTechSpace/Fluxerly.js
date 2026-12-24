@@ -59,7 +59,7 @@ const fluxerlyEditorTheme = EditorView.theme(
             fontFamily: "var(--font-mono)",
             fontVariantLigatures: "none",
             fontFeatureSettings: '"calt" 0, "liga" 0',
-            lineHeight: "1.6",
+            lineHeight: "1.7",
             overflow: "auto",
             scrollbarWidth: "thin",
             scrollbarColor: "rgb(160 190 255 / 0.25) transparent",
@@ -74,9 +74,9 @@ const fluxerlyEditorTheme = EditorView.theme(
             color: "var(--color-faint)",
         },
         ".cm-gutters": {
-            backgroundColor: "#050820",
-            color: "var(--color-faint)",
-            borderRight: "1px solid rgb(160 190 255 / 0.1)",
+            backgroundColor: "#04061c",
+            color: "rgb(154 161 198 / 0.72)",
+            borderRight: "0",
             paddingRight: "6px",
             zIndex: "2",
         },
@@ -95,10 +95,10 @@ const fluxerlyEditorTheme = EditorView.theme(
             minWidth: "32px",
         },
         ".cm-activeLine": {
-            backgroundColor: "rgb(70 227 239 / 0.05)",
+            backgroundColor: "rgb(160 190 255 / 0.05)",
         },
         ".cm-activeLineGutter": {
-            backgroundColor: "rgb(70 227 239 / 0.08)",
+            backgroundColor: "transparent",
             color: "#c8fbff",
         },
         ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
@@ -167,6 +167,33 @@ const fallbackCompletions: readonly Completion[] = [
 
 const setTsDiagnosticsEffect = StateEffect.define<readonly TsDiagnostic[]>()
 const setRuntimeErrorLineEffect = StateEffect.define<number | null>()
+const setLitEffect = StateEffect.define<CodeEditorLit | null>()
+
+// The lines that answer the message under way. They light up once and keep a quiet mark until the next message
+const litLinesField = StateField.define<DecorationSet>({
+    create: () => Decoration.none,
+    update(decorations, tr) {
+        for (const effect of tr.effects) {
+            if (!effect.is(setLitEffect)) continue
+            const lit = effect.value
+            const { doc } = tr.state
+            if (!lit || lit.to > doc.length) return Decoration.none
+            const first = doc.lineAt(lit.from).number
+            const last = doc.lineAt(lit.to).number
+            const phase = lit.seq % 2 ? "a" : "b"
+            return Decoration.set(
+                Array.from({ length: last - first + 1 }, (_, index) =>
+                    Decoration.line({
+                        class: "cm-lit",
+                        attributes: { "data-phase": phase, style: `--lit-line:${Math.min(index, 14)}` },
+                    }).range(doc.line(first + index).from),
+                ),
+            )
+        }
+        return tr.docChanged ? Decoration.none : decorations
+    },
+    provide: (field) => EditorView.decorations.from(field),
+})
 
 class DiagnosticDotMarker extends GutterMarker {
     readonly severity: "error" | "warning" | "spacer"
@@ -392,11 +419,19 @@ export interface CodeEditorJumpTarget {
     readonly seq: number
 }
 
+/** The span of code at work, with a number that is new for each message */
+export interface CodeEditorLit {
+    readonly from: number
+    readonly to: number
+    readonly seq: number
+}
+
 interface CodeEditorProps {
     readonly value: string
     readonly filename?: string
     readonly wordWrap?: boolean
     readonly runtimeErrorLine?: number | null
+    readonly lit?: CodeEditorLit | null
     readonly onChange: (next: string, syntaxTopNode?: ReturnType<typeof syntaxTree>["topNode"]) => void
     readonly onRunShortcut: () => void
     readonly onDiagnosticsChange?: (diagnostics: readonly TsDiagnostic[]) => void
@@ -409,6 +444,7 @@ export default function CodeEditor({
     filename = "bot.ts",
     wordWrap = false,
     runtimeErrorLine = null,
+    lit = null,
     onChange,
     onRunShortcut,
     onDiagnosticsChange,
@@ -601,6 +637,7 @@ export default function CodeEditor({
                 fluxerlyEditorTheme,
                 wrapCompartment.of(wordWrapRef.current ? EditorView.lineWrapping : []),
                 tsDiagnosticDecorationsField,
+                litLinesField,
                 tooltips({ parent: document.body }),
                 autocompletion({
                     override: [completionSource],
@@ -752,6 +789,19 @@ export default function CodeEditor({
             effects: setRuntimeErrorLineEffect.of(runtimeErrorLine),
         })
     }, [runtimeErrorLine])
+
+    // Light the lines that answer a message, and bring them into view unless someone is typing there. Only the editor's own
+    // scroll moves, CodeMirror's scrollIntoView would move the page with it
+    useEffect(() => {
+        const view = viewRef.current
+        if (!view) return
+        view.dispatch({ effects: setLitEffect.of(lit) })
+        const { scrollDOM } = view
+        if (!lit || lit.to > view.state.doc.length || view.hasFocus || scrollDOM.clientHeight === 0) return
+        const { top } = view.lineBlockAt(lit.from)
+        if (top >= scrollDOM.scrollTop && top < scrollDOM.scrollTop + scrollDOM.clientHeight - 120) return
+        scrollDOM.scrollTo({ top: Math.max(0, top - 60), behavior: document.documentElement.hasAttribute("data-still") ? "instant" : "smooth" })
+    }, [lit])
 
     // Sync external value or filename changes (preset switches, reset, shared URL load) without bypassing typing debounce
     useEffect(() => {

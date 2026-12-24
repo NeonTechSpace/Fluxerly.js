@@ -14,7 +14,10 @@ import {
 } from "react"
 import {
     ArrowClockwiseIcon,
+    CaretDownIcon,
+    ChatCircleIcon,
     CheckIcon,
+    CodeIcon,
     CopyIcon,
     DownloadSimpleIcon,
     EraserIcon,
@@ -23,16 +26,14 @@ import {
     LightningIcon,
     PaperPlaneTiltIcon,
     PlayIcon,
-    PlugsIcon,
+    PulseIcon,
     ShareNetworkIcon,
-    SlidersHorizontalIcon,
-    TerminalWindowIcon,
-    TextAlignLeftIcon,
     WarningCircleIcon,
     XIcon,
 } from "../lib/icons"
 import { getExperience, subscribeExperience } from "../lib/experience"
-import { playgroundPrompts } from "../lib/playground-commands"
+import { handlerSpan, playgroundPrompts } from "../lib/playground-commands"
+import { iconSrc } from "../lib/art"
 import {
     containsPlaygroundSecret,
     decodeShareState,
@@ -58,6 +59,8 @@ import {
     parseStoredWideSplits,
     resolveEffectivePanes,
     splitStorageKey,
+    tallChannelPct,
+    tallQuery,
     wideInspectorSplitStorageKey,
     wideSplitStorageKey,
     wideTriPaneQuery,
@@ -76,7 +79,7 @@ import type {
     SandboxTelemetry,
     SandboxToParentMessage,
 } from "../playground-runtime/protocol"
-import CodeEditor, { type CodeEditorJumpTarget } from "./CodeEditor"
+import CodeEditor, { type CodeEditorJumpTarget, type CodeEditorLit } from "./CodeEditor"
 import type { TsChannel, TsDiagnostic } from "../playground-ts/protocol"
 import { playgroundTsClient, type TsClientStatus } from "./ts-client"
 import {
@@ -85,11 +88,14 @@ import {
     loadCompleteBotPreset,
     loadCompleteBotTest,
     playgroundPresets,
+    presetIcon,
     type PlaygroundPreset,
     type PlaygroundQuickPrompt,
 } from "./playground-presets"
 import { channelView, describeWorldChanges, personaLabels, type ServerAction } from "../lib/playground-world"
-import { CompleteBotPicker, WorldBar, WorldInspector } from "./PlaygroundWorld"
+import { closeTrip, freshLogs, openTrip, type PlaygroundTrip } from "./playground-trips"
+import { usePopover } from "./playground-popover"
+import { BotLibrary, EventsPanel, RoomSelect, WorldInspector } from "./PlaygroundWorld"
 import {
     PlaygroundInspector,
     type InspectorAnimateFloor,
@@ -316,6 +322,7 @@ export default function Playground({
     const [arrivalSettled, setArrivalSettled] = useState(false)
     const [narrowViewport, setNarrowViewport] = useState(false)
     const [wideViewport, setWideViewport] = useState(false)
+    const [tall, setTall] = useState(false)
     const [panePref, setPanePref] = useState<PanePref>("3")
     const [layoutReady, setLayoutReady] = useState(false)
     const effectivePanes = resolveEffectivePanes(panePref, narrowViewport, wideViewport)
@@ -381,9 +388,17 @@ export default function Playground({
     const [zipBusy, setZipBusy] = useState(false)
     const [sending, setSending] = useState(false)
     const [armedFault, setArmedFault] = useState<ArmedFaultKind | null>(null)
-    const [faultMenuOpen, setFaultMenuOpen] = useState(false)
-    const faultMenuRef = useRef<HTMLDivElement>(null)
-    const faultTriggerRef = useRef<HTMLButtonElement>(null)
+    const { open: libraryOpen, setOpen: setLibraryOpen, wrapRef: libraryRef, triggerRef: libraryTriggerRef } = usePopover()
+    const { open: codeMenuOpen, setOpen: setCodeMenuOpen, wrapRef: codeMenuRef, triggerRef: codeMenuTriggerRef } = usePopover()
+    const { open: eventsOpen, setOpen: setEventsOpen, wrapRef: eventsRef, triggerRef: eventsTriggerRef } = usePopover()
+    const [trips, setTrips] = useState<readonly PlaygroundTrip[]>([])
+    const [logBase, setLogBase] = useState(0)
+    const [lit, setLit] = useState<CodeEditorLit | null>(null)
+    const activeTripRef = useRef<number | undefined>(undefined)
+    const tripSeqRef = useRef(0)
+    // Every line and entry seen since the bot started, counted here because the sandbox sends only the newest ones
+    const seenRef = useRef({ logs: [] as SandboxTelemetry["logs"], logCount: 0, consoleId: 0 })
+    const showBotAfterRunRef = useRef(false)
 
     const [rightTab, setRightTab] = useState<RightTab>("channel")
     const [inspectorTab, setInspectorTab] = useState<InspectorTab>("logs")
@@ -401,11 +416,11 @@ export default function Playground({
     const [latestBotReplyId, setLatestBotReplyId] = useState<number | null>(null)
     const [resetSpinSeq, setResetSpinSeq] = useState<number | null>(null)
     const [presetSeq, setPresetSeq] = useState<number | null>(null)
-    const [tryCascadeSeq, setTryCascadeSeq] = useState<number | null>(1)
-    const tryCascadeSeqRef = useRef(1)
+    const [tryCascadeSeq, setTryCascadeSeq] = useState<number | null>(null)
+    const tryCascadeSeqRef = useRef(0)
     const [minAnimateChatId, setMinAnimateChatId] = useState(0)
     const [minAnimateInspector, setMinAnimateInspector] = useState<InspectorAnimateFloor>(initialInspectorAnimateFloor)
-    const [logFilter, setLogFilter] = useState<LogFilter>("info")
+    const [logFilter, setLogFilter] = useState<LogFilter>("all")
     const [inspectorFilterFloor, setInspectorFilterFloor] = useState<InspectorFilterFloor>({ sdkLogs: 0, consoleId: 0 })
     const [expandedRest, setExpandedRest] = useState<Record<number, boolean>>({})
     const [expandedGateway, setExpandedGateway] = useState<Record<number, boolean>>({})
@@ -504,6 +519,7 @@ export default function Playground({
     const wideViewportRef = useRef(wideViewport)
     const singlePaneRef = useRef(singlePane)
     const wideTriPaneRef = useRef(wideTriPane)
+    const tallRef = useRef(tall)
     const panePrefRef = useRef(panePref)
     const splitPctRef = useRef(splitPct)
     const wideSplitPctRef = useRef(wideSplitPct)
@@ -550,6 +566,7 @@ export default function Playground({
     telemetryRef.current = telemetry
     consoleEntriesRef.current = consoleEntries
     stillRef.current = still
+    tallRef.current = tall
     lastReqIndexRef.current = telemetry.requests.at(-1)?.index ?? 0
     rateLimitWaitsRef.current = telemetry.counters.rateLimitWaits
 
@@ -635,7 +652,9 @@ export default function Playground({
     }, [])
 
     const appendChat = useCallback((items: readonly ChatItem[]) => {
-        setChat((previous) => [...previous, ...items].slice(-maxChatItems))
+        const trip = activeTripRef.current
+        const tagged = trip === undefined ? items : items.map((item) => ({ trip, ...item }))
+        setChat((previous) => [...previous, ...tagged].slice(-maxChatItems))
     }, [])
 
     const reportWorldChanges = useCallback(
@@ -653,12 +672,55 @@ export default function Playground({
         [appendChat],
     )
 
-    const closeFaultMenu = useCallback((restoreFocus = false) => {
-        const focusInside = Boolean(faultMenuRef.current?.contains(document.activeElement))
-        setFaultMenuOpen(false)
-        if (restoreFocus && focusInside) {
-            faultTriggerRef.current?.focus()
-        }
+    const noteLogs = useCallback((next: SandboxTelemetry) => {
+        const seen = seenRef.current
+        const fresh = freshLogs(seen.logs, next.logs)
+        seen.logs = next.logs
+        seen.logCount += fresh
+        setLogBase(seen.logCount - next.logs.length)
+        return next.logs.slice(next.logs.length - fresh)
+    }, [])
+
+    const beginTrip = useCallback((label: string, cause?: Parameters<typeof handlerSpan>[1]) => {
+        const id = ++tripSeqRef.current
+        activeTripRef.current = id
+        const seen = seenRef.current
+        const start = { id, label, request: lastReqIndexRef.current + 1, log: seen.logCount, console: seen.consoleId + 1 }
+        setTrips((current) => openTrip(current, start))
+        const code = latestCodeRef.current
+        const span = cause && handlerSpan(code, cause, syntaxTopNodeRef.current?.code === code ? syntaxTopNodeRef.current.node : undefined)
+        setLit(span ? { ...span, seq: id } : null)
+        return id
+    }, [])
+
+    const endTrip = useCallback(
+        (next: SandboxTelemetry, sent: SandboxTelemetry["requests"], outcome: { readonly failed: boolean; readonly retried: boolean }) => {
+            const lines = noteLogs(next)
+            const id = activeTripRef.current
+            activeTripRef.current = undefined
+            if (id === undefined) return
+            const seen = seenRef.current
+            setTrips((current) =>
+                closeTrip(current, id, {
+                    ...outcome,
+                    sent,
+                    lines,
+                    request: (next.requests.at(-1)?.index ?? 0) + 1,
+                    log: seen.logCount,
+                    console: seen.consoleId + 1,
+                }),
+            )
+        },
+        [noteLogs],
+    )
+
+    const clearTrips = useCallback(() => {
+        activeTripRef.current = undefined
+        tripSeqRef.current = 0
+        seenRef.current = { logs: [], logCount: 0, consoleId: 0 }
+        setTrips([])
+        setLogBase(0)
+        setLit(null)
     }, [])
 
     const activePreset: PlaygroundPreset = getPreset(presetId)
@@ -774,6 +836,7 @@ export default function Playground({
     useEffect(() => {
         const narrowMedia = window.matchMedia(narrowViewportQuery)
         const wideMedia = window.matchMedia(wideTriPaneQuery)
+        const tallMedia = window.matchMedia(tallQuery)
         try {
             const savedLayout = parseStoredPanePref(window.localStorage.getItem(layoutStorageKey))
             if (savedLayout !== null) {
@@ -836,6 +899,7 @@ export default function Playground({
             wideTriPaneRef.current = nextWideTri
             setNarrowViewport(nextNarrow)
             setWideViewport(nextWide)
+            setTall(tallMedia.matches)
             if (
                 (nextWideTri && inspectorTabRef.current === "logs") ||
                 (!nextWideTri && !nextSingle && rightTabRef.current === "logs")
@@ -859,6 +923,7 @@ export default function Playground({
         setLayoutReady(true)
         narrowMedia.addEventListener("change", onViewportChange)
         wideMedia.addEventListener("change", onViewportChange)
+        tallMedia.addEventListener("change", onViewportChange)
         syncQuickOverflow()
         void document.fonts?.ready.then(syncQuickOverflow)
         const quickObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncQuickOverflow) : null
@@ -867,6 +932,7 @@ export default function Playground({
             quickObserver?.disconnect()
             narrowMedia.removeEventListener("change", onViewportChange)
             wideMedia.removeEventListener("change", onViewportChange)
+            tallMedia.removeEventListener("change", onViewportChange)
         }
     }, [syncQuickOverflow])
 
@@ -893,22 +959,6 @@ export default function Playground({
             setConfirmReset(false)
         }
     }, [confirmReset, hasEditsFromPreset])
-
-    useEffect(() => {
-        if (!faultMenuOpen) return
-        const onPointerDown = (event: PointerEvent) => {
-            if (!faultMenuRef.current?.contains(event.target as Node)) setFaultMenuOpen(false)
-        }
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") closeFaultMenu(true)
-        }
-        document.addEventListener("pointerdown", onPointerDown)
-        document.addEventListener("keydown", onKeyDown)
-        return () => {
-            document.removeEventListener("pointerdown", onPointerDown)
-            document.removeEventListener("keydown", onKeyDown)
-        }
-    }, [closeFaultMenu, faultMenuOpen])
 
     const logsCount = consoleEntries.length + telemetry.logs.length
     const restCount = telemetry.requests.length
@@ -1096,7 +1146,6 @@ export default function Playground({
         setRunning(false)
         setSending(false)
         setArmedFault(null)
-        setFaultMenuOpen(false)
         setLatestBotReplyId(null)
 
         const runtimeUrl = runtimeUrlForChannel(sdkChannel, { stableRuntimeUrl, nightlyRuntimeUrl })
@@ -1333,6 +1382,7 @@ export default function Playground({
                 for (const edit of edits) editMap.set(edit.id, edit)
             }
             const deletedSet = new Set(deletedIds ?? [])
+            const trip = activeTripRef.current
             const additions: ChatItem[] = replies.map((reply) => {
                 const edit = editMap.get(reply.id)
                 const isDeleted = deletedSet.has(reply.id)
@@ -1343,6 +1393,7 @@ export default function Playground({
                     id: chatSeqRef.current++,
                     messageId: reply.id,
                     channelId: reply.channelId,
+                    ...(trip === undefined ? {} : { trip }),
                     kind: "bot",
                     author: reply.author,
                     text: isDeleted ? "Message deleted" : (edit?.content ?? reply.content),
@@ -1458,9 +1509,9 @@ export default function Playground({
             setInteractive(false)
             setRunError(null)
             setArmedFault(null)
-            setFaultMenuOpen(false)
             setConsoleEntries([])
             setChat([])
+            clearTrips()
             setLatestBotReplyId(null)
             setRunResetSeq((seq) => seq + 1)
             setExpandedRest({})
@@ -1485,7 +1536,7 @@ export default function Playground({
             postToSandbox({ type: "run", runId, code: targetCode, mode: targetMode })
             watchRun(runId)
         },
-        [clearConversation, postToSandbox, watchRun],
+        [clearConversation, clearTrips, postToSandbox, watchRun],
     )
 
     const triggerRun = useCallback(
@@ -1530,6 +1581,7 @@ export default function Playground({
             const requestId = ++reqSeqRef.current
             const chatId = chatSeqRef.current++
             activeSayIdRef.current = requestId
+            beginTrip(content, { message: content })
             pendingSayRef.current = {
                 content,
                 chatId,
@@ -1546,7 +1598,7 @@ export default function Playground({
             appendChat([{ id: chatId, kind: "user", author, text: content, channelId: target }])
             postToSandbox({ type: "say", requestId, content, persona: sender, ...(destination && sender !== "dm" ? { channelId: destination } : {}) })
         },
-        [appendChat, emitSignal, postToSandbox],
+        [appendChat, beginTrip, emitSignal, postToSandbox],
     )
 
     const postEvent = useCallback(
@@ -1556,6 +1608,7 @@ export default function Playground({
             const content = action.type === "clock"
                 ? `Advanced bot timers by ${action.ms / 60_000} min`
                 : `${personaLabels[sender]} joined the server`
+            beginTrip(content, action.type === "emit" ? { event: "guildMemberAdd" } : undefined)
             pendingSayRef.current = {
                 action,
                 content,
@@ -1568,7 +1621,7 @@ export default function Playground({
             emitSignal("send")
             postToSandbox(action.type === "emit" ? { ...action, requestId, persona: sender } : { ...action, requestId })
         },
-        [armedFault, emitSignal, postToSandbox],
+        [armedFault, beginTrip, emitSignal, postToSandbox],
     )
 
     const advanceReplay = useCallback(
@@ -1595,6 +1648,7 @@ export default function Playground({
             else if (request.type === "emit" || request.type === "clock") postEvent(request, actor)
             else {
                 setSending(true)
+                beginTrip(describeStep(next))
                 activeReactIdRef.current = ++reqSeqRef.current
                 pendingReactRef.current = {
                     beforeWaits: rateLimitWaitsRef.current,
@@ -1604,7 +1658,7 @@ export default function Playground({
             }
             watchRun(runSeqRef.current)
         },
-        [clearRunWatchdog, postEvent, postSay, postToSandbox, watchRun],
+        [beginTrip, clearRunWatchdog, postEvent, postSay, postToSandbox, watchRun],
     )
 
     const finishStep = useCallback((turn: PlaygroundScenarioStep | string) => {
@@ -1660,11 +1714,13 @@ export default function Playground({
 
             if (data.type === "console") {
                 if (data.runId !== undefined && data.runId !== runSeqRef.current) return
+                const trip = activeTripRef.current
+                seenRef.current.consoleId = data.entry.id
                 setConsoleEntries((previous) => [...previous.slice(-119), data.entry])
                 // Keep chat clean by collapsing consecutive console.* lines into one clickable Logs chip
                 setChat((previous) => {
                     const last = previous.at(-1)
-                    if (last && last.kind === "console-link") {
+                    if (last && last.kind === "console-link" && last.trip === trip) {
                         const nextCount = (last.consoleCount ?? 1) + 1
                         return [
                             ...previous.slice(0, -1),
@@ -1679,6 +1735,7 @@ export default function Playground({
                         ...previous,
                         {
                             id: chatSeqRef.current++,
+                            ...(trip === undefined ? {} : { trip }),
                             kind: "console-link" as const,
                             consoleCount: 1,
                             text: "Console output logged (1 line): Open Logs",
@@ -1695,6 +1752,7 @@ export default function Playground({
                 setSandboxTimedOut(false)
                 setCompileMs(data.compileMs)
                 setRunMs(data.runMs)
+                noteLogs(data.telemetry)
                 setTelemetry(data.telemetry)
                 telemetryRef.current = data.telemetry
                 setRunError(data.error ?? null)
@@ -1714,6 +1772,11 @@ export default function Playground({
                 }
                 setRunning(false)
                 setInteractive(data.interactive)
+                // Run pressed on a phone means watching the bot, which is the next view over
+                if (showBotAfterRunRef.current && data.ok && data.interactive && singlePaneRef.current && mobilePaneRef.current === "code") {
+                    selectMobilePane("channel")
+                }
+                showBotAfterRunRef.current = false
                 const isSilentBoot = silentRunIdRef.current === data.runId
                 if (isSilentBoot) silentRunIdRef.current = 0
                 if (!data.ok) {
@@ -1817,6 +1880,7 @@ export default function Playground({
                         },
                     ])
                 }
+                endTrip(data.telemetry, newRequests, { failed: !data.ok || !!data.handlerFailed, retried })
                 finishStep(turn)
                 if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
@@ -1857,6 +1921,7 @@ export default function Playground({
                     if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                         setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                     }
+                    endTrip(data.telemetry, newRequests, { failed: true, retried })
                     finishStep(turn)
                     return
                 }
@@ -1868,6 +1933,7 @@ export default function Playground({
                 if (singlePaneRef.current && mobilePaneRef.current !== "channel") {
                     setMobileUnread((current) => (current.channel ? current : { ...current, channel: true }))
                 }
+                endTrip(data.telemetry, newRequests, { failed: !!data.handlerFailed, retried })
                 finishStep(turn)
                 return
             }
@@ -1875,6 +1941,7 @@ export default function Playground({
             if (data.type === "faultResult") {
                 const isImplicit = implicitFaultIdsRef.current.delete(data.requestId)
                 if (data.requestId !== activeFaultIdRef.current) return
+                if (activeTripRef.current === undefined) noteLogs(data.telemetry)
                 setTelemetry(data.telemetry)
                 if (isImplicit && data.ok) return
                 emitSignal(
@@ -1897,6 +1964,7 @@ export default function Playground({
 
             if (data.type === "faultCleared") {
                 if (data.requestId !== activeFaultIdRef.current) return
+                if (activeTripRef.current === undefined) noteLogs(data.telemetry)
                 setTelemetry(data.telemetry)
                 setArmedFault(null)
             }
@@ -1904,7 +1972,7 @@ export default function Playground({
 
         window.addEventListener("message", onMessage)
         return () => window.removeEventListener("message", onMessage)
-    }, [advanceReplay, appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, finishStep, getSandboxWindow, reportWorldChanges, sendRuntimeBufferToShell, startRun])
+    }, [advanceReplay, appendChat, applyChatTurnUpdates, clearRunWatchdog, emitSignal, endTrip, finishStep, getSandboxWindow, noteLogs, reportWorldChanges, selectMobilePane, sendRuntimeBufferToShell, startRun])
 
     // Run once after mount if sandbox booted before URL hash check settled (and no shared snippet awaits explicit Run)
     useEffect(() => {
@@ -2105,7 +2173,7 @@ export default function Playground({
     )
 
     const resetEditorSplit = useCallback(() => {
-        if (!wideTriPaneRef.current) {
+        if (!wideTriPaneRef.current || tallRef.current) {
             saveTwoPaneSplit(defaultSplitPct)
             return
         }
@@ -2141,14 +2209,17 @@ export default function Playground({
             // Synthetic or detached pointer events cannot be captured
         }
         setResizingHandle("editor")
-        const isWide = wideTriPaneRef.current
+        const isTall = tallRef.current
+        const isWide = wideTriPaneRef.current && !isTall
         const startEdge = wideSplitPctRef.current + wideMidPctRef.current
         const rect = container.getBoundingClientRect()
         let pendingX: number | null = null
         let rafId: number | undefined
-        const applyDomFromX = (clientX: number) => {
-            if (rect.width <= 0) return
-            const pointerPct = ((clientX - rect.left - 5) / rect.width) * 100
+        const along = (event: { readonly clientX: number; readonly clientY: number }) => (isTall ? event.clientY : event.clientX)
+        const applyDomFromX = (at: number) => {
+            const length = isTall ? rect.height : rect.width
+            if (length <= 0) return
+            const pointerPct = ((at - (isTall ? rect.top : rect.left) - 5) / length) * 100
             if (!isWide) {
                 const clamped = clampSplit(pointerPct)
                 splitPctRef.current = clamped
@@ -2172,10 +2243,10 @@ export default function Playground({
                 inspectorHandleRef.current.setAttribute("aria-valuemax", String(Math.round(maxTriCombinedPct - nextWide)))
             }
         }
-        applyDomFromX(event.clientX)
+        applyDomFromX(along(event))
         let stopped = false
         const onMove = (moveEvent: PointerEvent) => {
-            pendingX = moveEvent.clientX
+            pendingX = along(moveEvent)
             if (rafId !== undefined) return
             rafId = window.requestAnimationFrame(() => {
                 rafId = undefined
@@ -2216,11 +2287,11 @@ export default function Playground({
     }
 
     const onSplitKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (!wideTriPane) {
-            if (event.key === "ArrowLeft") {
+        if (!wideTriPane || tall) {
+            if (event.key === (tall ? "ArrowUp" : "ArrowLeft")) {
                 event.preventDefault()
                 saveTwoPaneSplit(splitPct - 4)
-            } else if (event.key === "ArrowRight") {
+            } else if (event.key === (tall ? "ArrowDown" : "ArrowRight")) {
                 event.preventDefault()
                 saveTwoPaneSplit(splitPct + 4)
             } else if (event.key === "Home") {
@@ -2266,13 +2337,16 @@ export default function Playground({
             // Synthetic or detached pointer events cannot be captured
         }
         setResizingHandle("inspector")
+        const isTall = tallRef.current
         const startWide = wideSplitPctRef.current
         const rect = container.getBoundingClientRect()
         let pendingX: number | null = null
         let rafId: number | undefined
         const applyDomFromX = (clientX: number) => {
             if (rect.width <= 0) return
-            const pointerPct = ((clientX - rect.left - 15) / rect.width) * 100
+            // Below the code the two views share the whole width, which stands for what the code leaves them beside it
+            const share = ((clientX - rect.left - (isTall ? 5 : 15)) / rect.width) * 100
+            const pointerPct = isTall ? startWide + (share * (100 - startWide)) / 100 : share
             // Keep the editor width anchored while resizing Channel vs Inspector, matching keyboard bounds
             const clampedEdge = clampSplit(pointerPct, startWide + minTriPanePct, maxTriCombinedPct)
             const nextMid = clampSplit(
@@ -2282,6 +2356,7 @@ export default function Playground({
             )
             wideMidPctRef.current = nextMid
             container.style.setProperty("--pg-split-mid", `${nextMid}%`)
+            container.style.setProperty("--pg-tall-mid", `${tallChannelPct(startWide, nextMid)}%`)
             handle.setAttribute("aria-valuenow", String(Math.round(nextMid)))
         }
         applyDomFromX(event.clientX)
@@ -2342,8 +2417,9 @@ export default function Playground({
         }
     }
 
-    const selectPreset = (preset: PlaygroundPreset) => {
+    const selectPreset = (preset: PlaygroundPreset, keepLibrary = false) => {
         presetRequestRef.current += 1
+        if (!keepLibrary) setLibraryOpen(false)
         setLoadingPreset("")
         setPresetError(false)
         setZipNote("")
@@ -2373,7 +2449,6 @@ export default function Playground({
         setSharedPendingRun(false)
         sharedPendingRunRef.current = false
         setArmedFault(null)
-        setFaultMenuOpen(false)
         setLatestBotReplyId(null)
         setSending(false)
         activeSayIdRef.current = 0
@@ -2384,13 +2459,13 @@ export default function Playground({
         triggerRun(preset.code, preset.mode, true)
     }
 
-    const selectCompleteBot = async (id: string) => {
+    const selectCompleteBot = async (id: string, keepLibrary = false) => {
         const request = ++presetRequestRef.current
         setPresetError(false)
         setLoadingPreset(id)
         try {
             const preset = await loadCompleteBotPreset(id)
-            if (request === presetRequestRef.current) selectPreset(preset)
+            if (request === presetRequestRef.current) selectPreset(preset, keepLibrary)
         } catch (error) {
             if (request !== presetRequestRef.current) return
             console.error("Could not load the complete bot", error)
@@ -2400,6 +2475,22 @@ export default function Playground({
             hashSettledRef.current = true
         }
     }
+
+    // A link to a bot from the page below opens it here
+    const openByHash = useRef<() => void>(() => {})
+    openByHash.current = () => {
+        const id = window.location.hash.slice(1)
+        const short = playgroundPresets.find((preset) => preset.id === id)
+        if (!short && !isCompleteBotPreset(id)) return
+        window.scrollTo({ top: 0, behavior: stillRef.current ? "instant" : "smooth" })
+        if (short) selectPreset(short)
+        else void selectCompleteBot(id)
+    }
+    useEffect(() => {
+        const onHashChange = () => openByHash.current()
+        window.addEventListener("hashchange", onHashChange)
+        return () => window.removeEventListener("hashchange", onHashChange)
+    }, [])
 
     const changeCode = useCallback((value: string, syntaxTopNode?: Parameters<typeof playgroundPrompts>[3]) => {
         // A pending lazy import must never replace work started in the meantime
@@ -2412,12 +2503,14 @@ export default function Playground({
             setHashSettled(true)
         }
         setZipNote("")
+        setLit(null)
         setCode(value)
     }, [loadingPreset])
 
     const simulateEvent = (action: ServerAction) => {
         if (!interactive || sending || running || (action.type === "emit" && persona === "dm")) return
         setWorldOpen(false)
+        setEventsOpen(false)
         postEvent(action, persona)
     }
 
@@ -2455,7 +2548,6 @@ export default function Playground({
         setRunError(null)
         setBootError(null)
         setArmedFault(null)
-        setFaultMenuOpen(false)
         setLatestBotReplyId(null)
         setUnseenLogErrors(0)
         setExpandedRest({})
@@ -2599,8 +2691,9 @@ export default function Playground({
     )
 
     const beginInteraction = useCallback(
-        (item: ChatItem) => {
+        (item: ChatItem, label: string) => {
             if (!item.messageId || !canInteract || sending || running || item.deleted || replayRef.current) return
+            beginTrip(label)
             setSending(true)
             const requestId = ++reqSeqRef.current
             activeReactIdRef.current = requestId
@@ -2611,12 +2704,12 @@ export default function Playground({
             emitSignal("send")
             return { requestId, messageId: item.messageId, persona }
         },
-        [emitSignal, canInteract, persona, running, sending],
+        [beginTrip, emitSignal, canInteract, persona, running, sending],
     )
 
     const vote = useCallback(
         (item: ChatItem, answerIds: readonly number[]) => {
-            const target = beginInteraction(item)
+            const target = beginInteraction(item, `Vote on ${item.poll?.question.text ?? "a poll"}`)
             if (target) postToSandbox({ type: "vote", ...target, answerIds })
         },
         [beginInteraction, postToSandbox],
@@ -2625,7 +2718,7 @@ export default function Playground({
     const toggleReaction = useCallback(
         (item: ChatItem, reaction: SandboxReaction) => {
             if (!destination.canReact && !hasPersonaReacted(reaction, persona)) return
-            const target = beginInteraction(item)
+            const target = beginInteraction(item, `Reaction ${reaction.emoji}`)
             if (!target) return
             postToSandbox({
                 type: "react",
@@ -2672,17 +2765,13 @@ export default function Playground({
     }
 
     const triggerFault = useCallback(
-        (fault: SandboxFaultKind, fromPopover = false) => {
+        (fault: SandboxFaultKind) => {
             if (!interactive || running) return
             if (fault === "disconnect") {
                 setRecording((previous) => appendTurn(previous, "Replay does not support simulated disconnects"))
             }
-            if (fromPopover) {
-                setFaultMenuOpen(false)
-                faultTriggerRef.current?.focus()
-            } else {
-                closeFaultMenu(true)
-            }
+            setEventsOpen(false)
+            eventsTriggerRef.current?.focus()
             const requestId = ++reqSeqRef.current
             activeFaultIdRef.current = requestId
             if (fault !== "disconnect" && armedFault === fault) {
@@ -2692,7 +2781,7 @@ export default function Playground({
             }
             postToSandbox({ type: "fault", requestId, fault })
         },
-        [armedFault, closeFaultMenu, interactive, postToSandbox, running],
+        [armedFault, eventsTriggerRef, interactive, postToSandbox, running, setEventsOpen],
     )
 
     const disarmFault = () => {
@@ -2881,6 +2970,7 @@ export default function Playground({
         "--pg-split-left": `${splitPct}%`,
         "--pg-split-wide": `${wideSplitPct}%`,
         "--pg-split-mid": `${wideMidPct}%`,
+        "--pg-tall-mid": `${tallChannelPct(wideSplitPct, wideMidPct)}%`,
     } as CSSProperties
 
     const renderInspectorTabButtons = (selectedTab: RightTab, onPick: (tab: InspectorTab) => void) => (
@@ -2985,6 +3075,7 @@ export default function Playground({
 
     const showChannelHeading = wideTriPane || (singlePane && rightTab === "channel")
     const channelHasTab = !wideTriPane && !singlePane
+    const channelShown = wideTriPane || rightTab === "channel"
 
     const inspectorMountKey = wideTriPane
         ? "tri"
@@ -3002,6 +3093,8 @@ export default function Playground({
             still={still}
             consoleEntries={consoleEntries}
             telemetry={telemetry}
+            trips={trips}
+            logBase={logBase}
             runResetSeq={runResetSeq}
             minAnimate={minAnimateInspector}
             logFilter={logFilter}
@@ -3019,6 +3112,97 @@ export default function Playground({
             onStatusAnnounce={announceStatus}
         />
     )
+
+    // Pointing at any part of a trip lights the rest of it, across the panes. Set on the elements themselves, so a moving
+    // pointer never renders the whole workbench again
+    const linkTrip = (event: { readonly target: EventTarget }) => {
+        const root = splitRef.current
+        if (!root) return
+        const trip = (event.target as Element).closest?.<HTMLElement>("[data-trip]")?.dataset.trip
+        if (root.dataset.linked === trip) return
+        for (const part of root.querySelectorAll("[data-linked-part]")) part.removeAttribute("data-linked-part")
+        if (trip === undefined) {
+            delete root.dataset.linked
+            return
+        }
+        root.dataset.linked = trip
+        for (const part of root.querySelectorAll(`[data-trip="${trip}"]`)) part.setAttribute("data-linked-part", "")
+    }
+
+    // Where the message goes and what else can happen. It stands in the pane's own head, or under the tabs where there are some
+    const channelBar = (
+        <div className="pg-world-bar" role="group" aria-label="Simulated Community">
+            {world && interactive ? (
+                <RoomSelect
+                    world={world}
+                    persona={persona}
+                    channelId={destination.id}
+                    disabled={sending || running}
+                    onChannel={(id) => {
+                        setChannelId(id)
+                        setWorldOpen(false)
+                    }}
+                />
+            ) : (
+                <span className="pg-world-room" aria-hidden="true">#general</span>
+            )}
+            <button
+                type="button"
+                className="pg-head-btn"
+                data-empty={!visibleChat.length || showWorld ? "true" : undefined}
+                disabled={!visibleChat.length || showWorld}
+                tabIndex={!visibleChat.length || showWorld ? -1 : undefined}
+                aria-hidden={!visibleChat.length || showWorld || undefined}
+                onClick={clearChat}
+                aria-label="Clear Chat"
+            >
+                <EraserIcon size={17} weight="bold" aria-hidden="true" />
+                <span className="pg-head-btn-label">Clear</span>
+            </button>
+            <div ref={eventsRef} className="pg-events">
+                <button
+                    ref={eventsTriggerRef}
+                    type="button"
+                    className="pg-events-btn"
+                    data-armed={armedFault ? "true" : undefined}
+                    aria-expanded={eventsOpen}
+                    aria-controls={`${baseId}-events`}
+                    aria-label={armedFault ? `Events, ${armedFault} armed` : "Events"}
+                    disabled={!interactive || running}
+                    onClick={() => setEventsOpen((open) => !open)}
+                >
+                    <LightningIcon size={17} weight={armedFault ? "fill" : "bold"} aria-hidden="true" />
+                    {armedFault ?? "Events"}
+                </button>
+                <EventsPanel
+                    id={`${baseId}-events`}
+                    hidden={!eventsOpen}
+                    world={world}
+                    persona={persona}
+                    disabled={!interactive || sending || running}
+                    faultsDisabled={!interactive || running}
+                    armedFault={armedFault}
+                    onAction={simulateEvent}
+                    onFault={triggerFault}
+                />
+            </div>
+            {world && interactive && (
+                <button
+                    type="button"
+                    className="pg-world-btn"
+                    aria-label={showWorld ? "Back to Chat" : "World, Channel Access, Roles and Bot Permissions"}
+                    aria-expanded={showWorld}
+                    aria-controls={showWorld ? `${baseId}-world` : undefined}
+                    onClick={() => setWorldOpen((open) => !open)}
+                >
+                    {showWorld ? "Chat" : "World"}
+                </button>
+            )}
+        </div>
+    )
+
+    const activeIcon = presetIcon(activePreset)
+    const showJoinOnStage = showJoin ? () => simulateEvent({ type: "emit", event: "GUILD_MEMBER_ADD" }) : undefined
 
     return (
         <div
@@ -3040,148 +3224,35 @@ export default function Playground({
                 />
             )}
 
-            <header className="pg-head">
-                <h1 className="page-title" id="page-title">
-                    <span className="hi">Fluxerly</span> Playground
-                </h1>
-                <div className="pg-channel-bar">
-                    {!narrowViewport && (
-                        <div
-                            className="pg-channel-switch pg-layout-switch"
-                            role="group"
-                            aria-label="Workspace Layout"
-                        >
-                            <button
-                                type="button"
-                                className="pg-channel-btn pg-layout-btn"
-                                data-panes="1"
-                                data-active={effectivePanes === 1 ? "" : undefined}
-                                aria-pressed={effectivePanes === 1}
-                                onClick={() => selectPanePref("1")}
-                            >
-                                1 Pane
-                            </button>
-                            <button
-                                type="button"
-                                className="pg-channel-btn pg-layout-btn"
-                                data-panes="2"
-                                data-active={effectivePanes === 2 ? "" : undefined}
-                                aria-pressed={effectivePanes === 2}
-                                onClick={() => selectPanePref("2")}
-                            >
-                                2 Panes
-                            </button>
-                            {(!layoutReady || wideViewport) && (
-                                <button
-                                    type="button"
-                                    className="pg-channel-btn pg-layout-btn"
-                                    data-panes="3"
-                                    data-active={effectivePanes === 3 ? "" : undefined}
-                                    aria-pressed={effectivePanes === 3}
-                                    onClick={() => selectPanePref("3")}
-                                >
-                                    3 Panes
-                                </button>
-                            )}
-                        </div>
-                    )}
-                    {(sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)) && (
-                        <span className="pg-sdk-tag">
-                            v{sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)}
-                        </span>
-                    )}
-                    <div
-                        ref={channelSwitchRef}
-                        className="pg-channel-switch"
-                        role="group"
-                        aria-label="SDK Release Channel"
-                    >
-                        <button
-                            type="button"
-                            className="pg-channel-btn"
-                            data-active={sdkChannel === "stable" ? "" : undefined}
-                            aria-pressed={sdkChannel === "stable"}
-                            onClick={() => selectSdkChannel("stable")}
-                        >
-                            Stable
-                        </button>
-                        <span
-                            ref={nightlyWrapRef}
-                            className="pg-channel-nightly-wrap"
-                            data-dismissed={nightlyInfoDismissed ? "true" : undefined}
-                            onPointerLeave={(event) => {
-                                if (!event.currentTarget.contains(document.activeElement))
-                                    setNightlyInfoDismissed(false)
-                            }}
-                            onFocus={() => setNightlyInfoDismissed(false)}
-                            onBlur={(event) => {
-                                if (
-                                    !event.currentTarget.contains(event.relatedTarget as Node | null) &&
-                                    !event.currentTarget.matches(":hover")
-                                ) {
-                                    setNightlyInfoDismissed(false)
-                                }
-                            }}
-                        >
-                            <button
-                                type="button"
-                                className="pg-channel-btn"
-                                data-active={sdkChannel === "nightly" ? "" : undefined}
-                                data-info-open={nightlyInfoOpen ? "" : undefined}
-                                aria-pressed={sdkChannel === "nightly"}
-                                aria-disabled={!nightlyVersion}
-                                aria-describedby={!nightlyVersion ? `${baseId}-nightly-info` : undefined}
-                                onClick={() => selectSdkChannel("nightly")}
-                            >
-                                <span className="pg-channel-label">Nightly</span>
-                                {!nightlyVersion && (
-                                    <span className="pg-channel-info-icon" aria-hidden="true">
-                                        <InfoIcon size={15} weight="bold" />
-                                    </span>
-                                )}
-                            </button>
-                            {!nightlyVersion && (
-                                <div
-                                    id={`${baseId}-nightly-info`}
-                                    role="tooltip"
-                                    className="pg-channel-info"
-                                    data-open={nightlyInfoOpen ? "true" : undefined}
-                                >
-                                    <strong className="pg-channel-info-title">Nightly matches Stable</strong>
-                                    <p className="pg-channel-info-body">
-                                        Stable{" "}
-                                        {sdkVersion || stableVersion ? `v${sdkVersion || stableVersion}` : "release"}{" "}
-                                        already includes the latest changes. Nightly unlocks when a newer prerelease
-                                        ships
-                                    </p>
-                                </div>
-                            )}
-                        </span>
-                    </div>
-                </div>
-            </header>
-
             <div className="pg-workbench" data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}>
-                <div className="pg-toolbar">
-                    <div className="pg-presets-group">
-                        <CompleteBotPicker
-                            selected={loadingPreset || (activePreset.example ? presetId : "")}
-                            loading={Boolean(loadingPreset)}
-                            onSelect={(id) => void selectCompleteBot(id)}
-                        />
-                        <div className="pg-presets" role="group" aria-label="SDK Examples">
-                            {playgroundPresets.map((preset) => (
-                                <button
-                                    key={preset.id}
-                                    type="button"
-                                    className="pg-preset-btn"
-                                    data-active={presetId === preset.id || undefined}
-                                    aria-pressed={presetId === preset.id}
-                                    onClick={() => selectPreset(preset)}
-                                >
-                                    {preset.label}
-                                </button>
-                            ))}
+                <header className="pg-head">
+                    <h1 className="page-title" id="page-title">
+                        <span className="hi">Fluxerly</span> Playground
+                    </h1>
+
+                    <div ref={libraryRef} className="pg-library">
+                        <button
+                            ref={libraryTriggerRef}
+                            type="button"
+                            className="pg-library-btn"
+                            aria-expanded={libraryOpen}
+                            aria-controls={`${baseId}-library`}
+                            aria-label={`Choose a Bot: ${activePreset.label}`}
+                            aria-busy={Boolean(loadingPreset)}
+                            onClick={() => setLibraryOpen((open) => !open)}
+                        >
+                            <img src={iconSrc(activeIcon, 160)} alt="" width={160} height={160} decoding="async" />
+                            <span>{activePreset.label}</span>
+                            <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
+                        </button>
+                        <div className="pg-library-panel" hidden={!libraryOpen}>
+                            <BotLibrary
+                                id={`${baseId}-library`}
+                                selected={loadingPreset || presetId}
+                                loading={Boolean(loadingPreset)}
+                                onPreset={(preset) => selectPreset(preset)}
+                                onCompleteBot={(id, keepLibrary) => void selectCompleteBot(id, keepLibrary)}
+                            />
                         </div>
                     </div>
 
@@ -3194,33 +3265,9 @@ export default function Playground({
                             <span className="pg-dot" aria-hidden="true" />
                             <span className="pg-status-text">{statusLabel}</span>
                             {compileMs !== null && runMs !== null && !loadingPreset && !running && !runError && !showDirtyStatus && (
-                                <span className="pg-timing">
-                                    <span className="pg-timing-sep" aria-hidden="true">
-                                        ·
-                                    </span>
-                                    {Math.round((compileMs + runMs) * 10) / 10} ms
-                                </span>
+                                <span className="pg-timing">{Math.round((compileMs + runMs) * 10) / 10} ms</span>
                             )}
                         </span>
-
-                        <button
-                            type="button"
-                            className="pg-btn pg-btn-primary"
-                            data-dirty={showDirtyStatus ? "true" : undefined}
-                            disabled={(bootState !== "ready" && !sandboxTimedOut) || running || !hashSettled || !!loadingPreset}
-                            onClick={() => triggerRun()}
-                        >
-                            {runSweepSeq !== null && (
-                                <span
-                                    key={runSweepSeq}
-                                    className="pg-run-sweep"
-                                    aria-hidden="true"
-                                    onAnimationEnd={() => setRunSweepSeq(null)}
-                                />
-                            )}
-                            <PlayIcon size={16} weight="fill" aria-hidden="true" />
-                            Run
-                        </button>
 
                         <button
                             type="button"
@@ -3229,7 +3276,6 @@ export default function Playground({
                             onClick={onResetClick}
                             aria-label={confirmReset ? "Confirm Reset sandbox and code" : "Reset sandbox and code"}
                         >
-                            <span className="pg-btn-slot" data-reserve="Confirm?">
                                 <span className="pg-btn-content">
                                     <span
                                         key={resetSpinSeq ?? 0}
@@ -3238,11 +3284,10 @@ export default function Playground({
                                         aria-hidden="true"
                                         onAnimationEnd={() => setResetSpinSeq(null)}
                                     >
-                                        <ArrowClockwiseIcon size={16} weight="bold" />
+                                        <ArrowClockwiseIcon size={18} weight="bold" />
                                     </span>
-                                    <span>{confirmReset ? "Confirm?" : "Reset"}</span>
+                                    <span className="pg-btn-word">{confirmReset ? "Confirm?" : "Reset"}</span>
                                 </span>
-                            </span>
                         </button>
 
                         <button
@@ -3253,32 +3298,44 @@ export default function Playground({
                             aria-expanded={shareOpen}
                             aria-controls={`${baseId}-share`}
                         >
-                            <span className="pg-btn-slot" data-reserve="Link Updated">
                                 <span className="pg-btn-content">
                                     {shareStatus === "copied" || shareStatus === "ready" ? (
-                                        <CheckIcon size={16} weight="bold" aria-hidden="true" />
+                                        <CheckIcon size={18} weight="bold" aria-hidden="true" />
                                     ) : shareStatus === "too-large" ? (
-                                        <WarningCircleIcon size={16} weight="bold" aria-hidden="true" />
+                                        <WarningCircleIcon size={18} weight="bold" aria-hidden="true" />
                                     ) : (
-                                        <ShareNetworkIcon size={16} weight="bold" aria-hidden="true" />
+                                        <ShareNetworkIcon size={18} weight="bold" aria-hidden="true" />
                                     )}
-                                    <span>{shareButtonText}</span>
+                                    <span className="pg-btn-word">{shareButtonText}</span>
                                 </span>
-                            </span>
+                        </button>
+
+                        <button
+                            type="button"
+                            className="pg-btn pg-btn-primary"
+                            data-dirty={showDirtyStatus ? "true" : undefined}
+                            disabled={(bootState !== "ready" && !sandboxTimedOut) || running || !hashSettled || !!loadingPreset}
+                            onClick={() => {
+                                showBotAfterRunRef.current = true
+                                triggerRun()
+                            }}
+                        >
+                            {runSweepSeq !== null && (
+                                <span
+                                    key={runSweepSeq}
+                                    className="pg-run-sweep"
+                                    aria-hidden="true"
+                                    onAnimationEnd={() => setRunSweepSeq(null)}
+                                />
+                            )}
+                            <PlayIcon size={18} weight="fill" aria-hidden="true" />
+                            Run
                         </button>
                         <span className="sr-only" role="status" aria-live="polite">
                             {statusAnnouncement}
                         </span>
                     </div>
-                    {signalPulse && (
-                        <span
-                            key={signalPulse.seq}
-                            className="pg-toolbar-pulse"
-                            data-kind={signalPulse.kind}
-                            aria-hidden="true"
-                        />
-                    )}
-                </div>
+                </header>
 
                 {(zipNote || presetError) && (
                     <div className="pg-world-note" role="status">
@@ -3434,6 +3491,502 @@ export default function Playground({
                     )}
                 </section>
 
+                <div
+                    ref={splitRef}
+                    className="pg-split"
+                    style={splitStyle}
+                    data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}
+                    data-mobile-pane={mobilePane}
+                    data-resizing={resizingHandle ?? undefined}
+                    onPointerOver={linkTrip}
+                    onPointerLeave={linkTrip}
+                    onFocus={linkTrip}
+                >
+                    <section id={`${baseId}-pane-editor`} className="pg-pane pg-editor-pane" aria-label="SDK Code Editor">
+                        <header className="pg-pane-head pg-editor-head">
+                            <div className="pg-file-meta">
+                                <span className="pg-file-name">{activePreset.filename}</span>
+                                {tsDiagnostics.length > 0 && (
+                                    <button
+                                        type="button"
+                                        className="pg-diag-pill"
+                                        aria-expanded={problemsOpen}
+                                        aria-controls={`${baseId}-problems`}
+                                        onClick={() => setProblemsOpen((open) => !open)}
+                                        aria-label={`${tsDiagnostics.length} ${tsDiagnostics.length === 1 ? "Issue" : "Issues"}: Toggle Problems Drawer`}
+                                    >
+                                        <WarningCircleIcon size={14} weight="fill" aria-hidden="true" />
+                                        <span>
+                                            {tsDiagnostics.length} {tsDiagnostics.length === 1 ? "Issue" : "Issues"}
+                                        </span>
+                                    </button>
+                                )}
+                            </div>
+                            <div className="pg-editor-controls">
+                                <label className="pg-autorun">
+                                    <input type="checkbox" checked={autoRun} onChange={(event) => setAutoRun(event.target.checked)} />
+                                    <span>Auto-Run</span>
+                                </label>
+                                <button
+                                    type="button"
+                                    className="pg-head-btn pg-wrap-btn"
+                                    aria-pressed={wordWrap}
+                                    data-active={wordWrap ? "true" : undefined}
+                                    onClick={() => setWordWrap((current) => !current)}
+                                    aria-label="Line Wrap"
+                                >
+                                    Wrap
+                                </button>
+                                <div ref={codeMenuRef} className="pg-code-menu">
+                                    <button
+                                        ref={codeMenuTriggerRef}
+                                        type="button"
+                                        className="pg-head-btn pg-code-menu-btn"
+                                        aria-expanded={codeMenuOpen}
+                                        aria-controls={`${baseId}-code-menu`}
+                                        onClick={() => setCodeMenuOpen((open) => !open)}
+                                    >
+                                        <DownloadSimpleIcon size={17} weight="bold" aria-hidden="true" />
+                                        Get Code
+                                    </button>
+                                    <div id={`${baseId}-code-menu`} className="pg-code-menu-panel" role="group" aria-label="Get Code" hidden={!codeMenuOpen}>
+                                        <button
+                                            type="button"
+                                            className="pg-head-btn"
+                                            data-error={copyStatus === "failed" ? "true" : undefined}
+                                            onClick={() => void copyCurrentCode()}
+                                            aria-label={copyStatus === "copied" ? "Copied Code" : copyStatus === "failed" ? "Copy Failed" : "Copy Code"}
+                                        >
+                                            {copyStatus === "copied" ? (
+                                                <CheckIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : copyStatus === "failed" ? (
+                                                <WarningCircleIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : (
+                                                <CopyIcon size={18} weight="bold" aria-hidden="true" />
+                                            )}
+                                            <span>{copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy Failed" : "Copy Code"}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="pg-head-btn"
+                                            data-error={downloadStatus === "failed" ? "true" : undefined}
+                                            disabled={!!loadingPreset || !hashSettled}
+                                            onClick={() => void downloadCurrentBot()}
+                                            aria-label={
+                                                downloadStatus === "downloaded"
+                                                    ? `Saved ${activePreset.filename}`
+                                                    : downloadStatus === "failed"
+                                                      ? "Download Failed"
+                                                      : "Download Bot"
+                                            }
+                                        >
+                                            {downloadStatus === "downloaded" ? (
+                                                <CheckIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : downloadStatus === "failed" ? (
+                                                <WarningCircleIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : (
+                                                <DownloadSimpleIcon size={18} weight="bold" aria-hidden="true" />
+                                            )}
+                                            <span>
+                                                {downloadStatus === "downloaded" ? "Saved" : downloadStatus === "failed" ? "Download Failed" : "Download Bot"}
+                                                <small>{activePreset.filename}</small>
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="pg-head-btn"
+                                            data-error={zipStatus === "failed" ? "true" : undefined}
+                                            disabled={zipBusy || !!loadingPreset || !hashSettled}
+                                            onClick={() => void downloadCurrentStarterZip()}
+                                            aria-label={
+                                                zipStatus === "downloaded"
+                                                    ? "Saved Starter (.zip)"
+                                                    : zipStatus === "failed"
+                                                      ? "Download Failed"
+                                                      : "Download Starter (.zip)"
+                                            }
+                                        >
+                                            {zipStatus === "downloaded" ? (
+                                                <CheckIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : zipStatus === "failed" ? (
+                                                <WarningCircleIcon size={18} weight="bold" aria-hidden="true" />
+                                            ) : (
+                                                <FileZipIcon size={18} weight="bold" aria-hidden="true" />
+                                            )}
+                                            <span>
+                                                {zipStatus === "downloaded" ? "Saved" : zipStatus === "failed" ? "Download Failed" : "Download Starter"}
+                                                <small>The project with its tests, as a ZIP</small>
+                                            </span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </header>
+
+                        <div className="pg-editor-body">
+                            <CodeEditor
+                                value={code}
+                                filename={activePreset.filename}
+                                wordWrap={wordWrap}
+                                runtimeErrorLine={!bootError ? (runError?.line ?? null) : null}
+                                lit={lit}
+                                onChange={changeCode}
+                                onRunShortcut={() => { if (!loadingPreset && hashSettled) triggerRun() }}
+                                onDiagnosticsChange={setTsDiagnostics}
+                                jumpToOffset={jumpTarget}
+                            />
+                            {presetSeq !== null && (
+                                <span key={presetSeq} className="pg-preset-scan" aria-hidden="true" onAnimationEnd={() => setPresetSeq(null)} />
+                            )}
+                        </div>
+
+                        {problemsOpen && diagnosticRows.length > 0 && (
+                            <div
+                                id={`${baseId}-problems`}
+                                className="pg-problems-drawer"
+                                role="region"
+                                aria-label="TypeScript Problems"
+                            >
+                                {diagnosticRows.map(({ diag, index, line, column }) => (
+                                    <button
+                                        key={`${diag.code}-${diag.from}-${index}`}
+                                        type="button"
+                                        className="pg-problem-row"
+                                        data-severity={diag.severity}
+                                        onClick={() =>
+                                            setJumpTarget({ offset: diag.from, to: diag.to, seq: jumpSeqRef.current++ })
+                                        }
+                                    >
+                                        <span className="pg-problem-loc">
+                                            L{line}:{column}
+                                        </span>
+                                        <span className="pg-problem-code">TS{diag.code}</span>
+                                        <span className="pg-problem-msg">{diag.message}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+
+                        {tsStatus.state === "error" && !tsErrorDismissed && (
+                            <div className="pg-ts-notice" role="status">
+                                <WarningCircleIcon size={16} weight="fill" aria-hidden="true" />
+                                <span>TypeScript IntelliSense unavailable: {tsStatus.message}</span>
+                                <button
+                                    type="button"
+                                    className="pg-notice-close"
+                                    aria-label="Dismiss TypeScript Notice"
+                                    onClick={() => setTsErrorDismissed(true)}
+                                >
+                                    <XIcon size={15} weight="bold" aria-hidden="true" />
+                                </button>
+                            </div>
+                        )}
+
+                        {(bootError || runError) && (
+                            <div className="pg-error-drawer" role="alert">
+                                <div className="pg-error-head">
+                                    <WarningCircleIcon size={18} weight="fill" aria-hidden="true" />
+                                    <strong>{bootError ? "Runtime Load Error" : runError!.name}</strong>
+                                    {!bootError && runError?.line !== undefined && (
+                                        <button
+                                            type="button"
+                                            className="pg-error-line-btn"
+                                            onClick={() =>
+                                                setJumpTarget({
+                                                    line: runError.line,
+                                                    column: runError.column,
+                                                    seq: jumpSeqRef.current++,
+                                                })
+                                            }
+                                            aria-label={`Jump to line ${runError.line} in editor`}
+                                        >
+                                            Line {runError.line}
+                                        </button>
+                                    )}
+                                </div>
+                                <pre className="pg-error-pre">{bootError ?? runError!.message}</pre>
+                            </div>
+                        )}
+                    </section>
+
+                    {!singlePane && (
+                        <div
+                            ref={editorHandleRef}
+                            className="pg-split-handle pg-split-handle-editor"
+                            role="separator"
+                            aria-orientation={tall ? "horizontal" : "vertical"}
+                            aria-controls={`${baseId}-pane-editor ${baseId}-pane-channel`}
+                            aria-label={wideTriPane ? "Resize Code Editor and Channel Panes" : "Resize Editor and Output Panes"}
+                            aria-valuemin={wideTriPane && !tall ? minTriPanePct : minSplitPct}
+                            aria-valuemax={wideTriPane && !tall ? maxWideSplitPct : maxSplitPct}
+                            aria-valuenow={Math.round(wideTriPane && !tall ? wideSplitPct : splitPct)}
+                            tabIndex={0}
+                            onPointerDown={onSplitPointerDown}
+                            onDoubleClick={resetEditorSplit}
+                            onKeyDown={onSplitKeyDown}
+                        />
+                    )}
+
+                    <section
+                        id={`${baseId}-pane-channel`}
+                        className="pg-pane pg-right-pane"
+                        aria-label={wideTriPane ? "Live Simulated Fluxer Channel" : "Live Simulated Fluxer Channel and Runtime Inspector"}
+                    >
+                        <header className="pg-pane-head pg-right-head">
+                            {showChannelHeading ? (
+                                channelBar
+                            ) : (
+                                <div className="pg-view-tabs" role="tablist" aria-label={singlePane ? "Live Inspector Views" : "Playground Output Views"}>
+                                    {channelHasTab && (
+                                        <button
+                                            ref={(node) => {
+                                                tabRefs.current.channel = node
+                                            }}
+                                            type="button"
+                                            role="tab"
+                                            id={`${baseId}-tab-channel`}
+                                            aria-controls={`${baseId}-panel-channel`}
+                                            className="pg-vtab pg-vtab-channel"
+                                            aria-selected={rightTab === "channel"}
+                                            tabIndex={rightTab === "channel" ? 0 : -1}
+                                            onClick={() => selectRightTab("channel")}
+                                            onKeyDown={(event) => onTabKeyDown(event, "channel")}
+                                        >
+                                            Channel
+                                        </button>
+                                    )}
+                                    {renderInspectorTabButtons(rightTab, selectRightTab)}
+                                </div>
+                            )}
+                            {!channelShown && countersBlock}
+                        </header>
+
+                        <div
+                            className="pg-channel-view"
+                            role={channelHasTab ? "tabpanel" : undefined}
+                            id={`${baseId}-panel-channel`}
+                            aria-labelledby={channelHasTab ? `${baseId}-tab-channel` : undefined}
+                            hidden={!wideTriPane && rightTab !== "channel"}
+                        >
+                            {channelHasTab && channelBar}
+                            {world && showWorld && <WorldInspector id={`${baseId}-world`} world={world} persona={persona} />}
+                            <div
+                                ref={chatLogRef}
+                                className="pg-chat-log"
+                                hidden={showWorld}
+                                role="region"
+                                aria-label="Simulated Channel Messages"
+                                tabIndex={0}
+                                aria-live="polite"
+                                onScroll={(event) => {
+                                    if (channelVisible) chatScrollTopRef.current = event.currentTarget.scrollTop
+                                }}
+                            >
+                                {interactive && !destination.readable ? (
+                                    <p className="pg-empty pg-world-denied">
+                                        {personaLabels[persona]} cannot see this channel. Switch members or choose another channel
+                                    </p>
+                                ) : interactive && !destination.writable && !visibleChat.length ? (
+                                    <p className="pg-empty">This channel is read only for {personaLabels[persona]}</p>
+                                ) : (
+                                    <PlaygroundChatList
+                                        chat={visibleChat}
+                                        trips={trips}
+                                        world={world}
+                                        sending={sending}
+                                        interactive={canInteract}
+                                        canReact={destination.canReact}
+                                        running={running}
+                                        still={still}
+                                        singlePane={singlePane}
+                                        tall={tall}
+                                        channelVisible={channelVisible}
+                                        bootState={bootState}
+                                        bootError={bootError}
+                                        runError={runError}
+                                        sharedPendingRun={sharedPendingRun}
+                                        hasCompletedRun={lastRan !== null}
+                                        presetGuide={activePreset.guide}
+                                        presetLabel={activePreset.label}
+                                        presetFilename={activePreset.filename}
+                                        presetIcon={activeIcon}
+                                        onJoin={showJoinOnStage}
+                                        quickPrompts={quickPrompts}
+                                        tryCascadeSeq={tryCascadeSeq}
+                                        persona={persona}
+                                        latestBotReplyId={latestBotReplyId}
+                                        minAnimateChatId={minAnimateChatId}
+                                        onOpenConsoleLogs={openConsoleLogs}
+                                        onJumpToRequest={jumpToRequest}
+                                        onToggleReaction={toggleReaction}
+                                        onVote={vote}
+                                        onTryPrompt={tryPrompt}
+                                        onTryCascadeEnd={handleTryCascadeEnd}
+                                    />
+                                )}
+                            </div>
+
+                            {armedFault && (
+                                <div className="pg-armed-banner" role="status">
+                                    <LightningIcon size={15} weight="fill" className="pg-armed-icon" aria-hidden="true" />
+                                    <span className="pg-armed-text">
+                                        {armedFault === "429"
+                                            ? "Armed HTTP 429: Next bot reply will pause and auto-retry"
+                                            : "Armed HTTP 403: Next bot reply will reject with Missing Permissions"}
+                                    </span>
+                                    <button type="button" className="pg-disarm-btn" onClick={disarmFault}>
+                                        Disarm
+                                    </button>
+                                </div>
+                            )}
+
+                            <div className="pg-quick-bar" hidden={showWorld}>
+                                <div
+                                    ref={quickRowRef}
+                                    className="pg-quick-row"
+                                    role="group"
+                                    aria-label="Quick Test Messages"
+                                    onScroll={syncQuickOverflow}
+                                >
+                                    {showJoin && (
+                                        <button
+                                            type="button"
+                                            className="pg-quick-chip"
+                                            disabled={!interactive || sending || running || persona === "dm"}
+                                            onClick={() => simulateEvent({ type: "emit", event: "GUILD_MEMBER_ADD" })}
+                                        >
+                                            Member Joined
+                                        </button>
+                                    )}
+                                    {quickMessages.map((sample) => (
+                                        <button
+                                            key={sample}
+                                            type="button"
+                                            className="pg-quick-chip"
+                                            disabled={!canSend || sending || running}
+                                            onClick={(event) => {
+                                                if (event.shiftKey) {
+                                                    setDraft(sample)
+                                                    chatInputRef.current?.focus()
+                                                    return
+                                                }
+                                                sendChat(sample)
+                                            }}
+                                        >
+                                            {sample}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <form className="pg-composer" onSubmit={onChatSubmit} hidden={showWorld}>
+                                <label className="pg-persona-wrap">
+                                    <span className="sr-only">Send Message As</span>
+                                    <select
+                                        className="pg-persona-select"
+                                        value={persona}
+                                        aria-label="Send Message As"
+                                        disabled={!interactive || sending || running}
+                                        onChange={(event) => setPersona(event.target.value as SandboxPersona)}
+                                    >
+                                        <option value="owner">As: Owner</option>
+                                        <option value="moderator">As: Moderator</option>
+                                        <option value="member">As: Member</option>
+                                        {world?.members.some((item) => item.persona === "outsider") && (
+                                            <option value="outsider">Other Member</option>
+                                        )}
+                                        <option value="dm">As: DM</option>
+                                    </select>
+                                </label>
+                                <label className="sr-only" htmlFor={`${baseId}-chat`}>
+                                    Message to send to the running bot
+                                </label>
+                                <input
+                                    ref={chatInputRef}
+                                    id={`${baseId}-chat`}
+                                    type="text"
+                                    className="pg-input"
+                                    value={draft}
+                                    disabled={!canSend}
+                                    placeholder={messageHint}
+                                    onChange={(event) => {
+                                        historyIndexRef.current = -1
+                                        setDraft(event.target.value)
+                                    }}
+                                    onKeyDown={onComposerKeyDown}
+                                    autoComplete="off"
+                                />
+                                <button
+                                    type="submit"
+                                    className="pg-btn pg-btn-send"
+                                    disabled={!canSend || sending || running || !draft.trim()}
+                                >
+                                    <PaperPlaneTiltIcon size={20} weight="fill" aria-hidden="true" />
+                                    <span className="pg-send-word">Send</span>
+                                </button>
+                            </form>
+                        </div>
+
+                        {!wideTriPane && inspectorPanels}
+                    </section>
+
+                    {!layoutReady && (
+                        <>
+                            <div className="pg-split-handle pg-split-handle-inspector pg-tri-preview" aria-hidden="true" />
+                            <div className="pg-pane pg-inspector-pane pg-tri-preview" aria-hidden="true">
+                                <div className="pg-pane-head pg-inspector-head">
+                                    <div className="pg-view-tabs">
+                                        <span className="pg-vtab" data-preview-active="true">
+                                            Logs
+                                            <span className="pg-vtab-count">0</span>
+                                        </span>
+                                        <span className="pg-vtab">
+                                            REST
+                                            <span className="pg-vtab-count">0</span>
+                                        </span>
+                                        <span className="pg-vtab">
+                                            WS
+                                            <span className="pg-vtab-count">0</span>
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="pg-inspector-preview-body">
+                                    <p className="pg-empty">No console output or SDK logs yet</p>
+                                </div>
+                            </div>
+                        </>
+                    )}
+
+                    {wideTriPane && (
+                        <>
+                            <div
+                                ref={inspectorHandleRef}
+                                className="pg-split-handle pg-split-handle-inspector"
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-controls={`${baseId}-pane-channel ${baseId}-pane-inspector`}
+                                aria-label="Resize Channel and Inspector Panes"
+                                aria-valuemin={minTriPanePct}
+                                aria-valuemax={Math.round(maxTriCombinedPct - wideSplitPct)}
+                                aria-valuenow={Math.round(wideMidPct)}
+                                tabIndex={0}
+                                onPointerDown={onInspectorSplitPointerDown}
+                                onDoubleClick={resetInspectorSplit}
+                                onKeyDown={onInspectorSplitKeyDown}
+                            />
+                            <section id={`${baseId}-pane-inspector`} className="pg-pane pg-inspector-pane" aria-label="Live Runtime Inspector">
+                                <header className="pg-pane-head pg-inspector-head">
+                                    <div className="pg-view-tabs" role="tablist" aria-label="Live Inspector Views">
+                                        {renderInspectorTabButtons(inspectorTab, selectInspectorTab)}
+                                    </div>
+                                    {countersBlock}
+                                </header>
+                                {inspectorPanels}
+                            </section>
+                        </>
+                    )}
+                </div>
+
                 <div className="pg-mobile-switcher" role="group" aria-label="Workspace Panes">
                     <button
                         type="button"
@@ -3441,6 +3994,7 @@ export default function Playground({
                         aria-pressed={mobilePane === "code"}
                         onClick={() => selectMobilePane("code")}
                     >
+                        <CodeIcon size={22} weight="bold" aria-hidden="true" />
                         <span>Code</span>
                         {(runError || tsDiagnostics.length > 0) && mobilePane !== "code" && (
                             <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
@@ -3452,10 +4006,9 @@ export default function Playground({
                         aria-pressed={mobilePane === "channel"}
                         onClick={() => selectMobilePane("channel")}
                     >
+                        <ChatCircleIcon size={22} weight="bold" aria-hidden="true" />
                         <span>Channel</span>
-                        {mobileUnread.channel && mobilePane !== "channel" && (
-                            <span className="pg-seg-dot" aria-hidden="true" />
-                        )}
+                        {mobileUnread.channel && mobilePane !== "channel" && <span className="pg-seg-dot" aria-hidden="true" />}
                     </button>
                     <button
                         type="button"
@@ -3463,6 +4016,7 @@ export default function Playground({
                         aria-pressed={mobilePane === "inspector"}
                         onClick={() => selectMobilePane("inspector")}
                     >
+                        <PulseIcon size={22} weight="bold" aria-hidden="true" />
                         <span>Inspector</span>
                         {unseenLogErrors > 0 && mobilePane !== "inspector" ? (
                             <span className="pg-seg-dot pg-seg-dot-err" aria-hidden="true" />
@@ -3472,724 +4026,120 @@ export default function Playground({
                     </button>
                 </div>
 
-                <div
-                    ref={splitRef}
-                    className="pg-split"
-                    style={splitStyle}
-                    data-layout={singlePane ? "single" : wideTriPane ? "tri" : undefined}
-                    data-mobile-pane={mobilePane}
-                    data-resizing={resizingHandle ?? undefined}
-                >
-                    <section id={`${baseId}-pane-editor`} className="pg-pane pg-editor-pane" aria-label="SDK Code Editor">
-                        {signalPulse &&
-                            (signalPulse.kind === "send" ||
-                                signalPulse.kind === "run" ||
-                                signalPulse.kind === "error") && (
-                                <span
-                                    key={signalPulse.seq}
-                                    className="pg-rim-catch"
-                                    data-kind={signalPulse.kind}
-                                    data-pane="editor"
-                                    aria-hidden="true"
-                                />
-                            )}
-                    <header className="pg-pane-head pg-editor-head">
-                        <div className="pg-file-meta">
-                            <TerminalWindowIcon
-                                size={18}
-                                weight="duotone"
-                                className="pg-file-icon"
-                                aria-hidden="true"
-                            />
-                            <span className="pg-file-name">{activePreset.filename}</span>
-                            {tsDiagnostics.length > 0 && (
-                                <button
-                                    type="button"
-                                    className="pg-diag-pill"
-                                    aria-expanded={problemsOpen}
-                                    aria-controls={`${baseId}-problems`}
-                                    onClick={() => setProblemsOpen((open) => !open)}
-                                    aria-label={`${tsDiagnostics.length} ${tsDiagnostics.length === 1 ? "Issue" : "Issues"}: Toggle Problems Drawer`}
-                                >
-                                    <WarningCircleIcon size={14} weight="fill" aria-hidden="true" />
-                                    <span>
-                                        {tsDiagnostics.length} {tsDiagnostics.length === 1 ? "Issue" : "Issues"}
-                                    </span>
-                                </button>
-                            )}
-                        </div>
-                        <div className="pg-editor-controls">
-                            <button
-                                type="button"
-                                className="pg-head-btn"
-                                data-error={copyStatus === "failed" ? "true" : undefined}
-                                onClick={() => void copyCurrentCode()}
-                                aria-label={
-                                    copyStatus === "copied"
-                                        ? "Copied Code"
-                                        : copyStatus === "failed"
-                                          ? "Copy Failed"
-                                          : "Copy Code"
-                                }
-                                title="Copy Code"
-                            >
-                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Copied">
-                                    <span className="pg-btn-content">
-                                        {copyStatus === "copied" ? (
-                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : copyStatus === "failed" ? (
-                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : (
-                                            <CopyIcon size={15} weight="bold" aria-hidden="true" />
-                                        )}
-                                        <span className="pg-head-btn-label">
-                                            {copyStatus === "copied"
-                                                ? "Copied"
-                                                : copyStatus === "failed"
-                                                  ? "Failed"
-                                                  : "Copy"}
-                                        </span>
-                                    </span>
-                                </span>
-                            </button>
-                            <button
-                                type="button"
-                                className="pg-head-btn"
-                                data-error={downloadStatus === "failed" ? "true" : undefined}
-                                disabled={!!loadingPreset || !hashSettled}
-                                onClick={() => void downloadCurrentBot()}
-                                aria-label={
-                                    downloadStatus === "downloaded"
-                                        ? `Saved ${activePreset.filename}`
-                                        : downloadStatus === "failed"
-                                          ? "Download Failed"
-                                          : "Download Bot"
-                                }
-                                title="Download Bot"
-                            >
-                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Download">
-                                    <span className="pg-btn-content">
-                                        {downloadStatus === "downloaded" ? (
-                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : downloadStatus === "failed" ? (
-                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : (
-                                            <DownloadSimpleIcon size={15} weight="bold" aria-hidden="true" />
-                                        )}
-                                        <span className="pg-head-btn-label">
-                                            {downloadStatus === "downloaded"
-                                                ? "Saved"
-                                                : downloadStatus === "failed"
-                                                  ? "Failed"
-                                                  : "Download"}
-                                        </span>
-                                    </span>
-                                </span>
-                            </button>
-                            <button
-                                type="button"
-                                className="pg-head-btn"
-                                data-error={zipStatus === "failed" ? "true" : undefined}
-                                disabled={zipBusy || !!loadingPreset || !hashSettled}
-                                onClick={() => void downloadCurrentStarterZip()}
-                                aria-label={
-                                    zipStatus === "downloaded"
-                                        ? "Saved Starter (.zip)"
-                                        : zipStatus === "failed"
-                                          ? "Download Failed"
-                                          : "Download Starter (.zip)"
-                                }
-                                title="Download Starter (.zip)"
-                            >
-                                <span className="pg-btn-slot pg-head-btn-slot" data-reserve="Starter">
-                                    <span className="pg-btn-content">
-                                        {zipStatus === "downloaded" ? (
-                                            <CheckIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : zipStatus === "failed" ? (
-                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                        ) : (
-                                            <FileZipIcon size={15} weight="bold" aria-hidden="true" />
-                                        )}
-                                        <span className="pg-head-btn-label">
-                                            {zipStatus === "downloaded"
-                                                ? "Saved"
-                                                : zipStatus === "failed"
-                                                  ? "Failed"
-                                                  : "Starter"}
-                                        </span>
-                                    </span>
-                                </span>
-                            </button>
-                            <button
-                                type="button"
-                                className="pg-head-btn pg-wrap-btn"
-                                aria-pressed={wordWrap}
-                                data-active={wordWrap ? "true" : undefined}
-                                onClick={() => setWordWrap((current) => !current)}
-                                aria-label="Line Wrap"
-                                title="Line Wrap"
-                            >
-                                <TextAlignLeftIcon size={15} weight="bold" aria-hidden="true" />
-                                <span className="pg-head-btn-label">Wrap</span>
-                            </button>
-                            <label className="pg-autorun">
-                                <input
-                                    type="checkbox"
-                                    checked={autoRun}
-                                    onChange={(event) => setAutoRun(event.target.checked)}
-                                />
-                                <span>Auto-Run</span>
-                            </label>
-                        </div>
-                    </header>
-
-                    <div className="pg-editor-body">
-                        <CodeEditor
-                            value={code}
-                            filename={activePreset.filename}
-                            wordWrap={wordWrap}
-                            runtimeErrorLine={!bootError ? (runError?.line ?? null) : null}
-                            onChange={changeCode}
-                            onRunShortcut={() => { if (!loadingPreset && hashSettled) triggerRun() }}
-                            onDiagnosticsChange={setTsDiagnostics}
-                            jumpToOffset={jumpTarget}
-                        />
-                        {presetSeq !== null && (
-                            <span
-                                key={presetSeq}
-                                className="pg-preset-scan"
-                                aria-hidden="true"
-                                onAnimationEnd={() => setPresetSeq(null)}
-                            />
-                        )}
-                    </div>
-
-                    {problemsOpen && diagnosticRows.length > 0 && (
-                        <div
-                            id={`${baseId}-problems`}
-                            className="pg-problems-drawer"
-                            role="region"
-                            aria-label="TypeScript Problems"
-                        >
-                            {diagnosticRows.map(({ diag, index, line, column }) => (
-                                <button
-                                    key={`${diag.code}-${diag.from}-${index}`}
-                                    type="button"
-                                    className="pg-problem-row"
-                                    data-severity={diag.severity}
-                                    onClick={() =>
-                                        setJumpTarget({ offset: diag.from, to: diag.to, seq: jumpSeqRef.current++ })
-                                    }
-                                >
-                                    <span className="pg-problem-loc">
-                                        L{line}:{column}
-                                    </span>
-                                    <span className="pg-problem-code">TS{diag.code}</span>
-                                    <span className="pg-problem-msg">{diag.message}</span>
-                                </button>
-                            ))}
-                        </div>
+                <div className="pg-foot">
+                    {(sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)) && (
+                        <span className="pg-sdk-tag">
+                            v{sdkVersion || (sdkChannel === "nightly" ? nightlyVersion : stableVersion)}
+                        </span>
                     )}
-
-                    {tsStatus.state === "error" && !tsErrorDismissed && (
-                        <div className="pg-ts-notice" role="status">
-                            <WarningCircleIcon size={16} weight="fill" aria-hidden="true" />
-                            <span>TypeScript IntelliSense unavailable: {tsStatus.message}</span>
-                            <button
-                                type="button"
-                                className="pg-notice-close"
-                                aria-label="Dismiss TypeScript Notice"
-                                onClick={() => setTsErrorDismissed(true)}
-                            >
-                                <XIcon size={15} weight="bold" aria-hidden="true" />
-                            </button>
-                        </div>
-                    )}
-
-                    {(bootError || runError) && (
-                        <div className="pg-error-drawer" role="alert">
-                            <div className="pg-error-head">
-                                <WarningCircleIcon size={18} weight="fill" aria-hidden="true" />
-                                <strong>{bootError ? "Runtime Load Error" : runError!.name}</strong>
-                                {!bootError && runError?.line !== undefined && (
-                                    <button
-                                        type="button"
-                                        className="pg-error-line-btn"
-                                        onClick={() =>
-                                            setJumpTarget({
-                                                line: runError.line,
-                                                column: runError.column,
-                                                seq: jumpSeqRef.current++,
-                                            })
-                                        }
-                                        aria-label={`Jump to line ${runError.line} in editor`}
-                                    >
-                                        Line {runError.line}
-                                    </button>
-                                )}
-                            </div>
-                            <pre className="pg-error-pre">{bootError ?? runError!.message}</pre>
-                        </div>
-                    )}
-                </section>
-
-                {!singlePane && (
                     <div
-                        ref={editorHandleRef}
-                        className="pg-split-handle pg-split-handle-editor"
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-controls={`${baseId}-pane-editor ${baseId}-pane-channel`}
-                        aria-label={wideTriPane ? "Resize Code Editor and Channel Panes" : "Resize Editor and Output Panes"}
-                        aria-valuemin={wideTriPane ? minTriPanePct : minSplitPct}
-                        aria-valuemax={wideTriPane ? maxWideSplitPct : maxSplitPct}
-                        aria-valuenow={Math.round(wideTriPane ? wideSplitPct : splitPct)}
-                        tabIndex={0}
-                        onPointerDown={onSplitPointerDown}
-                        onDoubleClick={resetEditorSplit}
-                        onKeyDown={onSplitKeyDown}
-                    />
-                )}
-
-                <section
-                    id={`${baseId}-pane-channel`}
-                    className="pg-pane pg-right-pane"
-                    aria-label={
-                        wideTriPane
-                            ? "Live Simulated Fluxer Channel"
-                            : "Live Simulated Fluxer Channel and Runtime Inspector"
-                    }
-                >
-                    {signalPulse && signalPulse.kind !== "send" && signalPulse.kind !== "run" && (
-                        <span
-                            key={signalPulse.seq}
-                            className="pg-rim-catch"
-                            data-kind={signalPulse.kind}
-                            data-pane="right"
-                            aria-hidden="true"
-                        />
-                    )}
-                    <header className="pg-pane-head pg-right-head" data-tri={wideTriPane ? "true" : undefined}>
-                        {showChannelHeading ? (
-                            <div className="pg-channel-heading">
-                                <span className="pg-channel-hash" aria-hidden="true">
-                                    #
-                                </span>
-                                <span className="pg-channel-name">Channel</span>
-                            </div>
-                        ) : (
-                            <div
-                                className="pg-view-tabs"
-                                role="tablist"
-                                aria-label={singlePane ? "Live Inspector Views" : "Playground Output Views"}
-                            >
-                                {channelHasTab && (
-                                    <button
-                                        ref={(node) => {
-                                            tabRefs.current.channel = node
-                                        }}
-                                        type="button"
-                                        role="tab"
-                                        id={`${baseId}-tab-channel`}
-                                        aria-controls={`${baseId}-panel-channel`}
-                                        className="pg-vtab pg-vtab-channel"
-                                        aria-selected={rightTab === "channel"}
-                                        tabIndex={rightTab === "channel" ? 0 : -1}
-                                        onClick={() => selectRightTab("channel")}
-                                        onKeyDown={(event) => onTabKeyDown(event, "channel")}
-                                    >
-                                        <span className="pg-hash" aria-hidden="true">
-                                            #
-                                        </span>
-                                        Channel
-                                    </button>
-                                )}
-                                {renderInspectorTabButtons(rightTab, selectRightTab)}
-                            </div>
-                        )}
-
-                        {wideTriPane || rightTab === "channel" ? (
-                            <div className="pg-right-actions">
-                                <button
-                                    type="button"
-                                    className="pg-head-btn"
-                                    data-empty={!visibleChat.length || showWorld ? "true" : undefined}
-                                    disabled={!visibleChat.length || showWorld}
-                                    tabIndex={!visibleChat.length || showWorld ? -1 : undefined}
-                                    aria-hidden={!visibleChat.length || showWorld || undefined}
-                                    onClick={clearChat}
-                                    aria-label="Clear Chat"
-                                    title="Clear Chat"
-                                >
-                                    <EraserIcon size={15} weight="bold" aria-hidden="true" />
-                                    <span className="pg-head-btn-label">Clear</span>
-                                </button>
-                                <div className="pg-fault-strip" role="group" aria-label="Fault Injection Controls">
-                                    <span className="pg-fault-group-label" aria-hidden="true">
-                                        Faults
-                                    </span>
-                                    <button
-                                        type="button"
-                                        className="pg-fault-btn"
-                                        data-armed={armedFault === "429" ? "true" : undefined}
-                                        aria-pressed={armedFault === "429"}
-                                        disabled={!interactive || running}
-                                        onClick={() => triggerFault("429")}
-                                    >
-                                        <LightningIcon size={15} weight="fill" aria-hidden="true" />
-                                        429
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="pg-fault-btn"
-                                        data-armed={armedFault === "403" ? "true" : undefined}
-                                        aria-pressed={armedFault === "403"}
-                                        disabled={!interactive || running}
-                                        onClick={() => triggerFault("403")}
-                                    >
-                                        403
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="pg-fault-btn"
-                                        disabled={!interactive || running}
-                                        onClick={() => triggerFault("disconnect")}
-                                    >
-                                        <PlugsIcon size={15} weight="bold" aria-hidden="true" />
-                                        Drop WS
-                                    </button>
-                                </div>
-
-                                <div ref={faultMenuRef} className="pg-fault-menu-wrap">
-                                    <button
-                                        ref={faultTriggerRef}
-                                        type="button"
-                                        className="pg-fault-btn pg-fault-trigger"
-                                        data-armed={armedFault ? "true" : undefined}
-                                        aria-expanded={faultMenuOpen}
-                                        aria-controls={`${baseId}-fault-popover`}
-                                        aria-label={armedFault ? `Faults (${armedFault})` : "Faults"}
-                                        disabled={!interactive || running}
-                                        onClick={() => setFaultMenuOpen((open) => !open)}
-                                    >
-                                        <span className="pg-btn-slot pg-fault-trigger-slot" data-reserve="Faults">
-                                            <span className="pg-btn-content">
-                                                <SlidersHorizontalIcon size={15} weight="bold" aria-hidden="true" />
-                                                <span className="pg-fault-trigger-label">{armedFault ?? "Faults"}</span>
-                                            </span>
-                                        </span>
-                                        {armedFault && <span className="pg-fault-badge" aria-hidden="true" />}
-                                    </button>
-                                    <div
-                                        id={`${baseId}-fault-popover`}
-                                        className="pg-fault-popover"
-                                        role="group"
-                                        aria-label="Simulate Fault"
-                                        hidden={!faultMenuOpen}
-                                    >
-                                        <button
-                                            type="button"
-                                            className="pg-fault-btn pg-fault-pop-item"
-                                            data-armed={armedFault === "429" ? "true" : undefined}
-                                            aria-pressed={armedFault === "429"}
-                                            disabled={!interactive || running}
-                                            onClick={() => triggerFault("429", true)}
-                                        >
-                                            <LightningIcon size={15} weight="fill" aria-hidden="true" />
-                                            <span>Arm HTTP 429</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="pg-fault-btn pg-fault-pop-item"
-                                            data-armed={armedFault === "403" ? "true" : undefined}
-                                            aria-pressed={armedFault === "403"}
-                                            disabled={!interactive || running}
-                                            onClick={() => triggerFault("403", true)}
-                                        >
-                                            <WarningCircleIcon size={15} weight="bold" aria-hidden="true" />
-                                            <span>Arm HTTP 403</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="pg-fault-btn pg-fault-pop-item"
-                                            disabled={!interactive || running}
-                                            onClick={() => triggerFault("disconnect", true)}
-                                        >
-                                            <PlugsIcon size={15} weight="bold" aria-hidden="true" />
-                                            <span>Drop WS</span>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        ) : (
-                            countersBlock
-                        )}
-                    </header>
-
-                    <div
-                        className="pg-channel-view"
-                        role={channelHasTab ? "tabpanel" : undefined}
-                        id={`${baseId}-panel-channel`}
-                        aria-labelledby={channelHasTab ? `${baseId}-tab-channel` : undefined}
-                        hidden={!wideTriPane && rightTab !== "channel"}
+                        ref={channelSwitchRef}
+                        className="pg-channel-switch"
+                        role="group"
+                        aria-label="SDK Release Channel"
                     >
-                        {world && interactive && (
-                            <WorldBar
-                                id={`${baseId}-world`}
-                                world={world}
-                                open={showWorld}
-                                persona={persona}
-                                channelId={destination.id}
-                                disabled={sending || running}
-                                onChannel={(id) => {
-                                    setChannelId(id)
-                                    setWorldOpen(false)
-                                }}
-                                onAction={simulateEvent}
-                                onToggle={() => setWorldOpen((open) => !open)}
-                            />
-                        )}
-                        {world && showWorld && <WorldInspector id={`${baseId}-world`} world={world} persona={persona} />}
-                        <div
-                            ref={chatLogRef}
-                            className="pg-chat-log"
-                            hidden={showWorld}
-                            role="region"
-                            aria-label="Simulated Channel Messages"
-                            tabIndex={0}
-                            aria-live="polite"
-                            onScroll={(event) => {
-                                if (channelVisible) chatScrollTopRef.current = event.currentTarget.scrollTop
+                        <button
+                            type="button"
+                            className="pg-channel-btn"
+                            data-active={sdkChannel === "stable" ? "" : undefined}
+                            aria-pressed={sdkChannel === "stable"}
+                            onClick={() => selectSdkChannel("stable")}
+                        >
+                            Stable
+                        </button>
+                        <span
+                            ref={nightlyWrapRef}
+                            className="pg-channel-nightly-wrap"
+                            data-dismissed={nightlyInfoDismissed ? "true" : undefined}
+                            onPointerLeave={(event) => {
+                                if (!event.currentTarget.contains(document.activeElement))
+                                    setNightlyInfoDismissed(false)
+                            }}
+                            onFocus={() => setNightlyInfoDismissed(false)}
+                            onBlur={(event) => {
+                                if (
+                                    !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+                                    !event.currentTarget.matches(":hover")
+                                ) {
+                                    setNightlyInfoDismissed(false)
+                                }
                             }}
                         >
-                            {interactive && !destination.readable ? (
-                                <p className="pg-empty pg-world-denied">
-                                    {personaLabels[persona]} cannot see this channel. Switch members or choose another channel
-                                </p>
-                            ) : interactive && !destination.writable && !visibleChat.length ? (
-                                <p className="pg-empty">This channel is read only for {personaLabels[persona]}</p>
-                            ) : (
-                                <PlaygroundChatList
-                                    chat={visibleChat}
-                                    world={world}
-                                    sending={sending}
-                                    interactive={canInteract}
-                                    canReact={destination.canReact}
-                                    running={running}
-                                    still={still}
-                                    singlePane={singlePane}
-                                    channelVisible={channelVisible}
-                                    bootState={bootState}
-                                    bootError={bootError}
-                                    runError={runError}
-                                    sharedPendingRun={sharedPendingRun}
-                                    hasCompletedRun={lastRan !== null}
-                                    presetGuide={activePreset.guide}
-                                    presetLabel={activePreset.label}
-                                    presetFilename={activePreset.filename}
-                                    quickPrompts={quickPrompts}
-                                    tryCascadeSeq={tryCascadeSeq}
-                                    persona={persona}
-                                    latestBotReplyId={latestBotReplyId}
-                                    minAnimateChatId={minAnimateChatId}
-                                    onOpenConsoleLogs={openConsoleLogs}
-                                    onJumpToRequest={jumpToRequest}
-                                    onToggleReaction={toggleReaction}
-                                    onVote={vote}
-                                    onTryPrompt={tryPrompt}
-                                    onTryCascadeEnd={handleTryCascadeEnd}
-                                />
-                            )}
-                        </div>
-
-                        <div className="pg-quick-bar" hidden={showWorld}>
-                            <div
-                                ref={quickRowRef}
-                                className="pg-quick-row"
-                                role="group"
-                                aria-label="Quick Test Messages"
-                                onScroll={syncQuickOverflow}
-                            >
-                                {showJoin && (
-                                    <button
-                                        type="button"
-                                        className="pg-quick-chip"
-                                        disabled={!interactive || sending || running || persona === "dm"}
-                                        onClick={() => simulateEvent({ type: "emit", event: "GUILD_MEMBER_ADD" })}
-                                    >
-                                        Member Joined
-                                    </button>
-                                )}
-                                {quickMessages.map((sample) => (
-                                    <button
-                                        key={sample}
-                                        type="button"
-                                        className="pg-quick-chip"
-                                        disabled={!canSend || sending || running}
-                                        onClick={(event) => {
-                                            if (event.shiftKey) {
-                                                setDraft(sample)
-                                                chatInputRef.current?.focus()
-                                                return
-                                            }
-                                            sendChat(sample)
-                                        }}
-                                    >
-                                        {sample}
-                                    </button>
-                                ))}
-                            </div>
-                            <label className="pg-persona-wrap">
-                                <span className="sr-only">Send Message As</span>
-                                <select
-                                    className="pg-persona-select"
-                                    value={persona}
-                                    aria-label="Send Message As"
-                                    disabled={!interactive || sending || running}
-                                    onChange={(event) => setPersona(event.target.value as SandboxPersona)}
-                                >
-                                    <option value="owner">As: Owner</option>
-                                    <option value="moderator">As: Moderator</option>
-                                    <option value="member">As: Member</option>
-                                    {world?.members.some((item) => item.persona === "outsider") && (
-                                        <option value="outsider">Other Member</option>
-                                    )}
-                                    <option value="dm">As: DM</option>
-                                </select>
-                            </label>
-                        </div>
-
-                        {armedFault && (
-                            <div className="pg-armed-banner" role="status">
-                                <LightningIcon
-                                    size={15}
-                                    weight="fill"
-                                    className="pg-armed-icon"
-                                    aria-hidden="true"
-                                />
-                                <span className="pg-armed-text">
-                                    {armedFault === "429"
-                                        ? "Armed HTTP 429: Next bot reply will pause and auto-retry"
-                                        : "Armed HTTP 403: Next bot reply will reject with Missing Permissions"}
-                                </span>
-                                <button type="button" className="pg-disarm-btn" onClick={disarmFault}>
-                                    Disarm
-                                </button>
-                            </div>
-                        )}
-
-                        <form className="pg-composer" onSubmit={onChatSubmit} hidden={showWorld}>
-                            <label className="sr-only" htmlFor={`${baseId}-chat`}>
-                                Message to send to the running bot
-                            </label>
-                            <input
-                                ref={chatInputRef}
-                                id={`${baseId}-chat`}
-                                type="text"
-                                className="pg-input"
-                                value={draft}
-                                disabled={!canSend}
-                                placeholder={messageHint}
-                                onChange={(event) => {
-                                    historyIndexRef.current = -1
-                                    setDraft(event.target.value)
-                                }}
-                                onKeyDown={onComposerKeyDown}
-                                autoComplete="off"
-                            />
                             <button
-                                type="submit"
-                                className="pg-btn pg-btn-subtle"
-                                disabled={!canSend || sending || running || !draft.trim()}
+                                type="button"
+                                className="pg-channel-btn"
+                                data-active={sdkChannel === "nightly" ? "" : undefined}
+                                data-info-open={nightlyInfoOpen ? "" : undefined}
+                                aria-pressed={sdkChannel === "nightly"}
+                                aria-disabled={!nightlyVersion}
+                                aria-describedby={!nightlyVersion ? `${baseId}-nightly-info` : undefined}
+                                onClick={() => selectSdkChannel("nightly")}
                             >
-                                <PaperPlaneTiltIcon size={16} weight="fill" aria-hidden="true" />
-                                Send
+                                <span className="pg-channel-label">Nightly</span>
+                                {!nightlyVersion && (
+                                    <span className="pg-channel-info-icon" aria-hidden="true">
+                                        <InfoIcon size={15} weight="bold" />
+                                    </span>
+                                )}
                             </button>
-                        </form>
-                    </div>
-
-                    {!wideTriPane && inspectorPanels}
-                </section>
-
-                {!layoutReady && (
-                    <>
-                        <div className="pg-split-handle pg-split-handle-inspector pg-tri-preview" aria-hidden="true" />
-                        <div className="pg-pane pg-inspector-pane pg-tri-preview" aria-hidden="true">
-                            <div className="pg-pane-head pg-inspector-head">
-                                <div className="pg-view-tabs">
-                                    <span className="pg-vtab" data-preview-active="true">
-                                        Logs
-                                        <span className="pg-vtab-count">0</span>
-                                    </span>
-                                    <span className="pg-vtab">
-                                        REST
-                                        <span className="pg-vtab-count">0</span>
-                                    </span>
-                                    <span className="pg-vtab">
-                                        WS
-                                        <span className="pg-vtab-count">0</span>
-                                    </span>
+                            {!nightlyVersion && (
+                                <div
+                                    id={`${baseId}-nightly-info`}
+                                    role="tooltip"
+                                    className="pg-channel-info"
+                                    data-open={nightlyInfoOpen ? "true" : undefined}
+                                >
+                                    <strong className="pg-channel-info-title">Nightly matches Stable</strong>
+                                    <p className="pg-channel-info-body">
+                                        Stable{" "}
+                                        {sdkVersion || stableVersion ? `v${sdkVersion || stableVersion}` : "release"}{" "}
+                                        already includes the latest changes. Nightly unlocks when a newer prerelease
+                                        ships
+                                    </p>
                                 </div>
-                                <div className="pg-counters">
-                                    <span>429 0</span>
-                                    <span className="pg-counter-sep">·</span>
-                                    <span>Resumes 0</span>
-                                </div>
-                            </div>
-                            <div className="pg-inspector-preview-body">
-                                <div className="pg-logs-filter-bar">
-                                    <span className="pg-filter-btn" data-active="true">
-                                        Info+
-                                    </span>
-                                    <span className="pg-filter-btn">All</span>
-                                    <span className="pg-filter-btn">Warn &amp; Error</span>
-                                    <span className="pg-filter-btn">Console</span>
-                                </div>
-                                <div className="pg-log-list">
-                                    <p className="pg-empty">No console output or SDK logs yet</p>
-                                </div>
-                            </div>
-                        </div>
-                    </>
-                )}
-
-                {wideTriPane && (
-                    <>
-                        <div
-                            ref={inspectorHandleRef}
-                            className="pg-split-handle pg-split-handle-inspector"
-                            role="separator"
-                            aria-orientation="vertical"
-                            aria-controls={`${baseId}-pane-channel ${baseId}-pane-inspector`}
-                            aria-label="Resize Channel and Inspector Panes"
-                            aria-valuemin={minTriPanePct}
-                            aria-valuemax={Math.round(maxTriCombinedPct - wideSplitPct)}
-                            aria-valuenow={Math.round(wideMidPct)}
-                            tabIndex={0}
-                            onPointerDown={onInspectorSplitPointerDown}
-                            onDoubleClick={resetInspectorSplit}
-                            onKeyDown={onInspectorSplitKeyDown}
-                        />
-                        <section id={`${baseId}-pane-inspector`} className="pg-pane pg-inspector-pane" aria-label="Live Runtime Inspector">
-                            {signalPulse && signalPulse.kind !== "send" && signalPulse.kind !== "run" && (
-                                <span
-                                    key={signalPulse.seq}
-                                    className="pg-rim-catch"
-                                    data-kind={signalPulse.kind}
-                                    data-pane="inspector"
-                                    aria-hidden="true"
-                                />
                             )}
-                            <header className="pg-pane-head pg-inspector-head">
-                                <div className="pg-view-tabs" role="tablist" aria-label="Live Inspector Views">
-                                    {renderInspectorTabButtons(inspectorTab, selectInspectorTab)}
-                                </div>
-                                {countersBlock}
-                            </header>
-                            {inspectorPanels}
-                        </section>
-                    </>
-                )}
+                        </span>
+                    </div>
+                    {!narrowViewport && (
+                        <div
+                            className="pg-channel-switch pg-layout-switch"
+                            role="group"
+                            aria-label="Workspace Layout"
+                        >
+                            <button
+                                type="button"
+                                className="pg-channel-btn pg-layout-btn"
+                                data-panes="1"
+                                data-active={effectivePanes === 1 ? "" : undefined}
+                                aria-pressed={effectivePanes === 1}
+                                onClick={() => selectPanePref("1")}
+                            >
+                                1 Pane
+                            </button>
+                            <button
+                                type="button"
+                                className="pg-channel-btn pg-layout-btn"
+                                data-panes="2"
+                                data-active={effectivePanes === 2 ? "" : undefined}
+                                aria-pressed={effectivePanes === 2}
+                                onClick={() => selectPanePref("2")}
+                            >
+                                2 Panes
+                            </button>
+                            {(!layoutReady || wideViewport) && (
+                                <button
+                                    type="button"
+                                    className="pg-channel-btn pg-layout-btn"
+                                    data-panes="3"
+                                    data-active={effectivePanes === 3 ? "" : undefined}
+                                    aria-pressed={effectivePanes === 3}
+                                    onClick={() => selectPanePref("3")}
+                                >
+                                    3 Panes
+                                </button>
+                            )}
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

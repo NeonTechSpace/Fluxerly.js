@@ -15,10 +15,12 @@ import {
     defaultWideSplitPct,
     maxSplitPct,
     minSplitPct,
+    narrowViewportQuery,
     parseStoredPanePref,
     parseStoredSplitPct,
     parseStoredWideSplits,
     resolveEffectivePanes,
+    wideTriPaneQuery,
 } from "../src/lib/playground-layout.ts"
 import { relative as shimRelative, resolve as shimResolve } from "../src/playground-runtime/shims/node-misc.ts"
 import { startSandboxVm } from "./support/playground-vm.ts"
@@ -2507,9 +2509,9 @@ function mountPlaygroundHarness(
             },
         },
         matchMedia: (query: string) =>
-            query === "(max-width: 1080px)"
+            query === narrowViewportQuery
                 ? narrowMedia
-                : query.includes("1840px")
+                : query === wideTriPaneQuery
                   ? wideMedia
                   : { matches: false, addEventListener() {}, removeEventListener() {} },
         addEventListener: (event: string, listener: (event: unknown) => void) => {
@@ -3019,12 +3021,12 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         )
 
         // Armed 403 sayResult still applies reaction updates alongside the 403 error message
-        const fault403Btn = findElements(
-            harness.getTree(),
-            (el) => el.type === "button" && el.props?.className === "pg-fault-btn",
-        ).find((btn) => btn.props?.children === "403")
-        assert.ok(fault403Btn, "Expected 403 fault button")
-        ;(fault403Btn.props!.onClick as () => void)()
+        const pickFault = (fault: "429" | "403") => {
+            const panel = findElement(harness.getTree(), (el) => typeof el.props?.onFault === "function")
+            assert.ok(panel && !panel.props?.faultsDisabled, `Expected the Events panel to offer ${fault}`)
+            ;(panel.props!.onFault as (kind: string) => void)(fault)
+        }
+        pickFault("403")
         await harness.settle()
         const fault403Msg = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "fault")
         assert.ok(fault403Msg && typeof fault403Msg.requestId === "number")
@@ -3142,7 +3144,7 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         await harness.setNarrow(true)
         assert.equal(getMobilePane(), "channel")
         assert.equal(getTab("channel"), undefined)
-        assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-channel-heading"))
+        assert.ok(findElement(harness.getTree(), (el) => el.props?.className === "pg-world-bar"))
         assert.equal(
             findElement(harness.getTree(), (el) => el.props?.className === "pg-channel-view")?.props?.hidden,
             false,
@@ -3161,12 +3163,7 @@ test("Playground updates reactions on reaction-only, error and 403 turns, reconc
         // 3. Switching SDK release channel clears any stale armedFault banner immediately
         ;(getMobileButtons()[1]!.props!.onClick as () => void)()
         await harness.settle()
-        const fault429Btn = findElements(
-            harness.getTree(),
-            (el) => el.type === "button" && el.props?.className === "pg-fault-btn",
-        ).find((btn) => Array.isArray(btn.props?.children) && (btn.props!.children as unknown[]).includes("429"))
-        assert.ok(fault429Btn, "Expected 429 fault button")
-        ;(fault429Btn.props!.onClick as () => void)()
+        pickFault("429")
         await harness.settle()
         const fault429Msg = [...harness.postedToSandbox].reverse().find((msg) => msg.type === "fault")
         assert.ok(fault429Msg && typeof fault429Msg.requestId === "number")
@@ -3961,7 +3958,7 @@ test("Playground restores saved 1-pane and 2-pane preferences and ignores invali
     }
 })
 
-test("Playground uses non-interactive 1-pane Channel heading, accurate directional copy, and restores chat scrollTop across pane and tab switches", async () => {
+test("Playground names the channel without a lone tab in 1-pane mode, accurate directional copy, and restores chat scrollTop across pane and tab switches", async () => {
     const storage = new Map<string, string>([["fluxerly.playground.layout.v1", "1"]])
     const [playgroundCjs, renderersCjs] = await Promise.all([
         bundlePlaygroundCjs(),
@@ -4030,12 +4027,12 @@ test("Playground uses non-interactive 1-pane Channel heading, accurate direction
         const getChannelView = () =>
             findElement(harness.getTree(), (el) => el.type === "div" && el.props?.className === "pg-channel-view")!
 
-        // 1-Pane Channel: non-interactive # Channel heading, no tablist/lone tab, and "in Code" empty-stage copy
+        // 1-Pane Channel: the channel's own bar in the head, no tablist/lone tab, and "in Code" empty-stage copy
         ;(getMobileButtons()[1]!.props!.onClick as () => void)()
         await harness.settle()
-        const singleChannelHeading = findElement(getRightHead(), (el) => el.props?.className === "pg-channel-heading")
-        assert.ok(singleChannelHeading, "1-Pane Channel header must render non-interactive .pg-channel-heading")
-        assert.equal(extractText(singleChannelHeading), "#Channel")
+        const singleChannelBar = findElement(getRightHead(), (el) => el.props?.className === "pg-world-bar")
+        assert.ok(singleChannelBar, "1-Pane Channel header must name the channel and hold its controls")
+        assert.match(extractText(singleChannelBar), /#general[\s\S]*Events/)
         assert.equal(getRightHeadTabs().length, 0, "1-Pane Channel header must not render a lone role=tab")
         assert.equal(
             findElement(getRightHead(), (el) => el.props?.role === "tablist"),
@@ -4183,6 +4180,11 @@ test("Playground uses non-interactive 1-pane Channel heading, accurate direction
         assert.deepEqual(
             getRightHeadTabs().map((tab) => tab.props?.id),
             ["pg-test-tab-channel", "pg-test-tab-logs", "pg-test-tab-rest", "pg-test-tab-gateway"],
+        )
+        assert.equal(
+            findElements(harness.getTree(), (el) => el.props?.className === "pg-world-bar").length,
+            1,
+            "The channel's bar stands once, under the tabs",
         )
         assert.equal(getRightHeadTabs()[0]!.props?.["aria-selected"], true)
         assert.equal(getRightHeadTabs()[0]!.props?.tabIndex, 0)

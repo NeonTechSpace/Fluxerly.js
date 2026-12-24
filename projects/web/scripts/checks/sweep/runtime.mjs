@@ -368,7 +368,7 @@ export function registerPlaygroundPart(ctx) {
             boxes,
             ready: document.querySelector(".pg")?.hasAttribute("data-layout-ready"),
             visible: document.querySelector(".pg-workbench")?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-            colors: buttons.map((el) => getComputedStyle(el).backgroundColor),
+            colors: buttons.map((el) => getComputedStyle(el).color),
             pressed: buttons.find((el) => el.getAttribute("aria-pressed") === "true")?.dataset.panes,
             handles: [...document.querySelectorAll(".pg-split-handle")].filter((el) => rect(el).length).length,
             headers: headers.map((box) => box[3]),
@@ -377,6 +377,9 @@ export function registerPlaygroundPart(ctx) {
     })
 
     const firstPaint = async (width, height, pref, panes, split) => {
+        // An upright screen has the code above, so its share is a height, and only a single view hides the choice of layouts
+        const tall = width >= 700 && height >= 960 && width / height < 0.8
+        const along = tall && panes > 1 ? 3 : 2
         const where = `first paint ${width}x${height} preference ${pref} /playground/`
         const noJs = pref === "no-js"
         const context = await newContext({ viewport: { width, height }, reducedMotion: "reduce", javaScriptEnabled: !noJs }, { webgl: false })
@@ -414,7 +417,7 @@ export function registerPlaygroundPart(ctx) {
             const editor = before.boxes[".pg-editor-pane"]
             if (before.ready || !before.visible || !before.boxes.firstCharacter || before.overflow ||
                 before.handles !== panes - 1 || Boolean(before.boxes[".pg-mobile-switcher"].length) !== (panes === 1) ||
-                Math.abs(editor[2] - before.boxes[".pg-split"][2] * split / 100) > 2 ||
+                Math.abs(editor[along] - before.boxes[".pg-split"][along] * split / 100) > 2 ||
                 before.headers.length !== panes || Math.max(...before.headers) - Math.min(...before.headers) > 2)
                 report(`Wrong layout before hydration: ${JSON.stringify(before)}`, where)
             if (noJs) {
@@ -428,7 +431,7 @@ export function registerPlaygroundPart(ctx) {
             await settle(page)
             const after = await snapshot(page)
             if (!after.ready || after.overflow || after.handles !== panes - 1 || await page.locator(".pg-tri-preview").count() ||
-                after.pressed !== (width > 1080 ? String(panes) : undefined) ||
+                after.pressed !== (width > 1080 || tall ? String(panes) : undefined) ||
                 JSON.stringify(before.colors) !== JSON.stringify(after.colors))
                 report(`Wrong layout after hydration: ${JSON.stringify(after)}`, where)
             for (const [label, box] of Object.entries(before.boxes)) {
@@ -466,8 +469,11 @@ export function registerPlaygroundPart(ctx) {
                                 const bridge = getComputedStyle(info, "::after")
                                 if (bridge.position !== "absolute")
                                     issues.push("nightly tooltip hover bridge is not position: absolute")
-                                if (!(Number.parseFloat(bridge.top) < 0))
-                                    issues.push(`nightly tooltip hover bridge top is ${bridge.top}, expected negative`)
+                                // The note stands above its button, so the bridge reaches down from it
+                                if (!(Number.parseFloat(bridge.bottom) < 0))
+                                    issues.push(
+                                        `nightly tooltip hover bridge bottom is ${bridge.bottom}, expected negative`,
+                                    )
                                 if (bridge.left !== "0px" || bridge.right !== "0px")
                                     issues.push(
                                         `nightly tooltip hover bridge does not span full width (${bridge.left}..${bridge.right})`,
@@ -592,7 +598,7 @@ export function registerPlaygroundPart(ctx) {
                             report(`desktop split Home reset expected 54%, got ${afterReset}%`, "desktop /playground/")
                         }
 
-                        // Verify desktop 1-pane / 2-pane switcher, zero horizontal shift, pane switching, inline fault strip and preserved filter
+                        // Verify desktop 1-pane / 2-pane switcher, zero horizontal shift, pane switching, events and faults within reach and preserved filter
                         const layoutBtns = page.locator(".pg-layout-switch button")
                         const layoutBtnCount = await layoutBtns.count()
                         if (layoutBtnCount !== 2) {
@@ -607,7 +613,7 @@ export function registerPlaygroundPart(ctx) {
                         const desktopTwoBtn = page.locator(".pg-layout-switch button", { hasText: "2 Panes" })
                         const readDesktopPaneState = () =>
                             page.evaluate(() => {
-                                const faultStrip = document.querySelector(".pg-fault-strip")
+                                const events = document.querySelector(".pg-events-btn")
                                 return {
                                     wbHeight: Math.round(
                                         document.querySelector(".pg-workbench")?.getBoundingClientRect().height ?? 0,
@@ -622,10 +628,8 @@ export function registerPlaygroundPart(ctx) {
                                     rightVisible:
                                         (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) >
                                         0,
-                                    faultStripVisible: Boolean(
-                                        faultStrip &&
-                                            getComputedStyle(faultStrip).display !== "none" &&
-                                            faultStrip.getBoundingClientRect().width > 0,
+                                    eventsReachable: Boolean(
+                                        events && !events.disabled && events.getBoundingClientRect().width >= 44,
                                     ),
                                     allPressed: [...document.querySelectorAll(".pg-filter-btn")]
                                         .find((b) => b.textContent?.trim() === "All")
@@ -672,7 +676,7 @@ export function registerPlaygroundPart(ctx) {
                         if (
                             desktopOneChannel.editorVisible ||
                             !desktopOneChannel.rightVisible ||
-                            !desktopOneChannel.faultStripVisible ||
+                            !desktopOneChannel.eventsReachable ||
                             desktopOneChannel.overflow
                         ) {
                             report(
@@ -738,34 +742,25 @@ export function registerPlaygroundPart(ctx) {
                         await settle(page)
                         await page.waitForSelector(".pg-stage-prompt", { timeout: 20000 })
 
-                        // Verify Motion mode actually runs visible Playground animations and the flask + 10px orbital ring never overlap its title
-                        const motionLaunchpad = await page.evaluate(() => {
-                            const stage = document.querySelector(".pg-flask-stage")
-                            const flt = document.querySelector(".pg-flask-float")
-                            const title = document.querySelector(".pg-stage-title")
-                            const stageBox = stage?.getBoundingClientRect()
-                            const titleBox = title?.getBoundingClientRect()
-                            const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")) || 1
-                            const ringBottom = stageBox ? stageBox.bottom + 10 * zoom : 0
+                        // The bot's painted object floats in Motion, whole inside the channel, and never lies over the commands to try
+                        const stage = await page.evaluate(() => {
+                            const box = (selector) => document.querySelector(selector)?.getBoundingClientRect()
+                            const object = box(".pg-object")
+                            const log = box(".pg-chat-log")
+                            const commands = box(".pg-try-grid")
+                            if (!object || !log || !commands) return undefined
                             return {
-                                floatAnim: flt ? getComputedStyle(flt).animationName : "none",
-                                ringAnim: stage ? getComputedStyle(stage, "::after").animationName : "none",
-                                overlapPx:
-                                    stageBox && titleBox ? Math.round(ringBottom - titleBox.top) : 0,
+                                float: getComputedStyle(document.querySelector(".pg-object-float")).animationName,
+                                size: Math.round(object.width),
+                                cut: Math.round(
+                                    Math.max(log.left - object.left, object.right - log.right, log.top - object.top),
+                                ),
+                                overCommands: Math.round(object.bottom - commands.top),
                             }
                         })
-                        if (motionLaunchpad.floatAnim === "none" || motionLaunchpad.ringAnim === "none") {
-                            report(
-                                `wide /playground/ Motion launchpad animations inactive (float=${motionLaunchpad.floatAnim}, ring=${motionLaunchpad.ringAnim})`,
-                                "wide /playground/",
-                            )
-                        }
-                        if (motionLaunchpad.overlapPx > 1) {
-                            report(
-                                `wide /playground/ flask ring overlaps Try heading by ${motionLaunchpad.overlapPx}px`,
-                                "wide /playground/",
-                            )
-                        }
+                        if (!stage) report("wide /playground/ misses its stage", "wide /playground/")
+                        else if (stage.float === "none" || stage.size < 180 || stage.cut > 12 || stage.overCommands > 8)
+                            report(`wide /playground/ stage is off (${JSON.stringify(stage)})`, "wide /playground/")
 
                         const checkHeaders = () =>
                             page.evaluate(() => {
@@ -846,7 +841,8 @@ export function registerPlaygroundPart(ctx) {
                         // Populate logs so the Logs panel scrolls to bottom, open Logs in 2 Panes too, and verify exact scrollTop & zero animation replays on 3 -> 2 -> 3
                         await page.locator(".pg-filter-btn", { hasText: "All" }).click()
                         for (let i = 0; i < 6; i++) {
-                            await page.locator(".pg-quick-chip", { hasText: "!ping" }).click()
+                            // The empty stage offers the commands large, and the row of them takes over after the first
+                            await page.locator(i === 0 ? ".pg-try-card" : ".pg-quick-chip", { hasText: "!ping" }).first().click()
                             await page.waitForFunction(
                                 (expected) => document.querySelectorAll(".pg-msg-bot").length >= expected,
                                 i + 1,
@@ -854,6 +850,37 @@ export function registerPlaygroundPart(ctx) {
                             )
                         }
                         await frames(page)
+
+                        // A message, its request, the reply, the log line, the code that answered and the inspector's rows are
+                        // one trip: Together in the channel, under the same number, and lit together when any part is pointed at
+                        await page.locator('.pg-trip[data-trip="2"] .pg-msg-user').hover()
+                        const trip = await page.evaluate(() => {
+                            const own = document.querySelector('.pg-trip[data-trip="2"]')
+                            const order = [".pg-msg-user", ".pg-stop:not(.pg-stop-log)", ".pg-msg-bot", ".pg-stop-log"].map(
+                                (part) => own?.querySelector(part)?.getBoundingClientRect().top ?? -1,
+                            )
+                            const rows = document.querySelectorAll('.pg-inspector-pane .pg-log-row[data-trip="2"]')
+                            return {
+                                order,
+                                number: own?.querySelector(".pg-msg-number")?.textContent,
+                                head: document.querySelector('.pg-inspector-pane .pg-trip-head[data-trip="2"]')?.textContent,
+                                rows: rows.length,
+                                linked: [...rows].every((row) => row.hasAttribute("data-linked-part")),
+                                foreign: document.querySelectorAll('[data-trip]:not([data-trip="2"])[data-linked-part]').length,
+                                code: document.querySelector(".cm-lit")?.textContent?.trim(),
+                            }
+                        })
+                        if (
+                            trip.order.some((top, index) => top < 0 || (index > 0 && top <= trip.order[index - 1])) ||
+                            trip.number !== "02" ||
+                            !trip.head?.includes("!ping") ||
+                            trip.rows === 0 ||
+                            !trip.linked ||
+                            trip.foreign > 0 ||
+                            !trip.code?.startsWith("ping")
+                        )
+                            report(`a message's trip doesn't hold together (${JSON.stringify(trip)})`, "wide /playground/")
+
                         const scrolledBefore = await page.evaluate(() => {
                             const panel = document.querySelector('[id$="-panel-logs"]')
                             if (!panel) return 0
@@ -901,7 +928,7 @@ export function registerPlaygroundPart(ctx) {
 
                         const readWideSingleState = () =>
                             page.evaluate(() => {
-                                const faultStrip = document.querySelector(".pg-fault-strip")
+                                const events = document.querySelector(".pg-events-btn")
                                 return {
                                     switcherVisible:
                                         (document.querySelector(".pg-mobile-switcher")?.getBoundingClientRect()
@@ -913,10 +940,8 @@ export function registerPlaygroundPart(ctx) {
                                     rightVisible:
                                         (document.querySelector(".pg-right-pane")?.getBoundingClientRect().width ?? 0) >
                                         0,
-                                    faultStripVisible: Boolean(
-                                        faultStrip &&
-                                            getComputedStyle(faultStrip).display !== "none" &&
-                                            faultStrip.getBoundingClientRect().width > 0,
+                                    eventsReachable: Boolean(
+                                        events && !events.disabled && events.getBoundingClientRect().width >= 44,
                                     ),
                                     allPressed: [...document.querySelectorAll(".pg-filter-btn")]
                                         .find((b) => b.textContent?.trim() === "All")
@@ -930,7 +955,7 @@ export function registerPlaygroundPart(ctx) {
                                 }
                             })
 
-                        // 2 -> 1: verify anchored toggle, pane switcher, inline fault strip and preserved Inspector filter
+                        // 2 -> 1: verify anchored toggle, pane switcher, events and faults within reach and preserved Inspector filter
                         const beforeOneBox = await oneBtn.boundingBox()
                         await oneBtn.click()
                         await frames(page)
@@ -960,7 +985,7 @@ export function registerPlaygroundPart(ctx) {
                         if (
                             wideOneChannel.editorVisible ||
                             !wideOneChannel.rightVisible ||
-                            !wideOneChannel.faultStripVisible ||
+                            !wideOneChannel.eventsReachable ||
                             wideOneChannel.overflow
                         ) {
                             report(
@@ -1120,50 +1145,122 @@ export function registerPlaygroundPart(ctx) {
                         await context.close()
                     }
                 },
-                // Still mode desktop check: painted whole flask must fit strictly inside its stage and never overlap Try heading, with all ambient motion stopped
+                // Still mode desktop check: the painted object stands whole and nothing moves, before and after a message
                 async () => {
                     const { context, page } = await openPage({ width: 1440, height: 900 }, "still", { webgl: false })
                     try {
                         await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
                         await settle(page)
-                        await page.waitForSelector(".pg-stage-title", { timeout: 20000 })
+                        await page.waitForSelector(".pg-object-whole", { timeout: 20000 })
                         const stillCheck = await page.evaluate(() => {
-                            const stage = document.querySelector(".pg-flask-stage")
-                            const whole = document.querySelector(".pg-flask-whole")
-                            const flt = document.querySelector(".pg-flask-float")
-                            const wb = document.querySelector(".pg-workbench")
-                            const title = document.querySelector(".pg-stage-title")
-                            const stageBox = stage?.getBoundingClientRect()
-                            const wholeBox = whole?.getBoundingClientRect()
-                            const titleBox = title?.getBoundingClientRect()
+                            const object = document.querySelector(".pg-object").getBoundingClientRect()
+                            const whole = document.querySelector(".pg-object-whole").getBoundingClientRect()
                             return {
-                                stageH: stageBox ? Math.round(stageBox.height) : 0,
-                                wholeH: wholeBox ? Math.round(wholeBox.height) : 0,
-                                wholeOverflowStagePx:
-                                    wholeBox && stageBox ? Math.round(wholeBox.bottom - stageBox.bottom) : 0,
-                                wholeOverlapTitlePx:
-                                    wholeBox && titleBox ? Math.round(wholeBox.bottom - titleBox.top) : 0,
-                                floatAnim: flt ? getComputedStyle(flt).animationName : "none",
-                                ringAnim: stage ? getComputedStyle(stage, "::after").animationName : "none",
-                                bezelAnim: wb ? getComputedStyle(wb, "::before").animationName : "none",
+                                overflow: Math.round(Math.max(whole.bottom - object.bottom, object.top - whole.top)),
+                                parts: document.querySelectorAll(".pg-object-parts").length,
+                                running: document
+                                    .querySelector(".pg")
+                                    .getAnimations({ subtree: true })
+                                    .filter((animation) => animation.playState === "running").length,
                             }
                         })
-                        if (stillCheck.wholeOverflowStagePx > 2 || stillCheck.wholeOverlapTitlePx > 1) {
-                            report(
-                                `Still /playground/ flask overflows stage or overlaps title (${JSON.stringify(stillCheck)})`,
-                                "still /playground/",
-                            )
+                        if (stillCheck.overflow > 2 || stillCheck.parts || stillCheck.running)
+                            report(`Still /playground/ isn't at rest (${JSON.stringify(stillCheck)})`, "still /playground/")
+                        // Sending in Still answers all the same, with nothing left moving
+                        await page.locator(".pg-try-card").first().click()
+                        await page.locator(".pg-trip .pg-msg-bot").waitFor()
+                        await page.locator(".pg-trip .pg-stop-log").waitFor()
+                        const left = await page.evaluate(
+                            () =>
+                                document
+                                    .querySelector(".pg")
+                                    .getAnimations({ subtree: true })
+                                    .filter((animation) => animation.playState === "running").length,
+                        )
+                        if (left) report(`Still /playground/ moves after a message (${left} animations)`, "still /playground/")
+                    } finally {
+                        await context.close()
+                    }
+                },
+                // Every panel a button opens stays on the screen, on all of them
+                ...chunkScreens(ctx.sizes, 11).map((chunk) => async () => {
+                    const { context, page } = await openPage(chunk[0], "still", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await page.locator(".pg-try-card:enabled").first().waitFor({ state: "attached", timeout: 30000 })
+                        for (const screen of chunk) {
+                            await page.setViewportSize({ width: screen.width, height: screen.height })
+                            await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))
+                            await frames(page)
+                            const single = await page.locator(".pg-mobile-switcher").isVisible()
+                            for (const [pane, trigger, panel, reach] of [
+                                ["Code", ".pg-library-btn", ".pg-library-panel", ".pg-complete-btn"],
+                                ["Code", ".pg-code-menu-btn", ".pg-code-menu-panel", ".pg-head-btn"],
+                                ["Channel", ".pg-events-btn", ".pg-events-panel", ".pg-fault-btn"],
+                            ]) {
+                                if (single)
+                                    await page
+                                        .locator(".pg-mobile-switcher")
+                                        .getByRole("button", { name: pane, exact: true })
+                                        .click()
+                                await page.locator(trigger).click()
+                                const problem = await page.evaluate(
+                                    ([panel, reach]) => {
+                                        const box = document.querySelector(panel).getBoundingClientRect()
+                                        if (box.width === 0) return "did not open"
+                                        if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1) return "off screen"
+                                        // The last thing in it, once it is scrolled to, can be pressed
+                                        const last = [...document.querySelectorAll(`${panel} ${reach}`)].at(-1)
+                                        last.scrollIntoView({ block: "nearest", behavior: "instant" })
+                                        const at = last.getBoundingClientRect()
+                                        const found = document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)
+                                        return last.contains(found) ? "" : "has a button out of reach"
+                                    },
+                                    [panel, reach],
+                                )
+                                if (problem) report(`${panel} ${problem}`, `${screen.name} /playground/`)
+                                await page.keyboard.press("Escape")
+                                if (await page.locator(panel).isVisible())
+                                    report(`${panel} stays open on Escape`, `${screen.name} /playground/`)
+                                await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }))
+                            }
+                            // One screen holds the whole studio, from its bar to the switch between its views
+                            const studio = await page.evaluate(() => {
+                                const switcher = document.querySelector(".pg-mobile-switcher").getBoundingClientRect()
+                                const split = document.querySelector(".pg-split").getBoundingClientRect()
+                                return { bottom: Math.round(Math.max(switcher.bottom, split.bottom)), height: Math.round(split.height) }
+                            })
+                            if (screen.height >= 540 && studio.bottom > screen.height + 1)
+                                report(`the studio ends ${studio.bottom - screen.height} px below the screen`, `${screen.name} /playground/`)
+                            if (studio.height < 180) report(`the studio's panes are only ${studio.height} px tall`, `${screen.name} /playground/`)
                         }
-                        if (
-                            stillCheck.floatAnim !== "none" ||
-                            stillCheck.ringAnim !== "none" ||
-                            stillCheck.bezelAnim !== "none"
-                        ) {
-                            report(
-                                `Still /playground/ left animations running (${JSON.stringify(stillCheck)})`,
-                                "still /playground/",
-                            )
-                        }
+                    } finally {
+                        await context.close()
+                    }
+                }),
+                // An upright screen has the code above and what it does below, with a divider that moves up and down
+                async () => {
+                    const { context, page } = await openPage({ width: 820, height: 1180, touch: true }, "still", { webgl: false })
+                    try {
+                        await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
+                        await settle(page)
+                        const read = () =>
+                            page.evaluate(() => {
+                                const code = document.querySelector(".pg-editor-pane").getBoundingClientRect()
+                                const channel = document.querySelector(".pg-right-pane").getBoundingClientRect()
+                                return { code: Math.round(code.height), above: code.bottom <= channel.top, wide: code.width > 760 }
+                            })
+                        const before = await read()
+                        const divider = page.locator(".pg-split-handle-editor")
+                        if ((await divider.getAttribute("aria-orientation")) !== "horizontal")
+                            report("the divider of the upright layout isn't announced as horizontal", "upright /playground/")
+                        await divider.focus()
+                        await page.keyboard.press("ArrowUp")
+                        await page.keyboard.press("ArrowUp")
+                        await frames(page)
+                        const after = await read()
+                        if (!before.above || !before.wide || !(after.code < before.code - 20))
+                            report(`upright layout is off (${JSON.stringify({ before, after })})`, "upright /playground/")
                     } finally {
                         await context.close()
                     }
@@ -1175,6 +1272,9 @@ export function registerPlaygroundPart(ctx) {
                 () => firstPaint(1920, 1080, "2", 2, 62),
                 () => firstPaint(1920, 1080, "3", 3, 34),
                 () => firstPaint(390, 844, "2", 1, 100),
+                () => firstPaint(820, 1180, "3", 2, 62),
+                () => firstPaint(1200, 1800, "3", 3, 62),
+                () => firstPaint(1200, 1800, "1", 1, 100),
                 () => firstPaint(1440, 900, "blocked", 2, 54),
                 () => firstPaint(1440, 900, "invalid", 2, 54),
                 () => firstPaint(1440, 900, "no-js", 2, 54),
