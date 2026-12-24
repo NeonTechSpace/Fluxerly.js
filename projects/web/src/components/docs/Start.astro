@@ -898,22 +898,21 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
             padding-left: 4px;
         }
 
-        /* A phone has no width for the columns, so they stand side by side in a strip a thumb pushes along */
+        /* The parts flow into as many columns as fit, two on a phone, so all of them are in sight and none leaves a hole */
         .directory {
-            grid-auto-columns: min(66vw, 260px);
-            grid-auto-flow: column;
-            margin-inline: calc(-1 * var(--site-margin));
-            padding: 0 var(--site-margin) 8px;
-            overflow-x: auto;
-            overscroll-behavior-x: contain;
-            scroll-padding-inline: var(--site-margin);
-            scroll-snap-type: x proximity;
-            scrollbar-width: thin;
-            scrollbar-color: var(--hair-strong) transparent;
+            display: block;
+            columns: 3 128px;
+            column-gap: 20px;
         }
 
         .directory-column {
-            scroll-snap-align: start;
+            display: contents;
+        }
+
+        .directory .directory-part {
+            margin: 0;
+            padding-bottom: 22px;
+            break-inside: avoid;
         }
 
         /* A number beside its step instead of over it */

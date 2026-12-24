@@ -731,6 +731,13 @@ const bubbles = columns.map((x, index) => ({
         }
     }
 
+    /* A feature page ends in a row of links, so its bubbles fade out below them */
+    @media (min-width: 900px) {
+        :global(main:has(.onward) ~ .site-footer) .abyss {
+            --reach: calc(clamp(250px, min(36vw, 62svh), 540px) + 70px);
+        }
+    }
+
     /* Stacked layouts fill every column in #install, so the sea floor stays strictly within the clearance below it
        and rising crystals flank both sides of the centered conductor */
     @media (max-width: 899px) {

@@ -563,7 +563,7 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
     }
 
     .step .keeps {
-        margin-top: -12px;
+        margin-top: 18px;
     }
 }
 

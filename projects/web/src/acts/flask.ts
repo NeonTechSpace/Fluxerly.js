@@ -29,6 +29,8 @@ export function mount(section: HTMLElement) {
     const enter = (next: Phase) => {
         phase = next
         spent = 0
+        // The verdict names the counts, so it waits until they stand
+        section.toggleAttribute("data-running", next !== "there" && next !== "refused")
         if (next === "wait" || next === "refused") count(1, 0)
         if (next === "there") count(2, 1)
         if (next === "refused") sinking = 1
@@ -187,6 +189,7 @@ export function mount(section: HTMLElement) {
     return () => {
         ended.abort()
         end()
+        section.removeAttribute("data-running")
         attempts.innerHTML = before.attempts
         delivered.innerHTML = before.delivered
     }

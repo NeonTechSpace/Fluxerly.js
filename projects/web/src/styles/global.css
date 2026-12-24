@@ -480,12 +480,6 @@ html[data-still] .copy-failed {
     }
 }
 
-/* Figures that change or stack line up */
-.station,
-.log-number {
-    font-variant-numeric: tabular-nums;
-}
-
 :root {
     -webkit-tap-highlight-color: transparent;
 }
@@ -561,113 +555,6 @@ section[data-accent="violet"] {
     color: var(--accent, var(--color-cyan));
 }
 
-/* The reading structure below the hero: each section hangs off the signal line. Its heading and keepsake sit on
-   one side of the page and its content on the other, and the sides alternate as the reader descends.
-   The heading stays in view while the content scrolls, so the reader always knows where they are */
-.split {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--page-gutter);
-    align-items: start;
-    padding-inline: var(--page-margin);
-}
-
-.split > .intro {
-    position: sticky;
-    top: 104px;
-    grid-column: 1 / span 4;
-    grid-row: 1;
-}
-
-.split > .body {
-    grid-column: 6 / -1;
-    grid-row: 1;
-    min-width: 0;
-}
-
-.split[data-side="right"] > .intro {
-    grid-column: 9 / -1;
-}
-
-.split[data-side="right"] > .body {
-    grid-column: 1 / span 7;
-}
-
-/* Where the signal line passes through a section, marked next to its heading. The station's center sits this far
-   outside the content's edge: 56 px in a wide screen's frame margin, and never nearer the screen's edge than 30 px,
-   so the ring and most of its halo stay in view. The feature pages' arrival ring uses the same reach */
-:root {
-    --station-reach: min(56px, max(var(--page-margin), calc((100vw - 1720px) / 2 + var(--page-margin))) - 30px);
-}
-
-.station {
-    position: absolute;
-    top: 0.3em;
-    left: calc(-1 * var(--station-reach));
-    width: 1px;
-    height: 1px;
-}
-
-.split[data-side="right"] .station {
-    left: auto;
-    right: calc(-1 * var(--station-reach));
-}
-
-.split > .intro {
-    position: sticky;
-}
-
-.split > .intro[data-unpinned] {
-    position: static;
-}
-
-.split > .intro > .section-title {
-    position: relative;
-}
-
-/* An icon stays in step with the heading it sits under: the intro follows the reader, and a drift of its own would
-   carry the icon up over the words above it */
-.split > .intro > .keepsake {
-    --depth: 0;
-}
-
-/* The gap between an intro's words and its icon */
-@media (min-width: 900px) {
-    .split > .intro > .keepsake {
-        margin-top: clamp(32px, 3vw, 56px);
-    }
-}
-
-@media (min-width: 900px) and (max-width: 1440px), (min-width: 900px) and (max-height: 820px) {
-    .split > .intro > .keepsake {
-        margin-top: clamp(18px, 2vw, 32px);
-    }
-}
-
-/* A few short facts under a section's lead, quiet, each marked with the conductor's waves */
-.facts {
-    display: grid;
-    gap: 12px;
-    margin: 28px 0 0;
-    padding: 0;
-    list-style: none;
-}
-
-.facts li {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    font-size: var(--type-lead);
-    line-height: 1.45;
-    color: rgb(195 200 230 / 0.84);
-}
-
-.facts .wave-mark {
-    width: 18px;
-    height: 13px;
-    margin-top: 0.3em;
-}
-
 /* Companions never take more of a short screen than the reading leaves them, and on phones they sit beside a heading */
 :root {
     --companion-cap: max(150px, 24vh);
@@ -676,47 +563,6 @@ section[data-accent="violet"] {
 @media (max-width: 899px) {
     :root {
         --companion-cap: min(160px, 34vw);
-    }
-
-    .split > .intro,
-    .split > .body,
-    .split[data-side="right"] > .intro,
-    .split[data-side="right"] > .body {
-        position: static;
-        grid-column: 1 / -1;
-        grid-row: auto;
-    }
-
-    .split > .body {
-        margin-top: 24px;
-    }
-
-    /* Heading on the left and companion on the right, the lead under both */
-    .split > .intro {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        column-gap: 16px;
-        align-items: center;
-    }
-
-    .split > .intro > * {
-        grid-column: 1 / -1;
-    }
-
-    .split > .intro > .section-title {
-        grid-column: 1;
-        grid-row: 1;
-    }
-
-    .split > .intro > .keepsake {
-        grid-column: 2;
-        grid-row: 1;
-        margin: 0;
-    }
-
-    /* The items follow right away on a phone, so the facts would only repeat them */
-    .facts {
-        display: none;
     }
 }
 
@@ -962,8 +808,7 @@ section[id] {
 
 /* Page grid of the sections: the hero's 12 columns and margins. Reading content stops growing
    past a comfortable width and centers on wide screens, while the world behind it stays full bleed */
-.page-grid,
-.split {
+.page-grid {
     max-width: 1720px;
     margin-inline: auto;
 }
@@ -1349,17 +1194,9 @@ html:not([data-still]) .copy-button[data-copied] {
 
 /* Laptops and shorter screens tighten intro sticky offset and spacing after the base declarations */
 @media (max-width: 1440px), (max-height: 820px) {
-    .split > .intro {
-        top: 82px;
-    }
 
     .lead {
         margin-top: 14px;
-    }
-
-    .facts {
-        gap: 8px;
-        margin-top: 18px;
     }
 
     section[id] {

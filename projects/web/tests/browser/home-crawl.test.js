@@ -15,13 +15,13 @@ test("the homepage styles visible sections before first paint and keeps normal h
             await page.goto(site.url)
             const result = await page.evaluate(() => {
                 const rest = [...document.styleSheets].find((sheet) => sheet.href?.includes("/home-rest."))
-                const sections = [...document.querySelectorAll("main [data-rise]")]
+                const sections = [...document.querySelectorAll("main section, main section h2")]
                 return {
                     loaded: Boolean(rest?.cssRules.length),
                     blocking: rest?.ownerNode.blocking.contains("render"),
                     priority: rest?.ownerNode.fetchPriority,
                     hold: document.documentElement.hasAttribute("data-hero-hold"),
-                    visible: sections.length > 0 && [document.querySelector("h1"), ...sections].every((element) =>
+                    visible: sections.length > 10 && [document.querySelector("h1"), ...sections].every((element) =>
                         element?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && element.offsetHeight > 0,
                     ),
                     scroll: window.scrollY,

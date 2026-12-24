@@ -38,42 +38,6 @@ html[data-still] .ref a.go-link {
     transition: none;
 }
 
-/* The feature pages: a slow ring of the page's own light turns behind its icon, painted once and only turned.
-   Always mounted paused so Still -> Motion never replays the initial entrance fade */
-.feature-hero figure.hero-companion::before {
-    content: "";
-    position: absolute;
-    inset: -22%;
-    z-index: -1;
-    border-radius: 50%;
-    background: conic-gradient(from 0deg, transparent 0 18%, color-mix(in srgb, var(--accent, var(--color-cyan)) 34%, transparent) 30%, transparent 46% 62%, color-mix(in srgb, var(--color-violet) 26%, transparent) 76%, transparent 90%);
-    mask-image: radial-gradient(closest-side, transparent 58%, #000 72%, transparent 100%);
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity var(--speed-slow) var(--ease-out);
-    animation: halo-turn 26s linear infinite paused;
-}
-
-html:not([data-still]) .feature-hero figure.hero-companion::before {
-    opacity: 1;
-    animation-play-state: running;
-}
-
-html:not([data-still]) .feature-hero figure.hero-companion:not([data-settled])::before {
-    animation:
-        halo-turn 26s linear infinite running,
-        halo-on 1400ms ease-out both;
-}
-
-/* A station's name catches the light once as the signal line newly reaches it during Motion */
-html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
-    background: linear-gradient(100deg, var(--accent, var(--color-cyan)) 40%, #fff 50%, var(--accent, var(--color-cyan)) 60%) 100% 0 / 300% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    animation: name-catches-light 1500ms ease-out both;
-}
-
 /* Whatever follows the page's scroll needs a browser with scroll timelines. Others show the settled page */
 @supports (animation-timeline: scroll()) {
     /* Leaving the hero: the words lift away and the conductor sinks toward its reflection, so scrolling reads as going
@@ -182,18 +146,6 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
         }
     }
 
-    /* A feature page's signal rail draws down from the page's arrival as each scene comes into view */
-    @media (min-width: 1280px) {
-        html:not([data-still]) .scene .split::before {
-            animation-name: line-draws;
-            animation-duration: auto;
-            animation-timing-function: linear;
-            animation-fill-mode: both;
-            animation-timeline: view();
-            animation-range: entry 0% cover 55%;
-        }
-    }
-
     /* The docs' outline fills like the signal line as the page is read */
     html:not([data-still]) .docs-outline .toc-list {
         position: relative;
@@ -221,61 +173,6 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
         animation-fill-mode: both;
         animation-timeline: view();
         animation-range: entry 0% cover 28%;
-    }
-}
-
-/* A feature page's scenes hang from one line of its light, and each scene sits on the line as a lit ring.
-   Still mode and browsers without scroll timelines show the settled rail and rings */
-@media (min-width: 1280px) {
-    .scene .split {
-        position: relative;
-    }
-
-    .scene .split::before {
-        content: "";
-        position: absolute;
-        top: -40px;
-        bottom: calc(-1 * var(--section-gap, 120px));
-        left: calc(var(--page-margin) - var(--station-reach));
-        width: 1px;
-        pointer-events: none;
-        background: color-mix(in srgb, var(--accent, var(--color-cyan)) 46%, transparent);
-        transform-origin: top;
-    }
-
-    .feature-demo .page-grid::before {
-        content: "";
-        position: absolute;
-        top: -300px;
-        bottom: 0;
-        left: calc(var(--page-margin) - var(--station-reach));
-        width: 1px;
-        background: color-mix(in srgb, var(--accent) 46%, transparent);
-    }
-
-    /* The first scene reaches the rail beside the example, and the last one ends at its own scene */
-    .feature-demo + .scene .split::before {
-        top: -100px;
-    }
-
-    .scene:has(+ .next) .split::before {
-        bottom: 0;
-    }
-
-    /* Each scene's number sits on the line as a lit ring */
-    .scene .split::after {
-        content: "";
-        position: absolute;
-        top: 2px;
-        left: calc(var(--page-margin) - var(--station-reach) - 5px);
-        width: 11px;
-        height: 11px;
-        box-sizing: border-box;
-        pointer-events: none;
-        background: var(--color-night);
-        border: 1.5px solid var(--accent, var(--color-cyan));
-        border-radius: 50%;
-        box-shadow: 0 0 12px color-mix(in srgb, var(--accent, var(--color-cyan)) 60%, transparent);
     }
 }
 
@@ -388,27 +285,6 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
     }
 }
 
-@keyframes halo-turn {
-    to {
-        rotate: 360deg;
-    }
-}
-
-@keyframes halo-on {
-    from {
-        opacity: 0;
-    }
-}
-
-@keyframes name-catches-light {
-    from {
-        background-position: 100% 0;
-    }
-    to {
-        background-position: 0% 0;
-    }
-}
-
 @keyframes line-draws {
     from {
         transform: scaleY(0);
@@ -432,19 +308,4 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
     opacity: 0.55;
     scale: 0.55;
     background: var(--tone);
-}
-
-/* Feature pages on a narrow screen keep their icon strong beside the title */
-@media (max-width: 899px) {
-    .feature-hero .page-grid {
-        gap: 24px;
-    }
-
-    .feature-hero figure.hero-companion,
-    .feature-hero figure.hero-companion img,
-    .feature-hero .hero-companion figure,
-    .feature-hero .hero-companion figure img {
-        width: clamp(120px, 32vw, 180px);
-        height: clamp(120px, 32vw, 180px);
-    }
 }

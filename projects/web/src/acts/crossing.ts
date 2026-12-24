@@ -10,11 +10,12 @@ export function mount(section: HTMLElement) {
         let trip: gsap.core.Timeline | undefined
         const play = later(() => {
             trip?.revert()
+            section.toggleAttribute("data-running", true)
             const pair = chosen(section)
             const leg = () => stage.offsetWidth * 0.4167
             const shown = (selector: string) => current(section, selector)
             const appear = { opacity: 0, scale: 0.4, duration: 0.45, ease: "back.out(2)" }
-            const line = (trip = gsap.timeline({ defaults: { ease: "power1.inOut", duration: 0.75 } }))
+            const line = (trip = gsap.timeline({ defaults: { ease: "power1.inOut", duration: 0.75 }, onComplete: () => section.removeAttribute("data-running") }))
             const toFluxer = () => line.to(plane, { x: leg, y: -24, rotation: 8 })
             const toChannel = () => line.to(plane, { x: () => leg() * 2, y: 6, rotation: -4 })
             const home = () => line.set(plane, { scaleX: 1 }).to(plane, { x: 0, y: 0, rotation: 0, opacity: 1, duration: 0.6 })
@@ -59,6 +60,7 @@ export function mount(section: HTMLElement) {
     })
     return () => {
         end()
+        section.removeAttribute("data-running")
         // A way cut off between two legs would leave the plane where the second one began
         gsap.set(plane, { clearProps: "transform,opacity" })
     }

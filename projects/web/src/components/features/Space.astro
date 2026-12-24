@@ -1,8 +1,7 @@
 ---
-// The homepage's open space, carried onto a feature page: two star fields, the bodies of the conductor's universe
-// far behind the scenes, stardust rising through the dark, a faint nebula and the near plane passing in front of
-// the margins. The page is one station of its own, its scenes hanging from one straight line of its light, see immersion.css. The class name "night" lets the
-// companions rest when the world stands still, as they do on the homepage
+// The Playground's open space: two star fields, stardust rising through the dark, a faint nebula and the near plane passing
+// in front of the margins. The class name "night" lets the companions rest when the world stands still, as they do on the
+// homepage
 
 import Near from "../sections/Near.astro"
 
@@ -29,59 +28,14 @@ const { accent } = Astro.props
 </div>
 
 <script>
-    import { anchorDepth, fitPinnedIntros, markSpaceTop } from "../../lib/depth"
+    import { anchorDepth, markSpaceTop } from "../../lib/depth"
     import { getExperience, subscribeExperience } from "../../lib/experience"
 
     const space = document.querySelector<HTMLElement>("[data-space]")
     if (space) {
-        const riseItems = Array.from(space.querySelectorAll<HTMLElement>("[data-rise]"))
-        const settleEls = Array.from(space.querySelectorAll<HTMLElement>(".feature-hero .arrival, .feature-hero figure.hero-companion"))
-        const markSettled = () => {
-            for (const element of settleEls) element.setAttribute("data-settled", "")
-        }
-
-        // Content rises into view once, the first time the visitor sees it
-        let remainingRise = riseItems.length
-        const markRisen = (element: Element) => {
-            if (element.classList.contains("is-in")) return
-            element.classList.add("is-in")
-            seen.unobserve(element)
-            remainingRise--
-            if (remainingRise <= 0) window.removeEventListener("scroll", onRiseScroll)
-        }
-        const seen = new IntersectionObserver(
-            (entries) => {
-                for (const entry of entries) {
-                    if (!entry.isIntersecting) continue
-                    markRisen(entry.target)
-                }
-            },
-            { rootMargin: "0px 0px -8% 0px" },
-        )
-        for (const element of riseItems) seen.observe(element)
-
-        const revealPassedRise = () => {
-            if (remainingRise <= 0) return
-            const limit = window.scrollY > 24 ? window.innerHeight + 48 : window.innerHeight * 0.92
-            for (const element of riseItems) {
-                if (element.classList.contains("is-in")) continue
-                if (element.getBoundingClientRect().top <= limit) markRisen(element)
-            }
-        }
-        const onRiseScroll = () => revealPassedRise()
-        if (remainingRise > 0) window.addEventListener("scroll", onRiseScroll, { passive: true })
-
-        const update = (fromToggle = false) => {
-            const still = getExperience() === "still"
-            if (still || fromToggle) markSettled()
-            if (!still && space.hasAttribute("data-still")) revealPassedRise()
-            space.toggleAttribute("data-still", still)
-        }
-        update(false)
-        if (getExperience() !== "still") window.setTimeout(markSettled, 1700)
-        subscribeExperience(() => update(true))
-        space.classList.add("js")
-        revealPassedRise()
+        const update = () => space.toggleAttribute("data-still", getExperience() === "still")
+        update()
+        subscribeExperience(update)
 
         // Pause the rising stardust while space is off screen
         const motes = space.querySelector<HTMLElement>(".motes")
@@ -93,9 +47,7 @@ const { accent } = Astro.props
         // scroll timeline. They need only where the space starts and where each body is anchored, measured once
         // the page is laid out and again whenever it or the screen changes size, never while it scrolls
         const measure = () => {
-            revealPassedRise()
             markSpaceTop(space)
-            fitPinnedIntros(space)
             anchorDepth(space)
         }
         new ResizeObserver(measure).observe(space)
@@ -193,23 +145,6 @@ const { accent } = Astro.props
             transform: translate3d(0, -2800px, 0);
             opacity: 0;
         }
-    }
-
-    /* Content stays visible at full opacity from the first frame so non-scrolling views never hide sections.
-       In Motion mode it glides softly upward into place once as it enters view */
-    :global(html:not([data-still])) .space.js:not([data-still]) :global([data-rise]) {
-        transform: translateY(12px);
-        transition: transform 620ms var(--ease-fluid);
-    }
-
-    :global(html:not([data-still])) .space.js:not([data-still]) :global([data-rise].is-in) {
-        transform: none;
-    }
-
-    .space[data-still] :global([data-rise]),
-    :global(html[data-still]) .space :global([data-rise]) {
-        transform: none;
-        transition: none;
     }
 
     .space[data-still] .motes {
