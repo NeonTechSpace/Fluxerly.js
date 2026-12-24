@@ -40,6 +40,14 @@ export function asyncContextHelpOptions<O extends AsyncCommandContextHelpOptions
     return buildContextHelpOptions(options, prefix) as never
 }
 
+/** The rendered pages of a context's `sendHelp`, or its own failure when nothing visible matched, since no message is sent */
+export function sendableHelp(pages: readonly string[]): readonly string[] | ConfigurationError {
+    if (pages.length > 0) return pages
+    return new ConfigurationError("help", "No visible command or group matches the requested help", {
+        hint: 'Hidden entries and entries that "include" rejects never match, and "command" does not select a group. Call help with the same options first to answer a name that a user typed',
+    })
+}
+
 function buildContextHelpOptions(options: unknown, prefix: string): unknown {
     // Malformed options and unknown fields go to commandHelp unchanged, which rejects them as router.help does
     if (

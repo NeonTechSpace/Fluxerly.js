@@ -65,19 +65,19 @@ export interface MemberSearchQuery {
     readonly limit?: number
     /** Zero-based indexed-result offset, a nonnegative safe integer, default 0. It does not mark a fixed position in an unchanging result set */
     readonly offset?: number
-    /** Require every supplied role ID. At most 10 distinct decimal role IDs. An empty list has no filtering effect */
+    /** Require every supplied role ID. At most 10 decimal role IDs. An empty list has no filtering effect */
     readonly roleIds?: readonly string[]
-    /** Include members whose indexed community-join time is at or after this nonnegative whole Unix-second value */
+    /** Include members whose indexed community-join time is at or after this whole Unix-second value */
     readonly joinedAtAfterSeconds?: number
-    /** Include members whose indexed community-join time is at or before this nonnegative whole Unix-second value */
+    /** Include members whose indexed community-join time is at or before this whole Unix-second value */
     readonly joinedAtBeforeSeconds?: number
-    /** Include members whose indexed account-creation time is at or after this nonnegative whole Unix-second value */
+    /** Include members whose indexed account-creation time is at or after this whole Unix-second value */
     readonly userCreatedAtAfterSeconds?: number
-    /** Include members whose indexed account-creation time is at or before this nonnegative whole Unix-second value */
+    /** Include members whose indexed account-creation time is at or before this whole Unix-second value */
     readonly userCreatedAtBeforeSeconds?: number
-    /** Require one of these indexed membership sources. At most 10 distinct values and requires ManageGuild */
+    /** Require one of these indexed membership sources. At most 10 values and requires ManageGuild */
     readonly joinSourceTypes?: readonly GuildMemberJoinSourceType[]
-    /** Require one of these indexed invite codes. At most 10 distinct nonempty values and requires ManageGuild. Fluxer
+    /** Require one of these indexed invite codes. At most 10 nonempty values and requires ManageGuild. Fluxer
      * reads an empty code as null and refuses it, so one fails locally. Codes are never included in SDK diagnostics
      */
     readonly sourceInviteCodes?: readonly string[]

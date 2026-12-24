@@ -25,7 +25,6 @@ import {
     booleanField,
     checkFields,
     choiceField,
-    distinct,
     type FieldRules,
     integerField,
     listField,
@@ -53,44 +52,45 @@ function identifiers(value: unknown, maximum: number): readonly string[] | undef
     return items.every(identifier) && new Set(items).size === items.length ? Object.freeze(items) : undefined
 }
 
-const seconds = (explanation: string) => integerField(0, Number.MAX_SAFE_INTEGER, explanation)
+const seconds = (subject: string) =>
+    integerField(
+        Number.MIN_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+        `${subject} time must be a safe integer in Unix seconds`,
+    )
 
-/** Query rules in the order Fluxerly checks them, with limit and offset already defaulted */
+/**
+ * Query rules in the order Fluxerly checks them, with limit and offset already defaulted. Fluxer accepts repeated filter
+ * values and times before 1970 (fluxer_common/js/fluxer-schema/src/domains/guild/GuildMemberSearchSchemas.ts:10-29)
+ */
 const queryRules: FieldRules = {
     query: textField(0, 100, "Member search text must contain at most 100 UTF-16 code units"),
     offset: integerField(0, Number.MAX_SAFE_INTEGER, "Member search offset must be a nonnegative safe integer"),
     limit: integerField(1, 100, "Member search limit must be an integer from 1 through 100"),
     roleIds: {
-        // The kept list holds the trimmed IDs, and uniqueness is checked on them
-        accept: (value) => {
-            const ids = inputIds(value, 10)
-            return ids !== undefined && new Set(ids).size === ids.length ? ids : undefined
-        },
+        // The kept list holds the trimmed IDs
+        accept: (value) => inputIds(value, 10),
         constraint: "format",
-        explanation: "Member search role IDs must be an array of at most 10 unique decimal strings",
+        explanation: "Member search role IDs must be an array of at most 10 decimal strings",
         suffix: "[]",
     },
-    joinedAtAfterSeconds: seconds("Joined-after time must be a nonnegative safe integer in Unix seconds"),
-    joinedAtBeforeSeconds: seconds("Joined-before time must be a nonnegative safe integer in Unix seconds"),
-    userCreatedAtAfterSeconds: seconds("User-created-after time must be a nonnegative safe integer in Unix seconds"),
-    userCreatedAtBeforeSeconds: seconds("User-created-before time must be a nonnegative safe integer in Unix seconds"),
-    joinSourceTypes: distinct(
-        listField(
-            10,
-            joinSourceType,
-            "allowedValue",
-            "Join source types must be an array of at most 10 unique supported values",
-        ),
+    joinedAtAfterSeconds: seconds("Joined-after"),
+    joinedAtBeforeSeconds: seconds("Joined-before"),
+    userCreatedAtAfterSeconds: seconds("User-created-after"),
+    userCreatedAtBeforeSeconds: seconds("User-created-before"),
+    joinSourceTypes: listField(
+        10,
+        joinSourceType,
+        "allowedValue",
+        "Join source types must be an array of at most 10 supported values",
     ),
-    sourceInviteCodes: distinct(
-        listField(
-            10,
-            // Fluxer reads an empty code as null and refuses it (fluxer_api/src/api/Validator.ts:59-67 and
-            // fluxer_common/js/fluxer-schema/src/domains/guild/GuildMemberSearchSchemas.ts:18)
-            (value) => typeof value === "string" && value !== "",
-            "unique",
-            "Source invite codes must be an array of at most 10 unique nonempty strings",
-        ),
+    sourceInviteCodes: listField(
+        10,
+        // Fluxer reads an empty code as null and refuses it (fluxer_api/src/api/Validator.ts:59-67 and
+        // fluxer_common/js/fluxer-schema/src/domains/guild/GuildMemberSearchSchemas.ts:18)
+        (value) => typeof value === "string" && value !== "",
+        "format",
+        "Source invite codes must be an array of at most 10 nonempty strings",
     ),
     isBot: booleanField("Member search filter isBot must be a boolean"),
     sortBy: choiceField(["joinedAt", "relevance"], "Member search sortBy must be joinedAt or relevance"),

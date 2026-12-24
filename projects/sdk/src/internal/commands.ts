@@ -453,6 +453,7 @@ export interface LocalMemoryCooldownStore {
     readonly maxEntries: number
     readonly size: number
     claim(input: unknown, now?: number): LocalMemoryResult<CommandCooldownClaim>
+    release(input: unknown, claim: unknown): LocalMemoryResult<void>
     sweep(now?: number): number
     clear(): void
 }
@@ -528,6 +529,11 @@ export class ExpiringKeys {
         if (this.active(key, now) !== undefined) return true
         if (until > now) this.set(key, until, now)
         return false
+    }
+
+    /** Remove a key only while it still has this expiry, so a later reservation of the key stays */
+    remove(key: string, expiry: number): void {
+        if (this.#entries.get(key) === expiry) this.#entries.delete(key)
     }
 
     /** Remove expired keys and return how many were removed */
@@ -649,17 +655,19 @@ function validateCommandShape(value: unknown, keys: readonly string[]): void {
     validateObjectShape(value, keys, "command", "command")
 }
 
-/** Reject malformed command cooldown claims without exposing caller-supplied data */
-function validateCooldownClaim(value: unknown): asserts value is CommandCooldownClaim {
-    if (typeof value !== "object" || value === null)
-        throw new ConfigurationError("cooldown", "The cooldown store returned an invalid claim", { hint: claimHint })
+function isCooldownClaim(value: unknown): value is CommandCooldownClaim {
+    if (typeof value !== "object" || value === null) return false
     const claim = value as { _tag?: unknown; retryAtMs?: unknown }
-    if (
+    return (
         (claim._tag === "CooldownAcquired" || claim._tag === "CooldownActive") &&
         typeof claim.retryAtMs === "number" &&
         Number.isSafeInteger(claim.retryAtMs)
     )
-        return
+}
+
+/** Reject malformed command cooldown claims without exposing caller-supplied data */
+function validateCooldownClaim(value: unknown): asserts value is CommandCooldownClaim {
+    if (isCooldownClaim(value)) return
     throw new ConfigurationError("cooldown", "The cooldown store returned an invalid claim", { hint: claimHint })
 }
 
@@ -686,6 +694,13 @@ export function configurationEffect<A>(thunk: () => A): Effect.Effect<A, Configu
             throw error
         },
     })
+}
+
+/** One claimed cooldown: Its namespaced key, the store's unvalidated claim and how to give an acquired one back */
+export interface CooldownAttempt<E = never, R = never> {
+    readonly key: string
+    readonly claim: unknown
+    readonly release: (claim: CommandCooldownClaim) => Effect.Effect<unknown, E, R>
 }
 
 /** Adapter callbacks for one shared Effect dispatcher */
@@ -724,17 +739,14 @@ export interface CommandDispatchAdapter<
         routerStore: LocalMemoryCooldownStore,
         groups: readonly MatchedCommandGroup<G>[],
         groupIndex: number,
-    ) => Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, E, R>
-    /**
-     * Claim the command's cooldown, producing the namespaced key and the store's unvalidated claim, or undefined when
-     * the command has no cooldown
-     */
+    ) => Effect.Effect<CooldownAttempt<E, R> | undefined, E, R>
+    /** Claim the command's cooldown, or undefined when the command has no cooldown */
     readonly cooldown?: (
         definition: D,
         context: X,
         routerStore: LocalMemoryCooldownStore,
         groups: readonly MatchedCommandGroup<G>[],
-    ) => Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, E, R>
+    ) => Effect.Effect<CooldownAttempt<E, R> | undefined, E, R>
     /** The command's effective rejection feedback: The router's reply, an application callback or none */
     readonly feedback?: (definition: D) => "reply" | "callback" | undefined
     /**
@@ -964,6 +976,51 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
         })
     }
 
+    /**
+     * Claim the cooldown of each group from the outermost inward and then the command's own. When one of them is active or
+     * fails, the command does not run, so the reservations this invocation already made are given back. Interruption
+     * keeps them, as it does after the command started. Returns the active cooldown with any failure to give one back
+     */
+    function claimCooldowns(groups: readonly MatchedCommandGroup<G>[], definition: D, context: X) {
+        return Effect.gen(function* () {
+            const acquired: Effect.Effect<unknown, E, R>[] = []
+            const giveBack = Effect.gen(function* () {
+                let failures: Cause.Cause<E> = Cause.empty
+                for (const release of acquired.reverse()) {
+                    const exit = yield* Effect.exit(release)
+                    if (Exit.isFailure(exit)) failures = Cause.combine(failures, exit.cause)
+                }
+                return failures
+            })
+            const claims = [
+                ...groups.map(
+                    (group, index) => () => adapter.groupCooldown?.(group, context, registry.cooldowns, groups, index),
+                ),
+                () => adapter.cooldown?.(definition, context, registry.cooldowns, groups),
+            ]
+            const claimAll = Effect.gen(function* () {
+                for (const start of claims) {
+                    yield* active()
+                    const attempt = yield* start() ?? Effect.succeed(undefined)
+                    if (attempt === undefined) continue
+                    yield* configurationEffect(() => validateCooldownClaim(attempt.claim))
+                    const claim = attempt.claim as CommandCooldownClaim
+                    if (claim._tag === "CooldownActive") return { key: attempt.key, retryAtMs: claim.retryAtMs }
+                    acquired.push(attempt.release(claim))
+                }
+                return undefined
+            })
+            const refused = yield* claimAll.pipe(
+                Effect.catchCause((cause) =>
+                    Cause.hasInterrupts(cause)
+                        ? Effect.failCause(cause)
+                        : Effect.flatMap(giveBack, (failures) => Effect.failCause(Cause.combine(cause, failures))),
+                ),
+            )
+            return refused === undefined ? undefined : { ...refused, released: yield* giveBack }
+        })
+    }
+
     function checkedCommand(matched: PrefixCommandMatch<D>, context: C) {
         return Effect.gen(function* () {
             const groups = registry.groupHooks(matched.path)
@@ -1055,54 +1112,21 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                     return
                 }
             }
-            if (adapter.groupCooldown !== undefined) {
-                for (let index = 0; index < groups.length; index += 1) {
-                    yield* active()
-                    const claimed = yield* adapter.groupCooldown(
-                        groups[index]!,
-                        executionContext,
-                        registry.cooldowns,
-                        groups,
-                        index,
-                    )
-                    if (claimed !== undefined) {
-                        yield* configurationEffect(() => validateCooldownClaim(claimed.claim))
-                        const claim = claimed.claim as CommandCooldownClaim
-                        if (claim._tag === "CooldownActive") {
-                            yield* active()
-                            yield* reject(
-                                matched.definition,
-                                context,
-                                Object.freeze({ _tag: "CommandCooldownActive", retryAtMs: claim.retryAtMs }),
-                                { key: JSON.stringify(["cooldown", claimed.key]), until: () => claim.retryAtMs },
-                            )
-                            return
-                        }
-                    }
-                }
-            }
-            if (adapter.cooldown !== undefined) {
+            const refused = yield* claimCooldowns(groups, matched.definition, executionContext)
+            if (refused !== undefined) {
                 yield* active()
-                const claimed = yield* adapter.cooldown(
+                yield* reject(
                     matched.definition,
-                    executionContext,
-                    registry.cooldowns,
-                    groups,
+                    context,
+                    Object.freeze({ _tag: "CommandCooldownActive", retryAtMs: refused.retryAtMs }),
+                    { key: JSON.stringify(["cooldown", refused.key]), until: () => refused.retryAtMs },
+                ).pipe(
+                    // The refusal is answered first, then a store that could not give a reservation back is reported
+                    Effect.onExit(() =>
+                        refused.released.reasons.length > 0 ? Effect.failCause(refused.released) : Effect.void,
+                    ),
                 )
-                if (claimed !== undefined) {
-                    yield* configurationEffect(() => validateCooldownClaim(claimed.claim))
-                    const claim = claimed.claim as CommandCooldownClaim
-                    if (claim._tag === "CooldownActive") {
-                        yield* active()
-                        yield* reject(
-                            matched.definition,
-                            context,
-                            Object.freeze({ _tag: "CommandCooldownActive", retryAtMs: claim.retryAtMs }),
-                            { key: JSON.stringify(["cooldown", claimed.key]), until: () => claim.retryAtMs },
-                        )
-                        return
-                    }
-                }
+                return
             }
             yield* active()
             // Measured on the dispatch's Effect Clock, so a TestClock controls the reported duration
@@ -1576,6 +1600,21 @@ class LocalMemoryCooldownStoreOwner implements LocalMemoryCooldownStore {
         const retryAtMs = now + request.value.durationMs
         this.#entries.set(request.value.key, retryAtMs, now)
         return success(Object.freeze({ _tag: "CooldownAcquired", retryAtMs }))
+    }
+
+    release(input: unknown, claim: unknown): LocalMemoryResult<void> {
+        const request = validateMemoryRequest(input)
+        if (request._tag === "Failure") return request
+        const given = readCaller(() =>
+            isCooldownClaim(claim) ? { _tag: claim._tag, retryAtMs: claim.retryAtMs } : undefined,
+        )
+        if (given === undefined)
+            return failure(
+                new ConfigurationError("cooldown", "Giving back a cooldown requires the claim that reserved it"),
+            )
+        // An active claim reports the reservation of another invocation, which only that invocation may give back
+        if (given._tag === "CooldownAcquired") this.#entries.remove(request.value.key, given.retryAtMs)
+        return success(undefined)
     }
 
     sweep(now = Date.now()): number {

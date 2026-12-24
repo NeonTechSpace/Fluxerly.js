@@ -325,10 +325,14 @@ export class ClientState<M extends MessageCore> {
         for (const listener of this.listeners) listener(next)
     }
 
-    enterClosing(saveOnClose?: ReadonlySet<number>): void {
+    /**
+     * Enter closing once. The stopWork callback interrupts handlers and scheduled tasks first, while the client already
+     * refuses new work and before resources and listeners such as collectors fail what those handlers wait for. A handler
+     * that closure ends is therefore interrupted, never resumed with a ClientClosedError it would then report as its own
+     */
+    enterClosing(stopWork: () => void, saveOnClose?: ReadonlySet<number>): void {
         const current = this.lifecycle
         if (current.kind === "closing" || current.kind === "closed") return
-        closeClientResources(this.#resources)
         this.lifecycle = {
             kind: "closing",
             configuration: current.configuration,
@@ -336,6 +340,8 @@ export class ClientState<M extends MessageCore> {
             explicitShutdown: current.kind === "draining" ? current.done : undefined,
             saveOnClose,
         }
+        stopWork()
+        closeClientResources(this.#resources)
         this.resetShards("Closing")
         for (const listener of this.listeners) listener("Closing")
     }

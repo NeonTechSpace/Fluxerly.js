@@ -686,7 +686,6 @@ function isValidHttpUrl(value: unknown, requireTld: boolean): boolean {
 function isValidMediaUrl(value: unknown, requireTld: boolean): boolean {
     if (typeof value !== "string") return false
     const normalized = normalizeText(value)
-    if (normalized.length === 0) return true
     if (normalized.length > EmbedLimits.url) return false
     if (normalized.startsWith("attachment://")) {
         const filename = normalized.slice("attachment://".length)
@@ -712,6 +711,11 @@ function checkUnknownKeys(
         }
     }
 }
+
+/** Whether text Fluxer requires is not empty as written but holds nothing after Fluxer's normalization, which it refuses.
+ * Exactly empty text is accepted instead, because Fluxer then leaves out the field or the object that needs it
+ */
+const blankText = (value: string): boolean => value !== "" && normalizeText(value) === ""
 
 function validateEmbedUrlField(
     issues: MessageValidationIssue[],
@@ -771,12 +775,12 @@ function validateEmbedSection(
         } else {
             const len = normalizeText(value.description).length
             totalChars += len
-            if (len > EmbedLimits.description) {
+            if (len > EmbedLimits.description || blankText(value.description)) {
                 addIssue(
                     issues,
                     `${prefix}.description`,
                     "length",
-                    `Embed description must contain at most ${EmbedLimits.description} normalized characters`,
+                    `Embed description must be empty or contain 1 through ${EmbedLimits.description} normalized characters`,
                 )
             }
         }
@@ -823,12 +827,12 @@ function validateEmbedAuthorAndFooter(
             } else {
                 const len = normalizeText(embed.author.name).length
                 chars += len
-                if (len > EmbedLimits.authorName) {
+                if (len > EmbedLimits.authorName || blankText(embed.author.name)) {
                     addIssue(
                         issues,
                         `${authorPath}.name`,
                         "length",
-                        `Embed author name must contain at most ${EmbedLimits.authorName} normalized characters`,
+                        `Embed author name must be empty or contain 1 through ${EmbedLimits.authorName} normalized characters`,
                     )
                 }
             }
@@ -847,12 +851,12 @@ function validateEmbedAuthorAndFooter(
             } else {
                 const len = normalizeText(embed.footer.text).length
                 chars += len
-                if (len > EmbedLimits.footerText) {
+                if (len > EmbedLimits.footerText || blankText(embed.footer.text)) {
                     addIssue(
                         issues,
                         `${footerPath}.text`,
                         "length",
-                        `Embed footer text must contain at most ${EmbedLimits.footerText} normalized characters`,
+                        `Embed footer text must be empty or contain 1 through ${EmbedLimits.footerText} normalized characters`,
                     )
                 }
             }
@@ -890,12 +894,15 @@ function validateEmbedMediaObjects(
         if (media.description !== undefined) {
             if (typeof media.description !== "string") {
                 addIssue(issues, `${mediaPath}.description`, "type", `Embed ${key} description must be a string`)
-            } else if (normalizeText(media.description).length > EmbedLimits.mediaDescription) {
+            } else if (
+                normalizeText(media.description).length > EmbedLimits.mediaDescription ||
+                blankText(media.description)
+            ) {
                 addIssue(
                     issues,
                     `${mediaPath}.description`,
                     "length",
-                    `Embed ${key} description must contain at most ${EmbedLimits.mediaDescription} normalized characters`,
+                    `Embed ${key} description must be empty or contain 1 through ${EmbedLimits.mediaDescription} normalized characters`,
                 )
             }
         }

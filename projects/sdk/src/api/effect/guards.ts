@@ -297,7 +297,10 @@ export interface Guards {
      * Allow the command in `afterParse` only when the role hierarchy permits managing the parsed `member` argument named `argumentName`.
      * By default (`checkActor: true`, `checkBot: true`), both the invoking member and the bot must outrank the target member, checked under one shared read set using `preferCache` (default true).
      * Set `checkActor: false` or `checkBot: false` to skip one of the checks. At least one check must stay enabled.
-     * Denies in direct messages, allows when an optional `member` argument is omitted, and fails the guard's Effect with GuildOperationFailure when a fetch fails, which is reported with the command name.
+     * Allows a target that Fluxer reports as no member of the community, as Fluxer compares ranks only between members, so
+     * `members.ban` also reaches someone who left. Kicks, timeouts and role changes then fail with `UNKNOWN_MEMBER`.
+     * The guard reads that target once more on its own, and the invoking member too when `checkActor` is true, who must still be a member.
+     * Denies in direct messages, allows when an optional `member` argument is omitted, and fails the guard's Effect with GuildOperationFailure when any other fetch fails, which is reported with the command name.
      * Invalid argument names or options throw ConfigurationError when the guard is created
      */
     canManage<const K extends string>(argumentName: K, options?: CanManageGuardOptions): CanManageGuard<K>

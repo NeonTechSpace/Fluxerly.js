@@ -101,6 +101,12 @@ function awaitTypingFibers(
     )
 }
 
+/** Interrupt scheduled tasks, then subscriptions with their handlers, as a task can wait for an event but not the reverse */
+function stopApplicationWork<M extends MessageCore>(host: LifecycleHost<M>): void {
+    host.tasks.stop()
+    host.events.stop()
+}
+
 function closeClientServices<M extends MessageCore>(host: LifecycleHost<M>): Effect.Effect<void> {
     Deferred.doneUnsafe(host.typingClosed, Effect.void)
     host.events.stop()
@@ -426,7 +432,7 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                                 const current = yield* Effect.withFiber((running) => Effect.succeed(running))
                                 const startedAt = Date.now()
                                 logShutdownStart(logging, current.context, true, "the connection ended")
-                                state.enterClosing()
+                                state.enterClosing(() => stopApplicationWork(host))
                                 const services = yield* Effect.exit(closeClientServices(host))
                                 const outcome = Exit.isFailure(services)
                                     ? Exit.failCause(
@@ -527,7 +533,7 @@ function closeClientAfterDrain<M extends MessageCore>(
     fromDrain = false,
     drainDeadline?: number,
 ): Effect.Effect<void> {
-    const { state, events, rest, tasks, logging } = host
+    const { state, rest, logging } = host
     return Effect.suspend(() => {
         const lifecycle = state.lifecycle
         if (lifecycle.kind === "closed") {
@@ -578,10 +584,8 @@ function closeClientAfterDrain<M extends MessageCore>(
                       .filter((shard) => shard.state === "Connected")
                       .map((shard) => shard.shardId),
               )
-        state.enterClosing(saveOnClose)
-        events.stop()
+        state.enterClosing(() => stopApplicationWork(host), saveOnClose)
         rest.stop()
-        tasks.stop()
         const worker = state.worker
         return Effect.gen(function* () {
             const fiber = yield* Effect.withFiber((running) => Effect.succeed(running))

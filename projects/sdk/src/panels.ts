@@ -22,16 +22,18 @@ import { parseEmbedColor } from "#sdk/internal/embed-input"
 import { keepConvertedFailures, mapFailureCause } from "#sdk/internal/effect-failures"
 import { resolveOutcome } from "#sdk/internal/resolve-outcome"
 import { Singleflight } from "#sdk/internal/singleflight"
-import type {
-    AllowedMentions,
-    EditMessageInput,
-    Message,
-    MessageCore,
-    MessageHistoryQuery,
-    MessageInput,
-    MessageReactionEmoji,
-    MessageReactionSummary,
-    MessageReference,
+import { normalizeText } from "#sdk/internal/text-normalize"
+import {
+    MessageFlags,
+    type AllowedMentions,
+    type EditMessageInput,
+    type Message,
+    type MessageCore,
+    type MessageHistoryQuery,
+    type MessageInput,
+    type MessageReactionEmoji,
+    type MessageReactionSummary,
+    type MessageReference,
 } from "#sdk/messages"
 import {
     reactions,
@@ -51,6 +53,8 @@ const maxEchoBucketsPerKey = 256
 const maxEchoTotalTokensCeiling = 10_000_000
 const maxRadioTrackedSelections = 4_096
 const defaultHistoryLimit = 25
+/** The flags a message edit can set, which it replaces together */
+const editableFlags = MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications
 
 /**
  * Async call return accepted from a Fluxerly default client or a plain structural adapter.
@@ -288,7 +292,9 @@ export interface SyncReactionsResult<E = unknown> {
 }
 
 /**
- * Message payload accepted by {@link syncPanel} for both sending a new panel and editing an existing panel
+ * Message payload accepted by {@link syncPanel} for both sending a new panel and editing an existing panel.
+ * An edit clears whichever of text and embeds is left out while the other is supplied, so nothing from an earlier shape
+ * of the panel stays. Files and omitted flags stay as they are
  *
  * @category Messages
  */
@@ -302,7 +308,7 @@ export type PanelMessageInput =
           readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
           /** Mentions allowed to notify, defaulting to none */
           readonly allowedMentions?: AllowedMentions
-          /** Writable message flags such as MessageFlags.SuppressEmbeds */
+          /** Writable message flags such as MessageFlags.SuppressEmbeds. Omit to keep an existing panel's flags, or pass 0 to clear them */
           readonly flags?: number
       }
 
@@ -497,7 +503,10 @@ export interface ReactionControllerHandle extends AsyncDisposable {
 export interface ReactionAction {
     /** Emoji that triggers this action, matched with `reactions.matches` */
     readonly emoji: ReactionEmojiInput
-    /** Callback invoked when a non-bot user adds a matching reaction */
+    /**
+     * Callback invoked when a non-bot user adds a matching reaction. When it throws or rejects, the reaction is still
+     * removed, so the user can try again, and `handle` then rejects with the callback's error
+     */
     readonly run: (reaction: MessageReaction) => PromiseLike<void> | void
 }
 
@@ -520,7 +529,7 @@ export interface ReactionActionBarOptions<E = unknown> {
     readonly botUserId?: string
     /** Optional echo suppressor shared with `messageReactionRemove` listeners */
     readonly echoSuppressor?: EchoSuppressor
-    /** Remove the acting user's reaction after running the action. Defaults to true */
+    /** Remove the acting user's reaction after running the action, whether or not the action succeeded. Defaults to true */
     readonly removeReaction?: boolean
     /** Optional callback invoked when removing the acting user's reaction fails */
     readonly onRemoveError?: (error: E, reaction: MessageReaction) => void
@@ -550,9 +559,12 @@ export interface ReactionActionOutcome<E = unknown> {
 export interface ReactionActionBar<E = unknown> {
     /** Echo suppressor populated before every bot-initiated reaction removal */
     readonly echoSuppressor: EchoSuppressor
-    /** Process one `messageReactionAdd` observation */
+    /** Process one `messageReactionAdd` observation, rejecting with the action's error after removing the reaction */
     handle(reaction: MessageReaction): Promise<ReactionActionOutcome<E>>
-    /** Process every entry in a `messageReactionAddMany` batch in order */
+    /**
+     * Process every entry in a `messageReactionAddMany` batch in order. Entries after a failed one still run, and the
+     * call then rejects with that error, or with an AggregateError when several failed
+     */
     handleBatch(batch: MessageReactionBatch): Promise<readonly ReactionActionOutcome<E>[]>
     /** Return true and consume the echo token when a `messageReactionRemove` event was caused by this action bar */
     isSelfEcho(reaction: MessageReaction): boolean
@@ -607,7 +619,8 @@ export interface ReactionRadioOptions<E = unknown> {
     readonly echoSuppressor?: EchoSuppressor
     /**
      * Optional guard evaluated before accepting a user's selection.
-     * Returning false removes the user's newly added reaction with echo suppression and leaves existing choices intact
+     * Returning false removes the user's newly added reaction with echo suppression and leaves existing choices intact.
+     * A throw or rejection does the same, and `handle` then rejects with that error
      */
     readonly canSelect?: (
         reaction: MessageReaction,
@@ -647,13 +660,23 @@ export interface ReactionRadioOutcome<E = unknown> {
 export interface ReactionRadio<E = unknown> {
     /** Echo suppressor populated before every bot-initiated reaction removal */
     readonly echoSuppressor: EchoSuppressor
-    /** Process one `messageReactionAdd` observation */
+    /**
+     * Process one `messageReactionAdd` observation. For a user whose earlier choices are unknown, such as after a restart,
+     * this removes every other option from them, including the spelling without U+FE0F that earlier SDK versions added.
+     * An option that the same user adds while this call is still removing others is newer and stays
+     */
     handle(reaction: MessageReaction): Promise<ReactionRadioOutcome<E>>
-    /** Process every entry in a `messageReactionAddMany` batch in order */
+    /**
+     * Process every entry in a `messageReactionAddMany` batch in order. Entries after a failed one still run, and the
+     * call then rejects with that error, or with an AggregateError when several failed
+     */
     handleBatch(batch: MessageReactionBatch): Promise<readonly ReactionRadioOutcome<E>[]>
     /** Process one `messageReactionRemove` observation to prune tracked user selections */
     handleRemove(reaction: MessageReaction): Promise<void>
-    /** Return true and consume the echo token when a `messageReactionRemove` event was caused by this radio */
+    /**
+     * Return true and consume the echo token when a `messageReactionRemove` event was caused by this radio.
+     * Call it once per event. The removal of an option that the user added after the radio cleared it returns false
+     */
     isSelfEcho(reaction: MessageReaction): boolean
     /** Subscribe to `messageReactionAdd`, `messageReactionAddMany` and `messageReactionRemove` on a default Client or compatible event source */
     attach(client?: ReactionEventClient): ReactionControllerHandle
@@ -1052,9 +1075,8 @@ function normalizeReactionEntry(input: ReactionEmojiInput): NormalizedEmojiEntry
     const key = reactions.key(input)
     if (parsed === undefined || key === undefined)
         throw new ConfigurationError("emoji", "Reaction emoji must be a valid Unicode or custom Fluxer emoji")
-    if (parsed.kind === "unicode") {
-        return { key, emoji: reactions.normalizeUnicode(parsed.name) }
-    }
+    // The key ignores U+FE0F, while the emoji keeps the spelling that a request sends
+    if (parsed.kind === "unicode") return { key, emoji: parsed.name }
     return {
         key,
         emoji: Object.freeze({ name: parsed.name, id: parsed.id, animated: parsed.animated }),
@@ -1070,18 +1092,32 @@ function normalizeSummaryEmoji(emoji: MessageReactionEmoji): ReactionEmoji {
     }
 }
 
-function extractBotExistingReactions(
-    summaries: readonly MessageReactionSummary[] | null | undefined,
-): Map<string, ReactionEmoji> {
-    const botReactions = new Map<string, ReactionEmoji>()
-    if (!summaries) return botReactions
-    for (const summary of summaries) {
+/**
+ * Reactions already on a message by their canonical key. Fluxer stores a Unicode emoji with and without U+FE0F as two
+ * separate reactions (fluxer_api/src/api/channel/services/interaction/MessageReactionService.ts:373-380), which share
+ * one key here, so requests use the spelling found on the message
+ */
+interface ExistingReactions {
+    /** Every spelling the bot itself reacted with */
+    readonly own: ReadonlyMap<string, readonly ReactionEmoji[]>
+    /** The first Unicode spelling anyone reacted with, which the bot joins instead of starting a second reaction */
+    readonly present: ReadonlyMap<string, string>
+}
+
+function extractExistingReactions(summaries: readonly MessageReactionSummary[] | null | undefined): ExistingReactions {
+    const own = new Map<string, ReactionEmoji[]>()
+    const present = new Map<string, string>()
+    for (const summary of summaries ?? []) {
+        const emoji = normalizeSummaryEmoji(summary.emoji)
+        const key = reactions.key(emoji)
+        if (key === undefined) continue
+        if (emoji.id === undefined && !present.has(key)) present.set(key, emoji.name)
         if (summary.me !== true) continue
-        const normalized = normalizeSummaryEmoji(summary.emoji)
-        const key = reactions.key(normalized)
-        if (key !== undefined && !botReactions.has(key)) botReactions.set(key, normalized)
+        const spellings = own.get(key)
+        if (spellings === undefined) own.set(key, [emoji])
+        else spellings.push(emoji)
     }
-    return botReactions
+    return { own, present }
 }
 
 function prepareDesiredEmojis(emojis: readonly ReactionEmojiInput[]): readonly NormalizedEmojiEntry[] {
@@ -1124,10 +1160,10 @@ function revokeReactionEchoOnDefiniteFailure(
     suppressor: EchoSuppressor | undefined,
     echoKey: string | undefined,
     error: unknown,
-): void {
-    if (suppressor === undefined || echoKey === undefined) return
+): boolean {
+    if (suppressor === undefined || echoKey === undefined) return false
     const outcome = errors.outcome(error)
-    if (outcome === "notDispatched" || outcome === "rejected") suppressor.consume(echoKey)
+    return (outcome === "notDispatched" || outcome === "rejected") && suppressor.consume(echoKey)
 }
 
 function isReactionSyncAbortError(error: unknown): boolean {
@@ -1144,24 +1180,25 @@ async function applyDesiredReactions<E>(input: {
     readonly client: ReactionSyncClient<E>
     readonly target: MessageReference
     readonly desired: readonly NormalizedEmojiEntry[]
-    readonly botReactions: ReadonlyMap<string, ReactionEmoji>
+    readonly current: ExistingReactions
     readonly botUserId: string | undefined
     readonly options: SyncReactionsOptions | undefined
     readonly reqOptions: ReactionRequestOptions & { readonly signal?: OperationSignal }
     readonly continueOnError: boolean
     readonly failed: SyncReactionFailure<E>[]
 }): Promise<Result<{ readonly added: readonly string[]; readonly existing: readonly string[] }, E | CancelledError>> {
-    const { client, target, desired, botReactions, botUserId, options, reqOptions, continueOnError, failed } = input
+    const { client, target, desired, current, botUserId, options, reqOptions, continueOnError, failed } = input
     const added: string[] = []
     const existing: string[] = []
     for (const entry of desired) {
-        if (botReactions.has(entry.key)) {
+        if (current.own.has(entry.key)) {
             existing.push(entry.key)
             continue
         }
         if (options?.signal?.aborted) return err(new CancelledError())
-        const echoKey = expectReactionEcho(options?.echoSuppressor, target, botUserId, entry.emoji)
-        const addRes = await resolveOutcome(client.messages.addReaction(target, entry.emoji, reqOptions))
+        const emoji = current.present.get(entry.key) ?? entry.emoji
+        const echoKey = expectReactionEcho(options?.echoSuppressor, target, botUserId, emoji)
+        const addRes = await resolveOutcome(client.messages.addReaction(target, emoji, reqOptions))
         if (addRes.isErr()) {
             revokeReactionEchoOnDefiniteFailure(options?.echoSuppressor, echoKey, addRes.error)
             if (!continueOnError || isReactionSyncAbortError(addRes.error)) return err(addRes.error)
@@ -1173,22 +1210,31 @@ async function applyDesiredReactions<E>(input: {
     return ok({ added, existing })
 }
 
+/** Every spelling of the bot's reactions whose key is not desired */
+function staleReactions(
+    current: ExistingReactions,
+    desiredKeys: ReadonlySet<string>,
+): readonly (readonly [string, ReactionEmoji])[] {
+    return [...current.own]
+        .filter(([key]) => !desiredKeys.has(key))
+        .flatMap(([key, spellings]) => spellings.map((emoji) => [key, emoji] as const))
+}
+
 async function removeStaleReactions<E>(input: {
     readonly client: ReactionSyncClient<E>
     readonly target: MessageReference
     readonly desiredKeys: ReadonlySet<string>
-    readonly botReactions: ReadonlyMap<string, ReactionEmoji>
+    readonly current: ExistingReactions
     readonly botUserId: string | undefined
     readonly options: SyncReactionsOptions | undefined
     readonly reqOptions: ReactionRequestOptions & { readonly signal?: OperationSignal }
     readonly continueOnError: boolean
     readonly failed: SyncReactionFailure<E>[]
 }): Promise<Result<readonly string[], E | CancelledError>> {
-    const { client, target, desiredKeys, botReactions, botUserId, options, reqOptions, continueOnError, failed } = input
-    const removed: string[] = []
-    if (options?.removeStale !== true || client.messages.removeReaction === undefined) return ok(removed)
-    for (const [key, staleEmoji] of botReactions) {
-        if (desiredKeys.has(key)) continue
+    const { client, target, desiredKeys, current, botUserId, options, reqOptions, continueOnError, failed } = input
+    const removed = new Set<string>()
+    if (options?.removeStale !== true || client.messages.removeReaction === undefined) return ok([])
+    for (const [key, staleEmoji] of staleReactions(current, desiredKeys)) {
         if (options.signal?.aborted) return err(new CancelledError())
         const echoKey = expectReactionEcho(options.echoSuppressor, target, botUserId, staleEmoji)
         const removeRes = await resolveOutcome(client.messages.removeReaction(target, staleEmoji, reqOptions))
@@ -1198,14 +1244,16 @@ async function removeStaleReactions<E>(input: {
             failed.push(Object.freeze({ key, action: "remove", error: removeRes.error }))
             continue
         }
-        removed.push(key)
+        removed.add(key)
     }
-    return ok(removed)
+    return ok([...removed])
 }
 
 /**
  * Idempotently synchronize the bot's reactions on a message in declared order using normalized Unicode and custom
- * reaction keys, optionally removing stale bot-owned reactions
+ * reaction keys, optionally removing stale bot-owned reactions.
+ * Fluxer stores a Unicode emoji with and without U+FE0F as separate reactions. Either spelling on the message counts as the
+ * desired emoji, a missing reaction joins the spelling already there and stale reactions are removed in every spelling
  *
  * @category Messages
  */
@@ -1259,7 +1307,7 @@ export function syncReactions<E = unknown>(
                 if (fetched.isErr()) return err(fetched.error)
                 summaries = fetched.value.reactions
             }
-            const botReactions = extractBotExistingReactions(summaries)
+            const current = extractExistingReactions(summaries)
             const botUserId = options?.botUserId ?? client.users?.getSelf?.()?.id
             const failed: SyncReactionFailure<E>[] = []
 
@@ -1267,7 +1315,7 @@ export function syncReactions<E = unknown>(
                 client,
                 target,
                 desired,
-                botReactions,
+                current,
                 botUserId,
                 options,
                 reqOptions,
@@ -1280,7 +1328,7 @@ export function syncReactions<E = unknown>(
                 client,
                 target,
                 desiredKeys,
-                botReactions,
+                current,
                 botUserId,
                 options,
                 reqOptions,
@@ -1306,25 +1354,25 @@ function applyReactionsEffect<E>(input: {
     readonly target: MessageReference
     readonly desired: readonly NormalizedEmojiEntry[]
     readonly desiredKeys: ReadonlySet<string>
-    readonly botReactions: ReadonlyMap<string, ReactionEmoji>
+    readonly current: ExistingReactions
     readonly botUserId: string | undefined
     readonly options: Omit<SyncReactionsOptions, "signal"> | undefined
     readonly reqOptions: ReactionRequestOptions
     readonly continueOnError: boolean
 }): Effect.Effect<SyncReactionsResult<E>, E> {
-    const { client, target, desired, desiredKeys, botReactions, botUserId, options, reqOptions, continueOnError } =
-        input
+    const { client, target, desired, desiredKeys, current, botUserId, options, reqOptions, continueOnError } = input
     return Effect.gen(function* () {
         const added: string[] = []
         const existing: string[] = []
         const failed: SyncReactionFailure<E>[] = []
         for (const entry of desired) {
-            if (botReactions.has(entry.key)) {
+            if (current.own.has(entry.key)) {
                 existing.push(entry.key)
                 continue
             }
-            const echoKey = expectReactionEcho(options?.echoSuppressor, target, botUserId, entry.emoji)
-            const addOutcome = yield* Effect.result(client.messages.addReaction(target, entry.emoji, reqOptions))
+            const emoji = current.present.get(entry.key) ?? entry.emoji
+            const echoKey = expectReactionEcho(options?.echoSuppressor, target, botUserId, emoji)
+            const addOutcome = yield* Effect.result(client.messages.addReaction(target, emoji, reqOptions))
             if (addOutcome._tag === "Failure") {
                 revokeReactionEchoOnDefiniteFailure(options?.echoSuppressor, echoKey, addOutcome.failure)
                 if (!continueOnError || isReactionSyncAbortError(addOutcome.failure))
@@ -1334,10 +1382,9 @@ function applyReactionsEffect<E>(input: {
             }
             added.push(entry.key)
         }
-        const removed: string[] = []
+        const removed = new Set<string>()
         if (options?.removeStale === true && client.messages.removeReaction !== undefined) {
-            for (const [key, staleEmoji] of botReactions) {
-                if (desiredKeys.has(key)) continue
+            for (const [key, staleEmoji] of staleReactions(current, desiredKeys)) {
                 const echoKey = expectReactionEcho(options.echoSuppressor, target, botUserId, staleEmoji)
                 const removeOutcome = yield* Effect.result(
                     client.messages.removeReaction(target, staleEmoji, reqOptions),
@@ -1349,12 +1396,12 @@ function applyReactionsEffect<E>(input: {
                     failed.push(Object.freeze({ key, action: "remove", error: removeOutcome.failure }))
                     continue
                 }
-                removed.push(key)
+                removed.add(key)
             }
         }
         return Object.freeze({
             added: Object.freeze(added),
-            removed: Object.freeze(removed),
+            removed: Object.freeze([...removed]),
             existing: Object.freeze(existing),
             ...(continueOnError ? { failed: Object.freeze(failed) } : {}),
         })
@@ -1416,7 +1463,7 @@ export function syncReactionsEffect<E = unknown>(
             const fetched = yield* client.messages.fetch(target, fetchOptions)
             summaries = fetched.reactions
         }
-        const botReactions = extractBotExistingReactions(summaries)
+        const current = extractExistingReactions(summaries)
         const botUserId =
             options?.botUserId !== undefined
                 ? options.botUserId
@@ -1429,7 +1476,7 @@ export function syncReactionsEffect<E = unknown>(
             target,
             desired,
             desiredKeys,
-            botReactions,
+            current,
             botUserId,
             options,
             reqOptions,
@@ -1440,9 +1487,13 @@ export function syncReactionsEffect<E = unknown>(
 
 function toSendAndEditInputs(desired: PanelMessageInput): {
     readonly sendInput: MessageInput | MessageBuilder<true> | string
-    readonly editInput: EditMessageInput | string
+    readonly editInput: EditMessageInput
 } {
-    if (typeof desired === "string") return { sendInput: desired, editInput: desired }
+    if (typeof desired === "string")
+        return {
+            sendInput: desired,
+            editInput: desired === "" ? { content: desired } : { content: desired, embeds: [] },
+        }
     if (!(desired instanceof MessageBuilder) && !record(desired))
         throw new ConfigurationError(
             "message",
@@ -1456,14 +1507,20 @@ function toSendAndEditInputs(desired: PanelMessageInput): {
     if ("allowedMentions" in built && built.allowedMentions !== undefined)
         editPayload.allowedMentions = built.allowedMentions
     if ("flags" in built && built.flags !== undefined) editPayload.flags = built.flags
+    // Fluxer leaves a part that an edit omits as it was, so the missing half of a panel is cleared explicitly. Empty text
+    // matches what Fluxer stores for no text, while null would mark every sync as an edit
+    // (fluxer_api/src/api/channel/services/message/MessagePersistenceService.ts:621-638, 716-750)
+    if (editPayload.content && editPayload.embeds === undefined) editPayload.embeds = []
+    if (Array.isArray(editPayload.embeds) && editPayload.embeds.length > 0) editPayload.content ??= ""
     return {
         sendInput: desired instanceof MessageBuilder ? desired : (built as MessageInput),
         editInput: editPayload as unknown as EditMessageInput,
     }
 }
 
+/** Text as Fluxer stores it, where an empty value counts as omitted */
 function normalizeOmittedEmbedText(value: string | undefined): string | undefined {
-    return value === undefined || value === "" ? undefined : value
+    return value === undefined || value === "" ? undefined : normalizeText(value)
 }
 
 function embedTimestampMatches(actual: string | undefined, expected: string | undefined): boolean {
@@ -1482,8 +1539,8 @@ function embedFieldsMatch(actual: Embed["fields"], expected: NonNullable<EmbedIn
         const actualField = actualFields[index]!
         const expectedField = expected[index]!
         if (
-            actualField.name !== expectedField.name ||
-            actualField.value !== expectedField.value ||
+            actualField.name !== normalizeText(expectedField.name) ||
+            actualField.value !== normalizeText(expectedField.value) ||
             (actualField.inline ?? false) !== (expectedField.inline ?? false)
         )
             return false
@@ -1495,7 +1552,7 @@ function embedMediaMatches(actual: Embed["image"], expected: EmbedInput["image"]
     const desired = expected !== undefined && expected.url !== "" ? expected : undefined
     if (desired === undefined) return actual === undefined
     if (actual === undefined) return false
-    if (actual.url !== desired.url) return false
+    if (actual.url !== normalizeText(desired.url)) return false
     return normalizeOmittedEmbedText(actual.description) === normalizeOmittedEmbedText(desired.description)
 }
 
@@ -1505,7 +1562,7 @@ function embedMetaMatches(actual: Embed, expected: EmbedInput): boolean {
         if (actual.author !== undefined) return false
     } else {
         if (actual.author === undefined) return false
-        if (actual.author.name !== expectedAuthor.name) return false
+        if (actual.author.name !== normalizeText(expectedAuthor.name)) return false
         if (normalizeOmittedEmbedText(actual.author.url) !== normalizeOmittedEmbedText(expectedAuthor.url)) return false
         if (normalizeOmittedEmbedText(actual.author.iconUrl) !== normalizeOmittedEmbedText(expectedAuthor.iconUrl))
             return false
@@ -1515,7 +1572,7 @@ function embedMetaMatches(actual: Embed, expected: EmbedInput): boolean {
         if (actual.footer !== undefined) return false
     } else {
         if (actual.footer === undefined) return false
-        if (actual.footer.text !== expectedFooter.text) return false
+        if (actual.footer.text !== normalizeText(expectedFooter.text)) return false
         if (normalizeOmittedEmbedText(actual.footer.iconUrl) !== normalizeOmittedEmbedText(expectedFooter.iconUrl))
             return false
     }
@@ -1539,25 +1596,25 @@ function embedMatchesDesired(actual: Embed, expectedInput: EmbedInput | EmbedBui
     return true
 }
 
-function recoveredMatchesDesired(recovered: MessageCore, editInput: EditMessageInput | string): boolean {
-    if (typeof editInput === "string") return recovered.content === editInput
-    if ("content" in editInput && editInput.content !== undefined) {
-        const expectedContent = editInput.content ?? ""
-        if ((recovered.content ?? "") !== expectedContent) return false
-    }
-    if ("embeds" in editInput && editInput.embeds !== undefined) {
-        const rawEmbeds =
-            "embeds" in recovered ? (recovered as { readonly embeds?: readonly Embed[] }).embeds : undefined
-        if (!Array.isArray(rawEmbeds) || rawEmbeds.length !== editInput.embeds.length) return false
-        for (let index = 0; index < editInput.embeds.length; index++) {
-            if (!embedMatchesDesired(rawEmbeds[index]!, editInput.embeds[index]!)) return false
+/**
+ * Whether a panel found after a lost response already shows the desired state, so it is not edited again. Fluxer trims
+ * the text, adds link previews to a panel without embeds of its own and keeps its own bits in the flags. It returns no
+ * embeds while SuppressEmbeds is set, so hidden embeds stay unconfirmed and are written again
+ */
+function recoveredMatchesDesired(recovered: MessageCore, editInput: EditMessageInput): boolean {
+    const { content, embeds, flags } = editInput
+    const stored = recovered as { readonly embeds?: readonly Embed[]; readonly flags?: unknown }
+    const storedFlags = typeof stored.flags === "number" ? stored.flags : 0
+    if (content !== undefined && (recovered.content ?? "") !== normalizeText(content ?? "")) return false
+    if (embeds !== undefined) {
+        if (!Array.isArray(stored.embeds)) return false
+        const own = (storedFlags & MessageFlags.EmbedsFromLinks) === 0 ? (stored.embeds as readonly Embed[]) : []
+        if (own.length !== embeds.length) return false
+        for (let index = 0; index < embeds.length; index++) {
+            if (!embedMatchesDesired(own[index]!, embeds[index]!)) return false
         }
     }
-    if ("flags" in editInput && editInput.flags !== undefined) {
-        const rawFlags = "flags" in recovered ? (recovered as { readonly flags?: unknown }).flags : undefined
-        if (typeof rawFlags === "number" && rawFlags !== editInput.flags) return false
-    }
-    return true
+    return flags === undefined || typeof stored.flags !== "number" || (storedFlags & editableFlags) === flags
 }
 
 function extractMessageReactions(message: MessageCore): readonly MessageReactionSummary[] | null | undefined {
@@ -1592,7 +1649,8 @@ function validateSyncPanelOptions<M extends MessageCore>(
 /**
  * Idempotently synchronize a persistent panel message by editing an existing stored message, re-posting only on
  * confirmed `UNKNOWN_MESSAGE` 404, reconciling uncertain write outcomes via optional history sweep instead of
- * duplicating, persisting the message ID and synchronizing desired reactions
+ * duplicating, persisting the message ID and synchronizing desired reactions.
+ * A panel deleted between its edit and its reactions fails with that `UNKNOWN_MESSAGE` error, and the next call posts it again
  *
  * @category Messages
  */
@@ -1603,7 +1661,7 @@ export function syncPanel<M extends MessageCore = Message, EMessage = unknown, E
     let channelId: string
     let historyLimit: number
     let sendInput: MessageInput | MessageBuilder<true> | string
-    let editInput: EditMessageInput | string
+    let editInput: EditMessageInput
     try {
         ;({ channelId, historyLimit } = validateSyncPanelOptions(options))
         ;({ sendInput, editInput } = toSendAndEditInputs(options.desired))
@@ -1745,7 +1803,7 @@ export function syncPanelEffect<M extends MessageCore = Message, EMessage = unkn
         let channelId: string
         let historyLimit: number
         let sendInput: MessageInput | MessageBuilder<true> | string
-        let editInput: EditMessageInput | string
+        let editInput: EditMessageInput
         try {
             ;({ channelId, historyLimit } = validateSyncPanelOptions(options))
             ;({ sendInput, editInput } = toSendAndEditInputs(options.desired))
@@ -1867,6 +1925,9 @@ export function syncPanelEffect<M extends MessageCore = Message, EMessage = unkn
     })
 }
 
+/** The exact emoji of a reaction event as request input, which is plain text for a Unicode emoji */
+const eventEmoji = (emoji: ReactionEmoji): ReactionEmojiInput => (emoji.id === undefined ? emoji.name : emoji)
+
 function isEventClient(value: unknown): value is ReactionEventClient {
     return typeof value === "object" && value !== null && typeof (value as { on?: unknown }).on === "function"
 }
@@ -1916,6 +1977,35 @@ function expandBatchEntries(batch: MessageReactionBatch): readonly MessageReacti
         emoji: entry.emoji,
         ...(entry.member === undefined ? {} : { member: entry.member }),
     }))
+}
+
+/** Handle every entry of a batch in order. A failed entry does not stop the ones after it, and its error is thrown last */
+async function handleEachEntry<T>(
+    batch: MessageReactionBatch,
+    handle: (reaction: MessageReaction) => Promise<T>,
+): Promise<readonly T[]> {
+    const results: T[] = []
+    const errors: unknown[] = []
+    for (const entry of expandBatchEntries(batch)) {
+        try {
+            results.push(await handle(entry))
+        } catch (error) {
+            errors.push(error)
+        }
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, "Several reactions in one batch failed")
+    return Object.freeze(results)
+}
+
+/** Finish the cleanup of a reaction whose callback failed, then throw the callback's error with any cleanup failure */
+async function cleanUpAfterFailure(error: unknown, cleanUp: () => Promise<unknown>): Promise<never> {
+    try {
+        await cleanUp()
+    } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "A reaction callback failed, and so did removing the reaction")
+    }
+    throw error
 }
 
 /**
@@ -1979,38 +2069,40 @@ export function createReactionActionBar<E = unknown>(options: ReactionActionBarO
         const matched = bindings.find((binding) => reactions.matches(binding.emoji, reaction.emoji))
         if (matched === undefined) return Object.freeze({ handled: false, removed: false })
 
-        await matched.run(reaction)
-
-        if (!shouldRemove) return Object.freeze({ handled: true, matchedKey: matched.key, removed: false })
-
-        const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, matched.emoji)
-        if (echoKey !== undefined) echoSuppressor.expect(echoKey)
-
-        const removeRes = await resolveOutcome(
-            options.client.messages.removeUserReaction(
-                { channelId: reaction.channelId, id: reaction.id },
-                matched.emoji,
-                reaction.userId,
-            ),
-        )
-        if (removeRes.isErr()) {
-            revokeReactionEchoOnDefiniteFailure(echoSuppressor, echoKey, removeRes.error)
-            options.onRemoveError?.(removeRes.error, reaction)
-            return Object.freeze({
-                handled: true,
-                matchedKey: matched.key,
-                removed: false,
-                removeError: removeRes.error,
-            })
+        const finish = async (): Promise<ReactionActionOutcome<E>> => {
+            if (!shouldRemove) return Object.freeze({ handled: true, matchedKey: matched.key, removed: false })
+            const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, reaction.emoji)
+            if (echoKey !== undefined) echoSuppressor.expect(echoKey)
+            const removeRes = await resolveOutcome(
+                options.client.messages.removeUserReaction(
+                    { channelId: reaction.channelId, id: reaction.id },
+                    eventEmoji(reaction.emoji),
+                    reaction.userId,
+                ),
+            )
+            if (removeRes.isErr()) {
+                revokeReactionEchoOnDefiniteFailure(echoSuppressor, echoKey, removeRes.error)
+                options.onRemoveError?.(removeRes.error, reaction)
+                return Object.freeze({
+                    handled: true,
+                    matchedKey: matched.key,
+                    removed: false,
+                    removeError: removeRes.error,
+                })
+            }
+            return Object.freeze({ handled: true, matchedKey: matched.key, removed: true })
         }
-        return Object.freeze({ handled: true, matchedKey: matched.key, removed: true })
+        try {
+            await matched.run(reaction)
+        } catch (error) {
+            // Without this removal the user would have to take the reaction back before trying again
+            return await cleanUpAfterFailure(error, finish)
+        }
+        return await finish()
     }
 
-    const handleBatch = async (batch: MessageReactionBatch): Promise<readonly ReactionActionOutcome<E>[]> => {
-        const results: ReactionActionOutcome<E>[] = []
-        for (const entry of expandBatchEntries(batch)) results.push(await handle(entry))
-        return Object.freeze(results)
-    }
+    const handleBatch = (batch: MessageReactionBatch): Promise<readonly ReactionActionOutcome<E>[]> =>
+        handleEachEntry(batch, handle)
 
     const isSelfEcho = (reaction: MessageReaction): boolean => {
         const key = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, reaction.emoji)
@@ -2025,6 +2117,48 @@ export function createReactionActionBar<E = unknown>(options: ReactionActionBarO
     }
 
     return Object.freeze({ echoSuppressor, handle, handleBatch, isSelfEcho, attach })
+}
+
+/** The exact spellings of each option a user currently has on the message, by canonical key */
+type ActiveSpellings = Map<string, readonly ReactionEmojiInput[]>
+
+/** Echoes expected for one option, and the events that showed a removal found a reaction, as each reader saw them */
+interface UnconfirmedRemovals {
+    expected: number
+    received: number
+    consumed: number
+}
+
+/** What a reaction radio remembers about one user on one message */
+interface RadioUser {
+    /** Undefined until the user's first accepted selection, when their earlier reactions are still unknown */
+    active: ActiveSpellings | undefined
+    /** Removals of options the user may never have picked, by option key, until the user adds that option */
+    readonly unconfirmed: Map<string, UnconfirmedRemovals>
+    /** When the user last added each option, by a counter shared by all users */
+    readonly arrivals: Map<string, number>
+}
+
+const emojiName = (emoji: ReactionEmojiInput): string => (typeof emoji === "string" ? emoji : emoji.name)
+
+function unconfirmedRemovals(user: RadioUser, key: string): UnconfirmedRemovals {
+    const removals = user.unconfirmed.get(key) ?? { expected: 0, received: 0, consumed: 0 }
+    user.unconfirmed.set(key, removals)
+    return removals
+}
+
+function addSpelling(active: ActiveSpellings, key: string, emoji: ReactionEmojiInput): void {
+    const spellings = active.get(key) ?? []
+    if (!spellings.some((known) => emojiName(known) === emojiName(emoji))) active.set(key, [...spellings, emoji])
+}
+
+/**
+ * The spellings an option can have on a message the radio has seen no reaction from. Earlier SDK versions added Unicode
+ * reactions without U+FE0F, and Fluxer keeps the two spellings as separate reactions
+ */
+function possibleSpellings(emoji: ReactionEmojiInput): readonly ReactionEmojiInput[] {
+    if (typeof emoji !== "string") return [emoji]
+    return [...new Set([emoji, reactions.normalizeUnicode(emoji)])]
 }
 
 function normalizeRadioOption(entry: ReactionEmojiInput | ReactionRadioOption): ReactionRadioSelection {
@@ -2070,18 +2204,22 @@ export function createReactionRadio<E = unknown>(options: ReactionRadioOptions<E
     }
 
     const echoSuppressor = options.echoSuppressor ?? createEchoSuppressor()
-    const activeSelections = new Map<string, Set<string>>()
+    const trackedUsers = new Map<string, RadioUser>()
     const userQueues = new Map<string, Promise<void>>()
 
-    const setTrackedSelections = (userKey: string, keys: Set<string>): void => {
-        activeSelections.delete(userKey)
-        activeSelections.set(userKey, keys)
-        while (activeSelections.size > maxRadioTrackedSelections) {
-            const oldest = activeSelections.keys().next()
+    /** The tracked state of one user on one message, kept for the most recently active users */
+    const trackUser = (userKey: string): RadioUser => {
+        const user = trackedUsers.get(userKey) ?? { active: undefined, unconfirmed: new Map(), arrivals: new Map() }
+        trackedUsers.delete(userKey)
+        trackedUsers.set(userKey, user)
+        while (trackedUsers.size > maxRadioTrackedSelections) {
+            const oldest = trackedUsers.keys().next()
             if (oldest.done) break
-            activeSelections.delete(oldest.value)
+            trackedUsers.delete(oldest.value)
         }
+        return user
     }
+    let arrivals = 0
 
     const enqueueForUser = async <T>(userKey: string, run: () => Promise<T>): Promise<T> => {
         const previous = userQueues.get(userKey) ?? Promise.resolve()
@@ -2114,6 +2252,35 @@ export function createReactionRadio<E = unknown>(options: ReactionRadioOptions<E
         return choices.find((choice) => reactions.matches(choice.emoji, reaction.emoji))
     }
 
+    const userKeyOf = (reaction: MessageReaction) => `${reaction.channelId}:${reaction.id}:${reaction.userId}`
+
+    /** Remove one reaction, registering its echo first. A failure is reported and returned */
+    const removeReaction = async (
+        reaction: MessageReaction,
+        emoji: ReactionEmojiInput,
+        unconfirmed?: UnconfirmedRemovals,
+    ): Promise<Result<void, E>> => {
+        const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, emoji)
+        if (echoKey !== undefined) {
+            echoSuppressor.expect(echoKey)
+            if (unconfirmed !== undefined) unconfirmed.expected++
+        }
+        const removeRes = await resolveOutcome(
+            options.client.messages.removeUserReaction(
+                { channelId: reaction.channelId, id: reaction.id },
+                emoji,
+                reaction.userId,
+            ),
+        )
+        if (removeRes.isErr()) {
+            const revoked = revokeReactionEchoOnDefiniteFailure(echoSuppressor, echoKey, removeRes.error)
+            if (revoked && unconfirmed !== undefined) unconfirmed.expected--
+            options.onRemoveError?.(removeRes.error, reaction, emoji)
+            return err(removeRes.error)
+        }
+        return ok(undefined)
+    }
+
     const handle = async (reaction: MessageReaction): Promise<ReactionRadioOutcome<E>> => {
         const selected = matchReactionChoice(reaction)
         if (selected === undefined)
@@ -2124,63 +2291,75 @@ export function createReactionRadio<E = unknown>(options: ReactionRadioOptions<E
                 removeErrors: Object.freeze([]),
             })
 
-        const target: MessageReference = { channelId: reaction.channelId, id: reaction.id }
-        const userKey = `${reaction.channelId}:${reaction.id}:${reaction.userId}`
+        const userKey = userKeyOf(reaction)
+        const arrival = ++arrivals
+        const arrived = trackUser(userKey)
+        arrived.arrivals.set(selected.key, arrival)
+        // Fluxer sends no event for a removal that found no reaction. The user adding this option now shows that such a
+        // removal left its expected echo behind, which would otherwise hide the user's own removal later
+        const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, reaction.emoji)
+        const removals = arrived.unconfirmed.get(selected.key)
+        arrived.unconfirmed.delete(selected.key)
+        if (removals !== undefined && echoKey !== undefined)
+            for (let left = removals.expected - Math.max(removals.received, removals.consumed); left > 0; left--)
+                echoSuppressor.consume(echoKey)
 
         return await enqueueForUser(userKey, async () => {
-            const knownActive = activeSelections.get(userKey)
+            const user = trackUser(userKey)
             const removedKeys: string[] = []
             const removeErrors: E[] = []
 
+            const deny = async (): Promise<ReactionRadioOutcome<E>> => {
+                const removed = await removeReaction(reaction, eventEmoji(reaction.emoji))
+                if (removed.isErr()) {
+                    removeErrors.push(removed.error)
+                    if (user.active !== undefined) addSpelling(user.active, selected.key, eventEmoji(reaction.emoji))
+                } else removedKeys.push(selected.key)
+                return Object.freeze({
+                    handled: true,
+                    accepted: false,
+                    selectedKey: selected.key,
+                    selectedValue: selected.value,
+                    removedKeys: Object.freeze(removedKeys),
+                    removeErrors: Object.freeze(removeErrors),
+                })
+            }
             if (options.canSelect !== undefined) {
-                const allowed = await options.canSelect(reaction, selected)
-                if (!allowed) {
-                    const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, selected.emoji)
-                    if (echoKey !== undefined) echoSuppressor.expect(echoKey)
-                    const removeRes = await resolveOutcome(
-                        options.client.messages.removeUserReaction(target, selected.emoji, reaction.userId),
-                    )
-                    if (removeRes.isErr()) {
-                        revokeReactionEchoOnDefiniteFailure(echoSuppressor, echoKey, removeRes.error)
-                        removeErrors.push(removeRes.error)
-                        options.onRemoveError?.(removeRes.error, reaction, selected.emoji)
-                        if (knownActive !== undefined) {
-                            knownActive.add(selected.key)
-                            setTrackedSelections(userKey, knownActive)
-                        }
-                    } else {
-                        removedKeys.push(selected.key)
-                    }
-                    return Object.freeze({
-                        handled: true,
-                        accepted: false,
-                        selectedKey: selected.key,
-                        selectedValue: selected.value,
-                        removedKeys: Object.freeze(removedKeys),
-                        removeErrors: Object.freeze(removeErrors),
-                    })
+                let allowed: boolean
+                try {
+                    allowed = await options.canSelect(reaction, selected)
+                } catch (error) {
+                    // An undecided selection is not accepted, so it must not stay next to the current one
+                    return await cleanUpAfterFailure(error, deny)
                 }
+                if (!allowed) return await deny()
             }
 
-            const nextActive = new Set<string>([selected.key])
+            const known = user.active
+            const nextActive: ActiveSpellings = new Map()
+            for (const emoji of [...(known?.get(selected.key) ?? []), eventEmoji(reaction.emoji)])
+                addSpelling(nextActive, selected.key, emoji)
             for (const other of choices) {
                 if (other.key === selected.key) continue
-                if (knownActive !== undefined && !knownActive.has(other.key)) continue
-                const echoKey = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, other.emoji)
-                if (echoKey !== undefined) echoSuppressor.expect(echoKey)
-                const removeRes = await resolveOutcome(
-                    options.client.messages.removeUserReaction(target, other.emoji, reaction.userId),
-                )
-                if (removeRes.isErr()) {
-                    revokeReactionEchoOnDefiniteFailure(echoSuppressor, echoKey, removeRes.error)
-                    removeErrors.push(removeRes.error)
-                    options.onRemoveError?.(removeRes.error, reaction, other.emoji)
-                    nextActive.add(other.key)
-                } else {
-                    removedKeys.push(other.key)
+                // A choice the user added after this one is newer, and its own turn removes this one
+                if ((user.arrivals.get(other.key) ?? 0) > arrival) continue
+                const spellings = known === undefined ? possibleSpellings(other.emoji) : known.get(other.key)
+                if (spellings === undefined) continue
+                let failed = false
+                for (const emoji of spellings) {
+                    const removed = await removeReaction(
+                        reaction,
+                        emoji,
+                        known === undefined ? unconfirmedRemovals(user, other.key) : undefined,
+                    )
+                    if (removed.isOk()) continue
+                    failed = true
+                    removeErrors.push(removed.error)
+                    addSpelling(nextActive, other.key, emoji)
                 }
+                if (!failed) removedKeys.push(other.key)
             }
-            setTrackedSelections(userKey, nextActive)
+            user.active = nextActive
 
             if (options.onSelect !== undefined) await options.onSelect(reaction, selected)
 
@@ -2195,26 +2374,34 @@ export function createReactionRadio<E = unknown>(options: ReactionRadioOptions<E
         })
     }
 
-    const handleBatch = async (batch: MessageReactionBatch): Promise<readonly ReactionRadioOutcome<E>[]> => {
-        const results: ReactionRadioOutcome<E>[] = []
-        for (const entry of expandBatchEntries(batch)) results.push(await handle(entry))
-        return Object.freeze(results)
-    }
+    const handleBatch = (batch: MessageReactionBatch): Promise<readonly ReactionRadioOutcome<E>[]> =>
+        handleEachEntry(batch, handle)
 
     const handleRemove = async (reaction: MessageReaction): Promise<void> => {
         const matched = matchReactionChoice(reaction)
         if (matched === undefined) return
-        const userKey = `${reaction.channelId}:${reaction.id}:${reaction.userId}`
+        const userKey = userKeyOf(reaction)
+        const removals = trackedUsers.get(userKey)?.unconfirmed.get(matched.key)
+        if (removals !== undefined) removals.received++
         await enqueueForUser(userKey, async () => {
-            const knownActive = activeSelections.get(userKey)
-            if (knownActive === undefined) return
-            knownActive.delete(matched.key)
+            const active = trackedUsers.get(userKey)?.active
+            const left = active
+                ?.get(matched.key)
+                ?.filter((emoji) => reaction.emoji.id === undefined && emojiName(emoji) !== reaction.emoji.name)
+            if (left === undefined) return
+            if (left.length > 0) active!.set(matched.key, left)
+            else active!.delete(matched.key)
         })
     }
 
     const isSelfEcho = (reaction: MessageReaction): boolean => {
         const key = reactionEchoKey(reaction.channelId, reaction.id, reaction.userId, reaction.emoji)
-        return key === undefined ? false : echoSuppressor.consume(key)
+        if (key === undefined || !echoSuppressor.consume(key)) return false
+        const optionKey = reactions.key(reaction.emoji)
+        const removals =
+            optionKey === undefined ? undefined : trackedUsers.get(userKeyOf(reaction))?.unconfirmed.get(optionKey)
+        if (removals !== undefined) removals.consumed++
+        return true
     }
 
     const attach = (eventClient?: ReactionEventClient): ReactionControllerHandle => {

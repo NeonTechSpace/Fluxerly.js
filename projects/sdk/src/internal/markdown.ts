@@ -12,7 +12,8 @@ const maxMarkdownDepth = 16
 const maxUrlLength = 2_048
 const largestTimestampSeconds = 8_640_000_000_000
 const timestampStyleSet = /* @__PURE__ */ new Set<string>(/* @__PURE__ */ Object.values(TimestampStyles))
-const escapableCharacters = /* @__PURE__ */ new Set(["*", "_", "~", "|", "`", "\\", "<", ">", "[", "]", "(", ")"])
+// is_escapable_character in fluxer_common/js/fluxer-markdown-parser/rust/src/text.rs:184-204
+const escapableCharacters = /* @__PURE__ */ new Set("[]()\\*_~`@#-|:<>")
 const trailingUrlPunctuation = /* @__PURE__ */ new Set([".", ",", ";", ":", "!", "?", "'", '"'])
 
 /**
@@ -392,22 +393,40 @@ function findIndexedSpan(delimiter: SpanDelimiter, minLocalPos: number, cache: S
     return pos + delimiter.length <= endOffset ? pos - cache.baseOffset : -1
 }
 
+/**
+ * Index the positions that can close a code span by delimiter length. A one-backtick span treats a backslash as an
+ * escape, so a backtick after an odd number of them closes nothing, while longer delimiters ignore backslashes
+ * (fluxer_common/js/fluxer-markdown-parser/rust/src/inline.rs:654-710 and scan.rs:523-575)
+ */
 function indexBacktickRuns(input: string): BacktickIndex {
     const runs = new Map<number, number[]>()
+    const recordRun = (count: number, position: number): void => {
+        const list = runs.get(count)
+        if (list === undefined) runs.set(count, [position])
+        else list.push(position)
+    }
     let index = 0
     while (index < input.length) {
         const found = input.indexOf("`", index)
         if (found === -1) break
         const count = countRun(input, found, "`")
-        let list = runs.get(count)
-        if (list === undefined) {
-            list = []
-            runs.set(count, list)
-        }
-        list.push(found)
+        let backslashes = 0
+        while (input[found - backslashes - 1] === "\\") backslashes += 1
+        const escaped = backslashes % 2
+        if (count - escaped === 1) recordRun(1, found + escaped)
+        if (count > 1) recordRun(count, found)
         index = found + count
     }
     return runs
+}
+
+/** Remove the escapes Fluxer resolves inside a code span, which are only backslashes directly before a backtick
+ * (unescape_inline_code in fluxer_common/js/fluxer-markdown-parser/rust/src/inline.rs:817-845)
+ */
+function unescapeInlineCode(code: string): string {
+    return code.replace(/\\+`?/g, (run) =>
+        run.endsWith("`") ? `${run.slice(0, Math.floor((run.length - 1) / 2))}\`` : run,
+    )
 }
 
 function findCodeClose(start: number, tickCount: number, cache: ScanCache, inputLength: number): number {
@@ -485,7 +504,7 @@ function matchInlineCode(
         code = code.slice(1, -1)
     }
     return {
-        node: Object.freeze({ type: "inlineCode", code }),
+        node: Object.freeze({ type: "inlineCode", code: unescapeInlineCode(code) }),
         nextIndex: found + tickCount,
     }
 }

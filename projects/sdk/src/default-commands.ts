@@ -37,7 +37,13 @@ import type {
     CommandContextHelpOptions,
     CommandHelpOptions,
 } from "#sdk/command-help"
-import { asyncContextHelpOptions, commandHelp, commandHelpAsync, contextHelpOptions } from "#sdk/internal/command-help"
+import {
+    asyncContextHelpOptions,
+    commandHelp,
+    commandHelpAsync,
+    contextHelpOptions,
+    sendableHelp,
+} from "#sdk/internal/command-help"
 import { parseQuotedPrefixCommand } from "#sdk/commands"
 import { CancelledError, ConfigurationError } from "#sdk/errors"
 import {
@@ -47,6 +53,7 @@ import {
     createMemoryCooldownStore,
     snapshotClaimInput,
     dispatchCommand,
+    type CooldownAttempt,
     type LocalMemoryCooldownStore,
     PrefixCommandRegistry,
     rejectionReply,
@@ -178,7 +185,8 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
      * Takes the same optional settings as `help`, and `include` may also return a Promise. One page is sent as a plain
      * message, and several pages use `paginate` with its defaults, so only the command's author can flip them.
-     * Invalid settings, and help with no visible entries, return ConfigurationError without sending anything
+     * Invalid settings return ConfigurationError without sending anything. So does help with no visible entries, such as
+     * a `command` that a user mistyped or that names a group or hidden command, with field `help`
      */
     readonly sendHelp: (
         options?: AsyncCommandContextHelpOptions,
@@ -342,6 +350,14 @@ export interface CooldownStore {
      * Malformed claims, throws, rejected promises and returned Err results use subscription error reporting
      */
     claim(input: CommandCooldownRequest): CommandCooldownClaim | PromiseLike<CommandCooldownClaim>
+    /**
+     * Optionally give back a reservation when its command never ran, because a later cooldown of the same invocation was
+     * active or failed. The router passes the original request and the acquired claim, at most once per claim.
+     * Remove the key only while it still holds that reservation, for example by comparing `claim.retryAtMs`.
+     * Without this method the reservation lasts until it expires, so a refused command also uses up its group's cooldown.
+     * Throws, rejected promises and returned Err results use subscription error reporting
+     */
+    releaseClaim?(input: CommandCooldownRequest, claim: CommandCooldownClaim): void | PromiseLike<void>
 }
 
 /**
@@ -375,7 +391,9 @@ export interface PrefixCommandCooldown<
 
 /**
  * Shared cooldown applied to every command registered inside a group before the command's own cooldown.
- * Claimed after group and command guards, argument conversion and post-parse guards succeed
+ * Claimed after group and command guards, argument conversion and post-parse guards succeed.
+ * When a later cooldown refuses the command or fails, the claim is given back through the store's `releaseClaim`, which
+ * the built-in stores have, so a refused command does not use up its group's cooldown
  *
  * @category Commands
  */
@@ -501,6 +519,11 @@ export interface MemoryCooldownStore {
      * Malformed keys or durations throw ConfigurationError. A throwing claim getter throws SdkDefect for `commands` with code `application.defect` and the thrown value as its cause
      */
     claim(input: CommandCooldownRequest): CommandCooldownClaim
+    /**
+     * Give back an acquired claim before it expires. Does nothing when the claim was not acquired or the key has expired
+     * or holds a different reservation. Malformed input throws ConfigurationError, as in `claim`
+     */
+    releaseClaim(input: CommandCooldownRequest, claim: CommandCooldownClaim): void
     /** Remove keys expired according to `Date.now()` and return the number removed, without changing active reservations */
     sweep(): number
     /** Forget this store's reservations immediately, allowing new claims. Does not cancel handlers or clear other store instances */
@@ -1038,7 +1061,9 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
                                     throw error
                                 }
                                 if (signal.aborted) return err(new CancelledError("commands"))
-                                return await boundDefaultPaginate<M>(client, message, signal)(pages)
+                                const sendable = sendableHelp(pages)
+                                if (sendable instanceof ConfigurationError) return err(sendable)
+                                return await boundDefaultPaginate<M>(client, message, signal)(sendable)
                             })(),
                         ),
                 }) as PrefixCommandContext<M>,
@@ -1376,7 +1401,7 @@ function defaultCooldownClaim<M extends MessageCore>(
     context: PrefixCommandExecutionContext<CommandArgumentSchema, M>,
     routerStore: LocalMemoryCooldownStore,
     store: CooldownStore | undefined,
-): Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, ConfigurationError> {
+): Effect.Effect<CooldownAttempt | undefined, ConfigurationError> {
     if (cooldown === undefined) return Effect.succeed(undefined)
     return defaultCallback(() => cooldown.key?.(context) ?? cooldownSuffix(cooldown.per, context.message)).pipe(
         Effect.flatMap((key) => configurationEffect(() => cooldownRequest(namespace, key, cooldown.durationMs))),
@@ -1393,7 +1418,14 @@ function defaultCooldownClaim<M extends MessageCore>(
                               return claimed.value
                           }),
                       )
-            return Effect.map(claim, (value) => ({ key: request.key, claim: value }))
+            return Effect.map(claim, (value) => ({
+                key: request.key,
+                claim: value,
+                release: (acquired) =>
+                    store === undefined
+                        ? Effect.sync(() => void routerStore.release(request, acquired))
+                        : defaultCallback(() => store.releaseClaim?.(request, acquired)),
+            }))
         }),
     )
 }
@@ -1408,6 +1440,15 @@ function defaultMemoryCooldownStore(owner: LocalMemoryCooldownStore): MemoryCool
             const result = localSetup(() => owner.claim(readCaller(() => snapshotClaimInput(input))))
             if (result._tag === "Success") return result.value
             throw result.error
+        },
+        releaseClaim: (input: CommandCooldownRequest, claim: CommandCooldownClaim) => {
+            const result = localSetup(() =>
+                owner.release(
+                    readCaller(() => snapshotClaimInput(input)),
+                    claim,
+                ),
+            )
+            if (result._tag === "Failure") throw result.error
         },
         sweep: () => owner.sweep(),
         clear: () => owner.clear(),

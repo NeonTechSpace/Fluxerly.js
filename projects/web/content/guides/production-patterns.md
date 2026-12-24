@@ -94,7 +94,9 @@ When `locksChannels: true` is declared on a feature, preflight checks whether de
 
 Persistent reaction-role and ticket panels must never post duplicate messages when an edit or send times out with an uncertain write outcome (`errors.outcome(error) === "unknown"`). The `syncPanel` helper from `@neontechspace/fluxerly/panels` edits the stored message in place, posts a fresh copy only on confirmed HTTP 404 (`UNKNOWN_MESSAGE`), reconciles uncertain writes by scanning recent channel history with `matchUncertain` (and can adopt an existing panel when local storage is empty via `adoptExisting: true`), saves the winning message ID and synchronizes the panel's reactions via `syncReactions`
 
-When a bot removes a user's reaction on an action bar or radio panel, Fluxer dispatches a `MESSAGE_REACTION_REMOVE` event back to the bot. Share one `createEchoSuppressor` between `createReactionActionBar` or `createReactionRadio` and `messageReactionRemove` handlers so bot-initiated removals are ignored while genuine user un-reactions still run:
+An edit replaces both the text and the embeds, so a panel that changes from an embed to plain text keeps nothing of the old one. Attached files stay, and so do the message's flags unless `desired.flags` sets them
+
+When a bot removes a user's reaction on an action bar or radio panel, Fluxer dispatches a `MESSAGE_REACTION_REMOVE` event back to the bot. Share one `createEchoSuppressor` between `createReactionActionBar` or `createReactionRadio` and `messageReactionRemove` handlers so bot-initiated removals are ignored while genuine user un-reactions still run. When an action or a `canSelect` check fails, the controller still takes the user's reaction back before the error reaches `onError`, so the user can try again:
 
 ```ts
 import { EmbedBuilder, type Client } from "@neontechspace/fluxerly"

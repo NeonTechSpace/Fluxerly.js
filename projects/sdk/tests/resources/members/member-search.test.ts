@@ -367,6 +367,17 @@ test.each(modes)("%s keeps unknown POST failures single-attempt but retries conf
     expect(fetch).toHaveBeenCalledTimes(2)
 })
 
+test.each(modes)("%s sends repeated filter values and times before 1970, as Fluxer accepts them", async (mode) => {
+    const client = await setup(mode)
+    const bodies: unknown[] = []
+    stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)))
+        return Response.json(page())
+    })
+    await settle(client.members.search("20", { roleIds: ["40", " 40 "], userCreatedAtAfterSeconds: -1 }))
+    expect(bodies).toEqual([{ role_ids: ["40", "40"], user_created_at_gte: -1, limit: 25, offset: 0 }])
+})
+
 test.each(modes)("%s leaves empty search text out of the request, as Fluxer refuses it", async (mode) => {
     const client = await setup(mode)
     const bodies: unknown[] = []

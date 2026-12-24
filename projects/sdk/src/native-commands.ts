@@ -30,7 +30,13 @@ import type {
     CommandArgumentValues,
 } from "#sdk/command-arguments"
 import type { CommandContextHelpOptions, CommandHelpOptions } from "#sdk/command-help"
-import { asyncContextHelpOptions, commandHelp, commandHelpEffect, contextHelpOptions } from "#sdk/internal/command-help"
+import {
+    asyncContextHelpOptions,
+    commandHelp,
+    commandHelpEffect,
+    contextHelpOptions,
+    sendableHelp,
+} from "#sdk/internal/command-help"
 import { parseQuotedPrefixCommand } from "#sdk/commands"
 import { ConfigurationError } from "#sdk/errors"
 import { readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
@@ -41,6 +47,7 @@ import {
     createMemoryCooldownStore,
     snapshotClaimInput,
     dispatchCommand,
+    type CooldownAttempt,
     type LocalMemoryCooldownStore,
     PrefixCommandRegistry,
     rejectionReply,
@@ -194,7 +201,8 @@ export interface PrefixCommandContext<out M extends MessageCore = Message> {
      * Send this router's help in this message's channel, such as `({ sendHelp }) => sendHelp()`.
      * Takes the same optional settings as `help`, and `include` may also return an Effect. One page is sent as a plain
      * message, and several pages use `paginate` with its defaults, so only the command's author can flip them.
-     * Invalid settings, and help with no visible entries, fail with ConfigurationError without sending anything
+     * Invalid settings fail with ConfigurationError without sending anything. So does help with no visible entries, such as
+     * a `command` that a user mistyped or that names a group or hidden command, with field `help`
      */
     readonly sendHelp: <E = never, R = never>(
         options?: EffectCommandContextHelpOptions<E, R>,
@@ -386,6 +394,14 @@ export interface CooldownStore<E = never, R = never> {
      * Malformed claims fail with ConfigurationError. Store failures and defects use subscription error reporting
      */
     claim(input: CommandCooldownRequest): CommandCooldownClaim | Effect.Effect<CommandCooldownClaim, E, R>
+    /**
+     * Optionally give back a reservation when its command never ran, because a later cooldown of the same invocation was
+     * active or failed. The router passes the original request and the acquired claim, at most once per claim.
+     * Remove the key only while it still holds that reservation, for example by comparing `claim.retryAtMs`.
+     * Without this method the reservation lasts until it expires, so a refused command also uses up its group's cooldown.
+     * Failures and defects use subscription error reporting
+     */
+    releaseClaim?(input: CommandCooldownRequest, claim: CommandCooldownClaim): void | Effect.Effect<void, E, R>
 }
 
 /**
@@ -422,7 +438,9 @@ export interface PrefixCommandCooldown<
 
 /**
  * Shared cooldown applied to every command registered inside a group before the command's own cooldown.
- * Claimed after group and command guards, argument conversion and post-parse guards succeed
+ * Claimed after group and command guards, argument conversion and post-parse guards succeed.
+ * When a later cooldown refuses the command or fails, the claim is given back through the store's `releaseClaim`, which
+ * the built-in stores have, so a refused command does not use up its group's cooldown
  *
  * @category Commands
  */
@@ -633,7 +651,7 @@ export type BatchRequirements<C> = C extends Readonly<Record<string, unknown>> ?
 
 /**
  * Bounded in-memory cooldown reservations for one process, using the caller's Effect Clock wall time.
- * Claim, sweep and clear return lazy Effects, so storage changes occur only when those Effects run.
+ * Claim, releaseClaim, sweep and clear return lazy Effects, so storage changes occur only when those Effects run.
  * No background timer, persistence or cross-process coordination is provided
  *
  * @category Commands
@@ -651,6 +669,11 @@ export interface MemoryCooldownStore {
      * Malformed keys or durations are misuse and die with ConfigurationError. Unexpected input getter defects remain in the Effect cause
      */
     claim(input: CommandCooldownRequest): Effect.Effect<CommandCooldownClaim>
+    /**
+     * Give back an acquired claim before it expires. Does nothing when the claim was not acquired or the key has expired
+     * or holds a different reservation. Malformed input is a defect, as in `claim`
+     */
+    releaseClaim(input: CommandCooldownRequest, claim: CommandCooldownClaim): Effect.Effect<void>
     /** Return an Effect that removes keys expired according to the caller's Effect Clock and produces the number removed, preserving active claims */
     sweep(): Effect.Effect<number>
     /** Return an Effect that forgets this store's reservations, allowing new claims. Does not cancel handlers or clear other stores */
@@ -1379,7 +1402,14 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                                 this.#registry.caseSensitive,
                                 true,
                             )
-                        }).pipe(Effect.flatMap((pages) => boundNativePaginate(client, message)(pages))),
+                        }).pipe(
+                            Effect.flatMap((pages) => {
+                                const sendable = sendableHelp(pages)
+                                return sendable instanceof ConfigurationError
+                                    ? Effect.fail(sendable)
+                                    : boundNativePaginate(client, message)(sendable)
+                            }),
+                        ),
                 }) as PrefixCommandContext<M>,
             convert: (definition, context) =>
                 convertCommandArguments(definition.arguments, context.args, { guildId: context.message.guildId }),
@@ -1627,7 +1657,7 @@ function nativeCooldownClaim<M extends MessageCore>(
     context: PrefixCommandExecutionContext<CommandArgumentSchema, M>,
     routerStore: LocalMemoryCooldownStore,
     store: CooldownStore<unknown, unknown> | undefined,
-): Effect.Effect<{ readonly key: string; readonly claim: unknown } | undefined, unknown, unknown> {
+): Effect.Effect<CooldownAttempt<unknown, unknown> | undefined, unknown, unknown> {
     if (cooldown === undefined) return Effect.succeed(undefined)
     return Effect.suspend(() =>
         Effect.succeed(cooldown.key?.(context) ?? cooldownSuffix(cooldown.per, context.message)),
@@ -1647,7 +1677,16 @@ function nativeCooldownClaim<M extends MessageCore>(
                           const claimed = store.claim(request)
                           return Effect.isEffect(claimed) ? claimed : Effect.succeed(claimed)
                       })
-            return Effect.map(claim, (value) => ({ key: request.key, claim: value }))
+            return Effect.map(claim, (value) => ({
+                key: request.key,
+                claim: value,
+                release: (acquired) =>
+                    Effect.suspend((): Effect.Effect<unknown, unknown, unknown> => {
+                        if (store === undefined) return Effect.sync(() => routerStore.release(request, acquired))
+                        const released = store.releaseClaim?.(request, acquired)
+                        return Effect.isEffect(released) ? released : Effect.void
+                    }),
+            }))
         }),
     )
 }
@@ -1668,6 +1707,14 @@ function nativeMemoryCooldownStore(owner: LocalMemoryCooldownStore): MemoryCoold
                     return result._tag === "Success" ? Effect.succeed(result.value) : Effect.die(result.error)
                 }),
             ),
+        releaseClaim: (input: CommandCooldownRequest, claim: CommandCooldownClaim) =>
+            suspendMarked(() => {
+                const result = owner.release(
+                    readCaller(() => snapshotClaimInput(input)),
+                    claim,
+                )
+                return result._tag === "Success" ? Effect.void : Effect.die(result.error)
+            }),
         sweep: () => Clock.clockWith((clock) => Effect.sync(() => owner.sweep(clock.currentTimeMillisUnsafe()))),
         clear: () => Effect.sync(() => owner.clear()),
     })

@@ -1012,15 +1012,15 @@ describe("panels subpath", () => {
         })
 
         // Prime initial selection so activeSelections tracks 3️⃣ before rapid concurrent switching
-        activeOnServer.add("3️⃣".replaceAll("\ufe0f", ""))
+        activeOnServer.add("3️⃣")
         await radio.handle(makeReaction("8200", { name: "3️⃣" }, memberUserId))
         selectedOrder.length = 0
 
         // Simulate user clicking 1️⃣ then immediately clicking 2️⃣ while 1️⃣ is still awaiting canSelect
-        activeOnServer.add("1️⃣".replaceAll("\ufe0f", ""))
+        activeOnServer.add("1️⃣")
         const p1 = radio.handle(makeReaction("8200", { name: "1️⃣" }, memberUserId))
         await firstEntered
-        activeOnServer.add("2️⃣".replaceAll("\ufe0f", ""))
+        activeOnServer.add("2️⃣")
         const p2 = radio.handle(makeReaction("8200", { name: "2️⃣" }, memberUserId))
 
         // Wait a tick and verify click 2 has not entered while click 1 is still active
@@ -1036,7 +1036,7 @@ describe("panels subpath", () => {
         // Click 1 removes 3️⃣, then serialized Click 2 sees 1️⃣ in activeSelections and removes it so only 2️⃣ remains active
         expect(r1.removedKeys).toEqual(["unicode:3️⃣".replaceAll("\ufe0f", "")])
         expect(r2.removedKeys).toEqual(["unicode:1️⃣".replaceAll("\ufe0f", "")])
-        expect([...activeOnServer]).toEqual(["2️⃣".replaceAll("\ufe0f", "")])
+        expect([...activeOnServer]).toEqual(["2️⃣"])
 
         // A throwing canSelect must release the user's queue tail so later clicks proceed cleanly
         shouldThrowCanSelect = true
@@ -1120,7 +1120,8 @@ describe("panels subpath", () => {
 
         const switchToOne = await radio.handle(makeReaction("8300", { name: "1️⃣" }, memberUserId))
         expect(switchToOne.removedKeys).toEqual(["unicode:3️⃣".replaceAll("\ufe0f", "")])
-        expect(removed).toEqual(["3️⃣".replaceAll("\ufe0f", "")])
+        // The removal names the reaction as the event spelled it
+        expect(removed).toEqual(["3️⃣"])
 
         handle.close()
         expect(closedCount).toBe(3)

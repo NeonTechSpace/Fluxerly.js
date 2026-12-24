@@ -1,8 +1,8 @@
 import { setImmediate as turn } from "node:timers/promises"
 import { Effect } from "effect"
-import { err, okAsync } from "neverthrow"
+import { err, okAsync, type Result } from "neverthrow"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { commands, guards, type PrefixCommandRejection } from "../../../src/index.js"
+import { commands, guards, type Client, type MemberReference, type PrefixCommandRejection } from "../../../src/index.js"
 import { guards as nativeGuards } from "../../../src/effect.js"
 import { createTestBot as createDefaultTestBot } from "../../../src/testing.js"
 import { createTestBot as createNativeTestBot } from "../../../src/effect-testing.js"
@@ -58,6 +58,8 @@ interface HierarchyFixture {
     readonly targetRoles?: readonly string[]
     readonly roles?: readonly ReturnType<typeof roleWire>[]
     readonly failPath?: string
+    /** User IDs whose member reads answer as Fluxer does for someone outside the community */
+    readonly absent?: readonly string[]
 }
 
 function hierarchyRoutes(config: HierarchyFixture = {}) {
@@ -70,6 +72,8 @@ function hierarchyRoutes(config: HierarchyFixture = {}) {
         if (call.method !== "GET") return undefined
         if (config.failPath !== undefined && call.path === config.failPath)
             return Response.json({ message: "Unavailable", code: 0 }, { status: 500 })
+        if (config.absent?.some((id) => call.path === `/api/v1/guilds/${guildId}/members/${id}`))
+            return Response.json({ message: "Unknown Member", code: "UNKNOWN_MEMBER" }, { status: 404 })
         if (call.path === `/api/v1/guilds/${guildId}`)
             return Response.json({ id: guildId, owner_id: ownerId, name: "fixture", features: [], icon: null })
         if (call.path === `/api/v1/guilds/${guildId}/roles`) return Response.json(roles)
@@ -468,6 +472,66 @@ describe.each(modes)("%s afterParse guards", (mode) => {
         expect(botOnlyFixture.calls.some((call) => call.path.endsWith(`/members/${actorId}`))).toBe(false)
     })
 
+    /** Run one guarded command and return whether it executed, its replies and the reported failures */
+    async function runGuarded(routes: Parameters<typeof commandFixture>[0], options?: object, target = targetId) {
+        const remote = await commandFixture(routes)
+        const connected = await connect(mode)
+        let executed = 0
+        const reports = await attach(
+            connected,
+            createRouter(mode, { prefix: "!", onReject: "reply" }).register({
+                name: "ban",
+                arguments: { member: { type: "member" } },
+                afterParse: guardSet.canManage("member", options),
+                execute: () => act(mode, () => void (executed += 1)),
+            }),
+        )
+        remote.deliver(`!ban <@${target}>`, { guildId, authorId: actorId })
+        await vi.waitFor(() => expect(executed + remote.replies().length + reports.length).toBe(1))
+        return { executed, replies: remote.replies(), reports, calls: remote.calls }
+    }
+
+    test.each([[undefined], [{ checkBot: false }], [{ checkActor: false }], [{ preferCache: false }]])(
+        "guards.canManage with %j lets a command reach someone who left the community",
+        async (options) => {
+            const { executed, replies, reports } = await runGuarded(hierarchyRoutes({ absent: [targetId] }), options)
+            expect({ executed, replies, reports }).toEqual({ executed: 1, replies: [], reports: [] })
+        },
+    )
+
+    test("guards.canManage passes no one unless Fluxer says that exactly the target is missing", async () => {
+        const memberPath = (id: string) => `/api/v1/guilds/${guildId}/members/${id}`
+        const base = hierarchyRoutes({ absent: [targetId] })
+        const refusing = (path: string, status: number, code: string) => (call: RecordedCall) =>
+            call.method === "GET" && call.path === path
+                ? Response.json({ message: "No", code }, { status })
+                : base(call)
+        const present = hierarchyRoutes()
+        let targetReads = 0
+        const rows: readonly (readonly [string, Parameters<typeof runGuarded>[0], string?])[] = [
+            ["the invoking member is missing too", hierarchyRoutes({ absent: [targetId, actorId] })],
+            ["only the invoking member is missing", hierarchyRoutes({ absent: [actorId] })],
+            ["the invoking member names themselves and left", hierarchyRoutes({ absent: [actorId] }), actorId],
+            ["only the bot is missing", hierarchyRoutes({ absent: ["@me"] })],
+            ["the community is unknown", refusing(memberPath(targetId), 404, "UNKNOWN_GUILD")],
+            ["the user is unknown", refusing(memberPath(targetId), 404, "UNKNOWN_USER")],
+            ["reading the target is forbidden", refusing(memberPath(targetId), 403, "MISSING_ACCESS")],
+            ["reading the target fails", refusing(memberPath(targetId), 500, "GENERAL_ERROR")],
+            [
+                "the target joins again before the second read",
+                (call) => {
+                    if (call.path === memberPath(targetId) && ++targetReads === 1) return base(call)
+                    return present(call)
+                },
+            ],
+        ]
+        for (const [name, routes, target] of rows) {
+            const { executed, reports } = await runGuarded(routes, undefined, target)
+            expect([name, executed, reports.length]).toEqual([name, 0, 1])
+            vi.unstubAllGlobals()
+        }
+    })
+
     test("guards.canManage allows omitted optional member without requests and denies direct messages", async () => {
         const remote = await commandFixture()
         const connected = await connect(mode)
@@ -825,4 +889,32 @@ test("default multi-afterParse commands do not run subsequent afterParse guards 
     for (let index = 0; index < 5; index++) await turn()
     expect(secondCalls).toBe(0)
     expect(executeCalls).toBe(0)
+})
+
+test("a guarded action that needs a member still fails for someone who left", async () => {
+    const outcomes: Record<string, boolean> = {}
+    const guarded = (name: string, action: (client: Client, target: MemberReference) => unknown) => ({
+        arguments: { member: { type: "member" as const } },
+        afterParse: guards.canManage("member"),
+        execute: async ({ client, values }: { client: Client; values: { member: MemberReference } }) => {
+            outcomes[name] = ((await action(client, values.member)) as Result<unknown, unknown>).isOk()
+        },
+    })
+    const bot = createDefaultTestBot({
+        commands: {
+            prefix: "!",
+            commands: {
+                ban: guarded("ban", (client, target) => client.members.ban(target)),
+                kick: guarded("kick", (client, target) => client.members.kick(target)),
+                timeout: guarded("timeout", (client, target) => client.members.timeout(target, 60_000)),
+            },
+        },
+        world: { botPermissions: 8n },
+    })
+    onTestFinished(() => bot.shutdown())
+    await bot.ready()
+    const left = bot.world!.personas.member.user!.id
+    expect((await bot.client.members.kick({ guildId: bot.world!.guild.id, userId: left })).isOk()).toBe(true)
+    for (const name of ["kick", "timeout", "ban"]) await bot.say(`!${name} <@${left}>`, { persona: "owner" })
+    expect(outcomes).toEqual({ kick: false, timeout: false, ban: true })
 })

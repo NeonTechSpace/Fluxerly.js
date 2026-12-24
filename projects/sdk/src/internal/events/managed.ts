@@ -12,6 +12,7 @@ import type * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import type * as Fiber from "effect/Fiber"
 import type * as Scope from "effect/Scope"
 import { ConfigurationError } from "#sdk/errors"
 import type { EventContext, EventMap, EventName } from "#sdk/events"
@@ -247,6 +248,8 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                 ...(failure ? failureFacts(primaryError(failure), logger?.secrets ?? []) : {}),
             })
         }
+        /** Fibers of the running handlers */
+        const invocations = new Set<Fiber.Fiber<void>>()
         let active = 0
         let capacity = Deferred.makeUnsafe<void>()
         // Replace the latch before releasing it. Completion resumes the waiting loop synchronously, and a loop
@@ -578,7 +581,11 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                                     ),
                                 ),
                             )
-                            invocation.addObserver(() => finished(invocation.id, selectedKey))
+                            invocations.add(invocation)
+                            invocation.addObserver(() => {
+                                invocations.delete(invocation)
+                                finished(invocation.id, selectedKey)
+                            })
                         }),
                     )
                 }
@@ -617,7 +624,12 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
                     omitRejectionScope(omitOwnedWorker(current as Context.Context<never>)) as Context.Context<R | R2>,
             ),
         )
-        source.manage(() => fiber.interruptUnsafe())
+        source.manage(() => {
+            fiber.interruptUnsafe()
+            // The scope interrupts its handlers one after another, waiting for each cleanup. Without this, a handler whose
+            // turn has not come would still see the closed client fail what it waits for and report that as its own failure
+            for (const invocation of invocations) invocation.interruptUnsafe()
+        })
         return source
     })
 }

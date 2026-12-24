@@ -639,12 +639,16 @@ function formatCodeBlock(value: string, language?: string): string {
 function formatInlineCode(value: string): string {
     if (typeof value !== "string") throw helperError("format.inlineCode", "text")
     if (value.length === 0) return "``"
-    const fence = "`".repeat(longestBacktickRun(value) + 1)
+    // Fluxer reads a backslash before the closing mark of a one-backtick span as an escape but not before a longer fence,
+    // and inside a span it halves the backslashes directly before a backtick (classify_formatting, unescape_inline_code
+    // and code_span_end in fluxer_common/js/fluxer-markdown-parser/rust/src/inline.rs:681-710, 817-845 and scan.rs:523-575)
+    const fence = "`".repeat(Math.max(value.endsWith("\\") ? 2 : 1, longestBacktickRun(value) + 1))
     const needsPad =
         value.startsWith("`") ||
         value.endsWith("`") ||
         (value.startsWith(" ") && value.endsWith(" ") && /[^ ]/u.test(value))
-    return needsPad ? `${fence} ${value} ${fence}` : `${fence}${value}${fence}`
+    const code = value.replace(/\\+`?/gu, (run) => (run.endsWith("`") ? `${run.slice(0, -1)}${run}` : run))
+    return needsPad ? `${fence} ${code} ${fence}` : `${fence}${code}${fence}`
 }
 
 function formatDurationMs(milliseconds: number): string {

@@ -59,6 +59,8 @@ export type FormatHelpers = Readonly<{
     /**
      * Wrap text in an inline Markdown code span using a backtick delimiter longer than any backtick run inside the text,
      * adding single-space padding when needed so leading or trailing backticks and spaces stay intact.
+     * Text ending in a backslash gets at least two backticks, and backslashes directly before a backtick are doubled,
+     * because Fluxer would read either as an escape
      * Throws HelperError for non-string input
      */
     inlineCode: (value: string) => string

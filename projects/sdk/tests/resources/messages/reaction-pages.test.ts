@@ -387,6 +387,21 @@ test.each(modes)("%s sendHelp pages long help with reactions and sends short hel
     expect(await invalid.promise).toEqual({ error: expect.objectContaining({ _tag: "ConfigurationError" }) })
 })
 
+test.each(modes)("%s sendHelp names help as the problem when nothing visible matches", async (mode) => {
+    const state = newState()
+    const driver = await open(mode, state)
+    pageServer(driver)
+    for (const help of [{ command: "unknown" }, { include: () => false }]) {
+        state.help = help
+        const ended = nextOutcome(state)
+        await driver.emit("MESSAGE_CREATE", driver.fixtures.message({ content: "!help" }))
+        expect(await ended.promise).toEqual({
+            error: expect.objectContaining({ _tag: "ConfigurationError", field: "help" }),
+        })
+    }
+    expect(driver.requests().filter((request) => request.method === "POST")).toEqual([])
+})
+
 const everyone = () => true
 const forbidden = { status: 403, body: { code: "MISSING_PERMISSIONS", message: "Missing permissions" } }
 

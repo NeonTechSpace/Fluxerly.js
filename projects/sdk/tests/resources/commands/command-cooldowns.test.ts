@@ -1,8 +1,14 @@
 import { Effect } from "effect"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { commands, type CommandCooldownRequest, type PrefixCommandRejection } from "../../../src/index.js"
+import {
+    commands,
+    type CommandCooldownClaim,
+    type CommandCooldownRequest,
+    type PrefixCommandRejection,
+} from "../../../src/index.js"
 import { commands as nativeCommands } from "../../../src/effect.js"
 import { modes } from "../../support/both-apis.js"
+import { settle } from "../../support/settle.js"
 import {
     act,
     attach,
@@ -103,6 +109,129 @@ describe.each(modes)("%s command cooldowns", (mode) => {
         expect(repeat).toBe(first)
         expect(otherUser).not.toBe(first)
         expect(otherCommand).not.toBe(first)
+    })
+
+    /** A shop group whose own cooldown covers buy, which adds a longer one, and list */
+    async function shop(options: { readonly group?: object; readonly buy?: object }) {
+        const remote = await commandFixture()
+        const connected = await connect(mode)
+        const outcomes: string[] = []
+        const router = createRouter(mode, { prefix: "!" })
+            .registerGroup({ name: "outer", cooldown: { durationMs: 60_000, ...options.group } })
+            .registerGroup({ name: "shop", cooldown: { durationMs: 60_000, ...options.group } }, { group: ["outer"] })
+            .register(
+                { name: "buy", ...tracked(outcomes, { durationMs: 60_000, per: "guild", ...options.buy }) },
+                { group: ["outer", "shop"] },
+            )
+            .register({ name: "list", ...tracked(outcomes, { durationMs: 60_000 }) }, { group: ["outer", "shop"] })
+        const reports = await attach(connected, router, { concurrency: 1 })
+        const say = async (name: string, authorId: string) => {
+            const before = outcomes.length + reports.length
+            remote.deliver(`!outer shop ${name}`, { guildId: "40", authorId })
+            await vi.waitFor(() => expect(outcomes.length + reports.length).toBeGreaterThan(before))
+            return outcomes.at(-1)?.split(":").slice(2).join(":")
+        }
+        return { say, reports, outcomes }
+    }
+    const either = <A>(value: A) => (mode === "default" ? value : Effect.succeed(value))
+
+    test("a refused command uses up none of its groups' cooldowns", async () => {
+        const own = await shop({})
+        expect(await own.say("buy", "30")).toBe("")
+        expect(await own.say("buy", "31")).toBe("CommandCooldownActive")
+        // The refused user can still use the group, whose cooldown then applies to them as usual
+        expect(await own.say("list", "31")).toBe("")
+        expect(await own.say("list", "31")).toBe("CommandCooldownActive")
+        expect(own.reports).toEqual([])
+
+        const memory = mode === "default" ? commands.memoryCooldowns() : nativeCommands.memoryCooldowns()
+        const shared = await shop({ group: { store: memory } })
+        await shared.say("buy", "30")
+        await shared.say("buy", "31")
+        expect(await shared.say("list", "31")).toBe("")
+    })
+
+    test("a custom store gives back its own claim through releaseClaim, or keeps it without that method", async () => {
+        const held = new Map<string, number>()
+        const released: string[] = []
+        const claim = ({ key, durationMs }: CommandCooldownRequest) => {
+            const active = held.get(key)
+            if (active !== undefined) return either({ _tag: "CooldownActive" as const, retryAtMs: active })
+            held.set(key, Date.now() + durationMs)
+            return either({ _tag: "CooldownAcquired" as const, retryAtMs: held.get(key)! })
+        }
+        const releasing = {
+            claim,
+            releaseClaim: ({ key }: CommandCooldownRequest, given: CommandCooldownClaim) =>
+                act(mode, () => {
+                    expect(given).toEqual({ _tag: "CooldownAcquired", retryAtMs: held.get(key) })
+                    held.delete(key)
+                    released.push(key)
+                }),
+        }
+        const kept = await shop({ group: { store: releasing } })
+        await kept.say("buy", "30")
+        expect(released).toEqual([])
+        await kept.say("buy", "31")
+        // The innermost reservation is given back first
+        expect(released).toEqual(['[["outer","shop"],"user:31"]', '[["outer"],"user:31"]'])
+        expect(await kept.say("list", "31")).toBe("")
+
+        held.clear()
+        const plain = await shop({ group: { store: { claim } } })
+        await plain.say("buy", "30")
+        await plain.say("buy", "31")
+        expect(await plain.say("list", "31")).toBe("CommandCooldownActive")
+    })
+
+    test("a failing cooldown store reports its error, runs nothing and leaves the groups usable", async () => {
+        const fault = new Error("redis offline")
+        const failing = {
+            claim: () => {
+                if (mode === "default") throw fault
+                return Effect.fail(fault)
+            },
+        }
+        const { say, reports, outcomes } = await shop({ buy: { store: failing } })
+        await say("buy", "30")
+        expect(reports.map((report) => report.error)).toEqual([fault])
+        expect(outcomes).toEqual([])
+        expect(await say("list", "30")).toBe("")
+    })
+
+    test("a store that cannot give a claim back is reported after the refusal is answered", async () => {
+        const fault = new Error("redis offline")
+        const store = {
+            claim: ({ durationMs }: CommandCooldownRequest) =>
+                either({ _tag: "CooldownAcquired" as const, retryAtMs: Date.now() + durationMs }),
+            releaseClaim: () => {
+                if (mode === "default") throw fault
+                return Effect.fail(fault)
+            },
+        }
+        // Without a store of its own, buy would inherit the group's
+        const own = mode === "default" ? commands.memoryCooldowns() : nativeCommands.memoryCooldowns()
+        const { say, reports, outcomes } = await shop({ group: { store }, buy: { store: own } })
+        expect(await say("buy", "30")).toBe("")
+        expect(await say("buy", "31")).toBe("CommandCooldownActive")
+        await vi.waitFor(() => expect(reports).toHaveLength(1), { timeout: 5_000 })
+        expect(outcomes).toHaveLength(2)
+        expect(reports[0]!.error).toBe(fault)
+    })
+
+    test("a memory store gives back only the reservation that the claim names", async () => {
+        const store = mode === "default" ? commands.memoryCooldowns() : nativeCommands.memoryCooldowns()
+        const request = { key: "shop", durationMs: 60_000 }
+        const claim = () => settle(store.claim(request) as never) as Promise<CommandCooldownClaim>
+        const release = (given: unknown) => settle(store.releaseClaim(request, given as never) as never)
+        const first = await claim()
+        // An active claim describes another invocation's reservation
+        await release(await claim())
+        await release({ ...first, retryAtMs: first.retryAtMs - 1 })
+        expect((await claim())._tag).toBe("CooldownActive")
+        await release(first)
+        expect((await claim())._tag).toBe("CooldownAcquired")
+        await expect((async () => release({ _tag: "Unknown" }))()).rejects.toThrow()
     })
 
     test("routers derived from one create share the router store, while separate creates do not", async () => {

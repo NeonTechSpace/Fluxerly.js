@@ -211,8 +211,12 @@ export class CollectorEngine<
                             fiber,
                             onSelfShutdown: () => engine.fail(new ClientClosedError()),
                         }).pipe(
-                            Effect.catchCause((cause) =>
-                                !engine.#active
+                            Effect.catchCause((cause) => {
+                                // A closing client ends the wait a callback is in before it reaches this collector, so the
+                                // closure ends the collection here instead of counting as the callback's own failure
+                                if (engine.#active && (owner.state === "Closing" || owner.state === "Closed"))
+                                    engine.fail(new ClientClosedError())
+                                return !engine.#active
                                     ? Cause.hasDies(cause)
                                         ? Effect.failCause(
                                               Cause.fromReasons<never>(
@@ -220,8 +224,8 @@ export class CollectorEngine<
                                               ),
                                           )
                                         : Effect.void
-                                    : Effect.sync(() => engine.fail(engine.#handlerFailure(cause), { cause, item })),
-                            ),
+                                    : Effect.sync(() => engine.fail(engine.#handlerFailure(cause), { cause, item }))
+                            }),
                         )
                         engine.#busy = false
                         if (!engine.#active) return

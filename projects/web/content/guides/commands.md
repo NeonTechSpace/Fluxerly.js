@@ -224,7 +224,7 @@ A guard returns `true` to allow the command, `false` to deny it without an autom
 - Members who have every named permission in the channel, with `guards.requirePermissions(names, options?)`
 - Channels where the bot itself holds every named permission, with `guards.requireBotPermissions(names, options?)`
 - Members who hold any (`mode: "any"`, default) or all (`mode: "all"`) listed role IDs, with `guards.requireRoles(roleIds, options?)`
-- Role-hierarchy checks in `afterParse`, with `guards.canManage(argumentName, options?)`, which checks both actor and bot rank (`checkActor`, `checkBot`, `preferCache`) while sharing one read of the community, roles and members
+- Role-hierarchy checks in `afterParse`, with `guards.canManage(argumentName, options?)`, which checks both actor and bot rank (`checkActor`, `checkBot`, `preferCache`) while sharing one read of the community, roles and members. A target that Fluxer confirms is no longer a member passes, as Fluxer compares ranks only between members, so a ban still reaches someone who left. A kick, timeout or role change then fails with `UNKNOWN_MEMBER`
 
 Combine built-in or custom guards using logical combinators instead of writing boilerplate wrappers:
 
@@ -296,6 +296,8 @@ The `ownerOnly()` guard reads the application's owner from Fluxer on the first c
 A cooldown takes `durationMs` and `per`, which is `"user"` by default, `"channel"` or `"guild"`. Without a `store`, the router keeps cooldowns in memory in this process. That store holds 10,000 keys by default. Set the router's `cooldowns: { maxEntries }` option to change the limit, for example `cooldowns: { maxEntries: 50_000 }`, or pass a router-level `cooldownStore` so every group and command inherits one shared store unless overridden by an ancestor group's or a command's own `cooldown.store`
 
 A full store never turns a user away: It removes expired keys first, then the key that would expire soonest, which lets that key run again early. Pass a `cooldownStore` on the router or a per-command `store` to share cooldowns between processes
+
+The router claims the cooldown of each group from the outermost inward and then the command's own. When one of them is still active, or its store fails, the command does not run and the router gives the earlier claims back, so a refused `!shop buy` leaves `!shop list` usable. A custom store takes part by adding `releaseClaim(request, claim)`, which removes the key only while it still holds that claim. Without this method, the earlier claims last until they expire
 
 </details>
 
@@ -454,6 +456,8 @@ await runBot({
 ```
 
 Sending `!help` lists each command with its description. Each page holds up to 2,000 characters, which fits one message. The `sendHelp` function sends a single page as a plain message, and several pages as reaction pages that the command's author flips with ◀ and ▶. The `help` function only builds the pages, for a bot that sends them its own way. A router created with `commands.create` has the same `help` method
+
+To describe one command, pass its name, as in `sendHelp({ command: "ping" })`. When nothing visible matches, such as a mistyped name, a group or a hidden command, `sendHelp` sends nothing and fails with a `ConfigurationError` whose `field` is `help`. Call `help` with the same options first to answer that case, because it returns an empty list instead
 
 The `paginate` function shows any list of pages the same way, as in `({ paginate }) => paginate(["Rules 1 to 5", "Rules 6 to 10"])`. Adding or removing an arrow turns the page, so the bot needs only Add Reactions and Read Message History. The pages stop listening after 60 seconds without a click or 5 minutes in total, and the bot then removes its arrows. Pass `users` to let other people flip them. [Reaction pages](/docs/events-and-collectors/#show-pages-with-reactions) explains the options
 

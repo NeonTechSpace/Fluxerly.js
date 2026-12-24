@@ -14,6 +14,7 @@ import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import { isThreadChannel, type GuildChannel } from "#sdk/channels"
 import type { PrefixCommandGuardResult } from "#sdk/commands"
+import { errors } from "#sdk/error-tools"
 import { CancelledError, ConfigurationError, type Operation } from "#sdk/errors"
 import { Permissions, type Guild, type GuildMember, type MemberReference } from "#sdk/guilds"
 import type { PermissionName } from "#sdk/helpers"
@@ -775,21 +776,63 @@ export function evalCanManage(
         const target = yield* Effect.sync(() => canManageTarget(context, argumentName))
         if (target._tag === "GuildOnly") return { deny: guardDenials.guildOnly }
         if (target._tag === "Skip") return true
-        if (checkActor && checkBot) {
-            const both = yield* adapter.fetchCanManageBoth(target.member, message.author.id, preferCache)
-            if (!both.actorCanManage) return { deny: guardDenials.cannotManageActor }
-            if (!both.botCanManage) return { deny: guardDenials.cannotManageBot }
-            return true
-        }
-        if (checkActor) {
-            const allowed = yield* adapter.fetchCanManage(target.member, {
-                actorUserId: message.author.id,
-                preferCache,
-            })
-            return allowed || { deny: guardDenials.cannotManageActor }
-        }
-        const allowed = yield* adapter.fetchCanManage(target.member, { preferCache })
-        return allowed || { deny: guardDenials.cannotManageBot }
+        const actorUserId = checkActor ? message.author.id : undefined
+        return yield* memberRankVerdict(target.member, actorUserId, checkBot, preferCache, adapter).pipe(
+            Effect.catchIf(isMissingMember, (failure) =>
+                absentTargetVerdict(target.member, actorUserId, failure, adapter),
+            ),
+        )
+    })
+}
+
+/** Compare the ranks of the checked members with the target's. A missing target, actor or bot member fails */
+function memberRankVerdict(
+    target: MemberReference,
+    actorUserId: string | undefined,
+    checkBot: boolean,
+    preferCache: boolean,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    if (actorUserId === undefined)
+        return Effect.map(
+            adapter.fetchCanManage(target, { preferCache }),
+            (allowed) => allowed || { deny: guardDenials.cannotManageBot },
+        )
+    if (!checkBot)
+        return Effect.map(
+            adapter.fetchCanManage(target, { actorUserId, preferCache }),
+            (allowed) => allowed || { deny: guardDenials.cannotManageActor },
+        )
+    return Effect.map(adapter.fetchCanManageBoth(target, actorUserId, preferCache), (both) => {
+        if (!both.actorCanManage) return { deny: guardDenials.cannotManageActor }
+        return both.botCanManage || { deny: guardDenials.cannotManageBot }
+    })
+}
+
+const isMissingMember = (error: unknown): boolean => errors.isNotFound(error, "member")
+
+/**
+ * Decide after a rank check that found no member. That failure does not say which of the members was missing, so the
+ * target is read on its own. Fluxer compares ranks only while the target is a member, which lets a moderator ban someone
+ * who left (fluxer_api/src/api/guild/services/GuildModerationService.ts:88-92), and it refuses to kick, time out or
+ * change the roles of anyone else with UNKNOWN_MEMBER (GuildMemberService.ts:48-49, 171-172, 368-369). Someone who
+ * joins again starts without roles (member/GuildMemberOperationsService.ts:550-566), so no earlier rank is skipped.
+ * The invoking member must still be one, and any other failure of these reads fails the command
+ */
+function absentTargetVerdict(
+    target: MemberReference,
+    actorUserId: string | undefined,
+    failure: unknown,
+    adapter: GuardClientAdapter,
+): Effect.Effect<PrefixCommandGuardResult, unknown> {
+    return Effect.gen(function* () {
+        const absent = yield* adapter.fetchMember(target).pipe(
+            Effect.as(false),
+            Effect.catchIf(isMissingMember, () => Effect.succeed(true)),
+        )
+        if (!absent) return yield* Effect.fail(failure)
+        if (actorUserId !== undefined) yield* adapter.fetchMember({ guildId: target.guildId, userId: actorUserId })
+        return true
     })
 }
 
