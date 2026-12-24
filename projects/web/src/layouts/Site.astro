@@ -70,5 +70,9 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
             <slot />
         </main>
         <SiteFooter plain={plainFooter} />
+        <script>
+            import { startActs, whenSettled } from "../lib/motion/acts"
+            whenSettled(() => startActs())
+        </script>
     </body>
 </html>

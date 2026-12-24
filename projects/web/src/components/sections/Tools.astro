@@ -1,4 +1,6 @@
 ---
+// The tools as one large list of what they do, each opening beside a drawer of the toolbox. Every part is open without script.
+// With it, one is open at a time, see src/acts/drawers.ts
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import CommandChip from "./CommandChip.astro"
 import Companion from "./Companion.astro"
@@ -52,49 +54,32 @@ const items: ToolItem[] = [
     },
 ]
 
-// The tools in short, under the lead
-const facts = [
-    "Tickets, welcomes, reaction roles and moderation",
-    "Offline project checks before adding a token",
-    "Agent triage for any coding agent",
-    "Replayable tests for bot actions and replies",
-    "Agent rules and invite CLI",
-]
 ---
 
-<section class="tools" id="tools" aria-labelledby="tools-title" data-accent="violet">
-    <div class="split" data-side="right">
-        <div class="intro" data-rise>
-            <h2 class="section-title" id="tools-title"><span class="station" data-station="tools" aria-hidden="true"></span>Tools That Come <span class="hi">with the SDK</span></h2>
-            <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
-            <ul class="facts">
-                {
-                    facts.map((fact) => (
-                        <li>
-                            <span class="wave-mark" aria-hidden="true" />
-                            {fact}
-                        </li>
-                    ))
-                }
-            </ul>
-            <Companion class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} />
-        </div>
-        <ul class="body items" data-rise>
+<section class="tools" id="tools" aria-labelledby="tools-title" data-accent="violet" data-light="violet" data-act="drawers">
+    <div class="opening">
+        <h2 class="section-title scene-title" id="tools-title">Tools That Come <span class="hi">with the SDK</span></h2>
+        <p class="statement">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
+    </div>
+    <div class="floor">
+        <Companion class="box" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={560} />
+        <ul class="drawers">
             {
                 items.map((item) => (
-                    <li class="item">
-                        <span class="wave-mark" aria-hidden="true"></span>
-                        <div class="content">
-                            <h3>{item.title}</h3>
-                            <p class="text" set:html={item.text} />
-                            <div class="row">
-                                {item.commands && <CommandChip class="chip" commands={item.commands} />}
-                                {item.href && (
-                                    <a class="prose-link go-link" href={item.href}>
-                                        {item.link}
-                                        <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
-                                    </a>
-                                )}
+                    <li class="drawer" data-drawer>
+                        <h3 data-drawer-title>{item.title}</h3>
+                        <div class="inside" data-drawer-inside>
+                            <div class="content">
+                                <p class="text" set:html={item.text} />
+                                <div class="row">
+                                    {item.commands && <CommandChip class="chip" commands={item.commands} />}
+                                    {item.href && (
+                                        <a class="prose-link go-link" href={item.href}>
+                                            {item.link}
+                                            <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
+                                        </a>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     </li>
@@ -105,48 +90,54 @@ const facts = [
 </section>
 
 <style>
-    /* No margin reset here: on a phone the shared rule spaces the list from the lead */
-    .items {
+    .opening {
+        display: grid;
+        gap: 24px;
+        padding-inline: var(--frame-inline);
+    }
+
+    .floor {
+        display: grid;
+        align-items: center;
+        gap: 32px;
+        margin-top: clamp(28px, 4vw, 64px);
+        padding-inline: var(--frame-inline);
+    }
+
+    .floor :global(.box) {
+        justify-self: center;
+        --companion-cap: min(64vw, 320px);
+    }
+
+    .drawers {
+        margin: 0;
         padding: 0;
         list-style: none;
     }
 
-    .item {
-        display: flex;
-        gap: 22px;
-        padding: 30px 0 34px;
-        border-top: 1px solid var(--color-divider);
-    }
-
-    .item:last-child {
-        border-bottom: 1px solid var(--color-divider);
-    }
-
-    .item .wave-mark {
-        margin-top: 8px;
-    }
-
-    .content {
-        flex: 1;
-        min-width: 0;
+    .drawer + .drawer {
+        margin-top: clamp(20px, 2.4vw, 32px);
     }
 
     h3 {
         margin: 0;
-        font-size: var(--type-title);
-        font-weight: var(--weight-semibold);
-        line-height: 1.3;
-        color: var(--color-ink);
+        font-size: clamp(26px, min(3.3vw, 6vh), 58px);
+        font-weight: var(--weight-poster);
+        line-height: 1.04;
+        letter-spacing: var(--tracking-poster);
         text-wrap: balance;
     }
 
+    .content {
+        padding: 14px 0 8px;
+    }
+
     .text {
-        max-width: 58ch;
-        margin: 10px 0 0;
+        max-width: 56ch;
+        margin: 0;
         font-size: var(--type-lead);
-        line-height: 1.6;
+        line-height: 1.55;
         color: var(--color-muted);
-        text-wrap: pretty;
     }
 
     .row {
@@ -157,41 +148,65 @@ const facts = [
         margin-top: 18px;
     }
 
+    /* The box hangs over the left edge of the screen, and its drawers pull out to the right */
+    @media (min-width: 900px) {
+        .floor {
+            grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+            gap: clamp(24px, 4vw, 80px);
+        }
 
-    @media (max-width: 899px) {
-        .item {
-            gap: 16px;
+        .floor :global(.box) {
+            position: sticky;
+            top: 16vh;
+            align-self: start;
+            justify-self: end;
+            --companion-cap: min(40vw, 66vh);
         }
     }
 
-    @media (max-width: 599px) {
-        .item {
-            display: grid;
-            grid-template-columns: 20px minmax(0, 1fr);
-            column-gap: 12px;
-            row-gap: 8px;
-            align-items: start;
-        }
+    /* While the act runs, a title is a button and only one drawer is open */
+    .drawer :global(.pull) {
+        display: block;
+        width: 100%;
+        min-height: 44px;
+        font: inherit;
+        letter-spacing: inherit;
+        line-height: inherit;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
 
-        .item .wave-mark {
-            margin-top: 7px;
-        }
+    .tools[data-act-live] .drawer + .drawer {
+        margin-top: clamp(8px, 1vw, 16px);
+    }
 
-        .content {
-            display: contents;
-        }
+    .tools[data-act-live] .drawer h3 {
+        color: rgb(195 200 230 / 0.5);
+        transition: color var(--speed-normal) var(--ease-out);
+    }
 
-        .text,
-        .row {
-            grid-column: 1 / -1;
-        }
+    .tools[data-act-live] .drawer:is([data-open], :hover, :focus-within) h3 {
+        color: var(--color-ink);
+    }
 
-        .text {
-            margin-top: 2px;
-        }
+    .tools[data-act-live] .inside {
+        display: grid;
+        grid-template-rows: 0fr;
+        visibility: hidden;
+        transition:
+            grid-template-rows var(--speed-slow) var(--ease-fluid),
+            visibility 0s var(--speed-slow);
+    }
 
-        .row {
-            margin-top: 10px;
-        }
+    .tools[data-act-live] .drawer[data-open] .inside {
+        grid-template-rows: 1fr;
+        visibility: visible;
+        transition-delay: 0s;
+    }
+
+    .tools[data-act-live] .content {
+        min-height: 0;
+        overflow: hidden;
     }
 </style>

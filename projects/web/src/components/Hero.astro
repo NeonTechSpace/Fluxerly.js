@@ -691,7 +691,7 @@ const place = (b: ArtBox) =>
     }
 
     .copy {
-        --wm: clamp(48px, min(5cqw, 8.9cqh), 96px);
+        --wm: clamp(56px, min(8.2cqw, 13.4cqh), 176px);
         /* What lies between the wordmark's line and the water, beyond the wordmark's own share: the words, the
            controls, the npm row on the water and a gap above it */
         --below: 170px;
@@ -719,9 +719,9 @@ const place = (b: ArtBox) =>
         left: -0.04em;
         margin: 0;
         font-size: var(--wm);
-        font-weight: var(--weight-display);
+        font-weight: var(--weight-poster);
         line-height: 1;
-        letter-spacing: -0.035em;
+        letter-spacing: var(--tracking-poster);
         white-space: nowrap;
         /* Trims the box to the baseline so the baseline sits on the eye line */
         text-box: trim-both cap alphabetic;
@@ -748,8 +748,8 @@ const place = (b: ArtBox) =>
 
     .tagline {
         text-wrap: balance;
-        margin: calc(var(--wm) * 0.22 + 6px) 0 0;
-        font-size: clamp(18px, min(1.41cqw, 2.5cqh), 27px);
+        margin: calc(var(--wm) * 0.16 + 8px) 0 0;
+        font-size: clamp(20px, min(1.9cqw, 3.2cqh), 40px);
         font-weight: var(--weight-regular);
         line-height: 1.35;
         color: var(--color-muted);
@@ -825,7 +825,7 @@ const place = (b: ArtBox) =>
 
         .wordmark {
             position: static;
-            font-size: clamp(44px, 12vw, max(72px, 6.5svh));
+            font-size: clamp(52px, 16.4vw, max(96px, 9svh));
         }
 
         .tagline {
