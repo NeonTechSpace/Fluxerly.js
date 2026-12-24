@@ -5,9 +5,9 @@ import { gsap, scene } from "../lib/motion/gsap"
 export function mount(section: HTMLElement) {
     const radio = section.querySelector<HTMLElement>("[data-radio]")!
     const waves = section.querySelectorAll("[data-wave]")
-    return scene(section, (signal) => {
+    return scene(section, (signal, later) => {
         let trip: gsap.core.Timeline | undefined
-        const play = () => {
+        const play = later(() => {
             trip?.revert()
             const matched = ["0/0", "1/1"].includes(chosen(section))
             trip = gsap
@@ -20,7 +20,7 @@ export function mount(section: HTMLElement) {
             }
             trip.fromTo(waves, { scale: 0.5, opacity: 0.9 }, { scale: 1.9, opacity: 0, duration: 0.9, stagger: 0.16 }, 0.5)
                 .from(current(section, "[data-pong]"), { x: () => -radio.offsetWidth * 0.42, scale: 0.3, rotation: 14, opacity: 0, duration: 0.6, ease: "back.out(1.9)" }, 0.78)
-        }
+        })
         whenSeen(radio, play, signal)
         section.addEventListener("change", play, { signal })
     })

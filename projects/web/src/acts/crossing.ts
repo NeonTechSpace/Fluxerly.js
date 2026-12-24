@@ -6,9 +6,9 @@ import { gsap, scene } from "../lib/motion/gsap"
 export function mount(section: HTMLElement) {
     const stage = section.querySelector<HTMLElement>(".crossing")!
     const plane = section.querySelector<HTMLElement>("[data-plane]")!
-    return scene(section, (signal) => {
+    const end = scene(section, (signal, later) => {
         let trip: gsap.core.Timeline | undefined
-        const play = () => {
+        const play = later(() => {
             trip?.revert()
             const pair = chosen(section)
             const leg = () => stage.offsetWidth * 0.4167
@@ -52,9 +52,14 @@ export function mount(section: HTMLElement) {
                 }
                 line.from(shown("[data-shut]"), appear, "-=0.7").from(shown(".knows"), appear, "-=0.1")
             }
-        }
+        })
         whenSeen(stage, play, signal)
         section.addEventListener("change", play, { signal })
         section.querySelector("[data-again]")?.addEventListener("click", play, { signal })
     })
+    return () => {
+        end()
+        // A way cut off between two legs would leave the plane where the second one began
+        gsap.set(plane, { clearProps: "transform,opacity" })
+    }
 }

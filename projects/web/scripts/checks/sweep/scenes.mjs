@@ -32,6 +32,18 @@ export function auditScene() {
         }
         return opacity
     }
+    // In a stack each card holds still while the next one slides over it, so a later card of the same stack may cover an earlier
+    const cardsOf = (element) => {
+        const cards = []
+        for (let node = element; node && node !== document.body; node = node.parentElement) if (getComputedStyle(node).position === "sticky") cards.push(node)
+        return cards
+    }
+    const nextCard = (element, hit) => {
+        const over = cardsOf(hit)
+        return cardsOf(element).some((under) =>
+            over.some((card) => card.parentElement === under.parentElement && Boolean(under.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        )
+    }
     for (const element of document.querySelectorAll("main :is(h1, h2, h3, a.way-on, a.go-link, .cmd-chip)")) {
         const box = element.getBoundingClientRect()
         if (box.width < 2 || box.top < 90 || box.bottom > innerHeight - 4 || box.left < 0 || box.right > width) continue
@@ -42,7 +54,7 @@ export function auditScene() {
         const line = [...range.getClientRects()].find((rect) => rect.width > 8)
         if (!line) continue
         const hit = document.elementFromPoint(line.left + Math.min(line.width / 2, 40), line.top + line.height / 2)
-        if (hit && !element.contains(hit) && !hit.contains(element)) {
+        if (hit && !element.contains(hit) && !hit.contains(element) && !nextCard(element, hit)) {
             const by = String(hit.className?.baseVal ?? hit.className).split(" ")[0] || hit.tagName.toLowerCase()
             problems.push(`"${element.textContent.trim().slice(0, 40)}" is covered by ${by}`)
         }
@@ -123,7 +135,7 @@ export function registerScenesPart(ctx) {
                     for (const problem of await page.evaluate(auditActs, false)) report(problem, name)
                     if (route === "/") await walkRoom(page, name)
 
-                    await page.evaluate(() => document.querySelector("[data-motion-control] button")?.click())
+                    await page.evaluate(() => document.querySelector("[data-motion-control]").click())
                     await settle(page)
                     for (const problem of await page.evaluate(auditActs, true)) report(`${problem} in Still`, name)
                     const left = await page.evaluate(() =>

@@ -125,21 +125,6 @@
     --light: rgb(214 150 62 / 0.3);
 }
 
-.docs:not([data-section="guides"]) .motion[aria-checked="true"] {
-    color: var(--color-violet-light);
-    background: rgb(165 124 255 / 0.08);
-    border-color: rgb(165 124 255 / 0.48);
-}
-
-.docs:not([data-section="guides"]) .motion[aria-checked="true"]:hover {
-    background: rgb(165 124 255 / 0.15);
-    border-color: rgb(165 124 255 / 0.6);
-}
-
-.docs:not([data-section="guides"]) .motion:focus-visible {
-    outline-color: var(--color-violet-light);
-}
-
 /* A tool's rows are read across rather than line by line */
 .docs[data-shape="tool"] {
     --read-w: 716px;
@@ -575,6 +560,13 @@ body.docs .site-header::before {
 
 /* The course: search, the switch between the two halves of the docs, then the chosen half in its own scroll. Fixed rather
    than sticky, so a short page's footer passes over it instead of pushing it out of reach */
+/* The course holds still while one docs page changes into the next */
+@media (min-width: 1200px) {
+    html:not([data-still]) .docs-side {
+        view-transition-name: docs-side;
+    }
+}
+
 .docs-side {
     position: fixed;
     top: var(--room-top);

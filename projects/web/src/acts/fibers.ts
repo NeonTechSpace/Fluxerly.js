@@ -13,7 +13,7 @@ export function mount(section: HTMLElement) {
     const cut = section.querySelector<HTMLButtonElement>("[data-interrupt]")!
     const words = told.textContent!
 
-    const end = scene(section, (signal) => {
+    const end = scene(section, (signal, later) => {
         let run: gsap.core.Timeline | undefined
         let marks: HTMLElement[] = []
         const clear = () => {
@@ -25,7 +25,7 @@ export function mount(section: HTMLElement) {
         const finish = () => {
             cut.disabled = true
         }
-        const play = () => {
+        const play = later(() => {
             clear()
             cut.disabled = false
             told.textContent = "Both reads are running"
@@ -40,8 +40,8 @@ export function mount(section: HTMLElement) {
             // A failure that ends everything also ends the time
             const last = Math.max(...bars.map((bar) => Number(bar.dataset.until)))
             if (last < 1) run.to(now, { opacity: 0, duration: 0.3 }, last * seconds + 0.15).call(finish, undefined, last * seconds)
-        }
-        const interrupt = () => {
+        })
+        const interrupt = later(() => {
             if (!run || cut.disabled) return
             const share = run.time() / seconds
             run.pause()
@@ -60,7 +60,7 @@ export function mount(section: HTMLElement) {
             gsap.from(marks, { opacity: 0, x: -14, duration: 0.3 })
             told.textContent = "The interruption reached every read that was still running, and Effect.all ends after their cleanup"
             finish()
-        }
+        })
         whenSeen(time, play, signal)
         section.addEventListener("change", play, { signal })
         section.querySelector("[data-run]")!.addEventListener("click", play, { signal })

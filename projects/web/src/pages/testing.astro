@@ -88,7 +88,7 @@ const stops = {
         <Fragment slot="text">
             <p data-lines="7-14">In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
             <p data-lines="16-26">When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
-            <p data-lines="17-21">In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, select 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
+            <p data-lines="17-21">In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, open Events and pick 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
             <p data-lines="7-8">Test worlds check permissions by default. In the <a class="prose-link" href={`${links.playground}#tickets`}>ticket bot</a>, send <code class="inline-code">!ticket</code>, enter the new channel and switch to Other Member. Only the requester and staff should see the conversation</p>
         </Fragment>
         <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
