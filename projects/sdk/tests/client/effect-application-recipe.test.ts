@@ -148,7 +148,7 @@ describe("Effect application recipe", () => {
                 }),
             ),
         )
-        expect(result).toEqual({ question: "What name should the bot use?", replies: ["Hello, Ada!"] })
+        expect(result).toEqual({ question: "What name should the bot use?", replies: ["Hello, Luna!"] })
         await tests.run()
     })
 })

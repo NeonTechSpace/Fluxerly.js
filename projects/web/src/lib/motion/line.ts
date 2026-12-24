@@ -60,6 +60,6 @@ export function follow(state: { at: number; speed: number }, goal: number, secon
 }
 
 // In the night's own pixels: from the engine's middle to the first wagon's, from one wagon to the next, and to the engine's nose
-export const firstGap = 62
-export const wagonGap = 53
+export const firstGap = 63
+export const wagonGap = 56
 export const noseLength = 34

@@ -26,7 +26,8 @@ export function mount(driver: HTMLElement) {
     const rails = document.createElementNS(ns, "svg")
     rails.setAttribute("aria-hidden", "true")
     rails.classList.add("rails")
-    night.append(rails)
+    // Under the train, which has the same layer and comes after it
+    train.before(rails)
 
     let crossings: Crossing[] = []
     let current: Crossing | undefined

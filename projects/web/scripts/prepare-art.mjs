@@ -609,6 +609,18 @@ async function writeMascotPreview() {
     console.log(`wrote the conductor's preview, ${picture.length} bytes (${width}x${height})`)
 }
 
+// The conductor's train, seen from above. Both pictures are cut to what they draw at one scale, three times the size the homepage
+// shows them in, see src/components/sections/Train.astro
+const carWidth = 132
+async function writeTrain() {
+    await mkdir(art("train"), { recursive: true })
+    for (const [name, file] of [["engine", "52-conductor-engine"], ["wagon", "53-conductor-wagon"]]) {
+        const cut = await sharp(`${family}${file}.png`).trim({ threshold: 0 }).png().toBuffer()
+        const { height } = await sharp(cut).resize({ width: carWidth, kernel: "lanczos3" }).webp(webp(86)).toFile(art(`train/${name}.webp`))
+        console.log(`wrote train/${name} (${carWidth}x${height})`)
+    }
+}
+
 const steps = {
     mascot: () => writeSizes(finished, "mascot", 84, mascotWidths, 64),
     preview: writeMascotPreview,
@@ -622,6 +634,7 @@ const steps = {
     icons: () => writeIcons(),
     depth: writeDepth,
     badge: writeBadgeGlow,
+    train: writeTrain,
 }
 const only = process.argv.slice(2)
 for (const [name, step] of Object.entries(steps)) {

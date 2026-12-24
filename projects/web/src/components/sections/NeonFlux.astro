@@ -282,7 +282,7 @@ const proofs = [
                     scenes.map((scene, index) => (
                         <button class="moon" type="button" tabindex="-1" style={`--at: ${((index / scenes.length) * 360 - 90).toFixed(2)}deg`} data-moon={index}>
                             <span class="upright">
-                                <img src={iconSrc(scene.icon, 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
+                                <img src={iconSrc(scene.icon, 160)} srcset={`${iconSrc(scene.icon, 160)} 160w, ${iconSrc(scene.icon, 320)} 320w`} sizes="90px" alt="" width="160" height="160" loading="lazy" decoding="async" />
                                 <span class="moon-name">{scene.tab}</span>
                             </span>
                         </button>
