@@ -269,7 +269,7 @@ const toc: TocItem[] = [
         })
 
         let activeKind: "" | CodeEntryKind = ""
-        // The entry that answers best: the first code found in a pasted log, or the first entry left
+        // The entry that answers best: the first code found in a pasted log, or the first entry left. With none left, the words that say so
         let best: HTMLElement | undefined
 
         const syncPills = () => {
@@ -326,7 +326,7 @@ const toc: TocItem[] = [
 
             hitsBox.replaceChildren()
             const visibleHits = plan.hits.filter((hit) => plan.visibleIds.has(hit.entryId))
-            best = entryNodes.find((element) => element.id === visibleHits[0]?.entryId) ?? entryNodes.find((element) => !element.hidden)
+            best = entryNodes.find((element) => element.id === visibleHits[0]?.entryId) ?? entryNodes.find((element) => !element.hidden) ?? empty
             if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
                 const label = document.createElement("span")
                 label.className = "codes-hits-label"
@@ -369,7 +369,7 @@ const toc: TocItem[] = [
         syncPills()
 
         query.addEventListener("input", () => apply())
-        bringOnAsk(query, () => best)
+        const bringBest = bringOnAsk(query, () => best)
         for (const pill of kindPills) {
             pill.addEventListener("click", () => {
                 const next = pill.dataset.codesKindPick ?? ""
@@ -381,7 +381,8 @@ const toc: TocItem[] = [
             query.value = ""
             activeKind = ""
             apply()
-            query.focus()
+            query.focus({ preventScroll: true })
+            bringBest()
         })
         tools.addEventListener("submit", (event) => event.preventDefault())
         if (query.value || activeKind) apply(false)

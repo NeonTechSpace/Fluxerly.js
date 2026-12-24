@@ -365,6 +365,64 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
             ),
         ),
 
+        // After an answer, a question nothing matches keeps the field and the words that say so on screen, a reset leads back to the first
+        // entries instead of somewhere inside the long list, and what is typed shows its first entry once the reader rests
+        ...[
+            { route: "/docs/codes/", field: "[data-codes-query]", text: "WARN [lifecycle.connectionLost] Shard 0 lost its connection", empty: "[data-codes-empty]", reset: "[data-codes-reset]", entry: "[data-code-entry]", word: "timeout" },
+            { route: "/docs/api/endpoints/", field: "[data-ep-query]", text: "https://fluxer.com/api/v1/channels/123/messages", empty: "[data-ep-empty]", reset: "[data-ep-clear]", entry: "[data-ep-row]", word: "ban" },
+        ].flatMap(({ route, field, text, empty, reset, entry, word }) =>
+            [{ width: 1440, height: 900 }, phone].flatMap((size) =>
+                ["still", "immersive"].map((mode) =>
+                    task(size, mode, async (page) => {
+                        const place = `in ${mode} at ${size.width}x${size.height}`
+                        const boxes = () =>
+                            page.evaluate(
+                                ([field, empty, entry]) => {
+                                    const top = (element) => Math.round(element?.getBoundingClientRect().top ?? -1)
+                                    const header = document.querySelector(".site-header:not([data-hidden])")?.getBoundingClientRect().bottom ?? 0
+                                    return { field: top(document.querySelector(field)), header: Math.round(header), empty: top(document.querySelector(empty)), entry: top(document.querySelector(`${entry}:not([hidden])`)), height: innerHeight }
+                                },
+                                [field, empty, entry],
+                            )
+                        await go(page, route)
+                        await page.locator(field).evaluate((input) => input.focus({ preventScroll: true }))
+                        await page.evaluate((field) => document.querySelector(field).dispatchEvent(new ClipboardEvent("paste", { bubbles: true })), field)
+                        await page.keyboard.insertText(text)
+                        await rest(page)
+                        await page.locator(field).evaluate((input) => input.select())
+                        await page.keyboard.insertText("zzqq")
+                        await rest(page)
+                        const none = await boxes()
+                        if (none.field < none.header || none.empty <= none.field || none.empty > none.height - 40) report(`a search without a match hides its field or its message ${place}: ${JSON.stringify(none)}`, route)
+                        await page.evaluate((reset) => document.querySelector(reset).click(), reset)
+                        await rest(page)
+                        const back = await boxes()
+                        if (back.field < back.header || back.entry < back.field || back.entry > back.height) report(`a reset leaves the first entries ${place}: ${JSON.stringify(back)}`, route)
+                        await page.keyboard.insertText(word)
+                        await page.waitForTimeout(700)
+                        await rest(page)
+                        const typed = await boxes()
+                        if (typed.field < typed.header || typed.entry < typed.field || typed.entry > typed.height - 90) report(`typing leaves its first entry out of sight ${place}: ${JSON.stringify(typed)}`, route)
+                    }),
+                ),
+            ),
+        ),
+
+        // The phone's outline of a long page opens at the section on screen, also while it rises
+        ...["/docs/codes/", "/docs/api/js-ts/messages/"].map((route) =>
+            task(phone, "immersive", async (page) => {
+                await go(page, route)
+                await scrollTo(page, await page.evaluate(() => document.documentElement.scrollHeight * 0.6))
+                await page.locator(".toc-fold summary").click()
+                await page.waitForTimeout(500)
+                const at = await page.evaluate(() => {
+                    const link = document.querySelector("[data-fold-link][aria-current]")?.getBoundingClientRect()
+                    return { top: Math.round(link?.top ?? -1), dock: Math.round(document.querySelector("[data-dock]").getBoundingClientRect().top) }
+                })
+                if (at.top < 0 || at.top > at.dock) report(`the outline opens away from the section on screen: ${JSON.stringify(at)}`, route)
+            }),
+        ),
+
         // A signature is on the page at two widths. Its button copies the one that is drawn, once
         ...[{ width: 1440, height: 900 }, phone].map((size) =>
             task(size, "still", async (page, context) => {

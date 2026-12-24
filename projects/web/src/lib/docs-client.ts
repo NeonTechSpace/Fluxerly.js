@@ -627,7 +627,11 @@ function cutAboveFooter() {
 // The dock's list opens at the section on screen, and closes on a press elsewhere or Escape, like any menu
 if (fold) {
     fold.addEventListener("toggle", () => {
-        if (fold.open) fold.querySelector("[data-fold-link][aria-current]")?.scrollIntoView({ block: "nearest" })
+        if (!fold.open) return
+        // The list can scroll once it is laid out open, which takes a frame longer while it rises
+        const show = () => fold.open && fold.querySelector("[data-fold-link][aria-current]")?.scrollIntoView({ block: "center", behavior: "instant" })
+        show()
+        requestAnimationFrame(() => requestAnimationFrame(show))
     })
     document.addEventListener("click", (event) => {
         if (fold.open && !fold.contains(event.target as Node)) fold.open = false

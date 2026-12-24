@@ -8,6 +8,10 @@ const easing = "cubic-bezier(0.22, 1, 0.36, 1)"
 
 /** Makes the change and lets the rows on screen answer it */
 export function settle(rows: readonly HTMLElement[], change: () => void) {
+    // The browser would hold on to a row on screen and carry the page along with it, thousands of pixels when a long list returns
+    const root = document.documentElement
+    root.style.setProperty("overflow-anchor", "none")
+    requestAnimationFrame(() => requestAnimationFrame(() => root.style.removeProperty("overflow-anchor")))
     if (getExperience() === "still") {
         change()
         return
@@ -61,10 +65,24 @@ function bring(result: HTMLElement | undefined, field: HTMLElement, asked: numbe
     window.scrollTo({ top: under(away ? 0 : room), behavior: getExperience() === "still" ? "instant" : "smooth" })
 }
 
-/** After a paste or Enter, the best answer comes to the reader. Shift and Enter still starts a new line where the field has lines */
+/** After a paste or Enter, the best answer comes to the reader. Shift and Enter still starts a new line where the field has lines.
+ * After typing, it comes once the reader rests and can't see it, or right away when fewer results have pulled the field off the screen.
+ * Returns the same move for other controls, such as a reset */
 export function bringOnAsk(field: HTMLInputElement | HTMLTextAreaElement, best: () => HTMLElement | undefined) {
     let pasted = false
     let asked = 0
+    let resting = 0
+    const outOfSight = () => {
+        const box = field.getBoundingClientRect()
+        const header = document.querySelector<HTMLElement>(".site-header:not([data-hidden])")?.getBoundingClientRect().bottom ?? 0
+        return box.top < header || box.bottom > window.innerHeight
+    }
+    // Its start lies under the console or past the lower edge
+    const bestOutOfSight = () => {
+        const top = best()?.getBoundingClientRect().top
+        const console = field.closest(".tool")?.getBoundingClientRect().bottom ?? 0
+        return top !== undefined && (top < console || top > window.innerHeight - 96)
+    }
     // The page has its new length after two frames
     const answer = () => requestAnimationFrame(() => requestAnimationFrame(() => bring(best(), field, asked)))
     field.addEventListener("paste", () => {
@@ -73,13 +91,25 @@ export function bringOnAsk(field: HTMLInputElement | HTMLTextAreaElement, best: 
     })
     // The filter listens before this and has shown its results
     field.addEventListener("input", () => {
+        window.clearTimeout(resting)
         if (pasted) answer()
+        else {
+            asked = window.scrollY
+            requestAnimationFrame(() => requestAnimationFrame(() => outOfSight() && bring(best(), field, asked)))
+            if (field.value.trim()) resting = window.setTimeout(() => bestOutOfSight() && document.activeElement === field && bring(best(), field, window.scrollY), 450)
+        }
         pasted = false
     })
     field.addEventListener("keydown", (event) => {
         if ((event as KeyboardEvent).key !== "Enter" || (event as KeyboardEvent).shiftKey || (event as KeyboardEvent).isComposing || !field.value.trim()) return
         event.preventDefault()
+        window.clearTimeout(resting)
         asked = window.scrollY
         answer()
     })
+    return () => {
+        window.clearTimeout(resting)
+        asked = window.scrollY
+        answer()
+    }
 }

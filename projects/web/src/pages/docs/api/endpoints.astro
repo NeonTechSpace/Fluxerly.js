@@ -311,7 +311,7 @@ const searchText = (route: EndpointRoute) =>
         if (kind && kindPills.some((pill) => (pill.dataset.epKindPick ?? "") === kind)) activeKind = kind
         syncPills()
         query.addEventListener("input", () => apply())
-        bringOnAsk(query, () => rows.find((item) => !item.row.hidden)?.row)
+        const bringBest = bringOnAsk(query, () => rows.find((item) => !item.row.hidden)?.row ?? empty)
         pick.addEventListener("change", () => apply())
         for (const pill of kindPills) {
             pill.addEventListener("click", () => {
@@ -324,7 +324,8 @@ const searchText = (route: EndpointRoute) =>
             pick.value = ""
             activeKind = ""
             apply()
-            query.focus()
+            query.focus({ preventScroll: true })
+            bringBest()
         })
         // Enter keeps the reader on the page instead of submitting the form
         tools.addEventListener("submit", (event) => event.preventDefault())

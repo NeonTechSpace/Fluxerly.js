@@ -31,6 +31,7 @@
         { "date": "2026-12-23", "note": "Homepage mascot placement during fast scrolling from Motion to Still, after settling and back at the top at 390, 1280 and 1440 pixels", "scores": { "reviewer-ad": 9, "reviewer-ae": 9 } },
         { "date": "2026-12-24", "note": "Guide and reference paragraphs aligned with code, bubbles beside the outline and changelog tags at 390, 1440 and 1920 pixels", "scores": { "reviewer-af": 9, "reviewer-ag": 9 } },
         { "date": "2026-12-24", "note": "Testing API overview with direct helper links and mobile code alignment at 320, 390 and 1440 pixels", "scores": { "reviewer-af": 9, "reviewer-ag": 9 } },
-        { "date": "2026-12-24", "note": "Redesign with scrolling scenes on the homepage, feature pages, docs, Playground and 404 page, from phones to 4800 pixels, before the review's fixes", "scores": { "reviewer-ah": 8, "reviewer-ai": 7.5 } }
+        { "date": "2026-12-24", "note": "Redesign with scrolling scenes on the homepage, feature pages, docs, Playground and 404 page, from phones to 4800 pixels, before the review's fixes", "scores": { "reviewer-ah": 8, "reviewer-ai": 7.5 } },
+        { "date": "2026-12-24", "note": "Redesign after the first round's fixes, on the same pages and screens, before the second round's fixes", "scores": { "reviewer-ah": 8.5, "reviewer-ai": 8.5 } }
     ]
 }
