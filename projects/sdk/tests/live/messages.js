@@ -1137,6 +1137,57 @@ async function verifyReactions(ops, channelId, botId, interrupt) {
         await wait("messageReactionRemove", (value) => value.emoji.name === plainHeart)
         assert.deepEqual(await storedHearts(), [])
         report(stage, true)
+        // The bot is the only account here, so the radio gets another account as its own and the bot plays the user
+        stage = "reaction_radio_follows_message"
+        const [apple, banana] = ["🍎", "🍌"]
+        const choices = []
+        const stopRadio = await ops.radio({
+            options: [apple, banana].map((option) => ({ emoji: option, value: option })),
+            messageId: message.id,
+            botUserId: (BigInt(botId) + 1n).toString(),
+            onChoice: (...choice) => choices.push(choice.join(" ")),
+        })
+        stops.push(stopRadio)
+        const chose = (count) => waitForCondition(() => choices.length === count, "Reaction radio deadline", 3)
+        await ops.add(message, apple)
+        await chose(1)
+        await ops.add(message, banana)
+        await chose(2)
+        await wait("messageReactionRemove", (value) => value.emoji.name === apple)
+        assert.deepEqual(await reactors(encodeURIComponent(apple)), [])
+        assert.deepEqual(await reactors(encodeURIComponent(banana)), [botId])
+        await ops.remove(message, banana)
+        await wait("messageReactionRemove", (value) => value.emoji.name === banana)
+        await chose(3)
+        assert.deepEqual(choices, [`select ${apple}`, `select ${banana}`, `removed ${banana}`])
+        await stopRadio()
+        report(stage, true)
+        // The second sync starts before the first one saved its message ID
+        stage = "panel_overlapping_syncs"
+        const savedIds = []
+        const panelText = (index) => `SDK panel ${index} ${message.id}`
+        const panels = await Promise.all(
+            [1, 2].map((index) =>
+                ops.syncPanel({
+                    channelId,
+                    loadMessageId: () => savedIds.at(-1),
+                    saveMessageId: (id) => void savedIds.push(id),
+                    desired: { content: panelText(index) },
+                }),
+            ),
+        )
+        assert.deepEqual(
+            panels.map(({ action }) => action),
+            ["created", "edited"],
+        )
+        assert.equal(panels[1].message.id, panels[0].message.id)
+        const panelHistory = await api("GET", `/channels/${channelId}/messages?limit=20`)
+        assert.equal(panelHistory.status, 200)
+        assert.deepEqual(
+            panelHistory.data.filter(({ content }) => content.startsWith("SDK panel ")).map(({ content }) => content),
+            [panelText(2)],
+        )
+        report(stage, true)
         stage = "reaction_progress_edit_readback"
         // Each of the two rounds reads back until the progress edit shows, within its own paced poll window
         const progressPollMs = pacedDeadlineMs(10_000, 7)
@@ -4465,6 +4516,20 @@ try {
                                 if (result.isErr()) throw result.error
                                 return result.value
                             },
+                            radio: async ({ onChoice, ...options }) => {
+                                const { createReactionRadio } = await import("@neontechspace/fluxerly/panels")
+                                const handle = createReactionRadio({
+                                    ...options,
+                                    client,
+                                    onSelect: (_reaction, { value }) => onChoice("select", value),
+                                    onDeselect: (_reaction, { value }, reason) => onChoice(reason, value),
+                                }).attach(client)
+                                return () => handle[Symbol.asyncDispose]()
+                            },
+                            syncPanel: async (options) => {
+                                const { syncPanel } = await import("@neontechspace/fluxerly/panels")
+                                return unwrap(syncPanel(client, options))
+                            },
                             hasReaction: async (target, emoji, userId) => {
                                 const result = await client.messages.fetchHasReaction(target, emoji, userId)
                                 if (result.isErr()) throw result.error
@@ -5382,6 +5447,24 @@ try {
                                             )
                                             if (result._tag === "Failure") throw result.failure
                                             return result.success
+                                        },
+                                        radio: async ({ onChoice, ...options }) => {
+                                            const { createReactionRadioEffect } =
+                                                await import("@neontechspace/fluxerly/panels")
+                                            const radio = createReactionRadioEffect({
+                                                ...options,
+                                                client,
+                                                onSelect: (_reaction, { value }) =>
+                                                    Effect.sync(() => onChoice("select", value)),
+                                                onDeselect: (_reaction, { value }, reason) =>
+                                                    Effect.sync(() => onChoice(reason, value)),
+                                            })
+                                            const handle = await run(radio.attach(client).pipe(Scope.provide(scope)))
+                                            return () => run(handle.close())
+                                        },
+                                        syncPanel: async (options) => {
+                                            const { syncPanelEffect } = await import("@neontechspace/fluxerly/panels")
+                                            return run(syncPanelEffect(client, options))
                                         },
                                         hasReaction: async (target, emoji, userId) => {
                                             const result = await Effect.runPromise(

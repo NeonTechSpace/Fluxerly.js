@@ -248,7 +248,7 @@ function buildReactionDispatch(input: {
     readonly options: TestReactOptions | undefined
     readonly personaName: TestReactOptions["persona"]
     readonly explicitMember: WireMember | undefined
-}): { readonly userId: string; readonly payload: Record<string, unknown> } {
+}): Record<string, unknown> {
     const { world, fixtures, resolvedTarget, emojiWire, options, personaName, explicitMember } = input
     const persona = world === undefined ? undefined : world.personas[personaName ?? "owner"]
     const storedMessage = world?.messages.get(resolvedTarget.messageId)
@@ -274,7 +274,7 @@ function buildReactionDispatch(input: {
             ? world?.members.get(options.userId)
             : firstDefined([persona?.member, world?.members.get(userId)])
     const member = guildId === undefined ? undefined : (explicitMember ?? defaultMember)
-    const payload: Record<string, unknown> = {
+    return {
         user_id: userId,
         channel_id: channelId,
         message_id: resolvedTarget.messageId,
@@ -282,7 +282,6 @@ function buildReactionDispatch(input: {
         ...(guildId === undefined ? {} : { guild_id: guildId }),
         ...(member !== undefined && member.user.id === userId ? { member } : {}),
     }
-    return { userId, payload }
 }
 
 function resolvePersonaName(
@@ -1364,7 +1363,7 @@ export class TestHarness {
             )
         const { timeoutMs, action, personaName, explicitMember } = validateReactOptions(options, this.world)
         if (this.#closed) return Promise.reject(new ClientClosedError())
-        const { userId, payload } = buildReactionDispatch({
+        const payload = buildReactionDispatch({
             world: this.world,
             fixtures: this.fixtures,
             resolvedTarget,
@@ -1376,8 +1375,7 @@ export class TestHarness {
         const before = this.http.requestCount
         const eventType = action === "remove" ? "MESSAGE_REACTION_REMOVE" : "MESSAGE_REACTION_ADD"
         this.gateway.emit(eventType, payload, undefined)
-        if (this.world) observeDeliveredEvent(this.world, "MESSAGE_REACTION_ADD", payload)
-        this.world?.recordReaction(resolvedTarget.messageId, parsedEmoji.key, userId, action)
+        if (this.world) observeDeliveredEvent(this.world, eventType, payload)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests(before)),
         )

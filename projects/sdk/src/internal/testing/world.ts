@@ -3131,12 +3131,31 @@ export function observeDeliveredEvent(world: TestWorld, type: string, payload: u
             typeof content === "string"
         )
             learnMessage(payload)
-    } else if (type === "MESSAGE_REACTION_ADD") {
+    } else if (type.startsWith("MESSAGE_REACTION_")) {
         // The reaction shows that its message exists. Its text and author stay unknown
         const id = requestId(payload.message_id)
         const channelId = requestId(payload.channel_id)
-        if (id !== undefined && channelId !== undefined && !world.messages.has(id))
+        if (id === undefined || channelId === undefined) return
+        if (!world.messages.has(id))
             learnMessage({ id, channel_id: channelId, guild_id: payload.guild_id, content: "" })
+        const keyOf = (emoji: unknown) =>
+            isPlainObject(emoji) && typeof emoji.name === "string"
+                ? reactionWireKey({ name: emoji.name, id: requestId(emoji.id) ?? null })
+                : undefined
+        if (type === "MESSAGE_REACTION_REMOVE_ALL") world.clearReactions(id)
+        else if (type === "MESSAGE_REACTION_REMOVE_EMOJI") {
+            const key = keyOf(payload.emoji)
+            if (key !== undefined) world.clearReactions(id, key)
+        } else {
+            const batch = type === "MESSAGE_REACTION_ADD_MANY" ? payload.reactions : [payload]
+            for (const entry of Array.isArray(batch) ? batch : []) {
+                if (!isPlainObject(entry)) continue
+                const key = keyOf(entry.emoji)
+                const userId = requestId(entry.user_id)
+                if (key !== undefined && userId !== undefined)
+                    world.recordReaction(id, key, userId, type === "MESSAGE_REACTION_REMOVE" ? "remove" : "add")
+            }
+        }
     } else if (type === "GUILD_MEMBER_ADD") {
         if (!isPlainObject(payload.user) || requestId(payload.user.id) === undefined) return
         const member = world.fixtures.member(payload)

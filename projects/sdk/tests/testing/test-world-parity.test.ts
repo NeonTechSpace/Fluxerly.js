@@ -867,3 +867,34 @@ test("the bot's own share of seeded reaction totals follows its later reactions"
     await client.messages.addReaction(target, "👍")
     expect(await totals()).toEqual([{ count: 3, me: true }])
 })
+
+describe("reactions delivered as events", () => {
+    test("the world keeps what the events say, so requests read the same reactions", async () => {
+        const world = createTestWorld()
+        await using bot = createTestBot({ world })
+        await bot.ready()
+        const target = { message_id: "900", channel_id: world.channel.id, guild_id: world.guild.id }
+        const custom = { id: "77", name: "party" }
+        const stored = () => world.reactions("900").map(({ emoji, userIds }) => [emoji, userIds])
+        bot.emit("MESSAGE_REACTION_ADD", { ...target, user_id: "41", emoji: { name: "👍" } })
+        bot.emit("MESSAGE_REACTION_ADD_MANY", {
+            ...target,
+            reactions: [
+                { user_id: "42", emoji: { name: "👍" } },
+                { user_id: "42", emoji: custom },
+            ],
+        })
+        const message = { id: "900", channelId: world.channel.id }
+        expect((await bot.client.messages.fetchHasReaction(message, "👍", "42"))._unsafeUnwrap()).toBe(true)
+        bot.emit("MESSAGE_REACTION_REMOVE", { ...target, user_id: "42", emoji: { name: "👍" } })
+        expect((await bot.client.messages.fetchHasReaction(message, "👍", "42"))._unsafeUnwrap()).toBe(false)
+        expect(stored()).toEqual([
+            ["👍", ["41"]],
+            ["party:77", ["42"]],
+        ])
+        bot.emit("MESSAGE_REACTION_REMOVE_EMOJI", { ...target, emoji: custom })
+        expect(stored()).toEqual([["👍", ["41"]]])
+        bot.emit("MESSAGE_REACTION_REMOVE_ALL", target)
+        expect(stored()).toEqual([])
+    })
+})

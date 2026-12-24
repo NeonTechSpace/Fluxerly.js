@@ -11,7 +11,11 @@ import { normalizeText } from "./internal/text-normalize.js"
  * @category Options
  */
 export interface ReactionRequestOptions extends RequestOptions {
-    /** Optional gateway session identifier (1–64 characters) echoed by Fluxer on matching reaction dispatches */
+    /**
+     * Optional gateway session identifier (1–64 characters) of the request. In a community, Fluxer does not deliver the
+     * reaction event to this session when it belongs to the account whose reaction changed, and no event carries the ID.
+     * In a direct message or group, every event carries it
+     */
     readonly sessionId?: string
 }
 
@@ -133,7 +137,10 @@ export interface ReactionEmoji {
 export interface ReactionTarget extends MessageReference {
     /** Owning community ID when supplied. Absence alone does not establish private-channel scope */
     readonly guildId?: string
-    /** Gateway session ID echoed by Fluxer for the reaction change when supplied. Fluxer names it session_id */
+    /**
+     * Gateway session ID that the request for this change named, only in direct messages and groups. Fluxer leaves it out
+     * of community events and names it session_id
+     */
     readonly sessionId?: string
 }
 

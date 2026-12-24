@@ -109,7 +109,7 @@ Node.js finds test files such as `bot.test.js` and `bot.test.ts` and runs TypeSc
 
 When a command should fail, check the expected entry in `failures()` as the third test does. Unchecked failures cause `shutdown()` to reject
 
-For other events, the `emit` call delivers a Fluxer event built by `fixtures`, and `idle()` waits until the bot has stopped working, as the third test shows
+For other events, the `emit` call delivers a Fluxer event built by `fixtures`, and `idle()` waits until the bot has stopped working, as the third test shows. An attached world remembers the messages, members and reactions from these events, so later requests see them
 
 To control how the fake Fluxer API answers a request, `rest.respond` registers a response and returns a route whose `next()` waits for the next request it answers. These waits have no deadline unless `timeoutMs` is passed, as in `bot.idle({ timeoutMs: 2_000 })`, so run tests with `node --test --test-timeout=10000 --test-force-exit` to fail a bot that never settles. Without `--test-force-exit`, Node.js reports the timeout but the process keeps running
 
