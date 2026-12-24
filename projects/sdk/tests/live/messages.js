@@ -4049,7 +4049,9 @@ try {
                     }
                     stage = "sdk_edit_and_preserve_embed"
                     const edited = await client.messages.edit(fetched.value, {
+                        // Without this setting Fluxer would highlight the text's @everyone, see edits_keep_stored_mentions
                         content: `${managed.content}-edited @everyone`,
+                        allowedMentions: { users: [], roles: [], everyone: false },
                     })
                     assert.ok(edited.isOk())
                     await verifyManaged(edited.value, `${managed.content}-edited @everyone`, managed)
@@ -4855,7 +4857,9 @@ try {
                             }
                             stage = "sdk_edit_and_preserve_embed"
                             const edited = yield* client.messages.edit(fetched, {
+                                // Without this setting Fluxer would highlight the text's @everyone, see edits_keep_stored_mentions
                                 content: `${managed.content}-edited @everyone`,
+                                allowedMentions: { users: [], roles: [], everyone: false },
                             })
                             yield* Effect.promise(() =>
                                 verifyManaged(edited, `${managed.content}-edited @everyone`, managed),
