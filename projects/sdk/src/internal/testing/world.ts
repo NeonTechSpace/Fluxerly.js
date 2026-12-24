@@ -2930,17 +2930,16 @@ function moderateMessage(
 /**
  * Learn from an event that a test delivers itself. Fluxer only sends events about things that exist, so a bot can answer
  * an emitted message, react to it or ban an account that just joined. Payloads that a test leaves incomplete on purpose
- * teach the world nothing
+ * teach the world nothing. A caller can wrap a world, so this uses the world's own members wherever they suffice
  */
 export function observeDeliveredEvent(world: TestWorld, type: string, payload: unknown): void {
-    const state = worldStates.get(world)
-    if (!state || !isPlainObject(payload)) return
+    if (!isPlainObject(payload)) return
     const learnMessage = (fields: Record<string, unknown>) => {
-        const message = state.fixtures.message(fields)
+        const message = world.fixtures.message(fields)
         const { guild_id: _, ...direct } = message
         const stored = Object.freeze(fields.guild_id === undefined ? direct : message)
-        state.messages.set(stored.id, stored)
-        if (!state.users.has(stored.author.id)) state.users.set(stored.author.id, stored.author)
+        world.messages.set(stored.id, stored)
+        if (!world.users.has(stored.author.id)) world.users.set(stored.author.id, stored.author)
     }
     if (type === "MESSAGE_CREATE") {
         const { id, channel_id: channelId, author, content } = payload
@@ -2956,13 +2955,13 @@ export function observeDeliveredEvent(world: TestWorld, type: string, payload: u
         // The reaction shows that its message exists. Its text and author stay unknown
         const id = requestId(payload.message_id)
         const channelId = requestId(payload.channel_id)
-        if (id !== undefined && channelId !== undefined && !state.messages.has(id))
+        if (id !== undefined && channelId !== undefined && !world.messages.has(id))
             learnMessage({ id, channel_id: channelId, guild_id: payload.guild_id, content: "" })
     } else if (type === "GUILD_MEMBER_ADD") {
         if (!isPlainObject(payload.user) || requestId(payload.user.id) === undefined) return
-        const member = state.fixtures.member(payload)
-        if (!state.users.has(member.user.id)) state.users.set(member.user.id, member.user)
-        const members = state.guildStates.get(member.guild_id ?? "")?.members
+        const member = world.fixtures.member(payload)
+        if (!world.users.has(member.user.id)) world.users.set(member.user.id, member.user)
+        const members = worldStates.get(world)?.guildStates.get(member.guild_id ?? "")?.members
         if (members && !members.has(member.user.id)) members.set(member.user.id, member)
     }
 }

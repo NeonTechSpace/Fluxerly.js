@@ -788,6 +788,28 @@ describe("events that a test delivers itself", () => {
         }
     })
 
+    test("teach a world that its test wraps", async () => {
+        const world = createTestWorld({ syncGateway: true, botPermissions: basic })
+        const wrapped = Object.create(
+            Object.getPrototypeOf(world),
+            Object.getOwnPropertyDescriptors(world),
+        ) as typeof world
+        const api = createTestBot({
+            world: wrapped,
+            commands: { prefix: "!", commands: { ping: { execute: ({ reply }) => reply("pong") } } },
+        })
+        await api.ready()
+        expect((await api.say("!ping")).map((reply) => reply.content)).toEqual(["pong"])
+        const stranger = world.fixtures.user({ id: "4343" })
+        api.emit(
+            "MESSAGE_CREATE",
+            world.fixtures.message({ content: "hi", author: stranger, channel_id: world.channel.id }),
+        )
+        await api.idle()
+        expect(world.users.has("4343")).toBe(true)
+        await api.shutdown()
+    })
+
     test("a reaction proves that its message exists, and incomplete payloads teach nothing", async () => {
         const world = createTestWorld({ syncGateway: true, botPermissions: basic | Permissions.AddReactions })
         const seen: string[] = []
