@@ -1,5 +1,170 @@
 # @neontechspace/fluxerly
 
+## 1015.0.0
+
+### Major Changes
+
+- 190861d: ### Allow every mentioned user or role
+
+    `AllowedMentions.users` and `AllowedMentions.roles` accept `"all"` next to a list of IDs, in both clients, webhook clients and Edge webhooks. Whole categories combine freely, such as `{ users: "all", roles: "all", everyone: true }`. Fluxer refuses listed IDs together with a whole category, so that combination still fails before sending
+
+    Code that reads `users` or `roles` from an `AllowedMentions` value must now handle the string `"all"` as well as an array. Code that only sets them needs no change
+
+- 190861d: ### Keep mentions when editing a message
+
+    Channel, webhook and Edge webhook edits without `allowedMentions` no longer remove the message's stored mentions. Previously every edit removed them, even one that only changed flags, so the message lost its highlight and its place in mention searches. This replaces the rule from 1012.0.0 that edits select no mentions by default
+
+    **Check every edit that contains text from users.** An edit with new text or embeds now stores the mentions in the resulting text, including `@everyone` when the bot may mention everyone. The app highlights them, but edits never notify anyone. Pass `allowedMentions: AllowedMentions.none` to such edits to keep highlights off, as sends do by default. TypeScript does not point these places out
+
+    Webhook edits store user mentions this way, but no role or everyone mentions. Reaction pages keep mentions off on every page, and synced panels keep them off unless the panel sets `allowedMentions`
+
+- 190861d: ### See why Fluxer refused a request
+
+    - **Blocked networks:** A banned or refused IP address now has the `apiError.code` `networkBlocked`, for `GLOBAL_IP_BANNED`, `GLOBAL_IP_TEMPORARILY_BANNED` and `GLOBAL_NETWORK_NOT_ALLOWED`. The hint points at the host's network instead of the bot's permissions, and automatic sharding no longer blames the community count at startup
+    - **Limits:** `apiError.limit` holds the number Fluxer applied, for example for roles, invites, webhooks, badges, forum tags, threads and group conversations
+    - **Group conversations:** When `directMessages.openGroup` is refused, `apiError.refusedRecipients` names each refused account with the reason
+    - **Message history:** The hint for `UNKNOWN_MESSAGE` names the Read Message History permission. Without it, Fluxer answers replies, reactions and message reads as if the message did not exist. `fluxerly invite --from` asks for it when a bot replies, reacts or reads messages
+    - **Missing permissions:** `details.requiredPermissions` and the hint no longer suggest View Channel where Fluxer would have answered `UNKNOWN_CHANNEL`, so a refused send names Send Messages alone
+
+    Exhaustive switches over `ApiErrorCode` or `ApiProviderCode` must handle the new values
+
+- e9bbdcb: ### Keep existing files with `triage --out`
+
+    The `fluxerly triage --out` command refuses a file that already exists, before it runs a `--run` command. Previously a path such as `bot.js` or `package.json` was replaced without a warning. A script that writes to the same brief on every run must delete the old file first or choose a new name
+
+- 72cd592: ### Keep `CHANNEL_DELETE` while the voice state cache is on
+
+    Creating a client with `cache.voiceStates` and an explicit `gateway.ignoredEvents` list that names `CHANNEL_DELETE` now fails with a `ConfigurationError`, as it already does for the channel cache. Without that event, people stay listed in a voice channel the bot can no longer see. Remove `CHANNEL_DELETE` from the list, or use `ignoredEvents: "auto"`
+
+- 190861d: ### Accept more values that Fluxer accepts
+
+    - **Webhook URLs:** `parseWebhookUrl` and every `fromUrl` accept a self-hosted webhook URL with any API path before `/webhooks`, such as `https://api.example.com/webhooks/{id}/{token}`. The new `apiBaseUrl` field of the parsed URL holds the API address when the path is not `/api`, and the Edge client uses it. Hosted Fluxer URLs still need `/api`
+    - **Times:** Embed timestamps accept Unix epoch milliseconds, such as `timestamp: Date.now()`. Code that reads `EmbedInput.timestamp` must now handle a number as well as a string. Embed timestamps and archived-thread cursors accept offsets such as `+0200` and times without an offset. Pin cursors accept any time that `Date.parse` reads. Include an offset, because Fluxer reads a time without one in the server's own timezone
+    - **Edge OAuth:** `exchangeCode`, `refreshToken` and `revokeToken` return `invalid_input` when the client has no `clientSecret`, instead of sending a request that Fluxer always refuses
+
+### Minor Changes
+
+- 190861d: ### Read the audit log without a filter
+
+    `auditLogs.fetchPage` and `auditLogs.iterate` no longer require `userId` or `actionType`, and `fetchPage(guildId)` returns the newest 50 records
+
+    During an unfiltered read, Fluxer merges neighboring message deletions by one person in one channel into a single `MessageBulkDelete` record with a new ID. Fluxer makes the same change itself about a minute after a deletion. Filter by `actionType` to read every deletion or to scan the log without gaps
+
+- 8da200f: ### Keep group cooldowns free when a command is refused
+
+    A command that its own cooldown refuses no longer uses up the cooldown of its group, so a refused `!shop buy` leaves `!shop list` usable. The same applies when a cooldown store fails. The router's own store and `commands.memoryCooldowns()` support this without changes
+
+    A custom cooldown store can add `releaseClaim(request, claim)` to get the same behavior. Remove the key only while it still holds that claim. Stores without the method keep working, and their earlier claims last until they expire
+
+- e1cc0cb: ### Test replies, mentions, attachments and reactions offline
+
+    Messages in a test world now carry what Fluxer returns. Replies name and include their target, forwards carry a copy, uploads appear as attachments and fetched messages include reaction totals with the bot's own share. Sends, fetches, history and gateway events agree
+
+    `say("<@id> help")` and typed messages in `fluxerly simulate` and `fluxerly dev` now fill in mentions from the text, so a bot that answers when mentioned works offline. Everyone counts only when the persona has Mention Everyone. Pass `message: { message_reference }` to `say` to type a reply
+
+    Pins, new threads and renamed threads also add the notice Fluxer posts in the channel. `WireMessage` describes the new fields, including `message_reference`, `referenced_message` and `reactions`
+
+    Messages and accounts that a test delivers with `say`, `emit`, `replay` or `react` become part of the attached world, so the bot can answer, react to or ban them. Embed times read back in UTC with milliseconds, as Fluxer returns them
+
+### Patch Changes
+
+- 8da200f: ### Let guarded commands ban someone who already left
+
+    `guards.canManage` passes a target that Fluxer confirms is not a member of the community, because Fluxer compares ranks only between members. Commands such as `!ban` and `!tempban` in the moderation example used to fail with `UNKNOWN_MEMBER` for a raider who had just left
+
+    Kicks, timeouts and role changes still fail with `UNKNOWN_MEMBER` for that user. The guard still stops the command when the invoking member is missing or when any other read fails
+
+- e9bbdcb: ### Stop and exit CLI commands reliably
+
+    - Pressing Ctrl+C or ending `fluxerly triage --run` stops the launched bot and every process it started. Previously the bot could stay connected in the background and answer twice after a restart. On Linux and macOS the bot gets up to 7 seconds to shut down, also when `--timeout` ends the run
+    - The `fluxerly dev` command stops even when a handler never finishes. It waits up to 5 seconds, and a second Ctrl+C ends it at once
+    - The `fluxerly simulate` and `fluxerly audit` commands exit after a run even when the bot file leaves a timer, server or connection pool open. They write all output first, keep their exit codes and give leftover work up to 5 seconds. Close such resources in `teardown` to exit without the wait
+    - The `fluxerly simulate` prompt runs lines typed or pasted while a step is still running, and Ctrl+C interrupts a step that never finishes
+    - The `fluxerly triage` command stays open while a coding agent handles Ctrl+C itself
+    - Closing the output early, such as with `fluxerly simulate ... | head`, ends the command quietly
+
+- 8da200f: ### Name the problem when help finds nothing and accept repeated search filters
+
+    - `sendHelp` for a mistyped command, a group name or a hidden command now fails with a `ConfigurationError` about help, with `field` set to `help` instead of `pages`
+    - `client.members.search` and `client.members.iterateSearch` accept repeated role IDs, join sources and invite codes, and times before 1970, as Fluxer does
+
+- e9bbdcb: ### Create a project from both `init` menus
+
+    Running `fluxerly init` in a terminal now continues to the example menu after a language is picked. Previously it stopped there with exit code 13 and wrote nothing, unless `--template` or `--example` was passed
+
+    When a new folder is given, the printed next steps start with the `cd` command that enters it
+
+- 8da200f: ### Keep panels and reaction controls in step with users
+
+    - `syncPanel` and `syncPanelEffect` clear the text or embeds that the new panel no longer has. A panel that changed from an embed to plain text used to keep the old embed. After a lost response, a panel that already looks right is no longer edited again because of trimmed text, link previews or Fluxer's own message flags
+    - The reaction radio recognizes a user's own un-reaction after their first pick. `isSelfEcho` used to return true for it, so a bot could leave the role in place. A second pick made while the first one is still being processed is also kept, unless its removal was already on the way to Fluxer
+    - A reaction action bar takes the user's reaction back when its action fails, so the user can try again. The radio does the same when `canSelect` fails. The error still reaches `onError`
+    - One failing entry in a batch of reactions no longer stops the entries after it
+    - Panels, radios and action bars remove reactions exactly as the message or event spells them, with or without U+FE0F, and add no second reaction beside one that an earlier version added
+
+- 190861d: ### Check each preflight feature against its own channels
+
+    `preflightGuild` and `preflightGuildEffect` no longer check a feature that names no channels against the channels of other features, which reported permission problems that the feature did not have. Pass `fetchAllChannels: true` to check such a feature in every visible channel
+
+- 8da200f: ### Stop reporting a normal shutdown as a failed command
+
+    Effect bots no longer log an error or call `onError` when they shut down while a handler or command waits for `ask`, `confirm`, `paginate`, a collector or an event. Scheduled tasks and collector callbacks stay quiet as well. Effect tests with an open prompt no longer fail with `UnhandledTestFailuresError` at shutdown
+
+    In both APIs, a handler or command that calls `ask` or `waitFor` after a draining shutdown began now ends quietly too when it passes on the resulting `ClientClosedError`
+
+    Shutdown now interrupts all running handlers at once instead of one after another. A `ClientClosedError` from another client, or one that the bot raises itself, is still reported
+
+- 190861d: ### Reach reactions such as ❤️ and ✌️
+
+    Reaction requests, `reactions.encode` and `reactions.parse` now keep the invisible variation selector U+FE0F. Fluxer stores `"❤️"` with it and `"❤"` without it as two separate reactions, and its app adds the one with it. Since 1008.0.0 the SDK removed the selector, so removing or listing a user's ❤️ reported success and found nothing, and adding ❤️ created a second heart
+
+    Collectors, confirmations, page arrows, `reactions.matches`, `reactions.key` and `reactions.normalizeUnicode` still treat both spellings as the same emoji
+
+    Reactions that a bot added with SDK 1008.0.0 through 1014.0.0 are stored without the selector. To remove or list them, pass the emoji from `message.reactions`, or `reactions.normalizeUnicode("❤️")`. A bot that adds ❤️ again to such a message creates a second reaction next to the old one, so remove the old one first
+
+- 30a2418: ### Send as soon as Fluxer has room again
+
+    Bots that post steadily or in bursts no longer pause for several seconds while Fluxer still accepts requests. Both clients now follow the refills that each response reports, instead of waiting for the whole rate limit to reset. Limits that a `RateLimitCoordinator` server shares between hosts still wait as before. Clients also count requests that are still in flight, so a burst after a quiet period meets fewer HTTP 429 responses
+
+    A `RESOURCE_LOCKED` response means that another change holds the same message or channel. Only that request now waits and retries. Previously every request of the bot paused, for longer each time. Its `rateLimit` observation reports `pause: "bucket"`
+
+    Fluxer can create a thread from a message, or delete a thread, and still answer `RESOURCE_LOCKED`. If the retry is then refused, the error's `outcome` is `unknown` instead of `rejected`. Use `channels.fetch` with the thread's ID to see what happened
+
+- 30a2418: ### Keep status updates, voice states and attachment downloads reliable
+
+    Status updates are now 4,200 milliseconds apart instead of 4,000. Fluxer drops a status that arrives too early without an error, so a bot that changed its status constantly could keep showing an old one
+
+    The voice state cache now receives the event that hides or deletes a channel when `gateway.ignoredEvents` is `"auto"`. Previously people could stay listed in a channel the bot no longer sees.
+
+    Attachment downloads work on self-hosted instances that proxy attachments through the API and use a separate client API address. The bot token goes to that address too, because the instance's own discovery document names it. Every other address is still refused
+
+    ### Print correct retry advice and hide encoded credentials
+
+    Printing a `ConnectionError` with `console.error` no longer says that a permanent failure, such as a wrong instance URL or shard count, is safe to retry. It now agrees with `errors.isRetryable`
+
+    Error text, logs and `fluxerly triage` now hide credentials inside percent-encoded text, such as a webhook URL in the query of a proxy link
+
+- e1cc0cb: ### Match Fluxer's answers in offline tests and the simulator
+
+    A bot could pass its tests and still fail on Fluxer, because the test world accepted requests that Fluxer refuses. `createTestWorld`, `fluxerly simulate` and `fluxerly dev` now follow Fluxer's server rules. Some existing tests will change, and each change points at something Fluxer does
+
+    - Permissions: Creating or editing a channel can no longer grant a permission the bot lacks. A role edit fails when the role keeps such a permission. Without Read Message History, history is empty and older messages are unknown
+    - Missing things: Replying to, reacting to, editing or deleting a deleted message returns `UNKNOWN_MESSAGE`. A channel hidden from the bot returns `UNKNOWN_CHANNEL` instead of `MISSING_PERMISSIONS`, and leaves channel lists and events
+    - Blocked sends: A timed-out bot gets `COMMUNICATION_DISABLED`, a locked thread `THREAD_LOCKED`, and a forum or category refuses messages. Sending to an archived thread opens it again
+    - Threads: The bot can rename, archive and lock its own thread. One message starts one thread, posts belong in forums, and forum tag rules apply
+    - Channels: A new channel copies the permissions of its category, text channel names become lowercase with hyphens, and deleting a category moves its channels out of it
+    - Edits: Only the supplied fields change, so attachments, the reply target and the creation time survive. With Manage Messages, the bot can hide the embeds of other people's messages
+    - Repeats: Sending with the same nonce returns the first message, and pinning a pinned message does nothing
+    - Moderation: Banning an unknown account, unbanning someone who is not banned and kicking the owner return Fluxer's errors. Audit entries for deletions and pins name the message, and the audit header takes precedence over a ban reason
+
+    Tests that use `enforcePermissions: false` still skip permission, timeout and lock checks
+
+- 8da200f: ### Match Fluxer's text formatting and form checks
+
+    - `parseFluxerMarkdown` and `resolveMentions` treat `@`, `#`, `-` and `:` as escapable, so `format.escapeMarkdown("#general")` previews as `#general`. A backslash before a backtick now works inside inline code as it does in Fluxer
+    - `format.inlineCode` shows text that ends in a backslash, such as `C:\Users\`, and keeps backslashes that stand before a backtick
+    - `validateMessageInput` reports a blank embed description, author name, footer text, image URL or image description, which a send refuses
+
 ## 1014.0.0
 
 ### Major Changes
