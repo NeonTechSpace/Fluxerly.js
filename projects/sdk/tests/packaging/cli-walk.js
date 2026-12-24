@@ -181,7 +181,7 @@ void test("the generated project passes its own tests and type check", async () 
 })
 
 void test("simulate replays a script and exports a test that passes", async () => {
-    writeFileSync(join(bot, "session.sim"), ["# Written by this system's editor", "!greet Ada", ""].join(EOL))
+    writeFileSync(join(bot, "session.sim"), ["# Written by this system's editor", "!greet Luna", ""].join(EOL))
     const report = JSON.parse(
         await run("npx --no fluxerly simulate --script session.sim --strict --json --export session.test.ts"),
     )
@@ -189,7 +189,7 @@ void test("simulate replays a script and exports a test that passes", async () =
     assert.equal(report.summary.delivered, 1)
     await run("npm test")
     await run("npm run check")
-    assert.match(await run("npm run simulate -- --script session.sim"), /Ada/)
+    assert.match(await run("npm run simulate -- --script session.sim"), /Luna/)
 })
 
 void test("invite inspects the bot and builds its address", async () => {

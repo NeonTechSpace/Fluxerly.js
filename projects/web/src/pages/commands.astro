@@ -47,7 +47,7 @@ const stops = {
 
     <Step id="arguments" title={stops.arguments} layout="walk" light="violet" {accent} guide={guide("commands", "convert-arguments-before-execution")} guideLabel="Convert Arguments in the Docs">
         <Fragment slot="text">
-            <p data-lines="7,9-13,17-18">With <code class="inline-code">parseQuoted</code>, the command <code class="inline-code">!greet "Ada Lovelace"</code> gets one name. In <code class="inline-code">!remind 10m Check the oven</code>, the router converts the delay to milliseconds and keeps the rest as the note</p>
+            <p data-lines="7,9-13,17-18">With <code class="inline-code">parseQuoted</code>, the command <code class="inline-code">!greet "Luna Wave"</code> gets one name. In <code class="inline-code">!remind 10m Check the oven</code>, the router converts the delay to milliseconds and keeps the rest as the note</p>
             <p data-lines="11-12,17,20">A missing name or invalid delay stops the command before <code class="inline-code">execute</code>. By default, <code class="inline-code">runBot</code> replies with the reason and the command’s usage</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Commands with typed arguments" code={typedArguments} />

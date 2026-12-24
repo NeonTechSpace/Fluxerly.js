@@ -326,6 +326,18 @@ html[data-still] .ref a.go-link {
     scrollbar-width: thin;
 }
 
+/* A type of several lines stands in a panel like the signature's, across the whole entry, so it reads apart from the page */
+.ref .ref-type-block {
+    margin: 10px 0 6px;
+    padding: 14px 20px;
+    background: var(--window);
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    box-shadow:
+        inset 0 1px 0 rgb(190 215 255 / 0.18),
+        inset 0 0 0 1px rgb(160 190 255 / 0.07);
+}
+
 .ref-sig code,
 .ref-type code,
 .ref-failures code {
@@ -429,6 +441,18 @@ html[data-still] .ref a.go-link {
 
     .ref-members:not(.ref-nested) > .ref-row {
         grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+    }
+}
+
+/* As wide as the signature's panel */
+:is(.ref-params, .ref-result, .ref-members):not(.ref-nested) > .ref-row > dd > .ref-type-block {
+    margin-right: calc(-1 * var(--bleed));
+}
+
+/* Its name then stands over it instead of beside it */
+@container article (min-width: 560px) {
+    :is(.ref-params, .ref-result, .ref-members):not(.ref-nested) > .ref-row:has(> dd > .ref-type-block) {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 

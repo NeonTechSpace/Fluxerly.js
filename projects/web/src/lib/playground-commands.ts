@@ -94,7 +94,7 @@ interface PlaygroundCommand extends PlaygroundQuickPrompt {
 
 // Sample values for the named arguments used by the guides
 const examples = new Map([
-    ["name", "Ada Lovelace"],
+    ["name", "Luna Wave"],
     ["delay", "10m"],
     ["seconds", "10"],
     ["note", "stretch"],

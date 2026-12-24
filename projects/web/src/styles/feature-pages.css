@@ -7,14 +7,14 @@
 :is(.opening, .feature-demo, .line, .limit, .step, .rack, .tower, .onward) {
     --w: calc(1vw / var(--page-zoom, 1));
     --h: calc(1svh / var(--page-zoom, 1));
-    --type-statement: clamp(24px, min(2.7 * var(--w), 4.8 * var(--h)), 44px);
-    --type-scene: clamp(40px, min(6.2 * var(--w), 11.5 * var(--h)), 112px);
-    --type-poster: clamp(48px, min(8.6 * var(--w), 15 * var(--h)), 156px);
+    --type-statement: clamp(19px, min(1.5 * var(--w), 3 * var(--h)), 25px);
+    --type-scene: clamp(32px, min(3.2 * var(--w), 6.4 * var(--h)), 54px);
+    --type-poster: clamp(40px, min(4.9 * var(--w), 9 * var(--h)), 84px);
 }
 
 .step {
-    --step-title: clamp(36px, min(calc(4.5 * var(--w)), calc(8.4 * var(--h))), 84px);
-    --passage: clamp(19px, min(calc(1.5 * var(--w)), calc(2.8 * var(--h))), 25px);
+    --step-title: clamp(30px, min(calc(2.7 * var(--w)), calc(5.4 * var(--h))), 46px);
+    --passage: clamp(18px, min(calc(1.15 * var(--w)), calc(2.3 * var(--h))), 20px);
     --side: clamp(28px, calc(5 * var(--w)), 104px);
 
     padding-inline: var(--frame-inline);
@@ -235,20 +235,20 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 
         html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > * {
             margin: 0;
-            padding-block: calc(13 * var(--h));
+            padding-block: clamp(14px, calc(4 * var(--h)), 38px);
         }
 
         /* A step that shows a short list instead of code has no long way to go */
         html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]):has(.path) .passages > * {
-            padding-block: calc(5 * var(--h));
+            padding-block: clamp(12px, calc(3 * var(--h)), 28px);
         }
 
         html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > :first-child {
-            padding-top: calc(9 * var(--h));
+            padding-top: clamp(20px, calc(3.4 * var(--h)), 32px);
         }
 
         html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > :last-child {
-            padding-bottom: calc(9 * var(--h));
+            padding-bottom: clamp(16px, calc(4 * var(--h)), 38px);
         }
     }
 
@@ -279,7 +279,7 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 
     /* strip: A title across the screen, one passage over the code on the left, one under it on the right */
     .step[data-layout="strip"] {
-        --step-title: clamp(44px, min(calc(6.4 * var(--w)), calc(11.5 * var(--h))), 118px);
+        --step-title: clamp(32px, min(calc(3.1 * var(--w)), calc(6 * var(--h))), 54px);
     }
 
     .step[data-layout="strip"] .plate {
@@ -422,12 +422,12 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
     .step[data-layout="prompt"] .cmd-chip {
         grid-row: 2;
         justify-self: stretch;
-        min-height: 84px;
-        padding: 18px 20px 18px 26px;
+        min-height: 64px;
+        padding: 12px 16px 12px 22px;
     }
 
     .step[data-layout="prompt"] .cmd-chip code {
-        font-size: clamp(18px, min(calc(2.3 * var(--w)), calc(4.4 * var(--h))), 38px);
+        font-size: clamp(17px, min(calc(1.45 * var(--w)), calc(2.9 * var(--h))), 24px);
         line-height: 1.35;
         white-space: normal;
     }

@@ -47,11 +47,11 @@ Commands keep the order of the object's own string keys. Omit `arguments` to rec
 
 ## Convert arguments before execution
 
-The router converts the words after the command name into typed values before running it. By default it splits the text on whitespace and keeps quote characters, so `!greet "Ada Lovelace"` arrives as the two words `"Ada` and `Lovelace"`. The option `parse: commands.parseQuoted` opts in to quoting: Single or double quotes keep words together and are removed from the argument, and a backslash writes the next character literally
+The router converts the words after the command name into typed values before running it. By default it splits the text on whitespace and keeps quote characters, so `!greet "Luna Wave"` arrives as the two words `"Luna` and `Wave"`. The option `parse: commands.parseQuoted` opts in to quoting: Single or double quotes keep words together and are removed from the argument, and a backslash writes the next character literally
 
 A double quote opens a span anywhere. A single quote opens one only at the start of a word and closes it unless a letter or digit follows, so an apostrophe inside a word, as in `!say don't`, stays literal, `'it's fine'` is `it's fine` and `'Yes', 'No'` is `Yes,` and `No`
 
-A word that begins with an apostrophe, such as `'twas`, opens a span, so write `\'twas`. This bot uses it to accept `!greet "Ada Lovelace"` and `!remind 10m Stretch`
+A word that begins with an apostrophe, such as `'twas`, opens a span, so write `\'twas`. This bot uses it to accept `!greet "Luna Wave"` and `!remind 10m Stretch`
 
 ```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"
@@ -143,7 +143,7 @@ A message that starts with the prefix but runs no command is ignored by default.
 - `CommandMissingSubcommand` for a group such as `admin` typed without a subcommand. Its `path` names the group
 - `CommandParserRejected` when the parser could not read the text. With `commands.parseQuoted`, its `reason` explains a quote that never closes or a backslash at the end. When the open span held a single quote followed by a letter or digit, as in `'a'b` or `'it's`, the `reason` also says that such a quote may have been meant to close the span, so a space after it or double quotes fix the input. The `reason` is absent when the text is not a command at all, such as `!` alone. Its `name` holds the command name the parser read, as typed, so a reply can say which command the mistake was for
 
-This bot answers a syntax mistake with the parser's own explanation. Without the callback, `!greet "Ada` is ignored
+This bot answers a syntax mistake with the parser's own explanation. Without the callback, `!greet "Luna` is ignored
 
 ```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"

@@ -140,4 +140,4 @@ export function readLine(message: string): ReadLine {
 }
 
 /** The lines the page offers. The first one is on the page before any script runs */
-export const offered = ['!greet "Ada Lovelace"', "!greet Ada Lovelace", "!remind 10m Check the oven", "!remind soon Check the oven"] as const
+export const offered = ['!greet "Luna Wave"', "!greet Luna Wave", "!remind 10m Check the oven", "!remind soon Check the oven"] as const

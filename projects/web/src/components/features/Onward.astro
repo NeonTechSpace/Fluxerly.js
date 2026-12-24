@@ -2,7 +2,7 @@
 // The way onward: The next page's opening, already lit and with its object, as one large link. The other related pages, the
 // Playground and the docs follow as plain lines
 import { ArrowRightIcon } from "../../lib/icons-ssr"
-import { iconSrc } from "../../lib/art"
+import { iconSharpSet, iconSrc } from "../../lib/art"
 import { featurePages, links, type FeatureSlug } from "../../lib/links"
 import { cues, lights, objectOf, related } from "./chapters"
 
@@ -27,7 +27,7 @@ const others = [
         <span class="next-title">{next.title}</span>
         <span class="next-summary">{cues[first]}</span>
         <span class="go"><ArrowRightIcon size={34} weight="bold" aria-hidden="true" /></span>
-        <img class="next-object" src={iconSrc(objectOf(first), 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+        <img class="next-object" src={iconSrc(objectOf(first), 640)} srcset={iconSharpSet(objectOf(first))} sizes="340px" alt="" width="640" height="640" loading="lazy" decoding="async" />
     </a>
     <ul class="others">
         {others.map((entry) => (
@@ -92,7 +92,7 @@ const others = [
 
     .chapter .next-title {
         max-width: 11em;
-        font-size: var(--type-poster);
+        font-size: var(--type-scene);
         font-weight: var(--weight-poster);
         line-height: 0.94;
         letter-spacing: var(--tracking-poster);
@@ -121,7 +121,7 @@ const others = [
     }
 
     .next-object {
-        --object: min(calc(82 * var(--w)), 440px);
+        --object: min(calc(60 * var(--w)), 260px);
 
         z-index: -1;
         align-self: flex-end;
@@ -195,12 +195,11 @@ const others = [
         .onward {
             display: flex;
             flex-direction: column;
-            min-height: calc(var(--screen) - 60px);
         }
 
         .chapter {
-            flex: 1;
             justify-content: center;
+            min-height: calc(min(24 * var(--w), 40 * var(--h), 340px) + 40px);
         }
 
         /* Clear of the object, whichever page it stands for */
@@ -209,11 +208,11 @@ const others = [
         }
 
         .next-object {
-            --object: min(calc(42 * var(--w)), calc(66 * var(--h)), 760px);
+            --object: min(calc(24 * var(--w)), calc(40 * var(--h)), 340px);
 
             position: absolute;
-            top: 47%;
-            right: calc(-3 * var(--w));
+            top: 50%;
+            right: calc(5 * var(--w));
             margin: calc(var(--object) / -2) 0 0;
         }
 

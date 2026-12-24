@@ -1,7 +1,7 @@
 ---
 // One call signature: its summary, the signature panel, parameters, result, failures and examples
 import type { Signature } from "../../../lib/reference"
-import { failureTypes, fitted, narrowTypeWidth, signatureHtml, typeHtml } from "../../../lib/reference-format"
+import { failureTypes, fitted, signatureHtml, typeBeside, typeHtml } from "../../../lib/reference-format"
 import DocText from "./DocText.astro"
 import Md from "./Md.astro"
 import Params from "./Params.astro"
@@ -17,6 +17,7 @@ interface Props {
 
 const { signature, name, isConstructor = false, isStatic = false, self } = Astro.props
 const failures = failureTypes(signature.r)
+const returned = typeBeside(signature.r)
 const showsResult = !isConstructor && (signature.doc?.returns || signature.r !== "void")
 ---
 
@@ -38,7 +39,7 @@ const showsResult = !isConstructor && (signature.doc?.returns || signature.r !==
                 <div class="ref-row">
                     <dt class="ref-label">Returns</dt>
                     <dd>
-                        <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => typeHtml(signature.r, width), narrowTypeWidth)} /></pre>
+                        <pre class:list={["ref-type", { "ref-type-block": returned.block }]} data-pagefind-weight="0.5"><code set:html={returned.html} /></pre>
                         <Md md={signature.doc?.returns} self={self} />
                     </dd>
                 </div>

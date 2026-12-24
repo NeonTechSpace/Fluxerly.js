@@ -159,6 +159,23 @@ const orbitIcons = new Set(["config-sliders", "data-database", "guard-shield", "
 // The icons no menu or card shows, only a section or a docs opening
 const largeIcons = new Set(["cooldown-hourglass", "sdk-package"])
 
+// The ten objects that open the feature pages, NeonFlux and the parcel on the homepage, and the 404 page's plane. src/lib/art.ts lists the same names
+const sharpIcons = new Set([
+    "first-reply-radio",
+    "effect-plug",
+    "results-signpost",
+    "commands-key",
+    "logs-scroll",
+    "testing-flask",
+    "production-server",
+    "data-database",
+    "api-book",
+    "toolbox",
+    "neonflux-bot",
+    "sdk-package",
+    "messages-plane",
+])
+
 // An icon's whole picture: a multi-part icon keeps it in a folder of its own, with its parts
 async function wholeIcon(slug) {
     const files = await readdir(family)
@@ -187,6 +204,25 @@ async function writeIcons(slugs = icons) {
             if (isSky || longest === 640) await sized.clone().avif(avif(66)).toFile(art(`icons/${slug}-${longest}.avif`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
+    }
+    await writeSharpIcons(slugs)
+}
+
+// Every object at nearly twice the size, for wide and fine screens
+const sharpSize = 1200
+async function writeSharpIcons(slugs = icons) {
+    for (const slug of slugs) {
+        const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
+        const { width, height } = await sharp(cut).metadata()
+        const pad = sharpSize / 80
+        const scale = (sharpSize - 2 * pad) / Math.max(width, height)
+        const sized = sharp(cut)
+            .resize(Math.round(width * scale), Math.round(height * scale), { kernel: "lanczos3" })
+            .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+        // The docs ask for AVIF, with the 640 px file for a browser that has none
+        await sized.clone().avif(avif(58)).toFile(art(`icons/${slug}-${sharpSize}.avif`))
+        if (sharpIcons.has(slug)) await sized.webp(webp(82)).toFile(art(`icons/${slug}-${sharpSize}.webp`))
+        console.log(`wrote icons/${slug}-${sharpSize}`)
     }
 }
 
@@ -273,12 +309,18 @@ async function writeParts() {
 
         const pieces = []
         const entries = [{ name: "outline" }, ...slices]
+        const finer = sharpIcons.has(slug) ? 3 : 2
         for (const entry of entries) {
             const sized = await sharp(inputs.get(entry.name)).extract(box).resize(shown.width, shown.height, { kernel: "lanczos3" }).png().toBuffer()
             const { data, info } = await sharp(sized).trim({ threshold: 0 }).toBuffer({ resolveWithObject: true })
             const left = -(info.trimOffsetLeft ?? 0)
             const top = -(info.trimOffsetTop ?? 0)
             await sharp(data).webp(webp(84)).toFile(art(`icons/parts/${slug}/${entry.name}.webp`))
+            // The same box two or three times as fine, for where the icon stands larger or the screen has more pixels
+            await sharp(await sharp(inputs.get(entry.name)).extract(box).resize(shown.width * finer, shown.height * finer, { kernel: "lanczos3" }).png().toBuffer())
+                .extract({ left: left * finer, top: top * finer, width: info.width * finer, height: info.height * finer })
+                .webp(webp(80))
+                .toFile(art(`icons/parts/${slug}/${entry.name}-fine.webp`))
             const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height) }
             if (entry.move) {
                 const around = entry.move.around ?? [box.left + box.width / 2, box.top + box.height / 2]
@@ -310,7 +352,7 @@ async function writeParts() {
         for (let i = 3; i < shadowData.length; i += 4) shadowData[i] = Math.round(shadowData[i] * 0.5)
         await sharp(shadowData, { raw: shadowInfo }).webp({ quality: 70, alphaQuality: 70, effort: 6 }).toFile(art(`icons/parts/${slug}/shadow.webp`))
 
-        out[slug] = { shadow: `/art/icons/parts/${slug}/shadow.webp`, shadowRoom, pieces }
+        out[slug] = { size: partSize, shadow: `/art/icons/parts/${slug}/shadow.webp`, shadowRoom, pieces }
         console.log(`wrote icons/parts/${slug} (${pieces.length} parts)`)
     }
     await writeFile(new URL("../src/lib/icon-parts.json", import.meta.url), `${JSON.stringify(out)}\n`)
@@ -573,6 +615,7 @@ const steps = {
     glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84, [584], 68),
     face: writeFace,
     parts: writeParts,
+    sharp: () => writeSharpIcons(),
     ending: writeEnding,
     bow: writeBow,
     site: writeSiteIcons,

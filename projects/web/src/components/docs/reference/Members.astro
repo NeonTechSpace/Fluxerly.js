@@ -3,7 +3,7 @@
 // Methods get a heading each, with their signatures in full. Nested members have no anchors
 import type { InheritedGroup, Member, Signature } from "../../../lib/reference"
 import { memberOwner } from "../../../lib/docs-owner"
-import { documentedFields as fieldsOf, fitted, narrowTypeWidth, propertyHtml, signatureHtml, typeHtml } from "../../../lib/reference-format"
+import { beside, documentedFields as fieldsOf, fitted, propertyHtml, signatureHtml, typeBeside } from "../../../lib/reference-format"
 import Code from "../Code.astro"
 import Callable from "./Callable.astro"
 import DocText from "./DocText.astro"
@@ -58,9 +58,9 @@ const documentedFields = (member: Member) => (member.signatures ? undefined : fi
                             {" "}
                             <DocText doc={member.doc ?? member.signatures?.[0]?.doc} part="lead" self={selfOf(member)} />
                             {member.signatures ? (
-                                member.signatures.map((signature) => <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => signatureHtml(signature, member.name, {}, width), narrowTypeWidth)} /></pre>)
+                                member.signatures.map((signature) => beside((width) => signatureHtml(signature, member.name, {}, width))).map((shown) => <pre class:list={["ref-type", { "ref-type-block": shown.block }]} data-pagefind-weight="0.5"><code set:html={shown.html} /></pre>)
                             ) : (
-                                !fields && <pre class="ref-type" data-pagefind-weight="0.5"><code set:html={fitted((width) => typeHtml(member.type ?? "unknown", width), narrowTypeWidth)} /></pre>
+                                !fields && [typeBeside(member.type ?? "unknown")].map((shown) => <pre class:list={["ref-type", { "ref-type-block": shown.block }]} data-pagefind-weight="0.5"><code set:html={shown.html} /></pre>)
                             )}
                             <DocText doc={member.doc ?? member.signatures?.[0]?.doc} part="body" self={selfOf(member)} />
                             <DocText doc={member.doc} part={nested ? "default" : "rest"} self={selfOf(member)} />

@@ -25,7 +25,7 @@ const visits = {
         await page.fill("[data-typed]", "!remind 10m Tea")
         const reply = await reads(page, "[data-reply]", /^Reminder set$/)
         const parts = await page.evaluate(() => [...document.querySelectorAll("[data-parts] > li")].map((part) => [...part.children].map((piece) => piece.textContent).join(" ")))
-        await page.locator('[data-offer="!greet Ada Lovelace"]').click()
+        await page.locator('[data-offer="!greet Luna Wave"]').click()
         const refused = await reads(page, "[data-reply]", /^Too many arguments\. Usage: !greet <name>$/)
         return [reply !== undefined && `a valid command answers ${reply}`, parts.length !== 4 && `a command splits into ${parts.join(" / ")}`, refused !== undefined && `a refused command answers ${refused}`]
     },
@@ -43,12 +43,22 @@ const visits = {
         return [shards !== undefined && `14,000 communities give ${shards}`, stopped !== undefined && `stopping a shard says ${stopped}`, resumed !== undefined && `after 15 seconds a shard says ${resumed}`, fresh !== undefined && `after 60 seconds a shard says ${fresh}`]
     },
     "/data/": async (page) => {
-        await page.click('[data-callers="20"]')
-        await choose(page, "second", 1)
-        const shared = await reads(page, "[data-told]", /^20 callers at the same moment, 1 request$/)
-        await choose(page, "first", 2)
-        const each = await reads(page, "[data-told]", /, 20 requests$/)
-        return [shared !== undefined && `20 callers who miss say ${shared}`, each !== undefined && `20 callers who always fetch say ${each}`]
+        // The bot in the picture answers what the example under it returns, for every pair of choices
+        const wrong = []
+        for (const first of [0, 1, 2]) {
+            for (const second of [0, 1]) {
+                await choose(page, "first", first)
+                await choose(page, "second", second)
+                await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+                const { said, returned } = await page.evaluate(() => {
+                    const seen = (selector) => [...document.querySelectorAll(selector)].filter((element) => element.checkVisibility({ visibilityProperty: true })).map((element) => element.textContent)
+                    return { said: seen('[data-place="answer"] .line b'), returned: seen("#try-it .outcome code") }
+                })
+                const text = returned[0]?.match(/"(.+)"/)?.[1] ?? "No copy found"
+                if (said.length !== 1 || said[0] !== text) wrong.push(`choices ${first} and ${second} show ${said.join(" and ") || "no answer"} for ${text}`)
+            }
+        }
+        return wrong
     },
     "/testing/": async (page) => {
         await page.click("[data-drop]")

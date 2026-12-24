@@ -22,7 +22,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 <section class="opening" aria-labelledby="page-title" data-page={slug} data-accent={accent} data-tint={lights[slug]}>
     <h1 class="poster" id="page-title"><slot /></h1>
     <div class="subject">
-        <Companion name={objectOf(slug)} {alt} size={640} eager />
+        <Companion toy name={objectOf(slug)} {alt} size={600} eager />
     </div>
     <div class="about">
         <p class="statement">{summary}</p>
@@ -78,7 +78,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         margin: 0;
         font-size: var(--type-poster);
         font-weight: var(--weight-poster);
-        line-height: 0.93;
+        line-height: 1;
         letter-spacing: var(--tracking-poster);
         color: var(--color-ink);
         text-wrap: balance;
@@ -112,8 +112,8 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         display: inline-flex;
         align-items: center;
         gap: 14px;
-        min-height: 52px;
-        font-size: var(--type-title);
+        min-height: 44px;
+        font-size: var(--type-lead);
         font-weight: var(--weight-semibold);
         letter-spacing: var(--tracking-snug);
         color: var(--color-ink);
@@ -124,8 +124,8 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         display: grid;
         flex: none;
         place-items: center;
-        width: 52px;
-        height: 52px;
+        width: 44px;
+        height: 44px;
         color: var(--color-night);
         background: var(--accent);
         border-radius: 50%;
@@ -144,7 +144,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 
     /* The object at its own size. The companion's caps for keepsakes beside a paragraph don't hold here */
     .subject {
-        --object: min(calc(88 * var(--w)), calc(52 * var(--h)), 460px);
+        --object: min(calc(72 * var(--w)), calc(42 * var(--h)), 380px);
 
         position: relative;
         z-index: -1;
@@ -169,14 +169,14 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 
     @keyframes subject-arrives {
         from {
-            transform: translateY(46px) rotate(-3deg) scale(0.95);
+            transform: rotate(-3deg) scale(0.94);
         }
     }
 
     /* An upright tablet has the height for the object at full size */
     @media (min-width: 600px) and (max-width: 899px) and (min-height: 700px) {
         .subject {
-            --object: min(calc(82 * var(--w)), calc(56 * var(--h)), 720px);
+            --object: min(calc(56 * var(--w)), calc(40 * var(--h)), 460px);
 
             margin-block: calc(-3 * var(--w)) 0;
         }
@@ -193,7 +193,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
             grid-template-rows: auto minmax(0, 1fr);
             column-gap: var(--page-gutter);
             row-gap: clamp(20px, calc(4 * var(--h)), 48px);
-            min-height: calc(var(--screen) - var(--above));
+            min-height: calc(min(var(--screen), 860px) * 0.9 - var(--above));
             padding-top: calc(clamp(84px, calc(14 * var(--h)), 150px) - var(--above));
             padding-bottom: clamp(28px, calc(7 * var(--h)), 80px);
         }
@@ -222,13 +222,13 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="commands"] .subject {
-            --object: min(calc(52 * var(--w)), calc(74 * var(--h)), 820px);
+            --object: min(calc(33 * var(--w)), calc(52 * var(--h)), 480px);
 
             grid-column: 7 / -1;
             grid-row: 2;
             align-self: start;
             justify-self: end;
-            margin: 0 calc(-2 * var(--w)) calc(-34 * var(--h)) 0;
+            margin: calc(-6 * var(--h)) 0 0 0;
         }
 
         /* A radio taller than the screen, its antenna over the title's first line */
@@ -249,57 +249,39 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="first-reply"] .subject {
-            --object: min(calc(60 * var(--w)), calc(104 * var(--h)), 1080px);
+            --object: min(calc(40 * var(--w)), calc(74 * var(--h)), 600px);
 
             grid-column: 7 / -1;
             grid-row: 1 / span 3;
             justify-self: end;
             align-self: start;
-            margin: calc(calc(-3 * var(--h))) calc(-13 * var(--w)) calc(-24 * var(--h)) 0;
+            margin: calc(-1 * var(--h)) 0 0 0;
         }
 
-        /* The flask stands between the first words and the last */
+        /* The flask beside the words, a little nearer than the edge */
         .opening[data-page="testing"] {
-            --light: 56% 62%;
+            --light: 68% 52%;
 
-            grid-template-rows: auto minmax(0, 1fr) auto;
+            grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
         }
 
         .opening[data-page="testing"] .poster {
-            display: grid;
-            grid-column: 1 / -1;
-            grid-row: 1 / span 3;
-            grid-template-columns: subgrid;
-            grid-template-rows: subgrid;
-            font-size: clamp(48px, min(calc(8.2 * var(--w)), calc(14.4 * var(--h))), 140px);
-        }
-
-        .opening[data-page="testing"] .poster :global(.first) {
-            grid-column: 1 / span 6;
-            grid-row: 1;
-        }
-
-        .opening[data-page="testing"] .poster :global(.last) {
-            grid-column: 8 / -1;
-            grid-row: 3;
-            justify-self: end;
-            align-self: end;
-        }
-
-        .opening[data-page="testing"] .subject {
-            --object: min(calc(41 * var(--w)), calc(76 * var(--h)), 740px);
-
-            grid-column: 5 / span 6;
-            grid-row: 1 / span 3;
-            align-self: start;
-            justify-self: center;
-            margin: calc(-5 * var(--h)) 0 calc(-20 * var(--h)) 0;
+            grid-column: 1 / span 7;
+            grid-row: 2;
         }
 
         .opening[data-page="testing"] .about {
-            grid-column: 1 / span 4;
-            grid-row: 2 / span 2;
-            align-self: end;
+            grid-column: 1 / span 6;
+            grid-row: 3;
+        }
+
+        .opening[data-page="testing"] .subject {
+            --object: min(calc(32 * var(--w)), calc(64 * var(--h)), 520px);
+
+            grid-column: 7 / span 5;
+            grid-row: 1 / -1;
+            align-self: center;
+            justify-self: center;
         }
 
         /* The toolbox on top, the title along the floor in one line, like a prompt */
@@ -320,12 +302,12 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="cli"] .subject {
-            --object: min(calc(50 * var(--w)), calc(68 * var(--h)), 760px);
+            --object: min(calc(31 * var(--w)), calc(50 * var(--h)), 440px);
 
             grid-column: 1 / span 7;
             grid-row: 1;
             align-self: end;
-            margin: calc(-6 * var(--h)) 0 calc(-1 * var(--h)) calc(-3 * var(--w));
+            margin: 0 0 calc(-1 * var(--h)) 0;
         }
 
         .opening[data-page="cli"] .about {
@@ -342,12 +324,12 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="raw"] .subject {
-            --object: min(calc(54 * var(--w)), calc(92 * var(--h)), 980px);
+            --object: min(calc(36 * var(--w)), calc(66 * var(--h)), 540px);
 
             grid-column: 1 / span 6;
             grid-row: 1 / -1;
             align-self: center;
-            margin: 0 0 calc(-8 * var(--h)) calc(-15 * var(--w));
+            margin: 0;
         }
 
         .opening[data-page="raw"] .poster {
@@ -365,7 +347,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
             --light: 50% 50%;
             --light-size: 48% 78%;
             /* The arms reach to the edges of the picture, so the words start where it ends */
-            --post: min(calc(36 * var(--w)), calc(80 * var(--h)), 740px);
+            --post: min(calc(27 * var(--w)), calc(58 * var(--h)), 480px);
 
             grid-template-rows: auto minmax(0, 1fr) auto;
         }
@@ -376,7 +358,7 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
             grid-row: 1 / span 2;
             grid-template-columns: subgrid;
             grid-template-rows: subgrid;
-            font-size: clamp(48px, min(calc(6.5 * var(--w)), calc(12.6 * var(--h))), 128px);
+            font-size: var(--type-poster);
         }
 
         .opening[data-page="results"] .poster :global(.first) {
@@ -402,17 +384,12 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
             grid-row: 1 / -1;
             justify-self: center;
             align-self: start;
-            margin-bottom: calc(-20 * var(--h));
         }
 
         .opening[data-page="results"] .about {
             grid-column: 1 / span 4;
             grid-row: 2 / span 2;
             align-self: end;
-        }
-
-        .opening[data-page="results"] .statement {
-            font-size: clamp(21px, min(calc(1.9 * var(--w)), calc(3.6 * var(--h))), 32px);
         }
 
         /* The scroll hangs from the top edge and unrolls over the screen */
@@ -423,13 +400,13 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="logs"] .subject {
-            --object: min(calc(58 * var(--w)), calc(100 * var(--h)), 1040px);
+            --object: min(calc(38 * var(--w)), calc(68 * var(--h)), 560px);
 
             grid-column: 5 / -1;
             grid-row: 1 / -1;
             justify-self: end;
             align-self: start;
-            margin: calc(-1 * clamp(20px, calc(5 * var(--h)), 56px)) calc(-5 * var(--w)) calc(-20 * var(--h)) 0;
+            margin: 0;
         }
 
         .opening[data-page="logs"] .poster {
@@ -451,13 +428,13 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="data"] .subject {
-            --object: min(calc(64 * var(--w)), calc(104 * var(--h)), 1100px);
+            --object: min(calc(38 * var(--w)), calc(72 * var(--h)), 580px);
 
             grid-column: 6 / -1;
             grid-row: 1 / -1;
             justify-self: end;
             align-self: start;
-            margin: calc(-3 * var(--h)) calc(-10 * var(--w)) calc(-30 * var(--h)) 0;
+            margin: 0;
         }
 
         .opening[data-page="data"] .poster {
@@ -487,13 +464,12 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
         }
 
         .opening[data-page="production"] .subject {
-            --object: min(calc(45 * var(--w)), calc(74 * var(--h)), 820px);
+            --object: min(calc(29 * var(--w)), calc(52 * var(--h)), 460px);
 
             grid-column: 1 / -1;
             grid-row: 2;
             justify-self: center;
             align-self: start;
-            margin-bottom: calc(-30 * var(--h));
         }
 
         .opening[data-page="production"] .about {
@@ -507,7 +483,6 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 
         .opening[data-page="production"] .statement {
             grid-column: 1 / span 3;
-            font-size: clamp(20px, min(calc(1.8 * var(--w)), calc(3.6 * var(--h))), 32px);
         }
 
         .opening[data-page="production"] .cue {
@@ -525,27 +500,23 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 
         .opening[data-page="effect"] .poster {
             grid-column: 1 / -1;
-            font-size: clamp(48px, min(calc(9.6 * var(--w)), calc(17 * var(--h))), 176px);
+            font-size: var(--type-poster);
         }
 
         .opening[data-page="effect"] .subject {
-            --object: min(calc(58 * var(--w)), calc(94 * var(--h)), 1120px);
+            --object: min(calc(42 * var(--w)), calc(68 * var(--h)), 620px);
 
             grid-column: 1 / span 8;
             grid-row: 2;
             align-self: start;
             /* The picture is empty over the plug for a quarter of its height */
-            margin: calc(var(--object) * -0.19) 0 calc(-30 * var(--h)) calc(-1 * var(--page-margin) - calc(1 * var(--w)));
+            margin: calc(var(--object) * -0.19) 0 calc(var(--object) * -0.19) calc(-1 * var(--page-margin) - calc(1 * var(--w)));
         }
 
         .opening[data-page="effect"] .about {
             grid-column: 9 / -1;
             grid-row: 2;
             align-self: end;
-        }
-
-        .opening:is([data-page="effect"], [data-page="testing"], [data-page="data"], [data-page="first-reply"]) .statement {
-            font-size: clamp(20px, min(calc(2 * var(--w)), calc(3.8 * var(--h))), 36px);
         }
     }
 
@@ -556,27 +527,6 @@ const { slug, summary, accent, alt, cue, links } = Astro.props
 
         .about {
             gap: 12px;
-        }
-    }
-
-    /* The object leaves with a pace of its own */
-    @supports (animation-timeline: scroll()) {
-        @media (min-width: 900px) {
-            :global(html:not([data-still])) .subject {
-                animation-name: subject-arrives, subject-leaves;
-                animation-duration: 1100ms, auto;
-                animation-timing-function: var(--ease-fluid), linear;
-                animation-fill-mode: both, both;
-                animation-timeline: auto, scroll(root);
-                animation-range: normal, 0px 110vh;
-            }
-        }
-    }
-
-    @keyframes subject-leaves {
-        to {
-            translate: 0 calc(-9 * var(--h));
-            rotate: 5deg;
         }
     }
 </style>

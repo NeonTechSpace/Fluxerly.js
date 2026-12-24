@@ -402,72 +402,32 @@ const inPlayground = current === "/playground"
             visibility 0ms linear var(--speed-normal);
     }
 
-    /* A closed bar only where the page is read by scrolling under it: in the docs, which paint it their own way, and on a
-       phone, where the name and the links fill the width. No backdrop blur, which would be drawn again on every frame of a
-       scroll */
+    /* Soft dark backdrop that keeps the header readable over content. It is dark enough on its own, without a
+       backdrop blur, which would be drawn again over the moving page on every frame of a scroll. The band stays
+       solid for the header's whole height, so nothing under the wordmark or the links reads through, and only
+       its reach below the header fades out */
     .site-header::before {
         content: "";
         position: absolute;
-        inset: 0;
+        inset: 0 0 -28px;
         z-index: -1;
         pointer-events: none;
-        background: var(--color-night);
+        background: linear-gradient(to bottom, var(--color-night), var(--color-night) calc(100% - 28px), rgb(4 5 26 / 0));
         opacity: 0;
         transition: opacity var(--speed-normal) var(--ease-out);
     }
 
-    :global(.docs) .site-header[data-over-content]::before {
+    .site-header[data-over-content]::before {
         opacity: 1;
     }
 
-    /* The islands, dark enough for their words over anything. Their names in a page transition hold them where they are while
-       the page under them changes */
-    .home,
-    .nav {
-        position: relative;
-        isolation: isolate;
-    }
-
-
+    /* Their names in a page transition hold the wordmark and the links where they are while the page under them changes */
     .home {
         view-transition-name: site-home;
     }
 
     .nav {
         view-transition-name: site-nav;
-    }
-
-    .home::before,
-    .nav::before {
-        content: "";
-        position: absolute;
-        inset: -9px -18px;
-        z-index: -1;
-        pointer-events: none;
-        background: rgb(4 5 26 / 0.94);
-        border-radius: var(--corner-large);
-        corner-shape: squircle;
-        box-shadow:
-            inset 0 1px 0 rgb(190 215 255 / 0.2),
-            0 14px 34px -16px rgb(0 0 0 / 0.9);
-        opacity: 0;
-        transform: scale(0.97);
-        transition:
-            opacity var(--speed-normal) var(--ease-out),
-            transform var(--speed-normal) var(--ease-fluid);
-    }
-
-    .nav::before {
-        inset: -4px -18px;
-    }
-
-    .site-header[data-over-content] :is(.home, .nav)::before {
-        opacity: 1;
-        transform: none;
-    }
-
-    :global(.docs) .site-header :is(.home, .nav)::before {
-        content: none;
     }
 
     /* Locked 1:1 to the top of the Hero sky during dive/resurface glides: already awake off-screen,

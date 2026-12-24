@@ -6,7 +6,7 @@ import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
 import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import PlaygroundIsland from "../islands/Playground"
-import { iconSrc, type IconName } from "../lib/art"
+import { iconSharpSet, iconSrc, type IconName } from "../lib/art"
 import { guide } from "../lib/links"
 import { iconSrcset } from "../islands/playground-presets"
 import {
@@ -379,7 +379,7 @@ const capabilityCards: readonly {
             <header class="guide-opening">
                 <div class="glow opening-glow" aria-hidden="true"></div>
                 <h2 class="scene-title" id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
-                <img class="opening-object" src={iconSrc("testing-flask", 640)} fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                <img class="opening-object" src={iconSrc("testing-flask", 640)} srcset={iconSharpSet("testing-flask")} sizes="360px" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
                 <div class="opening-words">
                     <p>
                         The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
@@ -395,12 +395,12 @@ const capabilityCards: readonly {
                     <h3>Choose a Bot or a Short Example</h3>
                     <p>Start with a single command or pick a complete project from the bot menu</p>
                 </div>
-                <!-- One long shelf, moved sideways by hand, wheel or keyboard. A bot's name opens it in the studio above -->
-                <div class="shelf" role="region" aria-label="Bots and Short Examples" tabindex="0">
+                <!-- All of them at once. A bot's name opens it in the studio above -->
+                <div class="shelf">
                     {
                         presetCards.map((preset) => (
                             <article class="shelf-item">
-                                <img src={iconSrc(preset.icon, 640)} srcset={iconSrcset(preset.icon)} sizes="(max-width: 899px) min(65vw, 264px), min(20vw, 308px)" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                                <img src={iconSrc(preset.icon, 640)} srcset={iconSrcset(preset.icon)} sizes="(max-width: 599px) 92px, 190px" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
                                 <h4>
                                     <a href={`#${preset.id}`}>{preset.title}</a>
                                 </h4>
@@ -585,7 +585,7 @@ const capabilityCards: readonly {
         grid-column: 2;
         grid-row: 1 / 3;
         justify-self: center;
-        width: clamp(300px, 34vw, 520px);
+        width: clamp(240px, 24vw, 360px);
         height: auto;
         transform: rotate(9deg);
     }
@@ -606,7 +606,7 @@ const capabilityCards: readonly {
         max-width: 62ch;
     }
 
-    /* Read and drawn, with its eight pictures, only once the reader comes near */
+    /* Read and drawn, with its pictures, only once the reader comes near */
     .shelf-scene {
         padding-top: clamp(96px, 16svh, 190px);
         content-visibility: auto;
@@ -627,20 +627,9 @@ const capabilityCards: readonly {
 
     .shelf {
         display: grid;
-        grid-auto-columns: clamp(250px, 23vw, 350px);
-        grid-auto-flow: column;
-        gap: clamp(24px, 3vw, 56px);
-        padding: 28px var(--inside) 26px;
-        overflow-x: auto;
-        overscroll-behavior-x: contain;
-        scroll-padding-inline: var(--inside);
-        scroll-snap-type: x proximity;
-        scrollbar-width: thin;
-        scrollbar-color: rgb(160 190 255 / 0.4) transparent;
-    }
-
-    .shelf:focus-visible {
-        outline-offset: -3px;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: clamp(44px, 4vw, 68px) clamp(24px, 3vw, 56px);
+        padding: 40px var(--inside) 26px;
     }
 
     .shelf-item {
@@ -648,17 +637,51 @@ const capabilityCards: readonly {
         align-content: start;
         justify-items: start;
         gap: 6px;
-        scroll-snap-align: start;
     }
 
     .shelf-item img {
-        justify-self: center;
-        width: 88%;
+        width: min(62%, 190px);
         height: auto;
         aspect-ratio: 1;
         object-fit: contain;
-        margin-bottom: 14px;
+        margin-bottom: 10px;
         transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    @media (max-width: 1099px) {
+        .shelf {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    /* A phone shows them as a list, the picture beside the name */
+    @media (max-width: 599px) {
+        .shelf {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 40px;
+        }
+
+        .shelf-item {
+            grid-template-columns: 92px minmax(0, 1fr);
+            gap: 0 18px;
+        }
+
+        .shelf-item img {
+            grid-row: 1 / span 2;
+            align-self: center;
+            width: 92px;
+            margin: 0;
+        }
+
+        .shelf-item h4 {
+            align-self: end;
+        }
+
+        .shelf-item > p,
+        .shelf-item > .guide-links {
+            grid-column: 1 / -1;
+            margin-top: 12px;
+        }
     }
 
     .shelf-item h4 {
@@ -755,17 +778,12 @@ const capabilityCards: readonly {
         .opening-object {
             grid-row: 2;
             justify-self: end;
-            width: min(66vw, 380px);
+            width: min(52vw, 280px);
             margin: 10px -6vw -6px 0;
         }
 
         .opening-words {
             grid-row: 3;
-        }
-
-        .shelf {
-            grid-auto-columns: min(74vw, 300px);
-            scroll-snap-type: x mandatory;
         }
 
         .steps {

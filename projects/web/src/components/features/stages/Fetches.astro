@@ -1,72 +1,257 @@
 ---
-// Callers who read one message at the same moment, the copy they may find and Fluxer behind it. The drawing under the sketch
-// shows five callers who share one request
-const callers = [96, 188, 280, 372, 464]
+// Three places and one event post: Fluxer has the edited post, the bot kept a copy from before the edit, and a member asks. What
+// is lit and what the bot answers follow the two choices, so the picture works before any script and in the Still mode. In
+// Motion a light runs the way the answer took
+import { iconSrc, type IconName } from "../../../lib/art"
+
+// A pair of choices is the read method and the age of the copy, in the order the demo lists them
+const fromCopy = "0/0 1/0"
+const fromFluxer = "0/1 2/0 2/1"
+const nothing = "1/1"
+
+const places: { id: string; icon: IconName; title: string; lit: string; lines: { when: string; text: string; note: string; tone: string }[] }[] = [
+    {
+        id: "fluxer",
+        icon: "announce-megaphone",
+        title: "The Post on Fluxer",
+        lit: fromFluxer,
+        lines: [
+            { when: `${fromCopy} ${nothing}`, text: "Doors at 7", note: "Edited, but nobody asked", tone: "ink" },
+            { when: fromFluxer, text: "Doors at 7", note: "Asked once", tone: "success" },
+        ],
+    },
+    {
+        id: "copy",
+        icon: "cache-disc",
+        title: "The Bot's Copy",
+        lit: `${fromCopy} ${fromFluxer}`,
+        lines: [
+            { when: fromCopy, text: "Doors at 6", note: "30 seconds old, kept for a minute", tone: "gold" },
+            { when: "0/1", text: "Doors at 7", note: "It had expired, so this replaced it", tone: "success" },
+            { when: nothing, text: "Expired", note: "2 minutes old, kept for a minute", tone: "faint" },
+            { when: "2/0 2/1", text: "Doors at 7", note: "Replaced by the fetch", tone: "success" },
+        ],
+    },
+    {
+        id: "answer",
+        icon: "neonflux-bot",
+        title: "The Bot's Answer to !doors",
+        lit: `${fromCopy} ${fromFluxer} ${nothing}`,
+        lines: [
+            { when: fromCopy, text: "Doors at 6", note: "The old time", tone: "gold" },
+            { when: fromFluxer, text: "Doors at 7", note: "The new time", tone: "success" },
+            { when: nothing, text: "No copy found", note: "The bot has to decide what to say", tone: "faint" },
+        ],
+    },
+]
+// The ways between them: from Fluxer to the copy, and from the copy to the answer
+const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
 ---
 
-<div class="reads" data-host>
-    <svg viewBox="0 0 1200 560" aria-hidden="true" focusable="false">
-        {callers.map((y) => (
-            <>
-                <path class="read" d={`M120 ${y}C320 ${y} 380 280 600 280`} />
-                <circle class="caller" cx="120" cy={y} r="13" />
-            </>
-        ))}
-        <path class="request" d="M600 280H1070" />
-        <circle class="copy" cx="600" cy="280" r="74" />
-        <circle class="fluxer" cx="1080" cy="280" r="30" />
-        <text x="600" y="396">Cache</text>
-        <text x="1080" y="352">Fluxer</text>
-        <text x="120" y="526">Callers</text>
-    </svg>
+<div class="story" aria-hidden="true">
+    {places.map((place, index) => (
+        <>
+            {index > 0 && (
+                <span class="way" data-way={index}>
+                    <i data-when={ways[index - 1]} />
+                </span>
+            )}
+            <div class="place" data-place={place.id}>
+                <span class="light" data-when={place.lit} />
+                <img src={iconSrc(place.icon, 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+                <span class="title">{place.title}</span>
+                <span class="lines">
+                    {place.lines.map((line) => (
+                        <span class="line" data-when={line.when} data-tone={line.tone}>
+                            <b>{line.text}</b>
+                            <small>{line.note}</small>
+                        </span>
+                    ))}
+                </span>
+            </div>
+        </>
+    ))}
 </div>
 
 <style>
-    .reads {
+    .story {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(36px, calc(6 * var(--w)), 110px) minmax(0, 1fr) clamp(36px, calc(6 * var(--w)), 110px) minmax(0, 1fr);
+        align-items: center;
+    }
+
+    .place {
         position: relative;
-        height: clamp(320px, calc(50 * var(--h)), 560px);
+        display: grid;
+        gap: 6px;
+        justify-items: center;
+        padding: 22px 16px 24px;
+        text-align: center;
+        background: var(--glass-fill);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
     }
 
-    svg {
+    /* A place that took part in the answer */
+    .light {
         position: absolute;
-        inset: 0;
+        inset: -1px;
+        border: 1px solid rgb(165 124 255 / 0.62);
+        border-radius: inherit;
+        corner-shape: squircle;
+        box-shadow: 0 0 34px -10px rgb(165 124 255 / 0.7);
+        pointer-events: none;
+    }
+
+    img {
+        width: 104px;
+        height: 104px;
+        object-fit: contain;
+    }
+
+    .title {
+        margin-top: 4px;
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        color: var(--color-muted);
+    }
+
+    /* Every line a place can say stands in the same spot, so nothing moves when the choice does */
+    .lines {
+        display: grid;
         width: 100%;
-        height: 100%;
-        fill: none;
     }
 
-    .reads[data-sketch="on"] svg {
-        display: none;
+    .line {
+        grid-area: 1 / 1;
+        display: grid;
+        gap: 4px;
+        align-content: start;
     }
 
-    .read {
-        stroke: rgb(165 124 255 / 0.5);
-        stroke-width: 3;
-    }
-
-    .request {
-        stroke: var(--color-cyan);
-        stroke-width: 5;
-    }
-
-    .caller {
-        fill: var(--color-violet);
-    }
-
-    .copy {
-        fill: rgb(70 227 239 / 0.12);
-        stroke: var(--color-cyan);
-        stroke-width: 4;
-    }
-
-    .fluxer {
-        fill: var(--color-cyan);
-    }
-
-    text {
+    b {
         font-size: var(--type-title);
         font-weight: var(--weight-semibold);
-        text-anchor: middle;
-        fill: var(--color-muted);
+        line-height: 1.25;
+        color: var(--color-ink);
+    }
+
+    .line[data-tone="gold"] b {
+        color: var(--color-gold);
+    }
+
+    .line[data-tone="success"] b {
+        color: var(--color-success);
+    }
+
+    .line[data-tone="faint"] b {
+        color: var(--color-faint);
+    }
+
+    small {
+        font-size: var(--type-small);
+        line-height: 1.4;
+        color: var(--color-muted);
+        text-wrap: balance;
+    }
+
+    .way {
+        position: relative;
+        height: 2px;
+        background: rgb(160 190 255 / 0.2);
+    }
+
+    .way i {
+        position: absolute;
+        inset: 0;
+        background: var(--color-violet);
+    }
+
+    .way i::after {
+        content: "";
+        position: absolute;
+        top: -5px;
+        left: calc(100% - 12px);
+        width: 12px;
+        height: 12px;
+        background: var(--color-violet-pale);
+        border-radius: 50%;
+        box-shadow: 0 0 14px 2px rgb(165 124 255 / 0.9);
+    }
+
+    /* The light runs again whenever a choice changes what is asked. From Fluxer it passes the copy on its way */
+    :global(html:not([data-still])) .story .way i::after {
+        animation: way-runs 620ms var(--ease-out) both;
+    }
+
+    :global(html:not([data-still]) .feature-demo:has([name="first"][value="0"]:checked):has([name="second"][value="1"]:checked)) .way i::after {
+        animation-name: way-runs-again;
+    }
+
+    :global(html:not([data-still]) .feature-demo:has([name="first"][value="2"]:checked)) .way i::after {
+        animation-name: way-runs-past;
+    }
+
+    :global(html:not([data-still]) .feature-demo:is(:has([name="first"][value="2"]:checked), :has([name="first"][value="0"]:checked):has([name="second"][value="1"]:checked))) .way[data-way="2"] i::after {
+        animation-delay: 620ms;
+    }
+
+    @keyframes way-runs {
+        from {
+            left: -6px;
+        }
+    }
+
+    @keyframes way-runs-again {
+        from {
+            left: -6px;
+        }
+    }
+
+    @keyframes way-runs-past {
+        from {
+            left: -6px;
+        }
+    }
+
+    /* From top to bottom on a phone, each place a row of its own */
+    @media (max-width: 799px) {
+        .story {
+            grid-template-columns: minmax(0, 1fr);
+            justify-items: stretch;
+        }
+
+        .way {
+            justify-self: center;
+            width: 2px;
+            height: 26px;
+        }
+
+        .way i::after {
+            top: calc(100% - 12px);
+            left: -5px;
+            animation: none !important;
+        }
+
+        .place {
+            grid-template-columns: 76px minmax(0, 1fr);
+            gap: 0 16px;
+            justify-items: start;
+            align-items: center;
+            padding: 14px 16px;
+            text-align: left;
+        }
+
+        img {
+            grid-row: 1 / span 2;
+            width: 76px;
+            height: 76px;
+        }
+
+        .title {
+            align-self: end;
+            margin: 0;
+        }
     }
 </style>

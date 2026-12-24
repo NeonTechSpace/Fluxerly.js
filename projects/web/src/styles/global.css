@@ -249,10 +249,11 @@
     --weight-medium: 500;
     --weight-semibold: 600;
     --weight-display: 650;
-    /* Scenes speak at poster size: one statement read in two seconds. Bound to the screen's height too, so a scene fits it */
-    --type-statement: clamp(24px, min(2.7vw, 4.8svh) / var(--page-zoom, 1), 44px);
-    --type-scene: clamp(40px, min(6.2vw, 11.5svh) / var(--page-zoom, 1), 112px);
-    --type-poster: clamp(48px, min(8.6vw, 15svh) / var(--page-zoom, 1), 156px);
+    /* The titles of the pages beside the homepage. Large enough to open a page, and small enough to read at arm's length on a
+       wide screen, which zooms the page as well */
+    --type-statement: clamp(19px, min(1.5vw, 3svh) / var(--page-zoom, 1), 25px);
+    --type-scene: clamp(32px, min(3.2vw, 6.4svh) / var(--page-zoom, 1), 54px);
+    --type-poster: clamp(40px, min(4.9vw, 9svh) / var(--page-zoom, 1), 84px);
     --weight-poster: 720;
     --tracking-poster: -0.042em;
     --corner-small: 6px;

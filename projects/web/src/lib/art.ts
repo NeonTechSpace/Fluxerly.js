@@ -141,7 +141,26 @@ export type IconName =
     | "errors-beacon"
 
 export const iconSrc = (name: IconName, width: 160 | 320 | 640) => `/art/icons/${name}-${width}.webp`
-export const iconAvifSrc = (slug: string, size: 160 | 320 | 640): string => `/art/icons/${slug}-${size}.avif`
+
+// The objects that stand larger than 280 px, which scripts/prepare-art.mjs also cuts nearly twice as fine
+const sharpIcons: ReadonlySet<IconName> = new Set<IconName>([
+    "first-reply-radio",
+    "effect-plug",
+    "results-signpost",
+    "commands-key",
+    "logs-scroll",
+    "testing-flask",
+    "production-server",
+    "data-database",
+    "api-book",
+    "toolbox",
+    "neonflux-bot",
+    "sdk-package",
+    "messages-plane",
+])
+/** The files of an object that may stand large, for a picture that says how wide it stands. Nothing where one file is enough */
+export const iconSharpSet = (name: IconName) => (sharpIcons.has(name) ? `${iconSrc(name, 640)} 640w, /art/icons/${name}-1200.webp 1200w` : undefined)
+export const iconAvifSrc = (slug: string, size: 160 | 320 | 640 | 1200): string => `/art/icons/${slug}-${size}.avif`
 
 // Minimal 1x1 AVIF image used once to detect browser AVIF decoding support for WebGL and JS image loaders
 const avifProbe =

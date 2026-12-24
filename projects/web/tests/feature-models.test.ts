@@ -15,7 +15,6 @@ import { commands, orThrow } from "../../sdk/dist/index.js"
 import { automaticShardPlan, checkSnapshot, guildShardId } from "../../sdk/dist/internal/sharding.js"
 import { createTestBot, createTestClient } from "../../sdk/dist/testing.js"
 import { offered, quotedWords, readLine } from "../src/components/features/models/command-line.ts"
-import { requestsFor, type Method } from "../src/components/features/models/fetches.ts"
 import { createGate, pass, press, retryAfterSeconds, waitRecord } from "../src/components/features/models/gate.ts"
 import { createdLine, filesOf } from "../src/components/features/models/init-output.ts"
 import { communityIds, resumes, shardCount, shardOf } from "../src/components/features/models/shards.ts"
@@ -35,7 +34,7 @@ test("the command line shows the parts and the reply the router gives for the sa
         },
     })
     await bot.ready()
-    const more = ["!greet", "!Greet Ada", "! greet Ada", "!greet 'Ada Lovelace'", "!greet Ada's", '!greet "Ada', '!greet ""', "!remind", "!remind 10m", "!remind 2h Tea", "!remind 90s  two   words", "!remind 1h Tea", "!remind 1h1ms Tea", "!remind 10 Tea", "!nope", "!", "hello", '!greet a"b c"', "!remind 5m 'It is' ready"]
+    const more = ["!greet", "!Greet Luna", "! greet Luna", "!greet 'Luna Wave'", "!greet Luna's", '!greet "Luna', '!greet ""', "!remind", "!remind 10m", "!remind 2h Tea", "!remind 90s  two   words", "!remind 1h Tea", "!remind 1h1ms Tea", "!remind 10 Tea", "!nope", "!", "hello", '!greet a"b c"', "!remind 5m 'It is' ready"]
     for (const message of [...offered, ...more]) {
         const line = readLine(message)
         const [reply] = await bot.say(message)
@@ -125,25 +124,6 @@ test("the sky opens as many shards as automatic sharding and puts every communit
     for (const seconds of [1, 15, 59, 60, 90]) {
         const saved = { sessionId: "demo", sequence: 1, savedAt: 0, resumeUrl: "wss://gateway.example", totalShards: 1 }
         assert.equal(resumes(seconds), "snapshot" in checkSnapshot(saved, saved.resumeUrl, 1, seconds * 1_000))
-    }
-})
-
-test("callers who read one message at the same moment cost as many requests as the model draws", async () => {
-    const methods = { "Cache First": "getOrFetch", "Cache Only": "get", "Always Fetch": "fetch" } as const
-    for (const method of Object.keys(methods) as Method[]) {
-        for (const fresh of [true, false]) {
-            for (const callers of [1, 5, 20]) {
-                await using bot = createTestClient({ clock: "manual", cache: { messages: { maxAgeMs: 60_000 } } })
-                const message = bot.fixtures.message()
-                const reference = { id: message.id, channelId: message.channel_id }
-                const remote = bot.rest.respond("GET /channels/:id/messages/:id", { body: message })
-                orThrow(await bot.client.messages.fetch(reference))
-                await bot.advance(fresh ? 30_000 : 120_000)
-                const before = remote.requests().length
-                await Promise.all(Array.from({ length: callers }, async () => bot.client.messages[methods[method]](reference)))
-                assert.equal(remote.requests().length - before, requestsFor(method, fresh, callers), `${method}, ${fresh ? "fresh" : "expired"}, ${callers}`)
-            }
-        }
     }
 })
 

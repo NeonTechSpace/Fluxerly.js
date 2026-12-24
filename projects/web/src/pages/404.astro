@@ -5,7 +5,7 @@
 // part loads on the first touch and never in the Still mode. Search engines skip the page
 import { BookOpenIcon } from "../lib/icons-ssr"
 import Site from "../layouts/Site.astro"
-import { iconSrc } from "../lib/art"
+import { iconSharpSet, iconSrc } from "../lib/art"
 import { links } from "../lib/links"
 ---
 
@@ -45,7 +45,7 @@ import { links } from "../lib/links"
             <span class="stop" style="--x: 76%; --y: 62%" aria-hidden="true" data-stop>02</span>
             <span class="stop" style="--x: 24%; --y: 88%" aria-hidden="true" data-stop>03</span>
             <div class="plane" data-plane-start>
-                <img src={iconSrc("messages-plane", 640)} alt="" width="640" height="640" fetchpriority="high" draggable="false" data-plane />
+                <img src={iconSrc("messages-plane", 640)} srcset={iconSharpSet("messages-plane")} sizes="460px" alt="" width="640" height="640" fetchpriority="high" draggable="false" data-plane />
             </div>
             <button class="guide" type="button" data-plane-start>Guide the Plane Home</button>
             <p class="plane-said" role="status" data-plane-said></p>
@@ -108,7 +108,7 @@ import { links } from "../lib/links"
            footer, and this is its height before that */
         --header: 76px;
         --footer: 100px;
-        --plane: clamp(240px, min(42vw, 62svh / var(--page-zoom, 1)), 620px);
+        --plane: clamp(220px, min(30vw, 48svh / var(--page-zoom, 1)), 460px);
 
         position: relative;
         isolation: isolate;
@@ -150,7 +150,7 @@ import { links } from "../lib/links"
     .lost-title {
         max-width: 5.4em;
         margin: 0;
-        font-size: clamp(54px, min(8.8vw, 16svh / var(--page-zoom, 1)), 168px);
+        font-size: clamp(48px, min(6vw, 11.5svh / var(--page-zoom, 1)), 108px);
         font-weight: var(--weight-poster);
         line-height: 0.9;
         letter-spacing: var(--tracking-poster);
@@ -433,7 +433,7 @@ import { links } from "../lib/links"
         }
 
         .lost-title {
-            font-size: clamp(44px, min(15vw, 11svh), 104px);
+            font-size: clamp(40px, min(12vw, 9svh), 80px);
         }
 
         .words .lead {

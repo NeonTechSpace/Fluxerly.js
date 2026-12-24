@@ -2,7 +2,7 @@
 // Parameters as a definition list: the name, then its summary and type
 import type { Parameter } from "../../../lib/reference"
 import { leadParagraphs } from "../../../lib/paragraphs"
-import { documentedFields, fitted, narrowTypeWidth, typeHtml } from "../../../lib/reference-format"
+import { documentedFields, typeBeside } from "../../../lib/reference-format"
 import Code from "../Code.astro"
 import Md from "./Md.astro"
 import Members from "./Members.astro"
@@ -19,6 +19,7 @@ const { parameters } = Astro.props
         parameters.map((parameter) => {
             // An options object whose fields are documented lists them instead of printing one long type
             const fields = documentedFields(parameter.t)
+            const type = typeBeside(parameter.t)
             return (
                 <div class="ref-row">
                     <dt>
@@ -28,7 +29,7 @@ const { parameters } = Astro.props
                     <dd>
                         {" "}
                         <Md md={leadParagraphs(parameter.d)} class="ref-summary" />
-                        {!fields && <pre class="ref-type"><code set:html={fitted((width) => typeHtml(parameter.t, width), narrowTypeWidth)} /></pre>}
+                        {!fields && <pre class:list={["ref-type", { "ref-type-block": type.block }]}><code set:html={type.html} /></pre>}
                         {parameter.dv && <p class="ref-note">Default <Code text={parameter.dv} /></p>}
                         {fields && <Members members={fields} nested />}
                     </dd>

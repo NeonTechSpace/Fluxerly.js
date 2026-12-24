@@ -30,15 +30,8 @@ const stops = {
 <FeaturePage slug="data" companionAlt="A database of stacked glass discs holding starry water" {stops} cue="try-it">
     <Fragment slot="title"><span class="line hi">Read and</span> <span class="line hi">Cache</span> <span class="line">Messages</span></Fragment>
 
-    <FeatureDemo slug="data" {accent} light="teal" act="fetches">
+    <FeatureDemo slug="data" {accent} light="teal">
         <Fetches slot="stage" />
-        <div class="moving-only" slot="hands" role="group" aria-label="Callers at the Same Moment">
-            <button class="act-button" type="button" data-callers="1" aria-pressed="false">1 Caller</button>
-            <button class="act-button" type="button" data-callers="5" aria-pressed="true">5 Callers</button>
-            <button class="act-button" type="button" data-callers="20" aria-pressed="false">20 Callers</button>
-            <button class="act-button" type="button" data-main data-read>Read Again</button>
-            <p class="told" role="status" data-told>5 callers at the same moment, 0 requests</p>
-        </div>
     </FeatureDemo>
 
     <Tower>

@@ -21,7 +21,7 @@ test("!ping and !greet reply", async (t) => {
     await testBot.ready()
 
     const ping = await testBot.say("!ping")
-    const greet = await testBot.say("!greet Ada Lovelace")
+    const greet = await testBot.say("!greet Luna Wave")
     assert.deepEqual(testBot.failures(), [])
     assert.deepEqual(reported, [])
     assert.deepEqual(
@@ -31,7 +31,7 @@ test("!ping and !greet reply", async (t) => {
     // The name argument takes the rest of the message
     assert.deepEqual(
         greet.map((message) => message.content),
-        ["Hello, Ada Lovelace!"],
+        ["Hello, Luna Wave!"],
     )
 })
 
@@ -42,7 +42,7 @@ test("!greet waits for its five-second cooldown", async (t) => {
     t.after(() => testBot.shutdown())
     await testBot.ready()
 
-    await testBot.say("!greet Ada")
+    await testBot.say("!greet Luna")
     // The second greeting comes during the cooldown, so the bot answers with the cooldown instead
     const early = await testBot.say("!greet Grace")
     await testBot.advance(5_000)

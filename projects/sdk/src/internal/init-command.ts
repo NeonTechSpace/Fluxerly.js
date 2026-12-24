@@ -583,7 +583,7 @@ function nextSteps(
         tickets: "!ticket",
         "reaction-roles": ":react 100 ✅",
         starter: "!ping",
-        "small-bot": "!greet Ada",
+        "small-bot": "!greet Luna",
         moderation: "!clear 1",
     }
     const botFile = template === "js" ? "bot.js" : "bot.ts"

@@ -24,7 +24,7 @@ test("!ping and !greet reply", async () => {
                 const testBot = yield* createReportingBot(reported)
                 yield* testBot.ready()
                 const ping = yield* testBot.say("!ping")
-                const greet = yield* testBot.say("!greet Ada Lovelace")
+                const greet = yield* testBot.say("!greet Luna Wave")
                 return { ping, greet, failures: testBot.failures() }
             }),
         ),
@@ -39,7 +39,7 @@ test("!ping and !greet reply", async () => {
     // The name argument takes the rest of the message
     assert.deepEqual(
         greet.map((message) => message.content),
-        ["Hello, Ada Lovelace!"],
+        ["Hello, Luna Wave!"],
     )
 })
 
@@ -51,7 +51,7 @@ test("!greet waits for its five-second cooldown", async () => {
             Effect.gen(function* () {
                 const testBot = yield* createReportingBot(reported)
                 yield* testBot.ready()
-                yield* testBot.say("!greet Ada")
+                yield* testBot.say("!greet Luna")
                 // The second greeting comes during the cooldown, so the bot answers with the cooldown instead
                 const early = yield* testBot.say("!greet Grace")
                 yield* TestClock.adjust("5 seconds")

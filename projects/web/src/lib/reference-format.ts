@@ -459,6 +459,15 @@ export function fitted(print: (width: number) => string, narrow = narrowWidth): 
 
 export const typeHtml = (type: Type, width = typeWidth) => render(typePieces(type), width)
 
+/** What stands beside a name. One line fits the column next to it. Several lines need the whole width, or they would wrap out of
+ * their indentation, so they get a panel of their own */
+export function beside(print: (width: number) => string): { html: string; block: boolean } {
+    const block = print(typeWidth).includes("\n")
+    return { html: fitted(print, block ? narrowWidth : narrowTypeWidth), block }
+}
+
+export const typeBeside = (type: Type) => beside((width) => typeHtml(type, width))
+
 export function signatureHtml(signature: Signature, name: string, options: { isConstructor?: boolean; isStatic?: boolean } = {}, width = signatureWidth): string {
     const prefix = [...(options.isStatic ? [text("static ", "k")] : []), ...(options.isConstructor ? [text("new ", "k")] : [])]
     return render(signaturePieces(signature, name, prefix), width)

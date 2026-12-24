@@ -533,7 +533,7 @@
 /* The header is the raised plane. Scoped to the docs, where a page is read by scrolling under it */
 body.docs .site-header::before {
     inset: 0;
-    background: rgb(9 12 38 / 0.9);
+    background: rgb(10 13 40);
     mask-image: none;
     box-shadow:
         0 1px 0 rgb(190 215 255 / 0.08),

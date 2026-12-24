@@ -411,7 +411,7 @@ export const conversationTest = Effect.scoped(
 
         yield* bot.emit("MESSAGE_CREATE", bot.fixtures.message({ content: "!name" }))
         const question = yield* questions.next()
-        const replies = yield* bot.say("Ada")
+        const replies = yield* bot.say("Luna")
         return {
             question: (question.body as { content?: unknown }).content,
             replies: replies.map((message) => message.content),
@@ -422,7 +422,7 @@ export const conversationTest = Effect.scoped(
 test("!name asks for a name and greets the answer", async () => {
     assert.deepEqual(await Effect.runPromise(conversationTest), {
         question: "What name should the bot use?",
-        replies: ["Hello, Ada!"],
+        replies: ["Hello, Luna!"],
     })
 })
 ```

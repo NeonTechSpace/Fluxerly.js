@@ -22,7 +22,12 @@ Every page:
 - The Motion and Still modes with the wave switch in the header, and a first visit that learns about it
 - The cyan, violet and gold palette, the Outfit typeface and self-hosted JetBrains Mono (`public/fonts/jetbrains-mono.woff2`)
 
-The feature pages open with one large painted object and a title in poster type (`--type-poster`), and each has a working model to play with
+The feature pages:
+
+- Each opens in its own composition of one painted object and a title (`--type-poster`), and has a working model that explains itself without its text
+- Sizes stay comfortable on a wide 4K screen, which also zooms the page (`--page-zoom`). A title there is never more than about 84 px, and an object never more than about 600 px
+- A picture is never shown larger than its file. `iconSharpSet` and `iconAvifSrc(name, 1200)` in [art.ts](/projects/web/src/lib/art.ts) give the finer files, and the parts of a moving icon come in a fine size as well
+- Choices and examples are all in view. Nothing needs a sideways scroll with a mouse
 
 ## Use the shared values
 

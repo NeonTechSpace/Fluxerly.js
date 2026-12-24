@@ -1,17 +1,30 @@
 ---
-// The steps of a page as the discs of its tower. The tower stands beside the steps, and the disc of the step that is being
-// read lights up, see src/acts/tower.ts
-import { iconSrc } from "../../../lib/art"
+// The steps of a page as the discs of its tower. The tower stands beside the steps in its painted parts, and the disc of the
+// step that is being read lights up while the others rest, see src/acts/tower.ts
+import iconParts from "../../../lib/icon-parts.json"
 
-const src = iconSrc("data-database", 640)
-const discs = [0, 1, 2, 3, 4]
+const { pieces } = iconParts["data-database"]
+// From the top down, one disc for each step, and the last step has the base
+const floors = ["top", "second", "third", "bottom", "base"]
+const nameOf = (src: string) => src.slice(src.lastIndexOf("/") + 1, -".webp".length)
+const pct = (share: number) => `${(share * 100).toFixed(3)}%`
 ---
 
 <div class="tower" data-act="tower" data-act-media="(min-width: 900px)">
     <div class="stand" aria-hidden="true">
-        <span class="discs" data-discs>
-            <img class="whole" {src} alt="" width="640" height="640" loading="lazy" decoding="async" />
-            {discs.map((disc) => <img class="disc" {src} alt="" width="640" height="640" loading="lazy" decoding="async" style={`--at: ${disc}`} data-disc />)}
+        <span class="discs">
+            {pieces.map((piece) => (
+                <img
+                    src={piece.src.replace(".webp", "-fine.webp")}
+                    alt=""
+                    width={Math.round(piece.width * 1200)}
+                    height={Math.round(piece.height * 1200)}
+                    loading="lazy"
+                    decoding="async"
+                    style={`left: ${pct(piece.left)}; top: ${pct(piece.top)}; width: ${pct(piece.width)}; height: ${pct(piece.height)}`}
+                    data-floor={floors.includes(nameOf(piece.src)) ? floors.indexOf(nameOf(piece.src)) : undefined}
+                />
+            ))}
         </span>
     </div>
     <div class="floors"><slot /></div>
@@ -33,23 +46,10 @@ const discs = [0, 1, 2, 3, 4]
         display: block;
     }
 
-    img {
-        width: 100%;
-        max-width: none;
-        height: auto;
-        aspect-ratio: 1;
-        object-fit: contain;
-    }
-
-    .disc {
-        --top: calc(var(--at) * 19.6%);
-
+    .discs img {
         position: absolute;
-        inset: 0;
-        opacity: 0;
-        mask-image: linear-gradient(to bottom, transparent calc(var(--top) + 0.5%), #000 calc(var(--top) + 3%), #000 calc(var(--top) + 19%), transparent calc(var(--top) + 22%));
-        transition:
-            opacity var(--speed-slow) var(--ease-out);
+        max-width: none;
+        transition: filter 600ms var(--ease-out);
     }
 
     @media (min-width: 900px) {
@@ -57,29 +57,32 @@ const discs = [0, 1, 2, 3, 4]
             position: absolute;
             top: 0;
             bottom: 0;
-            left: 0;
+            left: var(--frame-inline);
             display: block;
-            width: 40%;
+            width: calc((100% - 2 * var(--frame-inline)) * 0.31);
             pointer-events: none;
         }
 
-        /* Half of it stands outside the screen, so it reads as part of the room */
         .discs {
-            --size: min(calc(62 * var(--w)), calc(104 * var(--h)), 1100px);
+            --size: min(100%, calc(58 * var(--h)), 460px);
 
             position: sticky;
-            top: calc((var(--screen) - var(--size)) / 2 + 24px);
+            top: calc((var(--screen) - min(58 * var(--h), 460px)) / 2 + 24px);
             width: var(--size);
-            margin-left: calc(var(--size) * -0.36);
+            aspect-ratio: 1;
+            margin-inline: auto;
         }
 
-        .tower[data-act-live] .whole {
-            opacity: 0.34;
-            transition: opacity var(--speed-slow) var(--ease-out);
+        .tower[data-act-live] .discs img[data-floor] {
+            filter: brightness(0.42) saturate(0.8);
         }
 
-        .tower[data-act-live] .disc[data-out] {
-            opacity: 1;
+        .tower[data-act-live] .discs img[data-floor][data-lit] {
+            filter: none;
         }
+    }
+
+    :global(html[data-still]) .discs img {
+        transition: none;
     }
 </style>

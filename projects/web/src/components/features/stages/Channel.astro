@@ -1,7 +1,7 @@
 ---
 // The first reply as a channel: What the member sends, the radio that listens for one prefix and what comes back. Each choice
 // shows its own state without script, see the data-when rules in feature-pages.css
-import { iconSrc } from "../../../lib/art"
+import { iconSharpSet, iconSrc } from "../../../lib/art"
 ---
 
 <div class="channel" aria-hidden="true">
@@ -13,7 +13,7 @@ import { iconSrc } from "../../../lib/art"
     <div class="radio" data-radio>
         <i class="wave" data-wave></i>
         <i class="wave" data-wave></i>
-        <img src={iconSrc("first-reply-radio", 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+        <img src={iconSrc("first-reply-radio", 640)} srcset={iconSharpSet("first-reply-radio")} sizes="300px" alt="" width="640" height="640" loading="lazy" decoding="async" />
         <span class="listens" data-when="0/0 0/1">!</span>
         <span class="listens" data-when="1/0 1/1">?</span>
     </div>
@@ -27,7 +27,7 @@ import { iconSrc } from "../../../lib/art"
 <style>
     .channel {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(118px, min(calc(32 * var(--w)), calc(46 * var(--h))), 480px) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr) clamp(118px, min(calc(21 * var(--w)), calc(34 * var(--h))), 300px) minmax(0, 1fr);
         align-items: center;
         justify-items: center;
     }
@@ -58,7 +58,7 @@ import { iconSrc } from "../../../lib/art"
         grid-row: 2;
         padding: 0.34em 0.7em 0.4em;
         font-family: var(--font-mono);
-        font-size: clamp(20px, min(calc(4.6 * var(--w)), calc(9 * var(--h))), 76px);
+        font-size: clamp(20px, min(calc(2.7 * var(--w)), calc(5.4 * var(--h))), 44px);
         font-weight: var(--weight-semibold);
         line-height: 1.1;
         letter-spacing: -0.03em;
@@ -78,7 +78,7 @@ import { iconSrc } from "../../../lib/art"
     .silent {
         padding-inline: 0.2em;
         font-family: var(--font-sans);
-        font-size: clamp(18px, min(calc(2.8 * var(--w)), calc(5.4 * var(--h))), 44px);
+        font-size: clamp(18px, min(calc(1.8 * var(--w)), calc(3.6 * var(--h))), 28px);
         color: var(--color-faint);
         background: none;
     }
@@ -106,7 +106,7 @@ import { iconSrc } from "../../../lib/art"
         width: 31.5%;
         aspect-ratio: 1.24;
         font-family: var(--font-mono);
-        font-size: clamp(28px, min(calc(8.6 * var(--w)), calc(12.4 * var(--h))), 124px);
+        font-size: clamp(28px, min(calc(4.6 * var(--w)), calc(7.4 * var(--h))), 72px);
         font-weight: var(--weight-display);
         line-height: 1;
         color: var(--color-cyan-light);

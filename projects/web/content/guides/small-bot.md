@@ -35,7 +35,7 @@ Without `WELCOME_CHANNEL_ID`, the live bot prints a note at startup and runs eve
 
 - Send `!help` to list the commands
 - Send `!ping` to get **Pong!**
-- Send `!greet Ada Lovelace` to get **Hello, Ada Lovelace!**
+- Send `!greet Luna Wave` to get **Hello, Luna Wave!**
 - Send `!greet` alone to see what is missing and how to use the command
 - Send `!announce Movie night on Friday` to post an announcement card. Only members who can manage messages may use it
 - A new member joining the community gets a welcome message in the configured channel

@@ -1,10 +1,12 @@
 ---
 // An icon found in space where it means something, one of the conductor's companions. It floats
 // slowly and drifts a little slower than the page scrolls
-import { iconSrc, type IconName } from "../../lib/art"
+import { iconSharpSet, iconSrc, type IconName } from "../../lib/art"
 import iconParts from "../../lib/icon-parts.json"
 
 interface IconPartSet {
+    // How many pixels wide the whole icon is in its parts
+    size: number
     shadow: string
     shadowRoom: number
     pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number } }[]
@@ -41,11 +43,11 @@ const place = (piece: IconPartSet["pieces"][number]) => {
 }
 ---
 
-<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts ? "" : undefined} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
+<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
     <!-- Each moving layer carries no filter of its own. Its shadowed art inside is painted once,
          so the floating and drifting never redraw a blur on any frame -->
     <span class="float" data-whole>
-        <img class="whole" src={iconSrc(name, 640)} alt={alt} width="640" height="640" loading={eager ? "eager" : "lazy"} fetchpriority={eager ? "high" : "low"} decoding="async" />
+        <img class="whole" src={iconSrc(name, 640)} srcset={size > 280 ? iconSharpSet(name) : undefined} sizes={size > 280 && iconSharpSet(name) ? `min(${size}px, 90vw)` : undefined} alt={alt} width="640" height="640" loading={eager ? "eager" : "lazy"} fetchpriority={eager ? "high" : "low"} decoding="async" />
         {
             parts && (
                 <span class="parts" aria-hidden="true">
@@ -71,7 +73,13 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         if (figure.dataset.partsLoading !== undefined || !moving()) return
         figure.dataset.partsLoading = ""
         const pictures = [...figure.querySelectorAll<HTMLImageElement>(".parts img")]
-        for (const picture of pictures) picture.src = picture.dataset.src ?? ""
+        // Each part comes in two sizes. The finer one is for where the icon covers clearly more pixels than the other one has
+        const covers = figure.getBoundingClientRect().width * window.devicePixelRatio
+        const fine = covers > Number(figure.dataset.parts) * 1.15
+        for (const picture of pictures) {
+            const src = picture.dataset.src ?? ""
+            picture.src = fine && picture.classList.contains("part") ? src.replace(".webp", "-fine.webp") : src
+        }
         Promise.all(pictures.map((picture) => picture.decode()))
             .then(() => (figure.dataset.live = ""))
             .catch((reason) => console.warn("An icon stays whole:", reason))
