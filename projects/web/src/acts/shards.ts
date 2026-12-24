@@ -86,6 +86,7 @@ export function mount(section: HTMLElement) {
         if (!shard || shard.away !== undefined) return
         shard.away = 0
         shard.waiting = 0
+        section.toggleAttribute("data-running", true)
         say(told, `Shard ${index} is stopped. The other shards keep receiving events`)
     }
     const come = (index: number) => {
@@ -94,6 +95,7 @@ export function mount(section: HTMLElement) {
         const resumed = resumes(age)
         shard.away = undefined
         shard.back = 1
+        section.toggleAttribute("data-running", shards.some(({ away }) => away !== undefined))
         shard.color = resumed ? (index % 2 ? "violet" : "cyan") : "gold"
         if (resumed) for (let count = 0; count < shard.waiting; count++) sparks.push({ shard: index, at: -count * 0.07, speed: 1.1, color: "ink" })
         shard.waiting = 0
@@ -239,6 +241,7 @@ export function mount(section: HTMLElement) {
     return () => {
         ended.abort()
         end()
+        section.removeAttribute("data-running")
         say(total, before.total ?? "")
         say(told, before.told ?? "")
     }

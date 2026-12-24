@@ -64,11 +64,11 @@ const others = [
     .onward::before {
         content: "";
         position: absolute;
-        inset: calc(-20 * var(--h)) 0 -160px;
+        inset: calc(-20 * var(--h)) 0 0;
         z-index: -2;
         pointer-events: none;
         background: radial-gradient(56% 58% at 78% 46%, rgb(var(--tint) / 0.4), rgb(var(--tint) / 0.1) 48%, transparent 72%);
-        mask-image: linear-gradient(to bottom, transparent, #000 calc(26 * var(--h)), #000 calc(100% - 160px), transparent);
+        mask-image: linear-gradient(to bottom, transparent, #000 calc(26 * var(--h)), #000 55%, transparent 92%);
     }
 
     .next-label {

@@ -66,6 +66,15 @@ const templates: Template[] = ["ts", "js", "effect"]
 </section>
 
 <style>
+    /* The verdict waits in the background until what happens on the stage has come to its end */
+    .outcomes {
+        transition: opacity var(--speed-slow) var(--ease-out);
+    }
+
+    .feature-demo[data-running] .outcomes {
+        opacity: 0.28;
+    }
+
     .feature-demo {
         display: grid;
         gap: clamp(24px, calc(4 * var(--h)), 44px) clamp(28px, calc(5 * var(--w)), 96px);
@@ -267,13 +276,22 @@ const templates: Template[] = ["ts", "js", "effect"]
         border-right: 0;
     }
 
-    .feature-demo[data-page="cli"] pre :global(.typing)::after {
+    .feature-demo[data-page="cli"] pre :global(.untyped) {
+        visibility: hidden;
+    }
+
+    /* The caret stands beside the last letter and takes no room of its own */
+    .feature-demo[data-page="cli"] pre :global(.typing i) {
+        position: relative;
+    }
+
+    .feature-demo[data-page="cli"] pre :global(.typing i)::after {
         content: "";
-        display: inline-block;
+        position: absolute;
+        bottom: -0.1em;
+        left: 0.08em;
         width: 0.55em;
         height: 1.05em;
-        margin-left: 0.08em;
-        vertical-align: -0.16em;
         background: var(--color-gold);
     }
 

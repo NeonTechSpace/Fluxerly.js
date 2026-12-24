@@ -1,4 +1,5 @@
-// The starter command, typed. The full command stays in the HTML and keeps its room, and a twin above it grows letter by letter
+// The starter command, typed. The full command stays in the HTML and keeps its room, and a twin above it is uncovered letter by
+// letter. The twin holds every letter from the start, so a word never begins on one line and hops to the next
 import { whenSeen } from "../components/features/models/stage"
 
 export function mount(section: HTMLElement) {
@@ -25,13 +26,20 @@ export function mount(section: HTMLElement) {
         twin = document.createElement("span")
         twin.className = "typing"
         twin.setAttribute("aria-hidden", "true")
+        const shown = document.createElement("span")
+        const caret = document.createElement("i")
+        const hidden = document.createElement("span")
+        hidden.className = "untyped"
+        hidden.textContent = text
+        twin.append(shown, caret, hidden)
         typed.parentElement!.append(twin)
         typed.style.opacity = "0"
         outcome.dataset.typing = ""
         const start = performance.now()
         const step = (at: number) => {
             const letters = Math.floor((at - start) / 17)
-            twin!.textContent = text.slice(0, letters)
+            shown.textContent = text.slice(0, letters)
+            hidden.textContent = text.slice(letters)
             if (letters < text.length) frame = requestAnimationFrame(step)
             else rest = window.setTimeout(clear, 260)
         }

@@ -49,6 +49,12 @@ const first = readLine(offered[0])
             const made = document.createElement("span")
             made.className = className
             made.textContent = text
+            return scoped(made)
+        }
+        // The styles of this component only reach elements that carry its mark, which the build puts on the ones it writes
+        const mark = list.getAttributeNames().find((name) => name.startsWith("data-astro-cid"))
+        const scoped = <E extends HTMLElement>(made: E) => {
+            if (mark) made.setAttribute(mark, "")
             return made
         }
 
@@ -56,7 +62,7 @@ const first = readLine(offered[0])
             const before = list.children.length
             list.replaceChildren(
                 ...parts.map((part) => {
-                    const item = document.createElement("li")
+                    const item = scoped(document.createElement("li"))
                     item.className = "part"
                     item.dataset.kind = part.kind
                     if (part.refused) item.dataset.refused = ""

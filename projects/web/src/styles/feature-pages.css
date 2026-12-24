@@ -88,7 +88,7 @@
 .step .keeps {
     --keep: 220px;
 
-    margin-top: 28px;
+    margin-top: 44px;
     pointer-events: none;
 }
 
@@ -219,7 +219,7 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 
 @container (min-width: 680px) {
     .step .pair {
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
     }
 }
 
@@ -294,6 +294,11 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 
     .step[data-layout="strip"] .step-title {
         grid-column: 1 / span 10;
+        grid-row: 1;
+    }
+
+    .step[data-layout="strip"]:has(.keeps) .step-title {
+        grid-column: 1 / span 8;
     }
 
     .step[data-layout="strip"] .passages > * {

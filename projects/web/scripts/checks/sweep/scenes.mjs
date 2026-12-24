@@ -12,7 +12,10 @@ export function watchShifts() {
             if (entry.hadRecentInput || entry.value < 0.001) continue
             const source = entry.sources?.[0]?.node
             const element = source?.nodeType === 1 ? source : source?.parentElement
-            window.shifts.push({ value: entry.value, by: element ? `${element.tagName.toLowerCase()}.${String(element.className?.baseVal ?? element.className).split(" ")[0]}` : "unknown" })
+            const box = entry.sources?.[0]?.previousRect
+            // An element that is gone by now leaves only its place
+            const place = box ? `something gone, ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.left)},${Math.round(box.top + scrollY)}` : "unknown"
+            window.shifts.push({ value: entry.value, by: element ? `${element.tagName.toLowerCase()}.${String(element.className?.baseVal ?? element.className).split(" ")[0]}` : place })
         }
     }).observe({ type: "layout-shift", buffered: true })
 }
@@ -132,6 +135,9 @@ export function registerScenesPart(ctx) {
                         return total > 0.02 ? [`the page shifts by ${total.toFixed(3)}, most at ${window.shifts.sort((a, b) => b.value - a.value)[0].by}`] : []
                     }))
                         report(problem, name)
+                    // The walk ends at the footer, where the conductor sees every reader off
+                    const seenOff = await page.evaluate(() => document.querySelector(".sea-floor .ending")?.getBoundingClientRect().height ?? 0)
+                    if (seenOff < 100) report("the footer ends without its conductor", name)
                     for (const problem of await page.evaluate(auditActs, false)) report(problem, name)
                     if (route === "/") await walkRoom(page, name)
 

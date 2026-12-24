@@ -12,7 +12,7 @@ export function mount(section: HTMLElement) {
         if (isBelow(parcel)) {
             const landing = gsap
                 .timeline({ paused: true })
-                .fromTo(parcel, { y: () => -Math.min(520, window.innerHeight * 0.62), rotation: -16, autoAlpha: 0 }, { y: 0, rotation: 0, duration: 0.62, ease: "power2.in" }, 0)
+                .fromTo(parcel, { y: () => -Math.min(520, window.innerHeight * (window.innerWidth < 900 ? 0.24 : 0.62)), rotation: -16, autoAlpha: 0 }, { y: 0, rotation: 0, duration: 0.62, ease: "power2.in" }, 0)
                 .to(parcel, { autoAlpha: 1, duration: 0.18, ease: "none" }, 0)
                 .to(parcel, { scaleY: 0.84, scaleX: 1.09, duration: 0.09, ease: "power2.out" }, 0.62)
                 .to(title, { y: 9, duration: 0.09, ease: "power2.out" }, 0.62)

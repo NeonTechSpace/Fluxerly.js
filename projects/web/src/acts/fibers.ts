@@ -24,10 +24,12 @@ export function mount(section: HTMLElement) {
         }
         const finish = () => {
             cut.disabled = true
+            section.toggleAttribute("data-running", false)
         }
         const play = later(() => {
             clear()
             cut.disabled = false
+            section.toggleAttribute("data-running", true)
             told.textContent = "Both reads are running"
             const left = lane.offsetLeft
             run = gsap.timeline({ defaults: { ease: "none" }, onComplete: finish })
@@ -71,6 +73,7 @@ export function mount(section: HTMLElement) {
     })
     return () => {
         end()
+        section.removeAttribute("data-running")
         told.textContent = words
         cut.disabled = false
     }

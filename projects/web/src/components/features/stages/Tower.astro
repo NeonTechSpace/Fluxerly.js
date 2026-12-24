@@ -49,8 +49,7 @@ const discs = [0, 1, 2, 3, 4]
         opacity: 0;
         mask-image: linear-gradient(to bottom, transparent calc(var(--top) + 0.5%), #000 calc(var(--top) + 3%), #000 calc(var(--top) + 19%), transparent calc(var(--top) + 22%));
         transition:
-            opacity var(--speed-slow) var(--ease-out),
-            transform var(--speed-slow) var(--ease-spring);
+            opacity var(--speed-slow) var(--ease-out);
     }
 
     @media (min-width: 900px) {
@@ -81,7 +80,6 @@ const discs = [0, 1, 2, 3, 4]
 
         .tower[data-act-live] .disc[data-out] {
             opacity: 1;
-            transform: translateX(3.4%);
         }
     }
 </style>
