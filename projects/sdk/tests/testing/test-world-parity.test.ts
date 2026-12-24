@@ -897,4 +897,23 @@ describe("reactions delivered as events", () => {
         bot.emit("MESSAGE_REACTION_REMOVE_ALL", target)
         expect(stored()).toEqual([])
     })
+    test("an event adds nothing to a total that the test seeded, while react does", async () => {
+        const world = createTestWorld()
+        await using bot = createTestBot({ world })
+        await bot.ready()
+        const total = async (id: string) =>
+            (await bot.client.messages.fetch({ id, channelId: world.channel.id }))._unsafeUnwrap().reactions?.[0]?.count
+        const seed = (id: string) =>
+            world.messages.set(
+                id,
+                world.fixtures.message({ id, reactions: [{ emoji: { name: "⭐" }, count: 3, me: false }] }),
+            )
+        const star = { channel_id: world.channel.id, guild_id: world.guild.id, user_id: "41", emoji: { name: "⭐" } }
+        seed("901")
+        bot.emit("MESSAGE_REACTION_ADD", { ...star, message_id: "901" })
+        expect(await total("901")).toBe(3)
+        seed("902")
+        await bot.react({ id: "902", channelId: world.channel.id }, "⭐")
+        expect(await total("902")).toBe(4)
+    })
 })

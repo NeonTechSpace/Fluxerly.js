@@ -3152,8 +3152,11 @@ export function observeDeliveredEvent(world: TestWorld, type: string, payload: u
                 if (!isPlainObject(entry)) continue
                 const key = keyOf(entry.emoji)
                 const userId = requestId(entry.user_id)
-                if (key !== undefined && userId !== undefined)
-                    world.recordReaction(id, key, userId, type === "MESSAGE_REACTION_REMOVE" ? "remove" : "add")
+                if (key === undefined || userId === undefined) continue
+                if (type === "MESSAGE_REACTION_REMOVE") world.recordReaction(id, key, userId, "remove")
+                // A test that seeds a total writes it as Fluxer reports it after the event, so the event adds nothing
+                else if (!world.messages.get(id)?.reactions?.some((seeded) => reactionWireKey(seeded.emoji) === key))
+                    world.recordReaction(id, key, userId, "add")
             }
         }
     } else if (type === "GUILD_MEMBER_ADD") {

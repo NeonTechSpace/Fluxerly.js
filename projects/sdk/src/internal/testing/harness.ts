@@ -1375,7 +1375,11 @@ export class TestHarness {
         const before = this.http.requestCount
         const eventType = action === "remove" ? "MESSAGE_REACTION_REMOVE" : "MESSAGE_REACTION_ADD"
         this.gateway.emit(eventType, payload, undefined)
-        if (this.world) observeDeliveredEvent(this.world, eventType, payload)
+        if (this.world) {
+            observeDeliveredEvent(this.world, eventType, payload)
+            // Unlike a delivered event, this is a new reaction on top of a total that the test seeded
+            this.world.recordReaction(resolvedTarget.messageId, parsedEmoji.key, String(payload.user_id), action)
+        }
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests(before)),
         )
