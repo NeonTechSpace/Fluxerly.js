@@ -77,7 +77,7 @@
     --water-crest: rgb(146 240 255 / 0.2);
     --water-ray: rgb(74 214 242 / 0.16);
     --water-ray-core: rgb(156 242 255 / 0.18);
-    /* The reading column's widest measure in pixels, 76 characters of the article's 19px type */
+    /* Text, examples and tables share the same reading column */
     --read-w: 947px;
     --room-gap: clamp(40px, 3.4vw, 72px);
     /* The room stands in the site's frame, the one the header and footer keep on every page, so the sidebar starts under the
@@ -391,18 +391,10 @@
     }
 }
 
-/* Layer 4: Multi-zone free-roam crystal bubbles across three open-water zones, leaving the header, sidebar and
-   outline clear at every viewport width and zoom level. Each zone masks itself cleanly below the header band */
+/* Keep the bubbles in the margins and the gap beside the outline, below the header */
 .docs-bubbles {
     --clear-fade: 24px;
     --nav-clear: 28px;
-    --side-to: calc(var(--frame-inline) + var(--side-w));
-    --outline-from: calc(100cqi - var(--frame-inline) - var(--outline-w));
-    --main-from: calc(
-        var(--side-to) + var(--room-gap) +
-        max(0px, (var(--outline-from) - var(--side-to) - 2 * var(--room-gap) - var(--read-w)) / 2)
-    );
-    --prose-to: calc(var(--main-from) + 36 * var(--type-body));
 
     position: absolute;
     inset: 0;
@@ -425,9 +417,9 @@
 }
 
 .docs-bubbles-inner {
-    left: calc(var(--prose-to) + 12px);
-    width: max(0px, calc(var(--outline-from) - var(--nav-clear) - (var(--prose-to) + 12px)));
-    container: docs-inner / inline-size;
+    right: calc(var(--frame-inline) + var(--outline-w));
+    width: var(--room-gap);
+    container-type: inline-size;
 }
 
 .docs-bubbles-left {
@@ -446,19 +438,6 @@
     }
 }
 
-@container docs-inner (max-width: 109px) {
-    .docs-bubbles-inner .docs-bubble {
-        display: none;
-    }
-}
-
-@container docs-inner (min-width: 110px) and (max-width: 209px) {
-    .docs-bubbles-inner .docs-bubble {
-        width: min(var(--size), 20px);
-        height: min(var(--size), 20px);
-    }
-}
-
 @container docs-night (min-width: 1860px) {
     .docs-bubbles-left,
     .docs-bubbles-right {
@@ -467,6 +446,8 @@
 }
 
 .docs-bubble {
+    --sway: var(--travel);
+
     position: absolute;
     bottom: -48px;
     width: var(--size);
@@ -481,14 +462,17 @@
     animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
 }
 
+/* Leave room for sideways motion and rotation even in the narrower laptop gap */
 .docs-bubbles-inner .docs-bubble {
-    left: calc(max(0px, 100% - 32px - var(--size)) * var(--lane));
+    --sway: clamp(-12cqi, var(--travel), 12cqi);
+
+    left: 50%;
+    width: min(var(--size), 40cqi);
+    height: min(var(--size), 40cqi);
+    translate: -50% 0;
 }
 
-.docs-bubbles-left .docs-bubble {
-    left: calc(26px + max(0px, 100% - 52px - var(--size)) * var(--lane));
-}
-
+.docs-bubbles-left .docs-bubble,
 .docs-bubbles-right .docs-bubble {
     left: calc(26px + max(0px, 100% - 52px - var(--size)) * var(--lane));
 }
@@ -1352,7 +1336,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-lead {
-    max-width: 34em;
     margin: 18px 0 0;
     font-size: var(--type-lead);
     line-height: 1.55;
@@ -1371,17 +1354,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     margin-top: 0;
 }
 
-/* Running text keeps a reading measure of about 70 characters. Code, entries and tables may use the column's full
-   width, which wide screens give them */
 .docs-article {
-    --measure: 36em;
-
     container: article / inline-size;
-}
-
-.docs-prose > :is(p, ul, ol, blockquote, h2, h3, h4),
-.docs-prose details > :not(summary) {
-    max-width: var(--measure);
 }
 
 /* A clear pause between paragraphs, well over the gap between their lines, so each reads as one step */
@@ -1565,7 +1539,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 /* The changelog reads as separate changes: each stands apart from the next, a line that introduces a list reads as its
    heading, and a written line's label such as Affected or Migration starts it in a brighter step. The commit is a quiet tag:
-   beside the change's first line in the margin when the column has room past the reading measure, otherwise after that line */
+   beside the change on wide screens, otherwise after its first line */
 .changelog > ul > li + li {
     margin-top: 1.6em;
 }
@@ -1611,6 +1585,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 @container article (min-width: 760px) {
+    .docs-prose.changelog > ul {
+        padding-right: 96px;
+    }
+
     .docs-prose.changelog a.change-commit {
         position: absolute;
         top: 0.35em;
@@ -1701,7 +1679,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .entry-term {
-    max-width: var(--measure);
     margin: 0 0 12px;
     font-size: var(--type-lead);
     line-height: 1.6;
@@ -1773,7 +1750,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose :is(.entry-part, .entry-text) > p {
-    max-width: var(--measure);
     margin: 0;
     line-height: 1.6;
 }
@@ -2553,7 +2529,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 /* On a deprecated or removed version's own pages the status opens the page with its notice */
 .docs-prose > .version-note {
-    max-width: var(--measure);
     margin: 0 0 1.6em;
 }
 

@@ -8,7 +8,7 @@ function pageInteractionTasks(ctx, screen) {
 
     return [
         // The docs' water moves by itself and never follows the page's scroll, and rests in Still. No script draws it. Its bubbles rise
-        // from 1680 px up, where the reading column has a free side past its prose and full-width tables
+        // in the gap beside the outline and the outer margins on wide screens
         ...[
             ["immersive", true],
             ["still", false],

@@ -12,13 +12,11 @@ export function registerHomeParts(ctx) {
     const { quick, sizes, covers, report, lane, inParallel, part, newContext, openPage } = ctx
 
     part("water", ["/docs/commands/"], async () => {
-        // The docs' bubbles never show through the navigation: The header, the sidebar and the outline, or the Docs menu button and the
-        // folded outline where those ride in the reading column. Each bubble is held at the moment of its rise where it covers the most of
-        // them, and they are compared with the bubbles shown and hidden, so this reads what the screen shows rather than where a bubble's
-        // box is
+        // Hold bubbles at the most overlap with the article or navigation and compare pixels with them hidden.
+        // A mask may keep a bubble invisible even when its box crosses the header
         let sharpPromise
         const getSharp = () => (sharpPromise ??= import("sharp").then((module) => module.default))
-        // Smaller chunks spread the 13 wide (>= 1680 px) screens across more lanes while < 1680 px screens skip immediately
+        // Smaller chunks spread the widest screens across more lanes
         const chunks = chunkScreens(sizes, 5)
         await Promise.all([
             inParallel(chunks, async (chunk) => {
@@ -46,7 +44,14 @@ export function registerHomeParts(ctx) {
                         const columns = await page.evaluate(() => {
                             const holder = document.querySelector(".docs-bubbles")
                             if (!holder || getComputedStyle(holder).display === "none") return []
-                            const columns = [".site-header", ".docs-side", ".docs-outline", ".side-open", ".toc-fold"]
+                            const columns = [
+                                ".site-header",
+                                ".docs-side",
+                                ".docs-article",
+                                ".docs-outline",
+                                ".side-open",
+                                ".toc-fold",
+                            ]
                                 .map((selector) => document.querySelector(selector))
                                 .filter(
                                     (element) =>
@@ -69,7 +74,7 @@ export function registerHomeParts(ctx) {
                             }
                             for (const animation of document.getAnimations()) animation.pause()
                             let crossing = 0
-                            // Track every navigation column that any bubble (plus 24 px halo for drop-shadow glow) reaches across its rise
+                            // Track every protected column that any bubble (plus 24 px halo for drop-shadow glow) reaches across its rise
                             const halo = 24
                             const touched = new Set()
                             for (const bubble of holder.querySelectorAll(".docs-bubble")) {
@@ -113,7 +118,7 @@ export function registerHomeParts(ctx) {
                             return crossing ? columns.filter((_, colIndex) => touched.has(colIndex)) : []
                         })
                         if (columns.length) {
-                            // Capture the union bounding box of touched navigation columns once shown and once hidden, then diff each column in memory
+                            // Capture the union bounding box of touched columns once shown and once hidden, then diff each column in memory
                             const unionLeft = Math.min(...columns.map((column) => column.x))
                             const unionTop = Math.min(...columns.map((column) => column.y))
                             const unionRight = Math.max(...columns.map((column) => column.right))
@@ -167,7 +172,7 @@ export function registerHomeParts(ctx) {
                                 }
                             }
                             if (changed > 12)
-                                report(`the docs' bubbles show through the navigation (${changed} pixels)`, screen.name)
+                                report(`bubbles show through docs text or navigation (${changed} pixels)`, screen.name)
                         }
                     }
                 } finally {

@@ -122,7 +122,7 @@ const buildZoneBubbles = (
                 return {
                     tone: firstOverride.tone,
                     swim: firstOverride.swim,
-                    style: `--lane: ${firstOverride.lane}; --size: ${firstOverride.size}px; --rise-for: ${firstOverride.rise}s; --from-start: ${fromStart}s; --sway: ${firstOverride.sway}px; --turn: ${turn}deg; --bubble-light: ${firstOverride.light}`,
+                    style: `--lane: ${firstOverride.lane}; --size: ${firstOverride.size}px; --rise-for: ${firstOverride.rise}s; --from-start: ${fromStart}s; --travel: ${firstOverride.sway}px; --turn: ${turn}deg; --bubble-light: ${firstOverride.light}`,
                 }
             }
             const rise = plane.rises[Math.floor(draw() * plane.rises.length)]!
@@ -141,7 +141,7 @@ const buildZoneBubbles = (
             return {
                 tone,
                 swim,
-                style: `--lane: ${lane}; --size: ${size}px; --rise-for: ${rise}s; --from-start: ${fromStart}s; --sway: ${sway}px; --turn: ${turn}deg; --bubble-light: ${light}`,
+                style: `--lane: ${lane}; --size: ${size}px; --rise-for: ${rise}s; --from-start: ${fromStart}s; --travel: ${sway}px; --turn: ${turn}deg; --bubble-light: ${light}`,
             }
         }),
     )

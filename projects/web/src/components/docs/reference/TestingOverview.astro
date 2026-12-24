@@ -1,0 +1,53 @@
+---
+import type { Entry } from "../../../lib/reference"
+import Code from "../Code.astro"
+import Heading from "./Heading.astro"
+
+export const testingTitle = "Testing API for JavaScript and TypeScript"
+export const helperHeading = "Choose a Testing Helper"
+export const testingSummary = "Test Fluxer bot commands with createTestBot, replay gateway events with createTestClient and check roles and channel access with createTestWorld"
+
+interface Props {
+    entry: Entry
+}
+
+const { entry } = Astro.props
+const items = entry.categories.flatMap((category) => category.items)
+const helpers = [
+    { name: "createTestBot", task: "Check how a bot replies to a command with" },
+    { name: "createTestClient", task: "Send an event to a handler and inspect its HTTP requests with" },
+    { name: "createTestWorld", task: "Check which members can read a private ticket or add a reaction with" },
+]
+---
+
+<section class="ref-group ref-prose">
+    <Heading level={2} id="default-harness-workflow">{helperHeading}</Heading>
+    <ul>
+        {
+            helpers.map(({ name, task }) => {
+                const item = items.find((item) => item.name === name)
+                return item && (
+                    <li>{task} <a href={item.url}><Code text={name} /></a></li>
+                )
+            })
+        }
+    </ul>
+    <p>
+        For a complete <Code text="node:test" /> example, see <a href="/docs/testing/">Test a Bot Without Fluxer</a>.
+        To try a private ticket in the browser, <a href="/testing/">run the offline demo</a>.
+        For Effect programs, see <a href="/docs/api/effect-testing/">Effect Testing</a>
+    </p>
+    <p>
+        Pass the settings from <Code text="defineBot" /> to <Code text="createTestBot(bot)" />.
+        Keep the live connection inside <Code text="if (import.meta.main)" /> so importing the bot needs no token.
+        Register <Code text="t.after(() => testBot.shutdown())" /> to close the client even when an assertion fails
+    </p>
+    <p>
+        After <Code text="await testBot.ready()" />, send a command with <Code text='await testBot.say("!ping")' />.
+        An empty reply list can mean the bot ignored the command or the send failed.
+        Check <Code text="testBot.requests()" /> for the attempt and <Code text="testBot.failures()" /> for errors the bot did not handle
+    </p>
+    <p>
+        Set <Code text='clock: "manual"' /> and call <Code text="await testBot.advance(ms)" /> to test cooldowns and reminders without waiting
+    </p>
+</section>

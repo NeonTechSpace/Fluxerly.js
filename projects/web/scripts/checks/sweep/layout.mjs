@@ -55,6 +55,16 @@ export function auditLayout(touch) {
         problems.push(`page scrolls sideways: ${wide.slice(0, 3).map(name).join(",") || "unknown"}`)
     }
 
+    // Let the article set a single width for introductions, guide paragraphs and API summaries
+    const article = document.querySelector(".docs-article")
+    if (article) {
+        for (const selector of [".docs-lead", ".docs-prose > p", ".ref > .ref-group > .ref-summary > p"]) {
+            const paragraph = article.querySelector(selector)
+            if (paragraph && shown(paragraph) && box(paragraph).width < box(article).width - 1)
+                problems.push(`text stops short of the article's edge: ${selector}`)
+        }
+    }
+
     // A turning ring reaches its whole circle in time, whatever one moment shows
     const ring = document.querySelector("#neonflux .orbit")
     if (ring && shown(ring)) {

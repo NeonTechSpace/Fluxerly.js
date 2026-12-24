@@ -425,6 +425,7 @@ const authoredDocs = new Map([
     ["docs/api", ["projects/web/src/pages/docs/api/index.astro"]],
     ["docs/api/endpoints", ["projects/web/src/pages/docs/api/endpoints.astro"]],
     ["docs/api/tasks", ["projects/web/src/pages/docs/api/tasks.astro"]],
+    ["docs/api/testing", ["projects/web/src/components/docs/reference/TestingOverview.astro"]],
 ])
 
 export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDates) {

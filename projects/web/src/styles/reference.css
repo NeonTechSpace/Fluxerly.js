@@ -19,7 +19,6 @@
 }
 
 .ref p {
-    max-width: var(--measure, 35em);
     margin: 0 0 1.1em;
 }
 
@@ -93,11 +92,6 @@ html[data-still] .ref a.go-link {
 /* A route template wraps only after its slashes, never inside a segment such as refresh-urls */
 .route-part {
     white-space: nowrap;
-}
-
-/* Prose from SDK comments keeps the reading measure of the guides. Its code examples may use the full width */
-.ref-prose > :is(p, ul, ol, blockquote) {
-    max-width: var(--measure, 35em);
 }
 
 /* A comment's first paragraph, one sentence to a paragraph: the first is the summary, the others follow it quietly,
@@ -336,10 +330,8 @@ h4.ref-heading {
     }
 }
 
-/* Definition lists: parameters, members and results. A row gives its name a line of its own, then its type and
-   description below at the column's full width, so a type has room and a long description keeps the reading measure
-   instead of running beside an empty name column. Indexes of names and one-line summaries keep two columns where
-   there is room */
+/* Parameters, members and results stack names above full-width types and descriptions.
+   Indexes of names and one-line summaries keep two columns where there is room */
 .ref-list {
     margin: 12px 0 28px;
 }

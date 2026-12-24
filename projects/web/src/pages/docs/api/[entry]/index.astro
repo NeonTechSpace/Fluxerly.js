@@ -7,6 +7,7 @@ import Declaration from "../../../../components/docs/reference/Declaration.astro
 import DocText from "../../../../components/docs/reference/DocText.astro"
 import Heading from "../../../../components/docs/reference/Heading.astro"
 import Md from "../../../../components/docs/reference/Md.astro"
+import TestingOverview, { helperHeading, testingSummary, testingTitle } from "../../../../components/docs/reference/TestingOverview.astro"
 import { isReexport, model, referenceUrl, type Entry, type TocItem } from "../../../../lib/reference"
 import { plainText } from "../../../../lib/seo"
 
@@ -24,7 +25,7 @@ const isTesting = entry.key === "testing"
 const isEffectTesting = entry.key === "effect-testing"
 const entryDoc = isEffectTesting ? { ...entry.doc, remarks: undefined } : entry.doc
 const toc: TocItem[] = [
-    ...(isTesting ? [{ depth: 2 as const, text: "Default Harness Workflow", id: "default-harness-workflow" }] : []),
+    ...(isTesting ? [{ depth: 2 as const, text: helperHeading, id: "default-harness-workflow" }] : []),
     ...(isEffectTesting
         ? [
               { depth: 2 as const, text: "Scoped Lifetimes and Layers", id: "scoped-lifetimes-and-layers" },
@@ -39,9 +40,9 @@ const toc: TocItem[] = [
 ---
 
 <Docs
-    title={entry.title}
-    description={`Import from ${entry.importPath}`}
-    searchDescription={plainText(entryDoc?.summary)}
+    title={isTesting ? testingTitle : entry.title}
+    description={isTesting ? undefined : `Import from ${entry.importPath}`}
+    searchDescription={isTesting ? testingSummary : plainText(entryDoc?.summary)}
     section="reference"
     current={current}
     toc={toc}
@@ -50,34 +51,8 @@ const toc: TocItem[] = [
     <div class="ref">
         <DocText doc={entryDoc} part="lead" />
         <DocText doc={entryDoc} part="body" />
+        {isTesting && <TestingOverview entry={entry} />}
         <DocText doc={entryDoc} part="rest" />
-        {
-            isTesting && (
-                <section class="ref-group ref-prose">
-                    <Heading level={2} id="default-harness-workflow">Default Harness Workflow</Heading>
-                    <p>
-                        In a <Code text="node:test" /> callback, create a test bot or client with <Code text="createTestBot" /> or <Code text="createTestClient" />. Register <Code text="t.after(() => testBot.shutdown())" /> to run teardown and close the transport even after a failed assertion
-                    </p>
-                    <ul>
-                        <li>
-                            <strong>Bot option reuse:</strong> Export options through <Code text="defineBot" /> behind <Code text="if (import.meta.main)" /> and pass that object straight into <Code text="createTestBot(bot)" /> without starting a live gateway or setting <Code text="FLUXER_BOT_TOKEN" />
-                        </li>
-                        <li>
-                            <strong>Stateful personas with TestWorld:</strong> Attach <Code text="createTestWorld()" /> to exercise multi-channel flows, role checks and reactions through <Code text="say(content, { persona })" /> and <Code text="react(target, emoji, { persona })" />
-                        </li>
-                        <li>
-                            <strong>Manual JavaScript timers:</strong> Pass <Code text='clock: "manual"' /> and step cooldowns, reminders and collector deadlines forward instantly with <Code text="await test.advance(ms)" />
-                        </li>
-                        <li>
-                            <strong>Promise failure assertions:</strong> Unreported handler or command failures reject <Code text="shutdown()" /> with <Code text="UnhandledTestFailuresError" /> unless inspected through <Code text="test.failures()" />
-                        </li>
-                    </ul>
-                    <p>
-                        See <a href="/docs/testing/">Testing a Bot</a> for runnable <Code text="node:test" /> suites, the <a href="/testing/">offline testing feature overview</a> for a visual tour, or <a href="/docs/api/effect-testing/">Effect Testing</a> when testing native Effect 4 programs
-                    </p>
-                </section>
-            )
-        }
         {
             isEffectTesting && (
                 <>

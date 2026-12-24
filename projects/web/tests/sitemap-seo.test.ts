@@ -242,9 +242,11 @@ test("authored API pages use their own website edits only with known snapshot hi
         ["projects/web/src/pages/docs/api/tasks.astro", "2026-11-03"],
         ["projects/web/src/pages/docs/api/endpoints.astro", "2026-11-04"],
         ["projects/web/src/pages/docs/api/[entry]/[page].astro", "2026-11-05"],
+        ["projects/web/src/components/docs/reference/TestingOverview.astro", "2026-11-06"],
     ])
     const snapshot = new Map([
         ["projects/sdk/src/index.ts", "2026-11-01"],
+        ["projects/sdk/src/testing.ts", "2026-11-01"],
         ["projects/sdk/src/api/default/messages.ts", "2026-11-01"],
         ["projects/sdk/src/rest-routes.ts", "2026-11-01"],
     ])
@@ -252,6 +254,8 @@ test("authored API pages use their own website edits only with known snapshot hi
     assert.equal(date("/docs/api/"), "2026-11-02")
     assert.equal(date("/docs/api/tasks/"), "2026-11-03")
     assert.equal(date("/docs/api/endpoints/"), "2026-11-04")
+    assert.equal(date("/docs/api/testing/"), "2026-11-06")
+    assert.equal(date("/docs/api/testing/testing/"), "2026-11-01")
     assert.equal(date("/docs/api/js-ts/messages/"), "2026-11-01")
     assert.equal(routeLastmodResolver(site, undefined, null)("/docs/api/endpoints/"), undefined)
 })
