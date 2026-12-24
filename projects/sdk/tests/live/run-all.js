@@ -52,6 +52,7 @@ import { clearThrottle, defaultIntervalMs, paceIntervalMs, readState } from "./s
 import { calibratedIntervalMs } from "./support/pace-calibration.js"
 import { recoveredOnlyExitCode } from "./support/reporting.js"
 import { readSandbox } from "./support/sandbox-api.js"
+import { createSessionStarts } from "./support/session-starts.js"
 import { stateRootVariable } from "./support/state-root.js"
 import {
     contentionFactor,
@@ -426,7 +427,11 @@ function appendLine(path, value) {
  * existed before the run only recovers and exits with recoveredOnlyExitCode, so the check's later commands do not start a
  * fresh test and the check counts as recovered rather than passed or failed
  */
-async function runCheck(check, out, timeoutMs, journals, concurrency = 1, runEnv = {}, cwd = sdkRoot) {
+async function runCheck(
+    check,
+    out,
+    { timeoutMs, journals, sessions, concurrency = 1, env: runEnv = {}, cwd = sdkRoot },
+) {
     const name = check.name.replaceAll(":", "-")
     const { log, close } = openLog(join(out, `${name}.log`))
     const requestLog = join(out, `${name}.requests.jsonl`)
@@ -435,13 +440,16 @@ async function runCheck(check, out, timeoutMs, journals, concurrency = 1, runEnv
         FLUXERLY_LIVE_REQUEST_LOG: requestLog,
         FLUXERLY_LIVE_CONCURRENCY: String(concurrency),
     }
+    let session
     const onLine = (line) => {
+        session?.onLine(line)
         const record = stageRecord(line, new Date().toISOString())
         if (record) appendLine(join(out, `${name}.stages.jsonl`), record)
     }
     const started = performance.now()
     let result = { code: 0, timedOut: false }
     for (const { harness, args } of check.commands) {
+        session = await sessions.reserve()
         log.write(`$ node tests/live/${harness} ${args.join(" ")}\n`)
         const startedAt = new Date().toISOString()
         const commandStarted = performance.now()
@@ -451,6 +459,7 @@ async function runCheck(check, out, timeoutMs, journals, concurrency = 1, runEnv
             onLine,
             cwd,
         })
+        session.end()
         appendLine(join(out, "timeline.jsonl"), {
             check: check.name,
             command: [harness, ...args].join(" "),
@@ -646,6 +655,7 @@ async function main() {
 
     const timeoutMs = options.timeoutMinutes * 60_000
     const results = []
+    const shared = { timeoutMs, journals: before.journals, sessions: createSessionStarts(), env: checkEnv, cwd: copy }
     // A timed-out harness or one that left the exclusive lock behind prevents every later check from acquiring it.
     // The run stops scheduling after a timeout, retained exclusive lock or hosted 429 and skips remaining checks
     let stopped = false
@@ -696,7 +706,7 @@ async function main() {
             continue
         }
         console.log(`start     ${check.name} (exclusive)`)
-        record(check, await runCheck(check, out, timeoutMs, before.journals, 1, checkEnv, copy))
+        record(check, await runCheck(check, out, shared))
     }
     const queue = selected.filter((check) => check.lockClass !== "shared-state")
     // Checks that run together share the pacer, so each one's paced waits and watchdog grow with their number
@@ -706,7 +716,7 @@ async function main() {
         skip,
         run: async (check) => {
             console.log(`start     ${check.name}`)
-            record(check, await runCheck(check, out, timeoutMs, before.journals, concurrency, checkEnv, copy))
+            record(check, await runCheck(check, out, { ...shared, concurrency }))
         },
     })
 
