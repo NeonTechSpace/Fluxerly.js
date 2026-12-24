@@ -248,7 +248,7 @@ function buildReactionDispatch(input: {
     readonly options: TestReactOptions | undefined
     readonly personaName: TestReactOptions["persona"]
     readonly explicitMember: WireMember | undefined
-}): Record<string, unknown> {
+}): Record<string, unknown> & { readonly user_id: string } {
     const { world, fixtures, resolvedTarget, emojiWire, options, personaName, explicitMember } = input
     const persona = world === undefined ? undefined : world.personas[personaName ?? "owner"]
     const storedMessage = world?.messages.get(resolvedTarget.messageId)
@@ -1378,7 +1378,7 @@ export class TestHarness {
         if (this.world) {
             observeDeliveredEvent(this.world, eventType, payload)
             // Unlike a delivered event, this is a new reaction on top of a total that the test seeded
-            this.world.recordReaction(resolvedTarget.messageId, parsedEmoji.key, String(payload.user_id), action)
+            this.world.recordReaction(resolvedTarget.messageId, parsedEmoji.key, payload.user_id, action)
         }
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests(before)),
