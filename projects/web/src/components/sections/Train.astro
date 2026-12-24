@@ -130,7 +130,7 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
         left: -70px;
         width: 140px;
         height: 170px;
-        background: conic-gradient(from 160deg at 50% -8px, transparent, rgb(190 246 255 / 0.5) 13deg 27deg, transparent 40deg);
+        background: conic-gradient(from 168deg at 50% -8px, transparent, rgb(190 246 255 / 0.5) 8deg 16deg, transparent 24deg);
         mask-image: radial-gradient(150px 170px at 50% 0, #000, transparent);
     }
 
@@ -155,6 +155,7 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
     }
 
     .car[data-joined] .load img {
+        scale: var(--load, 1);
         transition-delay: 90ms;
     }
 
@@ -164,7 +165,7 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
     }
 
     .car[data-hopping] .load img {
-        scale: 1;
+        scale: var(--load, 1);
         transition: none;
     }
 

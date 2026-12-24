@@ -167,7 +167,7 @@ export function registerChromeParts(ctx) {
                 try {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.addStyleTag({
-                        content: "*,*::before,*::after{animation:none!important;transition:none!important}.train{display:none!important}",
+                        content: "*,*::before,*::after{animation:none!important;transition:none!important}.train,.beads{display:none!important}",
                     })
                     // Icons are compared at rest, and one without its trick's name never plays it
                     await page.evaluate(() => document.querySelectorAll("[data-toy]").forEach((figure) => (figure.dataset.toy = "")))

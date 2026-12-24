@@ -161,6 +161,8 @@ export function mount(driver: HTMLElement) {
         nightTop = night.getBoundingClientRect().top + window.scrollY
         scale = Math.min(1, Math.max(0.64, (next.reach - air) / halfWide))
         room = scale < 1 ? shortTrain : cars.length
+        // What a small wagon carries is drawn larger on it, so it can still be told apart
+        train.style.setProperty("--load", String(scale < 1 ? 1.24 : 1))
         if (share === undefined) ride.at = aim()
         else if (Math.abs(aim() - ride.at) > 1) ride.at = Math.min(next.total, share * next.total)
         train.dataset.running = ""

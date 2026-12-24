@@ -862,10 +862,9 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
                     await page.waitForFunction(
                         () => {
-                            if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
-                                window.__endingScrollHeight = document.documentElement.scrollHeight
-                                window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
-                            }
+                            // Again until it stands there, since the page may still take its height
+                            const end = document.documentElement.scrollHeight - window.innerHeight
+                            if (window.scrollY < end - 2) window.scrollTo({ top: end, behavior: "instant" })
                             return document.querySelector(".ending[data-on]")
                         },
                         null,

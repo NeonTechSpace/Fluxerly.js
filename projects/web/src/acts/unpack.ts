@@ -14,7 +14,7 @@ export function mount(section: HTMLElement) {
         if (!isBelow(tool)) continue
         waiting.add(tool)
         tool.style.opacity = "0"
-        onArrival(tool, 0.84, ended.signal, () => {
+        onArrival(tool, 0.96, ended.signal, () => {
             waiting.delete(tool)
             tool.style.opacity = ""
             // Tools that come into sight together leave the box one after another

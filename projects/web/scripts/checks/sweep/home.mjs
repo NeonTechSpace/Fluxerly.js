@@ -615,6 +615,15 @@ export function registerHomeParts(ctx) {
                         .catch(() => report("the train never came for a visitor who arrived far down the page", where))
                 }
 
+                // The answer closed above glides shut, and the line is drawn again a moment after that. Neither may fall into the glide measured next
+                await page.evaluate(async () => {
+                    const night = document.querySelector("[data-night]")
+                    for (let calm = 0, last = 0, tries = 0; calm < 45 && tries < 900; tries++) {
+                        await new Promise((done) => requestAnimationFrame(done))
+                        calm = night.offsetHeight === last && !window.lineDue ? calm + 1 : 0
+                        last = night.offsetHeight
+                    }
+                })
                 await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
                 // Regression guard against FAQ open/close lag: pointer parallax must never write inherited
                 // --cam-x/--cam-y onto [data-night] (which invalidates ~1,800 elements per frame), and full-page
