@@ -1772,6 +1772,21 @@ async function verifyEmbeds(ops, channelId) {
     assert.deepEqual(await mentionIds(mentioning.id), [])
     report(stage, true)
 
+    // Code hides a mention, so Fluxer's own answer shows whether it reads the helpers' output as code, also in the pieces
+    // of a cut block. Only the sandbox bot is named, by itself
+    stage = "code_helpers_hide_mentions"
+    const { format, text } = await import("@neontechspace/fluxerly/core")
+    const named = `<@${botId}>`
+    const spans = ["```", "`a``b`", "``", "x\\"].map((value) => format.inlineCode(`${value} ${named} ${value}`))
+    const log = Array.from({ length: 60 }, (_, line) => `${line} \`\`\` ${named} ${randomUUID()}`).join("\n")
+    const pieces = text.split(format.codeBlock(log, "txt"), { maxLength: 2_000, keepCodeBlocks: true })
+    assert.ok(pieces.length > 1)
+    for (const content of [spans.join(" "), ...pieces.slice(0, 2)]) {
+        const sent = await ops.send({ content, allowedMentions: { users: "all" } })
+        assert.deepEqual(await mentionIds(sent.id), [])
+    }
+    report(stage, true)
+
     // An edit without attachments may name a file the message already has. Fluxer resolves it against the message's
     // files and moves that file into the embed (MessageEmbedAttachmentResolver.ts:49-58, MessageEditService.ts:119-123)
     stage = "embeds_existing_attachment_edit"
