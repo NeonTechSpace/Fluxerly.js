@@ -129,10 +129,11 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
             <div class="beads" data-beads></div>
         </div>
     </div>
+    <!-- The train runs under the stations' numbers, like through a station -->
+    <Train />
     <svg class="thread-stations" aria-hidden="true" focusable="false" data-thread-stations>
         <g class="stations" data-stations></g>
     </svg>
-    <Train />
     <slot />
     <!-- The course log: where you are along the signal line. Visible once the hero is out of sight -->
     <nav class="log" aria-label="Sections" data-log>
@@ -433,8 +434,10 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
                 const point = points[index]
                 const section = station.closest("section")
                 const rect = section?.getBoundingClientRect()
-                // Arrive at the section's top edge on the station's side, then run straight down to the heading
-                if (rect && rect.top - box.top < point.y - 40) waypoints.push({ x: point.x, y: rect.top - box.top - 36 })
+                // Arrive above the section on the station's side, then run straight down to the heading, so the line and what
+                // rides on it cross well above the title
+                if (rect && index > 0) waypoints.push({ x: point.x, y: rect.top - box.top - 32 })
+                else if (rect && rect.top - box.top < point.y - 40) waypoints.push({ x: point.x, y: rect.top - box.top - 20 })
                 waypoints.push(point)
                 // A section with painted halts sends the line through each of them, straight down behind the object and across the
                 // page only in the empty space between two rows
@@ -2484,8 +2487,9 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
     }
 
     /* Every later section, even with a helper layer between two of them */
+    /* At least the room a train needs to cross between two sections */
     .night > :global(section ~ section) {
-        margin-top: var(--section-gap);
+        margin-top: max(var(--section-gap), 136px);
     }
 
     @media (max-width: 1279px) {

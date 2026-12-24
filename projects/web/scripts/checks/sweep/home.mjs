@@ -608,6 +608,12 @@ export function registerHomeParts(ctx) {
                 })
                 if (!linked.open) report("a link to a question doesn't open its answer", where)
                 if (!linked.seen) report("a link to a question leaves it off the screen", where)
+                // Whoever arrives far down the page still gets the train, whose line starts far above
+                if (size.width >= 1280) {
+                    await page
+                        .waitForFunction(() => document.querySelector("[data-train]").dataset.running !== undefined, null, { timeout: 8000 })
+                        .catch(() => report("the train never came for a visitor who arrived far down the page", where))
+                }
 
                 await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
                 // Regression guard against FAQ open/close lag: pointer parallax must never write inherited

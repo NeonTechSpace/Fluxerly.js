@@ -311,7 +311,18 @@ const partsOf = (code: string, step: number) => {
         }
     }
 
+    @media (min-width: 900px) and (max-width: 1599px) {
+        .grows :global(.keepsake) {
+            margin-top: 0;
+        }
+    }
+
     @media (max-width: 899px) {
+        /* The steps are screens apart here, so there is nothing to compare at a glance */
+        .follow {
+            display: none;
+        }
+
         .intro,
         .footnote {
             grid-column: 1 / -1;

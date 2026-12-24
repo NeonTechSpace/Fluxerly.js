@@ -17,7 +17,7 @@ interface Crossing {
 export function mount(driver: HTMLElement) {
     const ended = new AbortController()
     const { signal } = ended
-    const train = driver.closest<HTMLElement>("[data-train]")!
+    const train = driver.parentElement!.querySelector<HTMLElement>("[data-train]")!
     const night = train.closest<HTMLElement>("[data-night]")!
     const engine = train.querySelector<HTMLElement>("[data-engine]")!
     const cars = [...train.querySelectorAll<HTMLElement>("[data-car]")]

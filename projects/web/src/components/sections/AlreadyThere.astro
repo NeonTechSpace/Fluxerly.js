@@ -180,7 +180,8 @@ const items: Item[] = [
     }
 
     .place :global(.companion) {
-        --companion-cap: 26vh;
+        /* Room around it for its trick, which may reach past its own square, such as the switch's lever */
+        --companion-cap: min(26vh, 21vw);
         /* A halt keeps its place on the line, so it doesn't drift against the page */
         --depth: 0;
 
@@ -276,6 +277,26 @@ const items: Item[] = [
         .stops {
             gap: 64px;
             margin-top: 48px;
+        }
+
+        .stop .content,
+        .stop:nth-child(even) .content {
+            grid-column: 5 / -1;
+        }
+
+        .stop:nth-child(even) .content {
+            grid-column: 1 / span 8;
+        }
+
+        .stop:nth-child(even) .place {
+            grid-column: 9 / -1;
+        }
+    }
+
+    /* On a phone the object stands over its words */
+    @media (max-width: 699px) {
+        .place :global(.companion) {
+            --companion-cap: min(26vh, 52vw);
         }
 
         .stop {

@@ -63,12 +63,21 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
             </svg>
         </span>
     </span>
-    <!-- Where the line is drawn the train rides it. On narrower screens it crosses the page between two sections instead -->
-    <span class="driver" data-act="train" data-act-media="(min-width: 1280px)"></span>
-    <span class="driver" data-act="crossings" data-act-media="(max-width: 1279px)"></span>
 </div>
+<!-- Where the line is drawn the train rides it. On narrower screens it crosses the page between two sections instead. These reach
+     over the whole page, since a reader may arrive anywhere on it -->
+<span class="driver" aria-hidden="true" data-act="train" data-act-media="(min-width: 1280px)"></span>
+<span class="driver" aria-hidden="true" data-act="crossings" data-act-media="(max-width: 1279px)"></span>
 
 <style>
+    .driver {
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        pointer-events: none;
+        visibility: hidden;
+    }
+
     .train {
         position: absolute;
         top: 0;
@@ -149,10 +158,28 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
         transition-delay: 90ms;
     }
 
+    /* What a short train has no room for rides along in the engine, and comes out at the end */
+    .car[data-stowed] :is(.body svg, .load img) {
+        scale: 0;
+    }
+
+    .car[data-hopping] .load img {
+        scale: 1;
+        transition: none;
+    }
+
     .car[data-empty] .load img {
         scale: 0;
         transition-duration: 1ms;
         transition-delay: 0ms;
+    }
+
+    .beam {
+        transition: opacity var(--speed-slow) var(--ease-out);
+    }
+
+    .engine[data-docked] .beam {
+        opacity: 0;
     }
 
     .engine {

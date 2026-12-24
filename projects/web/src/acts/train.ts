@@ -8,7 +8,11 @@ import { play } from "../lib/motion/toys"
 const readingLine = 0.72
 // Half a wagon with its load, and the air it leaves beside the words. A narrow margin gets a smaller train
 const halfWide = 22
-const air = 7
+const air = 11
+// A smaller train is also a shorter one, or it would stand beside the words like a wall
+const shortTrain = 4
+// The engine stops this far before the install command
+const buffer = 12
 
 // From 0 to 1, slow at both ends
 const glide = (share: number) => {
@@ -17,7 +21,7 @@ const glide = (share: number) => {
 }
 
 export function mount(driver: HTMLElement) {
-    const train = driver.closest<HTMLElement>("[data-train]")!
+    const train = driver.parentElement!.querySelector<HTMLElement>("[data-train]")!
     const ended = new AbortController()
     const { signal } = ended
     const engine = train.querySelector<HTMLElement>("[data-engine]")!
@@ -29,6 +33,9 @@ export function mount(driver: HTMLElement) {
     let line: Line | undefined
     let nightTop = 0
     let scale = 1
+    let room = cars.length
+    // How many of the first wagons are stowed, on its way there, so the others close up instead of jumping
+    let stowed = 0
     // Where the engine's middle is along the line, in screen pixels, and how fast it moves. A swing across the page takes it a
     // good half second
     const ride = { at: -1, speed: 0 }
@@ -40,7 +47,7 @@ export function mount(driver: HTMLElement) {
     const aim = () => {
         const { total, zoom } = line!
         const depth = window.scrollY + window.innerHeight * readingLine - nightTop
-        return Math.min(total, depth > 0 ? line!.lengthTo(depth) : 0) - noseLength * scale * zoom
+        return Math.min(total, depth > 0 ? line!.lengthTo(depth) : 0) - (noseLength * scale + buffer) * zoom
     }
 
     // The load hops into the parcel one after another. Each lands, and the parcel takes the bump
@@ -54,7 +61,9 @@ export function mount(driver: HTMLElement) {
         // Halfway between the title and what is above its section
         const title = document.querySelector("#install .section-title")!.getBoundingClientRect()
         const sky = (title.top - home.top) / zoom - 64
-        const full = cars.filter((car) => car.dataset.joined !== undefined)
+        // The open wagons first, then what the engine kept
+        const joined = cars.filter((car) => car.dataset.joined !== undefined)
+        const full = [...joined.filter((car) => car.dataset.stowed === undefined), ...joined.filter((car) => car.dataset.stowed !== undefined)]
         full.forEach((car, index) => {
             const load = car.querySelector<HTMLElement>("[data-load]")!
             const from = load.getBoundingClientRect()
@@ -67,11 +76,13 @@ export function mount(driver: HTMLElement) {
                 const t = step / 20
                 const across = glide((t - 0.24) / 0.56)
                 const height = t < 0.6 ? above * glide(t / 0.32) : above + (y - above) * ((t - 0.6) / 0.4) ** 2
-                return { transform: `translate(${(x * across).toFixed(1)}px, ${height.toFixed(1)}px) scale(${(1 + 0.6 * Math.sin(Math.PI * Math.min(1, t * 1.25)) - 0.4 * across).toFixed(3)}) rotate(${((index % 2 ? 1 : -1) * 30 * Math.sin(Math.PI * t)).toFixed(1)}deg)` }
+                return { transform: `translate(${(x * across).toFixed(1)}px, ${height.toFixed(1)}px) scale(${(1 + (0.6 / scale) * Math.sin(Math.PI * across) - 0.4 * across).toFixed(3)}) rotate(${((index % 2 ? 1 : -1) * 30 * Math.sin(Math.PI * t)).toFixed(1)}deg)` }
             })
             const hop = load.animate(frames, { duration: 1000, delay: index * 130, fill: "none" })
+            if (car.dataset.stowed !== undefined) window.setTimeout(() => unloaded && (car.dataset.hopping = ""), index * 130)
             hop.finished.then(
                 () => {
+                    delete car.dataset.hopping
                     if (!unloaded || signal.aborted) return
                     car.dataset.empty = ""
                     play(parcel, index === full.length - 1 ? "full" : "bump")
@@ -88,6 +99,7 @@ export function mount(driver: HTMLElement) {
         for (const car of cars) {
             for (const hop of car.querySelector("[data-load]")!.getAnimations()) hop.cancel()
             delete car.dataset.empty
+            delete car.dataset.hopping
         }
     }
 
@@ -97,13 +109,20 @@ export function mount(driver: HTMLElement) {
         const { at, speed } = ride
         placeCar(engine, line!, at, scale)
         engine.toggleAttribute("data-joined", at > 60 * zoom)
+        const slot = (place: number) => (firstGap + wagonGap * place) * scale * zoom
+        // A wagon joins as the last place of the train passes its station
+        const count = cars.filter((_, index) => stations[index] && at - slot(Math.min(index, room - 1)) >= stations[index].along).length
         cars.forEach((car, index) => {
-            const along = at - (firstGap + wagonGap * index) * scale * zoom
-            const joined = along >= (stations[index]?.along ?? Infinity)
-            car.toggleAttribute("data-joined", joined)
-            if (joined) placeCar(car, line!, along, scale)
+            const away = index < count - room
+            car.toggleAttribute("data-joined", index < count)
+            car.toggleAttribute("data-stowed", away)
+            if (away) placeCar(car, line!, at, scale)
+            else if (index < count) placeCar(car, line!, at - slot(index - stowed), scale)
             else if (stations[index]) placeCar(car, line!, stations[index].along, scale)
         })
+        const toStow = Math.max(0, count - room)
+        stowed = Math.abs(toStow - stowed) < 0.01 ? toStow : stowed + (toStow - stowed) * 0.14
+        const settled = stowed === toStow
         // What the engine reaches wakes up, once each way down
         for (const { element, along } of halts) {
             const on = at >= along
@@ -113,9 +132,11 @@ export function mount(driver: HTMLElement) {
                 if (Math.abs(speed) < 6000) play(element)
             } else passed.delete(element)
         }
-        const arrived = at > total - (noseLength * scale + 4) * zoom
+        const arrived = at > total - (noseLength * scale + buffer + 4) * zoom
+        engine.toggleAttribute("data-docked", arrived)
         if (arrived && !unloadTimer) unloadTimer = window.setTimeout(unload, 260)
         else if (!arrived && at < total - 160 * zoom) reload()
+        return settled
     }
 
     const step = (now: number) => {
@@ -125,9 +146,9 @@ export function mount(driver: HTMLElement) {
         for (const picture of pictures) picture.src ||= picture.dataset.src!
         pictures.length = 0
         const rests = follow(ride, aim(), last ? (now - last) / 1000 : 0.016)
+        const closed = draw()
         last = rests ? 0 : now
-        if (!rests) frame = requestAnimationFrame(step)
-        draw()
+        if (!rests || !closed) frame = requestAnimationFrame(step)
     }
     const wake = () => {
         if (!frame && line && !document.documentElement.dataset.heroGliding) frame = requestAnimationFrame(step)
@@ -138,7 +159,8 @@ export function mount(driver: HTMLElement) {
         const share = line && line.total > 0 ? ride.at / line.total : undefined
         line = next
         nightTop = night.getBoundingClientRect().top + window.scrollY
-        scale = Math.min(1, Math.max(0.6, (next.reach - air) / halfWide))
+        scale = Math.min(1, Math.max(0.64, (next.reach - air) / halfWide))
+        room = scale < 1 ? shortTrain : cars.length
         if (share === undefined) ride.at = aim()
         else if (Math.abs(aim() - ride.at) > 1) ride.at = Math.min(next.total, share * next.total)
         train.dataset.running = ""
@@ -157,7 +179,7 @@ export function mount(driver: HTMLElement) {
         reload()
         delete train.dataset.running
         for (const car of [engine, ...cars]) {
-            delete car.dataset.joined
+            for (const state of ["joined", "stowed", "docked"]) delete car.dataset[state]
             car.style.transform = ""
         }
     }
