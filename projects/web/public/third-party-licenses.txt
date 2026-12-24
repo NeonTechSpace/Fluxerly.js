@@ -1,0 +1,24 @@
+Third-party software and fonts that this website delivers to browsers
+
+Fluxerly.js and this website are open source under the Apache License 2.0:
+https://github.com/NeonTechSpace/Fluxerly.js
+
+p5.js
+  License: GNU Lesser General Public License 2.1, https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+  Source: https://github.com/processing/p5.js
+  Delivered as files of its own. One part is changed: Its request for translated error messages is left out, see
+  projects/web/scripts/quiet-p5.mjs in the repository above, which also shows how to build the site with another p5.js
+
+GSAP
+  License: Standard "no charge" license, https://gsap.com/standard-license
+  Source: https://github.com/greensock/GSAP
+
+Motion, React, CodeMirror, Lezer, Sucrase, Phosphor Icons, Effect, Pagefind
+  License: MIT, https://opensource.org/license/mit
+  Sources: https://github.com/motiondivision/motion, https://github.com/facebook/react, https://github.com/codemirror,
+  https://github.com/lezer-parser, https://github.com/alangpierce/sucrase, https://github.com/phosphor-icons/react,
+  https://github.com/Effect-TS/effect, https://github.com/Pagefind/pagefind
+
+Outfit, JetBrains Mono
+  License: SIL Open Font License 1.1, https://openfontlicense.org
+  Sources: https://github.com/Outfitio/Outfit-Fonts, https://github.com/JetBrains/JetBrainsMono

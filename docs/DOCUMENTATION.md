@@ -24,7 +24,8 @@ Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) 
 1. Create `projects/web/src/pages/<slug>.astro` and place any companion code snippets in `projects/web/src/components/features/snippets/`
 2. Register the page in `featurePages` inside [links.ts](/projects/web/src/lib/links.ts) for the Discover menu, sitemap and newest-version `llms.txt`
 3. Add a task visitors can try in `projects/web/src/components/features/demos/<slug>.ts` and register it in the [demo list](/projects/web/src/components/features/demos/index.ts). The [interactive example](/projects/web/src/components/features/FeatureDemo.astro) renders every outcome at build time. Test the decisions against the SDK or the linked example
-4. Run `pnpm --filter fluxerly-docs check:ui --changed`. The browser checks exercise the choices at phone and desktop sizes
+4. Open the page with [Opening.astro](/projects/web/src/components/features/Opening.astro), teach with [Step.astro](/projects/web/src/components/features/Step.astro), whose code stays in view while its step is read, and give the page its light, its cue and its next chapter in [chapters.ts](/projects/web/src/components/features/chapters.ts). A model a visitor plays with is plain HTML in `stages/` that an act in `src/acts/` moves, see [Motion](/projects/web/AGENTS.md#motion)
+5. Run `pnpm --filter fluxerly-docs check:ui --changed`. The browser checks exercise the choices at phone and desktop sizes
 
 Introduce the SDK with a bot that responds to a message. Show client creation, one handler and connection before configuration, error handling and shutdown. Put advanced overview notes in JSDoc `@remarks`, not in place of precise member behavior
 

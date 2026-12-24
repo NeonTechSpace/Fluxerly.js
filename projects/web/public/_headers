@@ -72,6 +72,9 @@
 /llms-full.txt
   X-Robots-Tag: noindex, nofollow
 
+/third-party-licenses.txt
+  X-Robots-Tag: noindex, nofollow
+
 /SKILL.md
   X-Robots-Tag: noindex, nofollow
 

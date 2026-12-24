@@ -226,9 +226,9 @@ function featurePagePrefixes(slug) {
     if (existsSync(diskPath)) {
         try {
             const source = readFileSync(diskPath, "utf8")
-            for (const match of source.matchAll(/components\/features\/snippets\/([A-Za-z0-9._-]+)/g)) {
-                const snippet = `projects/web/src/components/features/snippets/${match[1]}`
-                if (!prefixes.includes(snippet)) prefixes.push(snippet)
+            for (const match of source.matchAll(/components\/features\/((?:snippets|models|stages)\/[A-Za-z0-9._-]+)/g)) {
+                const part = `projects/web/src/components/features/${match[1]}`
+                if (!prefixes.includes(part)) prefixes.push(part)
             }
         } catch {
             // Fall back to the feature page file itself
