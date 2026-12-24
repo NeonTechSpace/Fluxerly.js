@@ -768,6 +768,10 @@ function scanCall(tokens: readonly SourceToken[], open: number, call: string, sc
     for (const name of permissionRequirement(operation)?.permissions ?? []) {
         if (call !== "threads.create" || name !== "CreatePublicThreads") scan.add(name)
     }
+    // Fluxer treats the message a reply names as unknown without this permission
+    // (fluxer_api/src/api/channel/services/message/MessageSendService.ts:806-813 at dceea4e2)
+    if (call === "reply" || call === "ask" || call === "messages.reply" || call === "messages.ask")
+        scan.add("ReadMessageHistory")
     if (call === "messages.cleanup") scan.add("ManageMessages")
     if (call === "members.move") scan.add("Connect")
     if (payloadCalls.has(call)) scanPayload(tokens, payloadStart(tokens, open, call, scan.constants), call, scan)

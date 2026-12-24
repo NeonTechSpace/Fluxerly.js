@@ -51,7 +51,7 @@ export class EmbedBuilder {
     private descriptionValue: string | undefined
     private urlValue: string | undefined
     private colorValue: EmbedInput["color"]
-    private timestampValue: string | undefined
+    private timestampValue: number | string | undefined
     private authorValue: EmbedAuthorInput | undefined
     private footerValue: EmbedFooterInput | undefined
     private imageValue: EmbedMediaInput | undefined

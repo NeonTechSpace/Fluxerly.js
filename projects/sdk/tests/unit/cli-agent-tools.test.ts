@@ -190,6 +190,7 @@ test("fluxerly invite --from computes least-privilege permission bits from capab
         "ViewChannel",
         "SendMessages",
         "KickMembers",
+        "ReadMessageHistory",
     ])
 
     // Combining --from with --permissions unions both bitfields
@@ -200,7 +201,7 @@ test("fluxerly invite --from computes least-privilege permission bits from capab
             project: dir,
         }),
     ).toBe(0)
-    expect(combined.stdout().trim()).toContain("permissions=3078")
+    expect(combined.stdout().trim()).toContain("permissions=68614")
 
     // Starter/moderation fallback inference without explicit capabilities or requireBotPermissions
     const modResult = inspectBotPermissions(join(sdk, "examples/moderation/bot.ts"))
@@ -245,15 +246,16 @@ test("invite --from adds ManageRoles for ticket overwrites and for edits that cl
 test("invite --from adds SendPolls only for poll payloads on sends and replies", () => {
     const file = join(temporary(), "poll.ts")
     const guarded = Permissions.ViewChannel | Permissions.SendMessages | Permissions.PinMessages
-    for (const call of [
-        "client.messages.send(pick(a, b), { poll: { question, answers, durationHours: 24 } })",
-        'client.messages.reply(message, { "poll": vote })',
-        "reply({ poll })",
-        "client.messages.send(channel, builders.message().poll(vote))",
-        "reply(new MessageBuilder().content(label).poll(vote).build())",
-    ]) {
+    // Fluxer treats the message a reply names as unknown without Read Message History
+    for (const [call, history] of [
+        ["client.messages.send(pick(a, b), { poll: { question, answers, durationHours: 24 } })", 0n],
+        ['client.messages.reply(message, { "poll": vote })', Permissions.ReadMessageHistory],
+        ["reply({ poll })", Permissions.ReadMessageHistory],
+        ["client.messages.send(channel, builders.message().poll(vote))", 0n],
+        ["reply(new MessageBuilder().content(label).poll(vote).build())", Permissions.ReadMessageHistory],
+    ] as const) {
         writeFileSync(file, `guards.requireBotPermissions(["PinMessages"])\n${call}`)
-        expect(inspectBotPermissions(file), call).toMatchObject({ bits: guarded | Permissions.SendPolls })
+        expect(inspectBotPermissions(file), call).toMatchObject({ bits: guarded | Permissions.SendPolls | history })
     }
     writeFileSync(
         file,

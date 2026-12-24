@@ -1,7 +1,7 @@
 import { Effect, Exit, Scope } from "effect"
 import { errAsync, okAsync } from "neverthrow"
 import { describe, expect, onTestFinished, test } from "vitest"
-import { errors, MessageFlags } from "../../src/index.js"
+import { AllowedMentions, errors, MessageFlags } from "../../src/index.js"
 import type { EmbedInput } from "../../src/embeds.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import { MessageOperationError } from "../../src/message-errors.js"
@@ -141,6 +141,26 @@ describe.each(modes)("%s panel sync", (mode) => {
         expect(await show("Plain text")).toEqual({ content: "Plain text", titles: [] })
     })
 
+    test("an updated panel mentions exactly the accounts that its first send would mention", async () => {
+        const { world, sync } = await connect()
+        const member = world.personas.member.user.id
+        for (const [allowedMentions, mentioned] of [
+            [undefined, []],
+            [{ users: [member] }, [member]],
+        ] as const) {
+            let id: string | undefined
+            for (const text of ["Ask", "Please ask"]) {
+                await sync({
+                    channelId: world.channel.id,
+                    loadMessageId: () => id,
+                    saveMessageId: (saved) => void (id = saved),
+                    desired: { content: `${text} <@${member}>`, ...(allowedMentions ? { allowedMentions } : {}) },
+                })
+                expect(world.messages.get(id!)!.mentions.map((user) => user.id)).toEqual(mentioned)
+            }
+        }
+    })
+
     test("a panel deleted while it is being updated is reported and posted again by the next sync", async () => {
         const { rest, world, sync } = await connect()
         let id: string | undefined
@@ -220,7 +240,10 @@ describe.each(modes)("%s panel sync", (mode) => {
             ],
         ]
         for (const [name, desired, stored, edit] of stale)
-            expect([name, await editsAfterLostResponse(mode, desired, stored)]).toEqual([name, [edit, edit]])
+            expect([name, await editsAfterLostResponse(mode, desired, stored)]).toEqual([
+                name,
+                [edit, edit].map((expected) => ({ ...expected, allowedMentions: AllowedMentions.none })),
+            ])
     })
 
     test("a flags-only input never clears the panel", async () => {

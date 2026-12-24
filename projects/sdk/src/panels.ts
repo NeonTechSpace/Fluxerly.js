@@ -25,7 +25,7 @@ import { Singleflight } from "#sdk/internal/singleflight"
 import { normalizeText } from "#sdk/internal/text-normalize"
 import {
     MessageFlags,
-    type AllowedMentions,
+    AllowedMentions,
     type EditMessageInput,
     type Message,
     type MessageCore,
@@ -1492,7 +1492,11 @@ function toSendAndEditInputs(desired: PanelMessageInput): {
     if (typeof desired === "string")
         return {
             sendInput: desired,
-            editInput: desired === "" ? { content: desired } : { content: desired, embeds: [] },
+            editInput: {
+                content: desired,
+                ...(desired === "" ? {} : { embeds: [] }),
+                allowedMentions: AllowedMentions.none,
+            },
         }
     if (!(desired instanceof MessageBuilder) && !record(desired))
         throw new ConfigurationError(
@@ -1512,6 +1516,10 @@ function toSendAndEditInputs(desired: PanelMessageInput): {
     // (fluxer_api/src/api/channel/services/message/MessagePersistenceService.ts:621-638, 716-750)
     if (editPayload.content && editPayload.embeds === undefined) editPayload.embeds = []
     if (Array.isArray(editPayload.embeds) && editPayload.embeds.length > 0) editPayload.content ??= ""
+    // A send allows no mentions by default, while an edit that leaves the setting out stores every mention of its text
+    // (getEffectiveAllowedMentionsForEdit in fluxer_api/src/api/channel/services/message/MessageEditService.ts at dceea4e2)
+    if (editPayload.content !== undefined || editPayload.embeds !== undefined)
+        editPayload.allowedMentions ??= AllowedMentions.none
     return {
         sendInput: desired instanceof MessageBuilder ? desired : (built as MessageInput),
         editInput: editPayload as unknown as EditMessageInput,
@@ -1523,12 +1531,12 @@ function normalizeOmittedEmbedText(value: string | undefined): string | undefine
     return value === undefined || value === "" ? undefined : normalizeText(value)
 }
 
-function embedTimestampMatches(actual: string | undefined, expected: string | undefined): boolean {
+function embedTimestampMatches(actual: string | undefined, expected: number | string | undefined): boolean {
     if (expected === undefined) return actual === undefined
     if (actual === expected) return true
     if (actual === undefined) return false
     const actualMs = Date.parse(actual)
-    const expectedMs = Date.parse(expected)
+    const expectedMs = typeof expected === "number" ? expected : Date.parse(expected)
     return Number.isFinite(actualMs) && Number.isFinite(expectedMs) && actualMs === expectedMs
 }
 
