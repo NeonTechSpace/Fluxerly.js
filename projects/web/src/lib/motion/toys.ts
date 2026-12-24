@@ -182,6 +182,21 @@ const tricks: Record<string, (toy: Toy) => void> = {
     "api-book": (toy) => {
         move(toy.whole, [{ rotate: "y 0deg" }, { rotate: "y 360deg" }], 1000, 0, spring)
     },
+    // Pulled out and plugged back in
+    "effect-plug": (toy) => {
+        move(toy.part("plug"), [{ translate: "0 0", easing: soft }, { translate: "-9% 3%", offset: 0.35, easing: "cubic-bezier(0.6, 0, 0.9, 0.4)" }, { translate: "1.5% 0", offset: 0.62, easing: spring }, { translate: "0 0" }], 1100)
+        setTimeout(() => drops(toy, 6, { x: 60, y: 48 }, { x: 34, y: 44 }, "#46e3ef"), 640)
+    },
+    // The lightning strikes and the two halves jump apart
+    "cache-disc": (toy) => {
+        pop(toy.part("top"), 0, -16)
+        pop(toy.part("bottom"), 0, 14)
+        blink(toy.part("bolt"))
+    },
+    "permission-lock": (toy) => {
+        hop(toy, 8)
+        swing(toy.whole, 6, 900, 120)
+    },
     "sdk-package": (toy) => {
         hop(toy, 7)
         swing(toy.part("plate"), 7, 900, 200)
