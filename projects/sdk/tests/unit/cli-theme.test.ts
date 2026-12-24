@@ -15,6 +15,7 @@ import {
     type CliStreamLike,
 } from "../../src/internal/cli-theme.js"
 import { captureCliStreams } from "../support/cli-harness.js"
+import { threadCpuMs } from "../support/cpu-time.js"
 
 // oxlint-disable-next-line no-control-regex -- Verifies stripped output contains no ANSI escape sequences
 const ansiPattern = /\x1b\[[0-9;?]*[ -/]*[@-~]/
@@ -181,12 +182,12 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         // Unmatched C1 OSC lead bytes must not trigger quadratic backtracking
         const repeatedOsc = "\x9da".repeat(20_000)
         const repeatedLeadOnly = "\x9d".repeat(262_144)
-        const start = performance.now()
+        const start = threadCpuMs()
         expect(stripAnsi(repeatedOsc)).toBe("a".repeat(20_000))
         expect(stripAnsi(repeatedLeadOnly)).toBe("")
         const truncatedOsc = truncateVisible(repeatedOsc, 10, "…")
         const truncatedLong = truncateVisible(`${"\x9d".repeat(50_000)}hello world`, 8, "…")
-        const elapsedMs = performance.now() - start
+        const elapsedMs = threadCpuMs() - start
 
         expect(elapsedMs).toBeLessThan(1_000)
         expect(stripAnsi(truncatedOsc)).toBe("aaaaaaaaa…")

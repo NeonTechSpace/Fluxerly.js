@@ -12,15 +12,10 @@ import { decodeAuditLogEntry } from "../../src/internal/audit-logs.js"
 import * as masking from "../../src/internal/masking.js"
 import { createPkce } from "../../src/oauth.js"
 import { modes, setup, type Mode } from "../support/both-apis.js"
+import { threadCpuMs } from "../support/cpu-time.js"
 import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
 import { unmaskedConversions } from "../support/output-boundary.js"
 import { settle } from "../support/settle.js"
-
-// Synchronous masking should pay for its own work, excluding time the runner gives other test workers
-function threadCpuMs(): number {
-    const { user, system } = process.threadCpuUsage()
-    return (user + system) / 1_000
-}
 
 afterEach(() => {
     vi.unstubAllGlobals()

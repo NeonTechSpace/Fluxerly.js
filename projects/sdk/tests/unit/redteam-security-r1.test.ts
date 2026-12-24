@@ -32,6 +32,7 @@ import {
     type RateLimitCoordinator,
     type RateLimitReport,
 } from "../../src/rate-limit-coordinator.js"
+import { threadCpuMs } from "../support/cpu-time.js"
 import { hostedDiscoveryDocument } from "../support/hosted-discovery.js"
 import { fixtureHost } from "../support/loopback.js"
 import { expectErr, settle } from "../support/settle.js"
@@ -47,9 +48,9 @@ describe("R1-B1: Markdown parser and mention resolver linear-time DoS guards", (
         const hostile = " _a".repeat(666) + "`".repeat(2_000)
         // Warm up JIT before measuring adversarial scan latency
         parseFluxerMarkdown(" _a```")
-        const start = performance.now()
+        const start = threadCpuMs()
         const ast = parseFluxerMarkdown(hostile)
-        const elapsed = performance.now() - start
+        const elapsed = threadCpuMs() - start
         expect(elapsed).toBeLessThan(250)
         expect(ast).toEqual([{ type: "text", value: hostile }])
     })
@@ -57,14 +58,14 @@ describe("R1-B1: Markdown parser and mention resolver linear-time DoS guards", (
     test("resolves mentions with huge unmatched backtick and angle-bracket runs in well under 250 ms", () => {
         const backticks = `<${"`".repeat(20_000)}`
         resolveMentions("<@1> `code`", { users: { "1": "alice" } })
-        const startTicks = performance.now()
+        const startTicks = threadCpuMs()
         expect(resolveMentions(backticks, {})).toBe(backticks)
-        expect(performance.now() - startTicks).toBeLessThan(250)
+        expect(threadCpuMs() - startTicks).toBeLessThan(250)
 
         const angles = "<".repeat(20_000)
-        const startAngles = performance.now()
+        const startAngles = threadCpuMs()
         expect(resolveMentions(angles, {})).toBe(angles)
-        expect(performance.now() - startAngles).toBeLessThan(250)
+        expect(threadCpuMs() - startAngles).toBeLessThan(250)
     })
 
     test("avoids quadratic scans on repeated unmatched formatting delimiters while preserving valid formatting", () => {
@@ -76,9 +77,9 @@ describe("R1-B1: Markdown parser and mention resolver linear-time DoS guards", (
             "<".repeat(10_000) + "a".repeat(5_000) + ">",
         ]
         for (const payload of payloads) {
-            const start = performance.now()
+            const start = threadCpuMs()
             const ast = parseFluxerMarkdown(payload)
-            expect(performance.now() - start).toBeLessThan(250)
+            expect(threadCpuMs() - start).toBeLessThan(250)
             expect(ast.length).toBeGreaterThan(0)
         }
 
@@ -624,21 +625,21 @@ describe("R1-B8: masking.ts caps huge sparse and dense arrays cleanly in JSON mo
         const sparse: unknown[] = []
         sparse[10_000_000] = "secret-far-away"
 
-        const startDetails = performance.now()
+        const startDetails = threadCpuMs()
         const details = maskDetails({ sparse })
-        expect(performance.now() - startDetails).toBeLessThan(200)
+        expect(threadCpuMs() - startDetails).toBeLessThan(200)
         expect(JSON.stringify(details)).toContain("[truncated]")
         expect(JSON.stringify(details)).not.toContain("secret-far-away")
 
-        const startPayload = performance.now()
+        const startPayload = threadCpuMs()
         const payload = maskPayload({ sparse })
-        expect(performance.now() - startPayload).toBeLessThan(200)
+        expect(threadCpuMs() - startPayload).toBeLessThan(200)
         expect(payload).not.toContain("secret-far-away")
 
         const dense = new Array<number>(500_000).fill(1)
-        const startDense = performance.now()
+        const startDense = threadCpuMs()
         const denseDetails = maskDetails({ dense })
-        expect(performance.now() - startDense).toBeLessThan(200)
+        expect(threadCpuMs() - startDense).toBeLessThan(200)
         expect(JSON.stringify(denseDetails)).toContain("[truncated]")
 
         // Sparse entry pair arrays still mask credentials without crashing on holes
@@ -745,21 +746,21 @@ describe("R2-A: Round 2 security, rate-limit, masking, Markdown, card, error and
     test("M2 + L3: keeps URL trimming and nested backticks linear, skips escaped mentions and bounds ***", () => {
         parseFluxerMarkdown("https://example.com/a)")
         const hostileParens = `https://example.com/a${")".repeat(2_000)}`
-        const startUrl = performance.now()
+        const startUrl = threadCpuMs()
         const urlAst = parseFluxerMarkdown(hostileParens)
-        expect(performance.now() - startUrl).toBeLessThan(250)
+        expect(threadCpuMs() - startUrl).toBeLessThan(250)
         expect(urlAst[0]).toEqual({ type: "link", href: "https://example.com/a", label: "https://example.com/a" })
 
         const hostileBrackets = `https://example.com/a${"]".repeat(2_000)}`
-        const startBrackets = performance.now()
+        const startBrackets = threadCpuMs()
         const bracketAst = parseFluxerMarkdown(hostileBrackets)
-        expect(performance.now() - startBrackets).toBeLessThan(250)
+        expect(threadCpuMs() - startBrackets).toBeLessThan(250)
         expect(bracketAst[0]).toEqual({ type: "link", href: "https://example.com/a", label: "https://example.com/a" })
 
         const nestedBackticks = `${"**".repeat(16)}${Array.from({ length: 80 }, (_, index) => "`".repeat(index + 1)).join(" ")}${"**".repeat(16)}`
-        const startTicks = performance.now()
+        const startTicks = threadCpuMs()
         const tickAst = parseFluxerMarkdown(nestedBackticks)
-        expect(performance.now() - startTicks).toBeLessThan(250)
+        expect(threadCpuMs() - startTicks).toBeLessThan(250)
         expect(tickAst.length).toBeGreaterThan(0)
 
         // Escaped mentions stay intact while escaped backslashes and escaped backticks allow real mentions

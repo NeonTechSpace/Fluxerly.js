@@ -5,6 +5,7 @@ import * as core from "../../src/core.js"
 import * as native from "../../src/effect.js"
 import * as defaultApi from "../../src/index.js"
 import { maskValue } from "../../src/internal/masking.js"
+import { threadCpuMs } from "../support/cpu-time.js"
 
 const userId = "1750000000000000000"
 const guildId = "1750000000000000001"
@@ -763,9 +764,9 @@ describe("parseFluxerMarkdown masked links and nested bold/italic", () => {
             "**[a](https://x) ".repeat(20_000),
         ]
         for (const payload of payloads) {
-            const start = performance.now()
+            const start = threadCpuMs()
             const ast = core.parseFluxerMarkdown(payload)
-            const elapsedMs = performance.now() - start
+            const elapsedMs = threadCpuMs() - start
             expect(ast.length).toBeGreaterThan(0)
             expect(elapsedMs).toBeLessThan(1_000)
         }
