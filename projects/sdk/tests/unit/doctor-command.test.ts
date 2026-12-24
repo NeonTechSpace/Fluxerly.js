@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { describe, expect, test } from "vitest"
 import { runAgentsCommand } from "../../src/internal/agents-section.js"
 import { stripAnsi } from "../../src/internal/cli-theme.js"
@@ -796,7 +796,7 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
                 packageRoot: sdkRoot,
                 nodeVersion: "26.13.1",
                 env: {},
-                platform: "linux",
+                platform: process.platform,
                 ...cleanStreams,
             }),
         ).toBe(0)
@@ -822,7 +822,7 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
                 packageRoot: sdkRoot,
                 nodeVersion: "26.13.1",
                 env: {},
-                platform: "linux",
+                platform: process.platform,
                 ...nonStrictStreams,
             }),
         ).toBe(0)
@@ -838,7 +838,7 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
                 packageRoot: sdkRoot,
                 nodeVersion: "26.13.1",
                 env: {},
-                platform: "linux",
+                platform: process.platform,
                 ...strictStreams,
             }),
         ).toBe(1)
@@ -900,7 +900,7 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
             }),
         ).toBe(1)
         const stripped = stripAnsi(ttyStreams.stdout())
-        expect(stripped).toContain("~/my-bot")
+        expect(stripped).toContain(`~${sep}my-bot`)
         expect(stripped).not.toContain(fakeHome)
         expect(stripped).toContain("Runtime and packages")
         expect(stripped).toContain("TypeScript and imports")

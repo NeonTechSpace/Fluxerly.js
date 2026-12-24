@@ -33,6 +33,22 @@ test("all starters pass the offline check with only the permissions their action
     }
 })
 
+// The temporary and home folders of macOS are often reached through links
+test("a bot in a linked folder is inspected with its imports, while a link out of the project stays refused", () => {
+    const real = temporary()
+    const linked = join(temporary(), "linked")
+    symlinkSync(real, linked, "junction")
+    writeFileSync(join(real, "bot.ts"), 'import "./helper.js"')
+    writeFileSync(join(real, "helper.ts"), "client.members.ban(member)")
+    const expected = { ok: true, bits: base | Permissions.BanMembers, filesScanned: ["bot.ts", "helper.ts"] }
+    expect(inspectBotPermissions(join(linked, "bot.ts"))).toMatchObject(expected)
+    expect(inspectBotPermissions(join(linked, "bot.ts"), linked)).toMatchObject(expected)
+    const outside = temporary()
+    writeFileSync(join(outside, "bot.ts"), "client.members.ban(member)")
+    symlinkSync(outside, join(real, "outside"), "junction")
+    expect(inspectBotPermissions(join(linked, "outside/bot.ts"), linked)).toHaveProperty("error")
+})
+
 test("inspection follows local imports, cycles, re-exports and aliases without running the bot", () => {
     const root = temporary()
     const flag = join(root, "started")

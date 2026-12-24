@@ -70,7 +70,7 @@ Run the strict offline setup checks and inspect [invite permissions](/docs/cli/#
 
 Pass an entry such as `bot.ts` if automatic detection picks the wrong file. Use `--dir <folder>` to check another project. Review any gaps between the permissions the bot declares and those its code appears to use
 
-For a trusted project, add `--script session.sim` to also [simulate a recorded set of steps](/docs/cli/#run-a-script). Simulation executes local code, including imports. The SDK supplies a fake Fluxer server, but application code can still access files, the network and environment variables
+For a trusted project, add `--script session.sim` to also [simulate a recorded set of steps](/docs/cli/#run-a-script). Simulation executes local code, including imports. The SDK supplies a fake Fluxer server, but application code can still access files, the network and environment variables. Each step has [two minutes](/docs/cli/#set-a-time-limit), which `--timeout <duration>` changes
 
 ## Verify credentials on demand with verify
 
@@ -126,6 +126,26 @@ Save one message or command per line in `session.sim`. Empty lines and lines sta
 
 Check the recorded channel access. The requester and moderator should see the ticket. The outsider should have no access. An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
 
+### Set a Time Limit
+
+A handler that never finishes would keep a script waiting forever, so each step gets two minutes. A step that is still running then counts as stuck. The command names its line and what was still running, stops the bot, skips the remaining steps and `--export`, and exits with code 1. The bot's start and its `teardown` have the same limit, but always at least 30 seconds
+
+Handlers with a slow database or service can need longer. Pass `--timeout <duration>` with a value from `50ms` to `60m`, such as `45s`, `60000` or `5m`
+
+```command
+{"kind":"exec","command":"fluxerly simulate --script session.sim --timeout 5m"}
+```
+
+- **What counts:** Only real time counts. A `:clock +24h` step passes in moments, and the limit starts over whenever the simulated clock moves, so hourly tasks that each take a while are fine
+- **Effect mode:** A handler that sleeps or waits for another message does so in real time, so it can reach the limit
+- **JSON report:** The stuck step has a `stuck` field with the limit in `limitMs`, the running `handlers`, unanswered `requests` and counts of `scheduledTasks` and `waitingEvents`
+- **Piped commands:** The limit also applies to commands piped in with `--json`. A session at the prompt has none, and Ctrl+C ends it
+- **Endless loops:** Code that never lets go of the process, such as a `while (true)` loop without a real wait, cannot be stopped this way. Give the CI job its own limit as well
+
+An exported test leaves the limit to the test runner. Run it with `node --test --test-timeout=30000 --test-force-exit`, as `npm test` does in generated projects
+
+### Finish a Run
+
 The command waits for the bot's `teardown` before it exits. A timer, server or connection pool that is still open afterwards holds the exit for up to 5 seconds, so close them in `teardown`
 
 Both `--export` and `:export` refuse to overwrite existing files. The exported test imports the bot and repeats its setup, including `simulateWorld`, `configureSimulate` and REST fixtures. It checks recorded effects such as reply destinations, channel access and role changes. Review those expectations before keeping the test. A recording can reproduce a bug just as easily as the intended behavior
@@ -153,6 +173,7 @@ Available options:
 - `--mode auto|default|effect`: Chooses default or Effect test execution mode (default `auto`)
 - `--persona owner|moderator|member|dm`: Sets the initial speaking persona
 - `--script <file>`: Replays lines from a script file non-interactively instead of opening a prompt
+- `--timeout <duration>`: Sets the [time limit for each step](/docs/cli/#set-a-time-limit) of a script or piped `--json` run (for example `45s`, `60000` or `5m`, default 2 minutes)
 - `--strict`: Exits with code 1 on invalid steps, unexpected failures, observed capability violations or unconfirmed writes. Handling a failure with `onError` does not hide it from this check
 - `--json`: Prints one report for a script or piped commands. Check `permissions.complete` for gaps in permission inspection and `permissions.enforced` for enforcement. Each step separates `attempts` from `delivered` messages and reports the channel, effects, operations, cost warnings and capability violations. Each failure marks whether it was `expected`
 - `--export <file>` saves the session as a new `node:test` file on exit
@@ -211,7 +232,7 @@ Available options:
 - `--model <id>`: Passes a model identifier through to the chosen coding-agent CLI
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--log <file|->`: Attaches the last 16 KB of a local log file or standard input (`-`), stripping ANSI codes, redacting secrets and refusing credential files
-- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown on Linux and macOS. A second Ctrl+C ends them at once
+- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown. A second Ctrl+C ends them at once. On Windows, the timeout ends them without that extra time, and a process that ignores Ctrl+C itself keeps running
 - `--timeout <duration>`: Sets the timeout for `--run` (for example `45s`, `60000` or `2m`, default 30 seconds)
 - `--debug <categories>`: Overrides `FLUXERLY_DEBUG` categories used by `--run`
 - `--print`: Prints the triage playbook and redacted context without launching an agent

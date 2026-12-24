@@ -1,0 +1,121 @@
+name: CLI platforms
+# Runs the fluxerly command on Windows and macOS, because every Check runner is Linux. No job of Check and no release
+# step reads this result, so a failure here blocks neither a merge nor a release
+on:
+  push:
+    branches: [main]
+    paths:
+      - projects/sdk/src/cli.ts
+      - projects/sdk/src/internal/*-command.ts
+      - projects/sdk/src/internal/agents-*.ts
+      - projects/sdk/src/internal/cli-*.ts
+      - projects/sdk/src/internal/dev-html.ts
+      - projects/sdk/src/internal/invite-files.ts
+      - projects/sdk/src/internal/simulat*.ts
+      - projects/sdk/src/internal/starter-*.ts
+      - projects/sdk/examples/**
+      - projects/sdk/package.json
+      - projects/sdk/tests/packaging/cli-walk.js
+      - projects/sdk/tests/support/*terminal*
+      - projects/sdk/tests/support/cli-harness.ts
+      - projects/sdk/tests/unit/*-command.test.ts
+      - projects/sdk/tests/unit/agents-section.test.ts
+      - projects/sdk/tests/unit/cli*.test.ts
+      - projects/sdk/tests/unit/dev-*.test.ts
+      - projects/sdk/tests/unit/invite-*.test.ts
+      - projects/sdk/tests/unit/simulate-*.test.ts
+      - projects/sdk/tests/unit/starter-project.test.ts
+      - .github/workflows/cli-platforms.yml
+  pull_request:
+    # The same files as above
+    paths:
+      - projects/sdk/src/cli.ts
+      - projects/sdk/src/internal/*-command.ts
+      - projects/sdk/src/internal/agents-*.ts
+      - projects/sdk/src/internal/cli-*.ts
+      - projects/sdk/src/internal/dev-html.ts
+      - projects/sdk/src/internal/invite-files.ts
+      - projects/sdk/src/internal/simulat*.ts
+      - projects/sdk/src/internal/starter-*.ts
+      - projects/sdk/examples/**
+      - projects/sdk/package.json
+      - projects/sdk/tests/packaging/cli-walk.js
+      - projects/sdk/tests/support/*terminal*
+      - projects/sdk/tests/support/cli-harness.ts
+      - projects/sdk/tests/unit/*-command.test.ts
+      - projects/sdk/tests/unit/agents-section.test.ts
+      - projects/sdk/tests/unit/cli*.test.ts
+      - projects/sdk/tests/unit/dev-*.test.ts
+      - projects/sdk/tests/unit/invite-*.test.ts
+      - projects/sdk/tests/unit/simulate-*.test.ts
+      - projects/sdk/tests/unit/starter-project.test.ts
+      - .github/workflows/cli-platforms.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A newer commit holds every change of the older one, so its run replaces the older run
+  group: cli-platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cli:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The development version and the oldest supported one. Check covers every supported version on Linux
+        include:
+          - name: Windows on the development Node version
+            system: windows-latest
+          - name: Windows on Node 22.22.2
+            system: windows-latest
+            runtime: node@22.22.2
+          - name: macOS on the development Node version
+            system: macos-latest
+          - name: macOS on Node 22.22.2
+            system: macos-latest
+            runtime: node@22.22.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        id: setup
+        with:
+          working-directory: projects
+          require-lockfile: true
+          cache: true
+          runtime: ${{ matrix.runtime }}
+      - name: Build the SDK
+        id: build
+        run: pnpm --filter @neontechspace/fluxerly build
+        working-directory: projects
+      - name: Run the CLI's tests
+        id: test
+        run: pnpm --filter @neontechspace/fluxerly test:cli
+        working-directory: projects
+      - name: Walk through the command as a bot developer types it
+        id: walk
+        # Runs after failed tests too, so one run shows every problem of a system
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm --filter @neontechspace/fluxerly test:cli-walk
+        working-directory: projects
+      - name: Summarize the CLI checks
+        if: always()
+        uses: $/.github/actions/summary
+        with:
+          title: ${{ matrix.name }}
+          steps: ${{ toJSON(steps) }}
+          checks: '{"Build the SDK": "build", "CLI tests": "test", "Walk through init, simulate, invite, doctor, audit, agents, triage and dev": "walk"}'
+          details: >-
+            {"Node version": ${{ toJSON(matrix.runtime || 'projects/.node-version') }}}
+          next: Nothing to fix here. Check and releases never wait for this run
+          failure: Fix the CLI or the test for this system. The commands run on every system, so reproduce it on one like it
+          reproduce: |-
+            cd projects
+            pnpm --filter @neontechspace/fluxerly build
+            pnpm --filter @neontechspace/fluxerly test:cli
+            pnpm --filter @neontechspace/fluxerly test:cli-walk

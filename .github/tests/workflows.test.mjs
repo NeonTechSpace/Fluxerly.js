@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { renderSummary } from "../actions/summary/summary.mjs"
-import { assertSerialized, bash, evaluate, jobsOf, loadActions, loadWorkflows, repository, sdkNodeFloors, stepsOf } from "../test-support/workflows.mjs"
+import { assertSerialized, bash, checkout, evaluate, jobsOf, loadActions, loadWorkflows, repository, sdkNodeFloors, stepsOf } from "../test-support/workflows.mjs"
 
 // Invariants of the whole repository and of the website: Every workflow, local action and job is read here. The release
 // suite in projects/release/tests/release-workflows.test.js owns the npm release workflows' own contracts, so a website
@@ -988,9 +988,17 @@ test("Deep verify runs weekly with read-only permissions, pinned actions and val
     }
 })
 
-test("Only SDK consumers, preparation and registry installs add the declared Node minimums to the development pin", () => {
+test("Only SDK consumers, preparation, registry installs and the CLI platforms add declared Node minimums to the development pin", () => {
     const floors = sdkNodeFloors()
-    const floorJobs = new Set(["ci.yml/consumers", "release-prepare.yml/prepare", "release-publish.yml/smoke"])
+    const every = [undefined, ...floors]
+    // Windows and macOS each run the development pin and the oldest minimum
+    const oldest = [undefined, floors[0]]
+    const floorJobs = new Map([
+        ["ci.yml/consumers", every],
+        ["release-prepare.yml/prepare", every],
+        ["release-publish.yml/smoke", every],
+        ["cli-platforms.yml/cli", [...oldest, ...oldest]],
+    ])
     for (const { file, id, job } of jobs()) {
         const where = `${file}/${id}`
         const runtimes = []
@@ -1002,10 +1010,29 @@ test("Only SDK consumers, preparation and registry installs add the declared Nod
                 runtimes.push(...job.strategy.matrix.include.map((entry) => entry.runtime))
             else runtimes.push(step.with.runtime)
         }
-        if (floorJobs.delete(where)) assert.deepEqual(runtimes, [undefined, ...floors], where)
+        const expected = floorJobs.get(where)
+        if (floorJobs.delete(where)) assert.deepEqual(runtimes, expected, where)
         else for (const runtime of runtimes) assert.equal(runtime, undefined, where)
     }
-    assert.equal(floorJobs.size, 0, `Missing Node checks: ${[...floorJobs].join(", ")}`)
+    assert.equal(floorJobs.size, 0, `Missing Node checks: ${[...floorJobs.keys()].join(", ")}`)
+})
+
+// Catches: A renamed CLI file that no longer starts the run, or a merge or release that waits for the Windows and macOS runners
+test("CLI platforms runs on Windows and macOS when CLI files change, and no other workflow depends on it", () => {
+    const workflow = workflows["cli-platforms.yml"]
+    assert.deepEqual(workflow.on.push.branches, ["main"])
+    assert.deepEqual(workflow.on.pull_request, { paths: workflow.on.push.paths })
+    assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"))
+    for (const path of workflow.on.push.paths)
+        assert.ok(globSync(path, { cwd: checkout }).length > 0, `${path} matches no file`)
+    const commands = globSync("projects/sdk/src/internal/{cli-*,*-command}.ts", { cwd: checkout })
+    const started = new Set(workflow.on.push.paths.flatMap((path) => globSync(path, { cwd: checkout })))
+    for (const file of commands) assert.ok(started.has(file), file)
+    const systems = workflow.jobs.cli.strategy.matrix.include.map(({ system }) => system)
+    assert.deepEqual([...new Set(systems)], ["windows-latest", "macos-latest"])
+    for (const file of Object.keys(workflows))
+        if (file !== "cli-platforms.yml")
+            assert.doesNotMatch(readFileSync(join(repository, ".github/workflows", file), "utf8"), /CLI platforms|cli-platforms/, file)
 })
 
 test("Every job that runs Node sets up the pinned version first", () => {

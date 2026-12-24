@@ -7,12 +7,13 @@ import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { createCliErrorWriter } from "./cli-theme.js"
 import { projectReport, type DoctorEnvironment, type DoctorJsonReport } from "./doctor-command.js"
 import { inspectBotPermissions } from "./invite-command.js"
-import { resolveEntryFile, runSimulateCommand, type SimulateEnvironment } from "./simulate-command.js"
+import { readStepTimeout, resolveEntryFile, runSimulateCommand, type SimulateEnvironment } from "./simulate-command.js"
 
 interface AuditArgs {
     entry?: string
     dir?: string
     script?: string
+    timeoutMs?: number
     json: boolean
 }
 
@@ -32,18 +33,29 @@ function parseArgs(args: readonly string[]): AuditArgs | { error: string } | "he
             if (!value?.trim() || value.startsWith("-")) return { error: `The ${flag} option requires a path` }
             parsed[key] = value
             index = nextIndex
+        } else if (flag === "--timeout") {
+            const read = readStepTimeout({ current: parsed.timeoutMs, args, index, inlineValue })
+            if ("error" in read) return read
+            parsed.timeoutMs = read.value
+            index = read.nextIndex
         } else if (arg.startsWith("-") || !arg.trim() || parsed.entry !== undefined) {
             return { error: `Unexpected argument "${arg}" for audit` }
         } else parsed.entry = arg
     }
+    if (parsed.timeoutMs !== undefined && !parsed.script) return { error: "The --timeout option requires --script" }
     return parsed
 }
 
 type Simulation = Parameters<NonNullable<SimulateEnvironment["onReport"]>>[0]
 
-async function simulate(entry: string, script: string, environment: DoctorEnvironment) {
+async function simulate(
+    entry: string,
+    { script, timeoutMs }: { readonly script: string; readonly timeoutMs: number | undefined },
+    environment: DoctorEnvironment,
+) {
     const reports: Simulation[] = []
-    const code = await runSimulateCommand([entry, "--script", script, "--strict", "--json"], {
+    const timeout = timeoutMs === undefined ? [] : ["--timeout", String(timeoutMs)]
+    const code = await runSimulateCommand([entry, "--script", script, "--strict", "--json", ...timeout], {
         ...environment,
         onReport: (report) => reports.push(report),
     })
@@ -131,7 +143,7 @@ export async function runAudit(
     const permissions = inspect(project, entry)
     const simulation =
         parsed.script && typeof entry === "string" && !("error" in permissions)
-            ? await simulate(entry, parsed.script, { ...environment, project })
+            ? await simulate(entry, { script: parsed.script, timeoutMs: parsed.timeoutMs }, { ...environment, project })
             : null
     const result: AuditReport = {
         schemaVersion: 1,

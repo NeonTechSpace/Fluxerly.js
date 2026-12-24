@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import {
     chmodSync,
     existsSync,
@@ -16,6 +16,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { afterAll, describe, expect, test, vi } from "vitest"
 import { requireBuiltSdk } from "../support/built-sdk.js"
 import { sdkRoot } from "../support/cli-harness.js"
+import { inTerminal, keys, screenText, terminalProblem } from "../support/terminal.js"
 
 // These tests run the built CLI as its own process, because signals, terminal input and the end of the process cannot
 // be observed through injected streams
@@ -41,15 +42,25 @@ function project(files: Readonly<Record<string, string>> = {}): string {
     return directory
 }
 
-function start(command: string, args: readonly string[], cwd: string, commandFolder?: string) {
+interface StartOptions {
+    /** A folder to search for commands before the ones on PATH */
+    readonly commandFolder?: string
+    readonly env?: Readonly<Record<string, string>>
+    /** Turns what a terminal received into the text on its screen */
+    readonly read?: (output: string) => string
+}
+
+function start(command: string, args: readonly string[], cwd: string, options: StartOptions = {}) {
+    const read = options.read ?? ((output) => output)
     const child = spawn(command, args, {
         cwd,
         env: {
-            PATH: [commandFolder, process.env.PATH].filter(Boolean).join(delimiter),
+            PATH: [options.commandFolder, process.env.PATH].filter(Boolean).join(delimiter),
             HOME: cwd,
             TMPDIR: cwd,
             TERM: "xterm",
             NO_COLOR: "1",
+            ...options.env,
         },
         stdio: ["pipe", "pipe", "pipe"],
     })
@@ -66,33 +77,39 @@ function start(command: string, args: readonly string[], cwd: string, commandFol
     })
     /** Resolve once the output contains the text, and fail with the whole output when the process ends without it */
     const shows = async (text: string) => {
-        while (!(stdout + stderr).includes(text)) {
-            if (!children.has(child)) throw new Error(`Ended without printing ${text}\n${stdout}\n${stderr}`)
+        const startedAt = performance.now()
+        while (!read(stdout + stderr).includes(text)) {
+            if (!children.has(child)) throw new Error(`Ended without printing ${text}\n${read(stdout)}\n${stderr}`)
+            if (performance.now() - startedAt > 50_000)
+                throw new Error(`Still running without printing ${text}\n${read(stdout)}\n${stderr}`)
             await sleep(10)
         }
     }
-    return { child, ended, shows, stdout: () => stdout, stderr: () => stderr }
+    return { child, ended, shows, stdout: () => read(stdout), stderr: () => stderr }
 }
 
 const runCli = (args: readonly string[], cwd: string) => start(process.execPath, [cli, ...args], cwd)
 
-// The script command of util-linux runs a command in a pseudo-terminal and passes its exit code on
-const canOpenTerminal =
-    process.platform === "linux" && spawnSync("script", ["-qec", "exit 7", "/dev/null"], { input: "" }).status === 7
-// Skipping in CI would hide the terminal bugs again, so a Linux runner without the command fails there
-const needsTerminal = process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"
-const terminalTest = test.skipIf(!canOpenTerminal && !needsTerminal)
+// Skipping in CI would hide the terminal bugs again, so a runner that cannot open a terminal fails there
+const noTerminal = terminalProblem()
+const terminalTest = test.skipIf(noTerminal !== undefined && process.env.GITHUB_ACTIONS !== "true")
+// Windows cannot send a signal to another process, so there the tests that press Ctrl+C in a terminal cover the same stops
 const posixTest = test.skipIf(process.platform === "win32")
+const windowsTest = test.runIf(process.platform === "win32")
 
 function runInTerminal(args: readonly string[], cwd: string, commandFolder?: string) {
-    const command = [process.execPath, cli, ...args].map((part) => `'${part}'`).join(" ")
-    const terminal = start("script", ["-qec", `stty cols 100 && exec ${command}`, "/dev/null"], cwd, commandFolder)
-    return { ...terminal, press: (keys: string) => terminal.child.stdin.write(keys) }
+    const { command, args: terminalArgs, env } = inTerminal([process.execPath, cli, ...args])
+    const terminal = start(command, terminalArgs, cwd, {
+        env,
+        read: screenText,
+        ...(commandFolder === undefined ? {} : { commandFolder }),
+    })
+    return { ...terminal, press: (text: string) => terminal.child.stdin.write(text) }
 }
 
-const enter = "\r"
-const down = "\x1b[B"
-const ctrlC = "\x03"
+const { enter, down, ctrlC } = keys
+/** The exit code a shell and a terminal report for a command that Ctrl+C ended */
+const interrupted = 130
 
 describe.concurrent("init menus in a real terminal", () => {
     const templateMenu = "Which starter should"
@@ -153,7 +170,7 @@ const openTimer = "setInterval(() => {}, 1000)\n"
 describe.concurrent("simulate and audit", () => {
     terminalTest("the prompt keeps lines typed while a step runs", async () => {
         const terminal = runInTerminal(["simulate", "bot.js"], project({ "bot.js": simulatedBot }))
-        await terminal.shows("fluxerly [owner]> ")
+        await terminal.shows("fluxerly [owner]>")
         terminal.press(`!slow${enter}`)
         await terminal.shows("slow started")
         terminal.press(`!ping${enter}:quit${enter}`)
@@ -165,7 +182,7 @@ describe.concurrent("simulate and audit", () => {
     terminalTest("Ctrl+C at the prompt interrupts a step that never ends", async () => {
         const directory = project({ "bot.js": simulatedBot })
         const terminal = runInTerminal(["simulate", "bot.js"], directory)
-        await terminal.shows("fluxerly [owner]> ")
+        await terminal.shows("fluxerly [owner]>")
         terminal.press(`!hang${enter}`)
         await terminal.shows("hang started")
         terminal.press(ctrlC)
@@ -177,6 +194,7 @@ describe.concurrent("simulate and audit", () => {
         ["a passing script", ["simulate", "bot.js", "--script", "steps.sim"], "!ping", 0],
         ["a failing strict script", ["simulate", "bot.js", "--script", "steps.sim", "--strict"], ":unknown", 1],
         ["an audit", ["audit", "bot.js", "--script", "steps.sim"], "!ping", 1],
+        ["a stuck script", ["simulate", "bot.js", "--script", "steps.sim", "--timeout", "1s"], "!hang", 1],
     ] as const)("%s ends with its exit code although the bot keeps a timer", async ([, args, steps, code]) => {
         const cwd = project({
             // The write starts when the bot stops and takes a while, but nothing waits for it
@@ -207,6 +225,24 @@ describe.concurrent("simulate and audit", () => {
         await run.shows("teardown started")
         run.child.kill("SIGINT")
         expect(await run.ended).toEqual({ code: null, signal: "SIGINT" })
+    })
+
+    terminalTest("Ctrl+C in a terminal ends a teardown that never finishes", async () => {
+        const terminal = runInTerminal(
+            ["simulate", "bot.js", "--script", "steps.sim"],
+            project({
+                "bot.js":
+                    openTimer +
+                    simulatedBot.replace(
+                        "await sleep(300)",
+                        'console.log("teardown started"); await new Promise(() => {})',
+                    ),
+                "steps.sim": "!ping",
+            }),
+        )
+        await terminal.shows("teardown started")
+        terminal.press(ctrlC)
+        expect(await terminal.ended).toEqual({ code: interrupted, signal: null })
     })
 
     test("a slow reader still receives the whole report", async () => {
@@ -255,21 +291,30 @@ describe.concurrent("triage --run", () => {
         for (const pid of started.filter(isRunning)) process.kill(pid, "SIGKILL")
     })
 
-    // The command starts a child of its own, and each reports its process and what it does on SIGTERM
+    // The command starts a child of its own, and each reports its process and what it does when asked to stop
     const worker = (onStop: string) => `
 import { spawn } from "node:child_process"
 import { writeFileSync } from "node:fs"
 const name = process.argv[2]
-if (name === "parent") spawn(process.execPath, ["worker.mjs", "child"], { stdio: "ignore" })
-process.on("SIGTERM", () => { ${onStop} })
+// Without a process group, Windows shows a running child only by the output it holds open
+const stdio = process.platform === "win32" ? "inherit" : "ignore"
+if (name === "parent") spawn(process.execPath, ["worker.mjs", "child"], { stdio })
+// Triage asks with SIGTERM, except on Windows, where the command receives the key press itself
+for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { ${onStop} })
 setInterval(() => {}, 1000)
 writeFileSync(name + ".pid", String(process.pid))
 `
-    const finishes = 'setTimeout(() => { writeFileSync(name + ".done", ""); process.exit() }, 900)'
+    // Node on Windows ends the processes it started when it ends itself, so the child has to finish first there
+    const finishes = `setTimeout(() => { writeFileSync(name + ".done", ""); process.exit() },
+        process.platform === "win32" && name === "child" ? 400 : 900)`
 
-    async function startTrace(onStop: string, options: readonly string[] = []) {
+    async function startTrace<Run>(
+        onStop: string,
+        options: readonly string[],
+        launch: (args: readonly string[], cwd: string) => Run,
+    ) {
         const cwd = project({ "worker.mjs": worker(onStop) })
-        const run = runCli(["triage", "--print", ...options, "--run", `"${process.execPath}" worker.mjs parent`], cwd)
+        const run = launch(["triage", "--print", ...options, "--run", "node worker.mjs parent"], cwd)
         const pids: number[] = []
         for (const name of ["parent", "child"]) {
             const file = join(cwd, `${name}.pid`)
@@ -283,7 +328,7 @@ writeFileSync(name + ".pid", String(process.pid))
     posixTest.for(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
         "%s lets the command and its children finish, then ends triage by that signal",
         async (signal) => {
-            const { cwd, run, pids } = await startTrace(finishes)
+            const { cwd, run, pids } = await startTrace(finishes, [], runCli)
             run.child.kill(signal)
             expect(await run.ended).toEqual({ code: null, signal })
             await gone(pids)
@@ -294,14 +339,14 @@ writeFileSync(name + ".pid", String(process.pid))
     )
 
     posixTest("a command that ignores the stop is killed after a bounded wait", async () => {
-        const { run, pids } = await startTrace("")
+        const { run, pids } = await startTrace("", [], runCli)
         run.child.kill("SIGINT")
         expect(await run.ended).toEqual({ code: null, signal: "SIGINT" })
         await gone(pids)
     })
 
     posixTest("a second Ctrl+C kills a command that ignores the first", async () => {
-        const { run, pids } = await startTrace("")
+        const { run, pids } = await startTrace("", [], runCli)
         run.child.kill("SIGINT")
         await run.shows("Press Ctrl+C again")
         const pressed = performance.now()
@@ -312,18 +357,46 @@ writeFileSync(name + ".pid", String(process.pid))
     })
 
     posixTest("the timeout also lets the command and its children finish", async () => {
-        const { cwd, run, pids } = await startTrace(finishes, ["--timeout", "5s"])
+        const { cwd, run, pids } = await startTrace(finishes, ["--timeout", "5s"], runCli)
         expect(await run.ended).toEqual({ code: 0, signal: null })
         expect(run.stdout()).toContain("timed out")
         await gone(pids)
         expect(existsSync(join(cwd, "parent.done"))).toBe(true)
         expect(existsSync(join(cwd, "child.done"))).toBe(true)
     })
+
+    terminalTest("Ctrl+C in a terminal lets the command and its children finish", async () => {
+        const { cwd, run, pids } = await startTrace(finishes, [], runInTerminal)
+        run.press(ctrlC)
+        expect(await run.ended).toEqual({ code: interrupted, signal: null })
+        await gone(pids)
+        expect(existsSync(join(cwd, "parent.done"))).toBe(true)
+        expect(existsSync(join(cwd, "child.done"))).toBe(true)
+    })
+
+    terminalTest("a second Ctrl+C in a terminal kills a command that ignores the first", async () => {
+        const { run, pids } = await startTrace("", [], runInTerminal)
+        run.press(ctrlC)
+        await run.shows("Press Ctrl+C again")
+        run.press(ctrlC)
+        expect(await run.ended).toEqual({ code: interrupted, signal: null })
+        await gone(pids)
+    })
+
+    windowsTest("the timeout ends the command and its children at once on Windows", async () => {
+        const { cwd, run, pids } = await startTrace(finishes, ["--timeout", "5s"], runCli)
+        expect(await run.ended).toEqual({ code: 0, signal: null })
+        expect(run.stdout()).toContain("timed out")
+        await gone(pids)
+        expect(existsSync(join(cwd, "parent.done"))).toBe(false)
+    })
 })
 
 describe.concurrent("triage with a coding agent", () => {
     terminalTest("stays until an agent that handles Ctrl+C itself ends", async () => {
         const directory = project({
+            // A package manager installs an agent as a script with a shebang, and as a .cmd file on Windows
+            "codex.cmd": `@"${process.execPath}" "%~dp0codex" %*\r\n`,
             codex: `#!${process.execPath}
 let presses = 0
 process.on("SIGINT", () => {
@@ -341,18 +414,28 @@ console.log("agent started")
         terminal.press(ctrlC)
         await terminal.shows("agent saw press 1")
         terminal.press(ctrlC)
+        await terminal.shows("agent saw press 2")
+        // Command Prompt asks whether to go on with a .cmd file that saw Ctrl+C, and then reports an exit code of its own
+        const windows = process.platform === "win32"
+        if (windows) {
+            await terminal.shows("(Y/N)?")
+            terminal.press(`y${enter}`)
+        }
         expect(await terminal.ended).toEqual({ code: 1, signal: null })
-        expect(terminal.stdout()).toContain("agent saw press 2")
         // Triage reports the agent's own exit code, so it was still running when the agent ended
-        expect(terminal.stdout()).toContain("code 3")
+        expect(terminal.stdout()).toContain(windows ? "exited with code" : "code 3")
     })
 })
 
 describe.concurrent("dev", () => {
     /** Start the playground and return once the chosen command runs in the bot */
-    async function startDev(bot: string, message: string, started: string) {
-        const cwd = project({ "bot.js": bot })
-        const run = runCli(["dev", "bot.js", "--port", "0", "--no-open"], cwd)
+    async function startDev<Run extends ReturnType<typeof runCli>>(
+        message: string,
+        started: string,
+        launch: (args: readonly string[], cwd: string) => Run,
+    ) {
+        const cwd = project({ "bot.js": simulatedBot })
+        const run = launch(["dev", "bot.js", "--port", "0", "--no-open"], cwd)
         await run.shows("Press Ctrl+C to stop")
         const url = /listening at (\S+)/.exec(run.stdout())![1]!
         const token = /[0-9a-f]{48}/.exec(await (await fetch(url)).text())![0]
@@ -368,22 +451,37 @@ describe.concurrent("dev", () => {
     }
 
     posixTest("Ctrl+C stops a bot whose handler never ends", async () => {
-        const { cwd, run } = await startDev(simulatedBot, "!hang", "hang started")
+        const { cwd, run } = await startDev("!hang", "hang started", runCli)
         run.child.kill("SIGINT")
         expect(await run.ended).toEqual({ code: 0, signal: null })
         expect(existsSync(join(cwd, "teardown.txt"))).toBe(true)
     })
 
     posixTest("a second Ctrl+C ends the process at once", async () => {
-        const { run } = await startDev(simulatedBot, "!hang", "hang started")
+        const { run } = await startDev("!hang", "hang started", runCli)
         run.child.kill("SIGINT")
         await run.shows("Press Ctrl+C again")
         run.child.kill("SIGINT")
         expect(await run.ended).toEqual({ code: null, signal: "SIGINT" })
     })
 
+    terminalTest("Ctrl+C in a terminal stops a bot whose handler never ends", async () => {
+        const { cwd, run } = await startDev("!hang", "hang started", runInTerminal)
+        run.press(ctrlC)
+        expect(await run.ended).toEqual({ code: 0, signal: null })
+        expect(existsSync(join(cwd, "teardown.txt"))).toBe(true)
+    })
+
+    terminalTest("a second Ctrl+C in a terminal ends the process at once", async () => {
+        const { run } = await startDev("!hang", "hang started", runInTerminal)
+        run.press(ctrlC)
+        await run.shows("Press Ctrl+C again")
+        run.press(ctrlC)
+        expect(await run.ended).toEqual({ code: interrupted, signal: null })
+    })
+
     posixTest("one Ctrl+C that a package manager passes on twice still stops cleanly", async () => {
-        const { cwd, run } = await startDev(simulatedBot, "!slow", "slow started")
+        const { cwd, run } = await startDev("!slow", "slow started", runCli)
         run.child.kill("SIGINT")
         await sleep(20)
         run.child.kill("SIGINT")

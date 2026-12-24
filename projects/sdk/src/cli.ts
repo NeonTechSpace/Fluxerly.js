@@ -111,6 +111,10 @@ const commands: readonly CommandMetadata[] = [
                 description: "Runs trusted project code in the local simulator with strict checks",
             },
             {
+                flag: "--timeout <duration>",
+                description: "Sets the time limit for each script step (for example 45s, 60000 or 5m, default 2m)",
+            },
+            {
                 flag: "--json",
                 description: "Prints machine-readable checks, permissions and optional simulation results",
             },
@@ -148,6 +152,10 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--mode auto|default|effect", description: "Selects the default or Effect runtime harness" },
             { flag: "--persona owner|moderator|member|dm", description: "Sets the initial simulated sender persona" },
             { flag: "--script <file>", description: "Replays lines and simulator commands from a script file" },
+            {
+                flag: "--timeout <duration>",
+                description: "Sets the time limit for each script step (for example 45s, 60000 or 5m, default 2m)",
+            },
             { flag: "--strict", description: "Exits non-zero for invalid steps and unexpected bot failures" },
             { flag: "--json", description: "Prints a JSON report for a script or piped commands" },
             { flag: "--export <file>", description: "Saves the recorded session to a new node:test file" },

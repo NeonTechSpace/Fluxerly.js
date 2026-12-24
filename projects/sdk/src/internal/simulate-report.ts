@@ -11,6 +11,19 @@ import type { SimulationPermissions } from "./simulation-world.js"
 import type { RecordedEffect } from "./testing/recorded-effects.js"
 import { profileRestTurn, type RestCostWarning } from "./rest-profile.js"
 
+/** What a step that ran into its time limit was still waiting for */
+export interface StuckStep {
+    readonly line: number
+    /** The limit it ran into, in milliseconds of real time */
+    readonly limitMs: number
+    /** The handlers and commands that stopping the bot had to cancel */
+    readonly handlers: { event: string; command?: string }[]
+    readonly waitingEvents: number
+    readonly scheduledTasks: number
+    /** The requests that still had no result */
+    readonly requests: readonly { method: string; path: string }[]
+}
+
 interface PermissionViolation extends Omit<TestWorldCapabilityViolation, "requiredBits" | "declaredBits"> {
     readonly requiredBits: string
     readonly declaredBits: string
@@ -33,6 +46,7 @@ interface SimulateStep {
     readonly requests: Pick<RestObservation, "method" | "route" | "status" | "attempt">[]
     injected?: { status: number; method: string; path: string } | { disconnect: true }
     armed?: { status: number; matcher: string }
+    stuck?: Omit<StuckStep, "line">
 }
 
 interface SimulateFailure {
@@ -60,6 +74,7 @@ export class SimulationReport {
         unconfirmedWrites: [],
     }
     #unconfirmedWrites = 0
+    #stuck: StuckStep | undefined
 
     /** Only for plain JSON records. Never serialize a request, error or a world wholesale */
     scrub<T>(value: T): T {
@@ -106,6 +121,13 @@ export class SimulationReport {
                         this.#unconfirmedWrites++
                         if (!this.#current) this.#lifecycle.unconfirmedWrites.push(operation)
                     }
+                } else if (observation.type === "handler" && observation.outcome === "cancelled") {
+                    // Only a cancelled handler names itself, so a stuck step learns what ran when the bot stops
+                    const { event, command } = observation
+                    this.#stuck?.handlers.push({
+                        event,
+                        ...(command !== undefined && { command: maskText(command, this.#secrets) }),
+                    })
                 }
                 return observe?.(observation)
             }
@@ -169,9 +191,17 @@ export class SimulationReport {
         this.#expected = undefined
     }
 
-    error(message: string, hint?: string) {
+    /** Mark the current step as stuck. Its handlers follow once the bot stops */
+    stuck(limitMs: number, work: Pick<StuckStep, "waitingEvents" | "scheduledTasks" | "requests">): StuckStep {
+        const details = { limitMs, handlers: [], ...this.scrub(work) }
+        this.#stuck = { line: this.#line, ...details }
+        if (this.#current) this.#current.stuck = details
+        return this.#stuck
+    }
+
+    error(message: string, hint?: string, line = this.#current?.line ?? null) {
         const error = {
-            line: this.#current?.line ?? null,
+            line,
             message: maskText(message, this.#secrets),
             ...(hint === undefined ? {} : { hint: maskText(hint, this.#secrets) }),
         }

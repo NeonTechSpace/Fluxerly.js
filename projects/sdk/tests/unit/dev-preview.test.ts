@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { expect, test } from "vitest"
@@ -159,36 +159,41 @@ test("live chat shows edited replies and polls, omits deleted messages and still
     await dev.replay()
 })
 
-test("watching a sibling helper updates the bot and refreshes changed fixture data", async () => {
-    const dir = temporaryDir()
-    // Vitest hands this entry to Node's native ESM resolver.
-    mkdirSync(join(dir, "node_modules"))
-    const entry = "node_modules/bot.mjs"
-    writeFileSync(
-        join(dir, entry),
-        `import { label, guild } from "../helper.mjs"
+test.each(["its own path", "a linked folder"])(
+    "watching a sibling helper updates a bot opened through %s",
+    async (through) => {
+        const linked = through === "a linked folder"
+        const dir = linked ? join(temporaryDir(), "linked") : temporaryDir()
+        if (linked) symlinkSync(temporaryDir(), dir, "junction")
+        // Vitest hands this entry to Node's native ESM resolver.
+        mkdirSync(join(dir, "node_modules"))
+        const entry = "node_modules/bot.mjs"
+        writeFileSync(
+            join(dir, entry),
+            `import { label, guild } from "../helper.mjs"
         export const simulateWorld = {guild:{name:guild}}
         export const bot = {commands:{prefix:"!",commands:{ping:{execute:({reply})=>reply(label)}}}}`,
-    )
-    const write = (label: string, guild: string) =>
-        writeFileSync(join(dir, "helper.mjs"), 'export const label="' + label + '", guild="' + guild + '"')
-    write("first", "Old")
-    await using dev = await preview(dir, entry)
-    await dev.action("say", { content: "!ping" })
-    write("second", "Old")
-    await expect.poll(async () => (await dev.state()).reloadCount, { timeout: 3000 }).toBeGreaterThan(0)
-    const { state: preserved } = await dev.action("say", { content: "!ping" })
-    expect(preserved.messages.filter((m) => m.kind === "bot").map((m) => m.content)).toEqual(["first", "second"])
-    write("third", "New")
-    await expect.poll(async () => (await dev.state()).world.guildName, { timeout: 3000 }).toBe("New")
-    const fresh = await dev.state()
-    expect(fresh.messages.some((m) => m.kind === "bot")).toBe(false)
-    expect(fresh.profiler.totalTurns).toBe(0)
-    write("fourth", "Newest")
-    const { state: reset } = await dev.action("reset")
-    expect(reset.world.guildName).toBe("Newest")
-    expect(reset.messages).toEqual([])
-})
+        )
+        const write = (label: string, guild: string) =>
+            writeFileSync(join(dir, "helper.mjs"), 'export const label="' + label + '", guild="' + guild + '"')
+        write("first", "Old")
+        await using dev = await preview(dir, entry)
+        await dev.action("say", { content: "!ping" })
+        write("second", "Old")
+        await expect.poll(async () => (await dev.state()).reloadCount, { timeout: 3000 }).toBeGreaterThan(0)
+        const { state: preserved } = await dev.action("say", { content: "!ping" })
+        expect(preserved.messages.filter((m) => m.kind === "bot").map((m) => m.content)).toEqual(["first", "second"])
+        write("third", "New")
+        await expect.poll(async () => (await dev.state()).world.guildName, { timeout: 3000 }).toBe("New")
+        const fresh = await dev.state()
+        expect(fresh.messages.some((m) => m.kind === "bot")).toBe(false)
+        expect(fresh.profiler.totalTurns).toBe(0)
+        write("fourth", "Newest")
+        const { state: reset } = await dev.action("reset")
+        expect(reset.world.guildName).toBe("Newest")
+        expect(reset.messages).toEqual([])
+    },
+)
 
 test("handled failures remain visible even after a successful reply", async () => {
     const dir = temporaryDir()

@@ -141,16 +141,16 @@ export function walkInviteSources(entry: string, project: string | undefined, sc
         hint: "Pass a readable JavaScript or TypeScript file in the project",
     }
     const first = resolve(entry)
+    const folder = resolve(project ?? projectOf(first))
     let root: string
     try {
-        root = realpathSync(project ?? projectOf(first))
+        root = realpathSync(folder)
     } catch {
         // allow-silent: Report inaccessible project roots to the CLI
         return failed
     }
     // Normalize a project invoked through a directory symlink before lexical containment checks.
-    const start = project ? resolve(root, relative(resolve(project), first)) : first
-    const bot = sourcePath(root, start)
+    const bot = sourcePath(root, resolve(root, relative(folder, first)))
     if (!bot) return { error: "Bot file not found or outside the project: " + first, hint: failed.hint }
     const pending = new Set([bot])
     const cache = new Map<string, ImportMap>()

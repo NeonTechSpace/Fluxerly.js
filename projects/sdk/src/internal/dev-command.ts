@@ -5,7 +5,7 @@
  */
 import { spawn } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
-import { statSync, watch, type FSWatcher } from "node:fs"
+import { realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers"
 import { isDeepStrictEqual } from "node:util"
@@ -1011,8 +1011,10 @@ export async function runDevCommand(
     const watchers = new Map<string, FSWatcher>()
     let watching = false
     let debounceTimer: ReturnType<typeof setTimeout> | undefined
+    // Node reports loaded files by their real path, also when the project was opened through a linked folder
+    const realDir = realpathSync(targetDir)
     const trackFile = (file: string) => {
-        const path = relative(targetDir, file)
+        const path = relative(realDir, file)
         if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path) || !shouldReloadForFile(path)) return
         if (!watchedFiles.has(file)) watchedFiles.set(file, fileRevision(file))
         if (watching) watchDirectory(dirname(file))

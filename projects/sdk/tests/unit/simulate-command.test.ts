@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { dirname, join, relative } from "node:path"
+import { dirname, isAbsolute, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { writeStarterProject } from "../../src/internal/starter-project.js"
@@ -36,7 +36,8 @@ function linkEffectNodeModules(dir: string): void {
 
 function toPosixRelative(fromDir: string, targetPath: string): string {
     const raw = relative(fromDir, targetPath).replaceAll("\\", "/")
-    return raw.startsWith("./") || raw.startsWith("../") ? raw : `./${raw}`
+    // On Windows the temporary folder can sit on another drive than the repository
+    return raw.startsWith("./") || raw.startsWith("../") || isAbsolute(raw) ? raw : `./${raw}`
 }
 
 /** Typecheck a generated bot.ts + exported test pair under strict tsc --noEmit */
@@ -506,7 +507,8 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
     test.each(["default", "effect"] as const)(
         "strict mode and %s exports preserve onError and reject unexpected handled failures",
         async (mode) => {
-            const dir = temporaryDir()
+            // Loading the bot twice needs one address, and temporary folders are linked on macOS
+            const dir = realpathSync(temporaryDir())
             const effect = mode === "effect"
             if (effect) linkEffectNodeModules(dir)
             writeFileSync(
@@ -825,6 +827,10 @@ export const bot = {
         // Dot-prefixed directories stay relative specifiers instead of bare package names
         expect(relativeBotImportPath("/proj/.bots/bot.ts", "/proj/bot.test.ts")).toBe("./.bots/bot.ts")
         expect(relativeBotImportPath("/proj/..bots/bot.ts", "/proj/bot.test.ts")).toBe("./..bots/bot.ts")
+        if (process.platform === "win32")
+            expect(relativeBotImportPath("D:\\my bots\\bot.ts", "C:\\tests\\bot.test.ts")).toBe(
+                "file:///D:/my%20bots/bot.ts",
+            )
 
         const defaultExported = generateSimulateTest({
             mode: "default",

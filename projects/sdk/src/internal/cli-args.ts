@@ -20,6 +20,18 @@ export function readOptionValue(
     return { value: args[index + 1], nextIndex: index + 1 }
 }
 
+/** Parse a `--timeout` duration (`45s`, `60000`, `500ms`, `2m`) into milliseconds, undefined outside the range */
+export function parseTimeout(
+    raw: string,
+    range: { readonly minMs: number; readonly maxMs: number },
+): number | undefined {
+    const match = /^(\d+(?:\.\d+)?)(ms|s|m)?$/i.exec(raw.trim())
+    if (!match) return undefined
+    const unit = (match[2] ?? "ms").toLowerCase()
+    const ms = Math.round(Number(match[1]) * (unit === "m" ? 60_000 : unit === "s" ? 1_000 : 1))
+    return ms >= range.minMs && ms <= range.maxMs ? ms : undefined
+}
+
 /** Whether an argument asks for subcommand help */
 export function isHelpFlag(arg: string): boolean {
     return arg === "--help" || arg === "-h"

@@ -9,7 +9,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { describe, expect, test } from "vitest"
@@ -263,8 +263,11 @@ describe("fluxerly triage playbook, argument parsing and helpers", () => {
         mkdirSync(join(binOne, "codex.CMD"))
         const posixFile = join(binTwo, "codex")
         writeFileSync(posixFile, "#!/bin/sh\nexit 0\n")
-        if (process.platform !== "win32") chmodSync(posixFile, 0o755)
-        expect(findCommandOnPath("codex", { PATH: `${binOne}:${binTwo}` }, "linux")).toBe(posixFile)
+        // A Windows path holds the colon that separates PATH entries elsewhere
+        if (process.platform !== "win32") {
+            chmodSync(posixFile, 0o755)
+            expect(findCommandOnPath("codex", { PATH: `${binOne}:${binTwo}` }, "linux")).toBe(posixFile)
+        }
 
         const winFile = join(binTwo, "codex.CMD")
         writeFileSync(winFile, "@echo off\r\n")
@@ -366,7 +369,7 @@ describe("fluxerly triage execution modes", () => {
         expect(res.code).toBe(0)
         expect(calls).toHaveLength(1)
         const [call] = calls
-        expect(call!.command).toBe("/usr/local/bin/agy")
+        expect(call!.command).toBe(resolve("/usr/local/bin/agy"))
         expect(call!.cwd).toBe(project)
         expect(call!.shell).toBe(false)
         expect(call!.args.slice(0, 3)).toEqual(["--model", "gemini-4", "--prompt-interactive"])
@@ -459,7 +462,7 @@ describe("fluxerly triage execution modes", () => {
             ).code,
         ).toBe(0)
         expect(opencodeCalls).toHaveLength(1)
-        expect(opencodeCalls[0]!.command).toBe("/usr/local/bin/opencode")
+        expect(opencodeCalls[0]!.command).toBe(resolve("/usr/local/bin/opencode"))
         expect(opencodeCalls[0]!.args.slice(0, 3)).toEqual(["--model", "anthropic/claude-sonnet", "--prompt"])
 
         // T3 Code launches `t3 thread start --title "Fluxerly triage" [--model ...] <project> <prompt>`
@@ -478,7 +481,7 @@ describe("fluxerly triage execution modes", () => {
             ).code,
         ).toBe(0)
         expect(t3Calls).toHaveLength(1)
-        expect(t3Calls[0]!.command).toBe("/usr/local/bin/t3")
+        expect(t3Calls[0]!.command).toBe(resolve("/usr/local/bin/t3"))
         expect(t3Calls[0]!.args.slice(0, 7)).toEqual([
             "thread",
             "start",

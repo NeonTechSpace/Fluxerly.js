@@ -29,7 +29,7 @@ import { arch, homedir, platform as osPlatform, release as osRelease, tmpdir } f
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
 import { endWithSignal, onStopSignals, slowStopNoticeMs, stopGraceMs, type StopSignal } from "./cli-exit.js"
 import { createCliErrorWriter, createCliTheme, stripAnsi, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import {
@@ -333,16 +333,7 @@ const maxTraceRawBufferChars = 1_048_576
 
 /** Parse a `--timeout` duration string (`45s`, `60000`, `500ms`, `2m`) into milliseconds */
 export function parseTriageTimeout(raw: string): number | undefined {
-    const trimmed = raw.trim()
-    const match = /^(\d+(?:\.\d+)?)(ms|s|m)?$/i.exec(trimmed)
-    if (!match) return undefined
-    const amount = Number(match[1])
-    if (!Number.isFinite(amount) || amount <= 0) return undefined
-    const unit = (match[2] ?? "ms").toLowerCase()
-    const multiplier = unit === "m" ? 60_000 : unit === "s" ? 1_000 : 1
-    const ms = Math.round(amount * multiplier)
-    if (!Number.isSafeInteger(ms) || ms < minTraceTimeoutMs || ms > maxTraceTimeoutMs) return undefined
-    return ms
+    return parseTimeout(raw, { minMs: minTraceTimeoutMs, maxMs: maxTraceTimeoutMs })
 }
 
 function parseTriageDebug(
@@ -1311,7 +1302,8 @@ function collectExtraProjectFacts(
 function terminateTraceProcessTree(child: ReturnType<typeof spawn>, signal: "SIGTERM" | "SIGKILL"): void {
     const pid = child.pid
     if (process.platform === "win32") {
-        if (pid !== undefined) {
+        // The tree can't be found from a process that ended, whose ID another process may have by now
+        if (pid !== undefined && child.exitCode === null && child.signalCode === null) {
             try {
                 const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
                     stdio: "ignore",
@@ -1505,15 +1497,19 @@ function defaultRunTraceCommand(
         const killAfterDrain = (code: number | null, signal: NodeJS.Signals | null) => {
             exitDrainTimer ??= setTimeout(() => kill(code, signal), traceOutputDrainMs)
         }
-        // The shell can end before the bot it started, so stopping waits for the whole process group
+        // The shell can end before the bot it started, so stopping waits for the whole process group. On Windows, Ctrl+C
+        // reaches every process of the console by itself. It ends the shell at once, while the bot keeps the output open
+        // until it finished. Nothing else can ask a process to finish there, so a timeout ends the tree at once
         const stopTree = () => {
             if (stopping) return
             stopping = true
             clearTimeout(timer)
-            terminateTraceProcessTree(child, "SIGTERM")
+            const askedByConsole = process.platform === "win32" && stoppedBy !== undefined
+            if (askedByConsole) clearTimeout(exitDrainTimer)
+            else terminateTraceProcessTree(child, "SIGTERM")
             const deadline = Date.now() + traceStopGraceMs
             stopPoll = setInterval(() => {
-                if (exited !== undefined && !groupAlive()) killAfterDrain(exited.code, exited.signal)
+                if (!askedByConsole && exited !== undefined && !groupAlive()) killAfterDrain(exited.code, exited.signal)
                 else if (Date.now() >= deadline) kill()
             }, 25)
         }

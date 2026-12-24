@@ -2,7 +2,8 @@
  * Generates standalone runnable node:test files from recorded `fluxerly simulate` sessions, in either Default or Effect
  * API style with symbolic reply references for `:react last`, exact reply assertions and checks for unexpected failures
  */
-import { basename, dirname, extname, relative } from "node:path"
+import { basename, dirname, extname, isAbsolute, relative } from "node:path"
+import { pathToFileURL } from "node:url"
 import type { TestRequest } from "./testing/types.js"
 import type { RecordedEffect } from "./testing/recorded-effects.js"
 export { recordedEffects } from "./testing/recorded-effects.js"
@@ -137,10 +138,13 @@ export interface SimulateExportInput {
     readonly syntax?: SimulateExportSyntax | undefined
 }
 
-/** Compute an ESM relative import path from an exported test file to the simulated bot entry */
+/** Compute the ESM import specifier from an exported test file to the simulated bot entry, relative where possible */
 export function relativeBotImportPath(entryPath: string, outputFilePath?: string): string {
     if (outputFilePath === undefined) return `./${basename(entryPath)}`
-    const raw = relative(dirname(outputFilePath), entryPath).replaceAll("\\", "/")
+    const path = relative(dirname(outputFilePath), entryPath)
+    // Windows has no relative path from one drive to another, and an import takes an absolute path only as a URL
+    if (isAbsolute(path)) return pathToFileURL(path).href
+    const raw = path.replaceAll("\\", "/")
     if (raw === "") return `./${basename(entryPath)}`
     return raw.startsWith("./") || raw.startsWith("../") ? raw : `./${raw}`
 }

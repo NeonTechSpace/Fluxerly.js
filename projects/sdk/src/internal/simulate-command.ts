@@ -4,7 +4,7 @@
  * exports recorded sessions as standalone runnable node:test files
  */
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as nodeModule from "node:module"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import { Writable } from "node:stream"
@@ -13,11 +13,12 @@ import { clearTimeout, setTimeout } from "node:timers"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { endWithSignal, onStopSignals, type StopSignal } from "./cli-exit.js"
+import { isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
+import { endWithSignal, onStopSignals, settlesWithin, stopGraceMs, type StopSignal } from "./cli-exit.js"
+import { clientServices } from "./client-registry.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { createSimulatedEffectClock } from "./simulation-clock.js"
-import { SimulationReport } from "./simulate-report.js"
+import { SimulationReport, type StuckStep } from "./simulate-report.js"
 import { replayReferences, type ReplayReference } from "./replay-references.js"
 import type { WireMessage } from "./testing/fixtures.js"
 import type {
@@ -72,6 +73,8 @@ export interface SimulateEnvironment {
     readonly testingImportSpecifier?: string
     /** Optional override for how long `:fault disconnect` waits for gateway reconnection (default 15_000 ms) */
     readonly disconnectRecoveryTimeoutMs?: number
+    /** Optional override for the least time a script gives the bot to start and to stop (default 30_000 ms) */
+    readonly minimumStartStopMs?: number
 }
 
 const defaultDisconnectRecoveryTimeoutMs = 15_000
@@ -80,6 +83,14 @@ const defaultFaultMatcher = "POST /channels/:id/messages"
 export const maxClockJumpMs = 24 * 60 * 60 * 1_000
 /** Long fake gateway heartbeat interval used in simulate and dev so large clock jumps stay responsive */
 const simulatedHeartbeatIntervalMs = 24 * 60 * 60 * 1_000
+/**
+ * The real time a script step may wait for the bot. A handler can call a database, a slow service or a language model,
+ * which answers within a minute or so, while one that is stuck never ends
+ */
+const defaultStepTimeoutMs = 2 * 60 * 1_000
+/** Loading a bot takes longer than most steps, so a short limit for steps must not fail its start or its teardown */
+const defaultMinimumStartStopMs = 30_000
+const stepTimeoutRange = { minMs: 50, maxMs: 60 * 60 * 1_000 }
 const supportedHttpMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
 
 export type SimulateModeOption = "auto" | SimulateMode
@@ -91,6 +102,7 @@ interface ParsedSimulateArgs {
     readonly persona: TestPersonaName
     readonly script?: string
     readonly exportFile?: string
+    readonly timeoutMs?: number
     readonly strict: boolean
     readonly json: boolean
     readonly debug: boolean
@@ -155,6 +167,8 @@ export interface SimulateBotAdapter {
     clockOffsetMs(): number
     disconnect(): Promise<void>
     idle(): Promise<void>
+    /** Work in progress apart from handlers, which name themselves only when the bot stops */
+    pendingWork(): Pick<StuckStep, "waitingEvents" | "scheduledTasks" | "requests">
     requests(): readonly TestRequest[]
     commands(): readonly TestGatewayCommand[]
     logs(): readonly LogRecord[]
@@ -223,7 +237,7 @@ interface SessionContext {
     readonly disconnectRecoveryTimeoutMs: number
     readonly output: NodeJS.WritableStream & CliStreamLike
     readonly theme: CliTheme
-    readonly writeError: (message: string, hint?: string) => void
+    readonly writeError: (message: string, hint?: string, line?: number) => void
     readonly signal: AbortSignal
 }
 
@@ -263,6 +277,25 @@ function readEnumFlag<T extends string>(input: {
     return { value: parsed, nextIndex }
 }
 
+/** Read the --timeout option that simulate and audit share */
+export function readStepTimeout(input: {
+    readonly current: number | undefined
+    readonly args: readonly string[]
+    readonly index: number
+    readonly inlineValue: string | undefined
+}): { readonly value: number; readonly nextIndex: number } | { readonly error: string } {
+    if (input.current !== undefined) return { error: "The --timeout option was passed more than once" }
+    const { value, nextIndex } = readOptionValue(input.args, input.index, input.inlineValue)
+    if (value === undefined || value.trim() === "" || value.startsWith("-"))
+        return { error: "The --timeout option requires a duration such as 45s, 60000 or 5m" }
+    const parsed = parseTimeout(value, stepTimeoutRange)
+    if (parsed === undefined)
+        return {
+            error: `Invalid --timeout value "${value}". Use a duration between 50ms and 60m such as 45s, 60000 or 5m`,
+        }
+    return { value: parsed, nextIndex }
+}
+
 function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "help" | { readonly error: string } {
     let entry: string | undefined
     let dir: string | undefined
@@ -270,6 +303,7 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
     let persona: TestPersonaName | undefined
     let script: string | undefined
     let exportFile: string | undefined
+    let timeoutMs: number | undefined
     const switches = new Set<string>()
 
     for (let index = 0; index < args.length; index++) {
@@ -301,6 +335,11 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
             })
             if ("error" in read) return read
             exportFile = read.value
+            index = read.nextIndex
+        } else if (flag === "--timeout") {
+            const read = readStepTimeout({ current: timeoutMs, args, index, inlineValue })
+            if ("error" in read) return read
+            timeoutMs = read.value
             index = read.nextIndex
         } else if (flag === "--mode") {
             const read = readEnumFlag({
@@ -337,6 +376,8 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
         }
     }
 
+    if (timeoutMs !== undefined && script === undefined && !switches.has("--json"))
+        return { error: "The --timeout option requires --script or --json" }
     return {
         ...(entry === undefined ? {} : { entry }),
         ...(dir === undefined ? {} : { dir }),
@@ -344,6 +385,7 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
         persona: persona ?? "owner",
         ...(script === undefined ? {} : { script }),
         ...(exportFile === undefined ? {} : { exportFile }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
         debug: switches.has("--debug"),
         strict: switches.has("--strict"),
         json: switches.has("--json"),
@@ -405,6 +447,8 @@ export function createBotReloader(
     projectRoot = dirname(entryPath),
 ) {
     const session = `${randomUUID()}-`
+    // Node reports loaded files by their real path, also when the project was opened through a linked folder
+    const realRoot = realpathSync(projectRoot)
     let generation = 0
     let hooks: nodeModule.ModuleHooks | undefined
     const resolveHelper: nodeModule.ResolveHookSync = (specifier, context, next) => {
@@ -418,7 +462,7 @@ export function createBotReloader(
         const path = fileURLToPath(url)
         if (!/^(?:\.\.?\/|#)/.test(specifier)) {
             if (!specifier.startsWith("file:") && !isAbsolute(specifier)) return result
-            const local = relative(projectRoot, path)
+            const local = relative(realRoot, path)
             if (local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) return result
         }
         onLocalFile?.(path)
@@ -1186,6 +1230,21 @@ async function collectedReplies(
     return replies
 }
 
+function pendingWork(bot: {
+    readonly client: object
+    requests(): readonly TestRequest[]
+}): ReturnType<SimulateBotAdapter["pendingWork"]> {
+    const { events, tasks } = clientServices(bot.client)!
+    return {
+        waitingEvents: events.drainState().waiting,
+        scheduledTasks: tasks.running,
+        requests: bot
+            .requests()
+            .filter((request) => request.outcome === undefined)
+            .map(({ method, path }) => ({ method, path })),
+    }
+}
+
 interface SessionBootOptions {
     readonly entryPath?: string
     readonly targetDir?: string
@@ -1209,7 +1268,9 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
     })
     options.report?.track(sanitized)
     const bot = createTestBot(sanitized as never)
-    let clockOffset = 0
+    const { clock } = clientServices(bot.client)!.logging
+    // The manual clock starts at 0, so its time is the offset, also while an advance is still running
+    const clockOffset = () => clock!.currentTimeMillisUnsafe()
     try {
         if (setup.afterBoot !== undefined) await setup.afterBoot({ rest: bot.rest, world })
         await bot.ready()
@@ -1230,9 +1291,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
                 ((counters.rateLimitWaits > before.rateLimitWaits || counters.restRetries > before.restRetries) &&
                     pendingRest)
             if (!waitingForBackoff) break
-            const stepMs = Math.max(1, (diag.rateLimitHold?.waitMs ?? 1_500) + 10)
-            await bot.advance(stepMs)
-            clockOffset += stepMs
+            await bot.advance(Math.max(1, (diag.rateLimitHold?.waitMs ?? 1_500) + 10))
         }
     }
 
@@ -1248,7 +1307,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
                 const before = bot.counters()
                 const { message } = await bot.turn(
                     content,
-                    simulationMessageOptions(world, persona, channelId, clockOffset),
+                    simulationMessageOptions(world, persona, channelId, clockOffset()),
                 )
                 onInput?.(message)
                 await drainRestBackoffs(before)
@@ -1256,7 +1315,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
         react: (target, emoji, reactOptions) =>
             collectedReplies(bot, async () => {
                 const before = bot.counters()
-                checkSimulationReaction(world, reactOptions, target, clockOffset)
+                checkSimulationReaction(world, reactOptions, target, clockOffset())
                 await bot.react(target, emoji, reactOptions)
                 await drainRestBackoffs(before)
             }),
@@ -1268,14 +1327,11 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
                 await bot.advance(0)
                 await drainRestBackoffs(before)
             }),
-        advance: (ms) =>
-            collectedReplies(bot, async () => {
-                await bot.advance(ms)
-                clockOffset += ms
-            }),
-        clockOffsetMs: () => clockOffset,
+        advance: (ms) => collectedReplies(bot, () => bot.advance(ms)),
+        clockOffsetMs: clockOffset,
         disconnect: async () => bot.disconnect({ code: 4000 }),
         idle: () => bot.idle(),
+        pendingWork: () => pendingWork(bot),
         requests: () => bot.requests(),
         commands: () => bot.commands(),
         logs: () => bot.logs(),
@@ -1368,6 +1424,7 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
             clockOffsetMs: () => Math.round(simClock.offsetMs()),
             disconnect: () => runEffect(bot.disconnect({ code: 4000 })),
             idle: () => runEffect(bot.idle()),
+            pendingWork: () => pendingWork(bot),
             requests: () => bot.requests(),
             commands: () => bot.commands(),
             logs: () => bot.logs(),
@@ -1999,6 +2056,54 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | "ab
     })
 }
 
+/**
+ * Wait for work of the bot, or resolve "stuck" once it takes limitMs of real time. Time that the simulated clock skips
+ * does not count, and the limit starts over while that clock still moves, so a long :clock that runs a slow but healthy
+ * task many times is not stuck
+ */
+async function withinLimit<T>(work: Promise<T>, limitMs: number, clockMs: () => number): Promise<T | "stuck"> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise<"stuck">((resolvePromise) => {
+        const watch = (since: number) => {
+            timer = setTimeout(() => {
+                const now = clockMs()
+                if (now === since) resolvePromise("stuck")
+                else watch(now)
+            }, limitMs)
+        }
+        watch(clockMs())
+    })
+    try {
+        return await Promise.race([work, limit])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+function count(amount: number, one: string): string {
+    return `${amount} ${one}${amount === 1 ? "" : "s"}`
+}
+
+/** Say which step got stuck and on what, once the stopped bot has named its cancelled handlers */
+function reportStuckStep(context: SessionContext, { line, limitMs, ...work }: StuckStep): void {
+    const names = work.handlers.map(({ event, command }) =>
+        command === undefined ? `the ${event} handler` : `the ${command} command`,
+    )
+    const running = [
+        ...new Set(names),
+        ...(work.scheduledTasks ? [count(work.scheduledTasks, "scheduled task")] : []),
+        ...work.requests.map(({ method, path }) => `${method} ${path}`),
+        ...(work.waitingEvents ? [count(work.waitingEvents, "waiting event")] : []),
+    ]
+    if (running.length === 0) running.push("the bot's own start, stop or reconnection")
+    const hint = "Make this work finish, or raise --timeout when it only needs longer"
+    context.writeError(
+        `The step got stuck and did not finish within ${formatDurationMs(limitMs)}. Still running: ${new Intl.ListFormat("en").format(running)}`,
+        context.mode === "effect" ? `${hint}. Effect handlers sleep and wait for messages in real time` : hint,
+        line,
+    )
+}
+
 async function handleResetCommand(context: SessionContext, state: SessionState): Promise<void> {
     if (state.activeFault !== undefined) {
         state.activeFault.route.remove()
@@ -2183,14 +2288,19 @@ async function runStep(context: SessionContext, state: SessionState, line: strin
     return "continue"
 }
 
+/** How a step ended: Go on with the next one, or end the session */
+type StepOutcome = "continue" | "quit" | "aborted" | "stuck"
+
 async function runInteractiveLoop(
     context: SessionContext,
     state: SessionState,
     input: NodeJS.ReadableStream & { readonly isTTY?: boolean },
     {
+        runLine,
         onReadline,
         onInterrupt,
     }: {
+        readonly runLine: (line: string) => Promise<StepOutcome>
         readonly onReadline: (rl: ReturnType<typeof createInterface> | undefined) => void
         readonly onInterrupt: () => void
     },
@@ -2224,9 +2334,9 @@ async function runInteractiveLoop(
         for await (const line of rl) {
             if (context.signal.aborted) break
             running = true
-            const outcome = await raceAbort(executeLine(context, state, line), context.signal)
+            const outcome = await runLine(line)
             running = false
-            if (outcome === "quit" || outcome === "aborted") break
+            if (outcome !== "continue") break
             prompt()
         }
     } finally {
@@ -2253,8 +2363,8 @@ export async function runSimulateCommand(
         env: environment.env ?? process.env,
         platform: environment.platform ?? process.platform,
     })
-    const writeError = (message: string, hint?: string) => {
-        const error = report.error(message, hint)
+    const writeError = (message: string, hint?: string, line?: number) => {
+        const error = report.error(message, hint, line)
         if (!json) printError(error.line === null ? error.message : `Line ${error.line}: ${error.message}`, error.hint)
     }
     // When the CLI owns stdout, keep logs from imported bots and Effect off the JSON stream.
@@ -2336,26 +2446,48 @@ async function runSession(
         }
     }
 
-    const loaded = await loadBotModule(resolvedEntry)
-    if ("error" in loaded) {
-        writeError(loaded.error, loaded.hint)
+    // A script and piped commands with --json report a result, so nothing of the bot may hold them forever. A person at
+    // the prompt decides with Ctrl+C
+    const limitMs = scriptLines !== undefined || parsed.json ? (parsed.timeoutMs ?? defaultStepTimeoutMs) : undefined
+    const startStopMs =
+        limitMs === undefined
+            ? undefined
+            : Math.max(limitMs, environment.minimumStartStopMs ?? defaultMinimumStartStopMs)
+    const starting = (async () => {
+        const loaded = await loadBotModule(resolvedEntry)
+        if ("error" in loaded) return loaded
+        const mode = detectMode(resolvedEntry, parsed.mode, loaded.options)
+        report.setBot(mode, loaded.options)
+        try {
+            const bot = await bootSessionBot(mode, loaded.options, parsed.debug, {
+                loadedModule: loaded.module,
+                report,
+                entryPath: resolvedEntry,
+                targetDir,
+            })
+            return { loaded, mode, bot }
+        } catch (error) {
+            return { error: `Failed to start simulated bot: ${formatErrorLine(error)}`, hint: undefined }
+        }
+    })()
+    const started = startStopMs === undefined ? await starting : await withinLimit(starting, startStopMs, () => 0)
+    if (started === "stuck") {
+        writeError(
+            `The bot did not start within ${formatDurationMs(startStopMs!)}`,
+            "Make its imports and setup finish, or raise --timeout when they only need longer",
+        )
+        void starting
+            .then((late) => ("bot" in late ? late.bot.shutdown() : undefined))
+            .catch(() => {
+                // allow-silent: The run already failed because this bot started too late
+            })
         return 1
     }
-
-    const mode = detectMode(resolvedEntry, parsed.mode, loaded.options)
-    report.setBot(mode, loaded.options)
-    let bot: SimulateBotAdapter
-    try {
-        bot = await bootSessionBot(mode, loaded.options, parsed.debug, {
-            loadedModule: loaded.module,
-            report,
-            entryPath: resolvedEntry,
-            targetDir,
-        })
-    } catch (error) {
-        writeError(`Failed to start simulated bot: ${formatErrorLine(error)}`)
+    if ("error" in started) {
+        writeError(started.error, started.hint)
         return 1
     }
+    const { loaded, mode, bot } = started
 
     const interrupt = new AbortController()
     let activeReadline: ReturnType<typeof createInterface> | undefined
@@ -2410,6 +2542,30 @@ async function runSession(
         failureStatuses: [],
     }
 
+    let stuck: StuckStep | undefined
+    const runLine = async (line: string, lineNumber?: number): Promise<StepOutcome> => {
+        const before = state.bot.requests().length
+        const stepBot = state.bot
+        const step = raceAbort(executeLine(context, state, line, lineNumber), interrupt.signal)
+        if (limitMs === undefined) return step
+        const outcome = await withinLimit(step, limitMs, () => state.bot.clockOffsetMs())
+        if (outcome !== "stuck") return outcome
+        // Keep what the bot did before it got stuck. A restart has replaced or stopped the bot that the step began with
+        if (state.bot === stepBot) {
+            const replies = stepBot
+                .requests()
+                .slice(before)
+                .flatMap((request) => request.sentMessage ?? [])
+            recordDelivery(context, state, { stepVar: "stuck", replies, before })
+            printReplies(context, replies)
+        }
+        collectNewFailures(context, state)
+        stuck = report.stuck(limitMs, state.bot.pendingWork())
+        // The abandoned step stays silent when stopping the bot ends it
+        interrupt.abort()
+        return outcome
+    }
+
     try {
         output.write(
             `Simulating ${resolvedEntry} (${mode} mode, persona: ${state.persona}, guild: ${bot.world.guild.name})\n`,
@@ -2422,18 +2578,20 @@ async function runSession(
                 if (interrupt.signal.aborted) break
                 const line = rawLine.trim()
                 if (line === "" || line.startsWith("#")) continue
-                const outcome = await raceAbort(executeLine(context, state, line, index + 1), interrupt.signal)
-                if (outcome === "quit" || outcome === "aborted") break
+                if ((await runLine(line, index + 1)) !== "continue") break
             }
         } else {
             await runInteractiveLoop(context, state, input, {
+                runLine,
                 onReadline: (rl) => {
                     activeReadline = rl
                 },
                 onInterrupt: onSigint,
             })
         }
-        if (interrupt.signal.aborted && (parsed.strict || parsed.json)) writeError("Simulation interrupted")
+        if (interrupt.signal.aborted && !stuck && (parsed.strict || parsed.json)) writeError("Simulation interrupted")
+        if (stuck && parsed.exportFile !== undefined)
+            output.write(`Did not write ${parsed.exportFile}, because the run ended before its last step\n`)
         if (!interrupt.signal.aborted) collectNewFailures(context, state)
         if (!interrupt.signal.aborted && parsed.exportFile !== undefined) {
             if (!writeExportOutput(context, state, parsed.exportFile)) return 1
@@ -2447,9 +2605,17 @@ async function runSession(
             state.activeFault = undefined
         }
         try {
-            await state.bot.shutdown()
+            const stopping = state.bot.shutdown()
+            const waitMs = stuck ? stopGraceMs : startStopMs
+            if (waitMs === undefined || (await settlesWithin(stopping, waitMs))) await stopping
+            else if (!stuck)
+                writeError(
+                    `The bot did not stop within ${formatDurationMs(waitMs)}`,
+                    "Make its teardown finish, or raise --timeout when it only needs longer",
+                )
         } finally {
             removeSignalHandlers()
+            if (stuck) reportStuckStep(context, stuck)
         }
         collectPermissionViolations(context, state.bot.world)
     }

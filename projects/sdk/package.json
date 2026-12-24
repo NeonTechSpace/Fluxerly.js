@@ -144,6 +144,8 @@
         "test": "vitest run",
         "test:unit": "vitest run --project sdk --project sdk-shared-reset --project sdk-isolated",
         "test:processes": "vitest run --project processes",
+        "test:cli": "vitest run unit/cli unit/agents-section unit/audit-command unit/codes-command unit/dev- unit/doctor-command unit/init-command unit/invite- unit/simulate- unit/starter-project unit/triage-command unit/verify-command",
+        "test:cli-walk": "node --import ../scripts/no-fluxer-network.mjs --test --test-timeout=300000 tests/packaging/cli-walk.js",
         "test:types": "node scripts/typecheck.js",
         "test:examples": "node --import ../scripts/no-fluxer-network.mjs --test --test-timeout=30000 --test-force-exit \"examples/**/*.test.*\"",
         "test:public-contract": "node --import ../scripts/no-fluxer-network.mjs tests/contract/public-client-contract.js",
