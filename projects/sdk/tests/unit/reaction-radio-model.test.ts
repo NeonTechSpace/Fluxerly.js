@@ -49,6 +49,18 @@ describe.each(modes)("%s reaction radio under random clicks and delays", (mode) 
         }
     })
 
+    test("the role follows the message when the bot's own handlers pass the event context on", async () => {
+        const found = await settle({ mode, canRead: true, guarded: true, ownHandlers: true }, 500)
+        expect({ ...found, lost: found.lost > 0 }).toEqual({
+            severalOptions: [],
+            wrongRole: [],
+            roleWithoutReaction: [],
+            silentLoss: [],
+            failures: [],
+            lost: true,
+        })
+    })
+
     test("refused requests and lost answers never leave a role without its reaction", async () => {
         for (const canRead of [true, false]) {
             const found = await settle({ mode, canRead, guarded: true, faulty: true }, 250)

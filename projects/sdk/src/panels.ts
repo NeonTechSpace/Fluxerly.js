@@ -20,6 +20,7 @@ import type { OperationSignal, RequestOptions } from "#sdk/client"
 import type { Embed, EmbedInput } from "#sdk/embeds"
 import { errors } from "#sdk/error-tools"
 import { ApplicationError, CancelledError, ClientClosedError, ConfigurationError, SdkDefect } from "#sdk/errors"
+import type { EventContext } from "#sdk/events"
 import { fromExit } from "#sdk/internal/binding/execute"
 import { inputId, integerInRange, record } from "#sdk/internal/decode/primitives"
 import { parseEmbedColor } from "#sdk/internal/embed-input"
@@ -841,7 +842,7 @@ export interface ReactionRadioOptions<E = unknown> {
      * Optional callback invoked when a choice stops counting without a newer one, so a bot takes back here what it gave in
      * `onSelect`. Callbacks for one user on one message never overlap and follow the state of the message, so doing both
      * here keeps a role in step with the reactions, which a separate `messageReactionRemove` handler cannot guarantee.
-     * It needs `attach`, or `handleRemove` for every removal event.
+     * It needs `attach`, or `handleRemove` with its event context for every removal event.
      * The reaction names the user and message and can hold another emoji, so read the choice from `selection`, and take
      * back only what belongs to it, because another choice of the user can still count.
      * It also runs for a reaction from before the radio was created, because the bot may have acted on it back then.
@@ -896,7 +897,7 @@ export interface ReactionRadioEffectOptions<
      * Optional Effect run when a choice stops counting without a newer one, so a bot takes back here what it gave in
      * `onSelect`. Callbacks for one user on one message never overlap and follow the state of the message, so doing both
      * here keeps a role in step with the reactions, which a separate `messageReactionRemove` handler cannot guarantee.
-     * It needs `attach`, or `handleRemove` for every removal event.
+     * It needs `attach`, or `handleRemove` with its event context for every removal event.
      * The reaction names the user and message and can hold another emoji, so read the choice from `selection`, and take
      * back only what belongs to it, because another choice of the user can still count.
      * It also runs for a reaction from before the radio was created, because the bot may have acted on it back then.
@@ -945,6 +946,13 @@ export interface ReactionRadioOutcome<E = unknown> {
 }
 
 /**
+ * The part of an EventContext that a reaction radio reads: The number that orders events by arrival
+ *
+ * @category Events and collectors
+ */
+export type ReactionEventContext = Pick<EventContext, "receipt">
+
+/**
  * Exclusive-choice reaction radio controller returned by {@link createReactionRadio}
  *
  * @category Messages
@@ -963,18 +971,31 @@ export interface ReactionRadio<E = unknown> {
      * prevent or undo that. The radio then reads the message before that pick counts, so the earlier choice stays, onSelect
      * does not run and the loss shows as `skipped: "lost"`, in `onDeselect` and as a removal for which isSelfEcho returns false.
      * Without `fetchHasReaction`, the pick counts until its removal event arrives, and `onDeselect` then runs with `removed`
+     *
+     * The parameters are those of an event handler, so `client.on("messageReactionAdd", radio.handle)` passes all of them.
+     * The context tells which event came first when an addition and a removal reach the radio in another order, as slow
+     * handlers can cause. Without it, the order of the calls counts, and a late `handleRemove` cancels a newer pick of the
+     * same emoji. The signal is not used
      */
-    handle(reaction: MessageReaction): Promise<ReactionRadioOutcome<E>>
+    handle(
+        reaction: MessageReaction,
+        signal?: AbortSignal,
+        context?: ReactionEventContext,
+    ): Promise<ReactionRadioOutcome<E>>
     /**
      * Process every entry in a `messageReactionAddMany` batch in order. Entries after a failed one still run, and the
-     * call then rejects with that error, or with an AggregateError when several failed
+     * call then rejects with that error, or with an AggregateError when several failed. Pass the context as for `handle`
      */
-    handleBatch(batch: MessageReactionBatch): Promise<readonly ReactionRadioOutcome<E>[]>
+    handleBatch(
+        batch: MessageReactionBatch,
+        signal?: AbortSignal,
+        context?: ReactionEventContext,
+    ): Promise<readonly ReactionRadioOutcome<E>[]>
     /**
      * Process one `messageReactionRemove` observation to prune tracked user selections. Resolves after the `onDeselect`
-     * callbacks that the removal causes, and rejects with an error one of them throws
+     * callbacks that the removal causes, and rejects with an error one of them throws. Pass the context as for `handle`
      */
-    handleRemove(reaction: MessageReaction): Promise<void>
+    handleRemove(reaction: MessageReaction, signal?: AbortSignal, context?: ReactionEventContext): Promise<void>
     /**
      * Return true and consume the echo token when a `messageReactionRemove` event was caused by this radio.
      * Call it once per event. The removal of an option that the user added after the radio cleared it returns false
@@ -997,18 +1018,32 @@ export interface ReactionRadio<E = unknown> {
 export interface ReactionRadioEffect<E = unknown, CallbackError = never, Services = never> {
     /** Echo suppressor populated before every bot-initiated reaction removal */
     readonly echoSuppressor: EchoSuppressor
-    /** Process one `messageReactionAdd` observation as {@link ReactionRadio.handle} does, failing with a callback's Cause */
-    handle(reaction: MessageReaction): Effect.Effect<ReactionRadioOutcome<E>, CallbackError, Services>
+    /**
+     * Process one `messageReactionAdd` observation as {@link ReactionRadio.handle} does, failing with a callback's Cause.
+     * The parameters are those of an event handler. The context tells which event came first when an addition and a
+     * removal reach the radio in another order. Without it, the order in which the Effects run counts, and a late
+     * `handleRemove` cancels a newer pick of the same emoji
+     */
+    handle(
+        reaction: MessageReaction,
+        context?: ReactionEventContext,
+    ): Effect.Effect<ReactionRadioOutcome<E>, CallbackError, Services>
     /**
      * Process every entry in a `messageReactionAddMany` batch in order. Entries after a failed one still run, and the
-     * Effect then fails with the Causes of all failed entries
+     * Effect then fails with the Causes of all failed entries. Pass the context as for `handle`
      */
-    handleBatch(batch: MessageReactionBatch): Effect.Effect<readonly ReactionRadioOutcome<E>[], CallbackError, Services>
+    handleBatch(
+        batch: MessageReactionBatch,
+        context?: ReactionEventContext,
+    ): Effect.Effect<readonly ReactionRadioOutcome<E>[], CallbackError, Services>
     /**
      * Process one `messageReactionRemove` observation to prune tracked user selections. Completes after the `onDeselect`
-     * Effects that the removal causes, and fails with the Cause of one that fails
+     * Effects that the removal causes, and fails with the Cause of one that fails. Pass the context as for `handle`
      */
-    handleRemove(reaction: MessageReaction): Effect.Effect<void, CallbackError, Services>
+    handleRemove(
+        reaction: MessageReaction,
+        context?: ReactionEventContext,
+    ): Effect.Effect<void, CallbackError, Services>
     /**
      * Return true and consume the echo token when a `messageReactionRemove` event was caused by this radio.
      * Call it once per event. The removal of an option that the user added after the radio cleared it returns false
@@ -2033,11 +2068,13 @@ async function inPanelTurn<T>(
  * Calls for one channel through the same client run one after another in call order. A call that overlaps the first sync
  * of its panel waits until `saveMessageId` has finished, loads that ID and edits the same message, so the content of the
  * last call stays. Every call keeps its own result, and a failed or cancelled one does not stop those after it. What
- * `loadMessageId` returns tells panels apart, so panels that share a channel each keep their own message
+ * `loadMessageId` returns tells panels apart, so panels that share a channel each keep their own message. A call waits up
+ * to 30 seconds for the one before it. It then goes ahead, so a storage callback that never settles delays the channel once
+ * and does not block it, but two syncs that overlap after such a wait can post a new panel twice
  *
  * This order holds within one client. Several clients or processes that sync one panel need a shared lock, or one of them
  * as the owner of the panel. A callback of this sync can sync other panels, but must not wait for a sync of the same channel
- * that started elsewhere after this one, because that sync waits for this one
+ * that started elsewhere after this one, because that sync waits up to 30 seconds for this one
  *
  * @category Messages
  */
@@ -2762,10 +2799,14 @@ function radioController<E, EC, R>(
     return {
         echoSuppressor,
         isSelfEcho: machine.isSelfEcho,
-        handle: (reaction: MessageReaction) => Effect.flatMap(machine.learnAdd(reaction), machine.pick),
-        handleBatch: (batch: MessageReactionBatch) => Effect.flatMap(learnBatch(batch), pickEach),
-        handleRemove: (reaction: MessageReaction) =>
-            Effect.flatMap(machine.learnRemove(reaction), (user) => machine.removal(user, reaction)),
+        handle: (reaction: MessageReaction, context?: ReactionEventContext) =>
+            Effect.flatMap(machine.learnAdd(reaction, receiptOf(context)), machine.pick),
+        handleBatch: (batch: MessageReactionBatch, context?: ReactionEventContext) =>
+            Effect.flatMap(learnBatch(batch, receiptOf(context)), pickEach),
+        handleRemove: (reaction: MessageReaction, context?: ReactionEventContext) =>
+            Effect.flatMap(machine.learnRemove(reaction, receiptOf(context)), (user) =>
+                machine.removal(user, reaction),
+            ),
         /**
          * The handlers for one attachment. A subscription runs one handler at a time, so while a pick waits for Fluxer
          * the next events wait behind it. The learn handlers belong to subscriptions of their own, which never wait, and
@@ -2854,9 +2895,12 @@ export function createReactionRadio<E = unknown>(options: ReactionRadioOptions<E
     })
     return Object.freeze({
         echoSuppressor: radio.echoSuppressor,
-        handle: (reaction: MessageReaction) => runController(radio.handle(reaction)),
-        handleBatch: (batch: MessageReactionBatch) => runControllerBatch(radio.handleBatch(batch)),
-        handleRemove: (reaction: MessageReaction) => runController(radio.handleRemove(reaction)),
+        handle: (reaction: MessageReaction, _signal?: AbortSignal, context?: ReactionEventContext) =>
+            runController(radio.handle(reaction, context)),
+        handleBatch: (batch: MessageReactionBatch, _signal?: AbortSignal, context?: ReactionEventContext) =>
+            runControllerBatch(radio.handleBatch(batch, context)),
+        handleRemove: (reaction: MessageReaction, _signal?: AbortSignal, context?: ReactionEventContext) =>
+            runController(radio.handleRemove(reaction, context)),
         isSelfEcho: radio.isSelfEcho,
         attach: (eventClient?: ReactionEventClient): ReactionControllerHandle => {
             const target = eventClient ?? (isEventClient<ReactionEventClient>(client) ? client : undefined)
@@ -2978,7 +3022,8 @@ export function createReactionRadioEffect<
     return Object.freeze({
         echoSuppressor: radio.echoSuppressor,
         handle: radio.handle,
-        handleBatch: (batch: MessageReactionBatch) => Effect.flatMap(radio.handleBatch(batch), failBatch),
+        handleBatch: (batch: MessageReactionBatch, context?: ReactionEventContext) =>
+            Effect.flatMap(radio.handleBatch(batch, context), failBatch),
         handleRemove: radio.handleRemove,
         isSelfEcho: radio.isSelfEcho,
         attach: (eventClient?: ReactionEventEffectClient) => {

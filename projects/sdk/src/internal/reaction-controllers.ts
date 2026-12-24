@@ -206,7 +206,7 @@ interface TrackedReaction {
     /** When the newest addition and the newest removal were learned. Zero before any */
     added: number
     removed: number
-    /** Client receipts of the newest addition and removal events. Zero without one */
+    /** Client receipts of the newest addition and removal events. Zero without one, which no known receipt is below */
     addReceipt: number
     removeReceipt: number
     /** When the radio last sent a removal that can have taken a pick made since. Zero once a later pick counted */
@@ -432,15 +432,15 @@ export function radioMachine<E, EC, R>(input: {
             return result
         })
 
-    const learnAdd = (reaction: MessageReaction, receipt = 0) =>
+    const learnAdd = (reaction: MessageReaction, receipt?: number) =>
         Effect.map(choiceOf(reaction), (choice): RadioPick | undefined => {
             if (choice === undefined) return undefined
             const user = track(reaction)
             const entry = entryOf(user, choice.key, eventEmoji(reaction.emoji))
             entry.added = ++clock
             // Its own removal was learned first
-            const over = receipt < entry.removeReceipt
-            entry.addReceipt = receipt
+            const over = receipt !== undefined && receipt < entry.removeReceipt
+            entry.addReceipt = receipt ?? 0
             entry.present = !over
             entry.reopened = entry.open
             entry.open = !over
@@ -457,21 +457,21 @@ export function radioMachine<E, EC, R>(input: {
             return { reaction, choice, user, entry, arrival: entry.added }
         })
 
-    const learnRemove = (reaction: MessageReaction, receipt = 0) =>
+    const learnRemove = (reaction: MessageReaction, receipt?: number) =>
         Effect.map(choiceOf(reaction), (choice): RadioUser | undefined => {
             if (choice === undefined) return undefined
             const user = track(reaction)
             const entry = entryOf(user, choice.key, eventEmoji(reaction.emoji))
             // The user added the reaction again after this removal, and that was learned first. The echoes expected now
             // were registered after that addition, so they belong to later removals
-            const late = receipt < entry.addReceipt
+            const late = receipt !== undefined && receipt < entry.addReceipt
             const ours = !late && entry.expected > entry.received
             if (!(late ? entry.reopened : entry.open)) {
                 entry.doubtful = true
                 // The application may have acted on a choice from before this process, and nothing else would end it
                 if (!user.known && (!ours || entry.guessed)) user.told.set(choice.key, choice)
             }
-            entry.removeReceipt = Math.max(entry.removeReceipt, receipt)
+            entry.removeReceipt = Math.max(entry.removeReceipt, receipt ?? 0)
             if (!late || entry.received < 0) entry.received++
             if (late) entry.reopened = false
             else {

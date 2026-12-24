@@ -47,6 +47,26 @@ function limited(template: string, remaining: number, options: { limit?: number;
     })
 }
 
+/** Fluxer's channel:message:create bucket, which allows 20 per 10 seconds and refills all the time */
+function fluxerCreateBucket() {
+    let level = 0
+    let updated = performance.now()
+    let refused = 0
+    return {
+        refused: () => refused,
+        take: () => {
+            level = Math.max(0, level - (performance.now() - updated) / 500)
+            updated = performance.now()
+            if (level + 1 > 20) refused++
+            else level++
+            return limited("channel:message:create::channel_id", Math.floor(20 - level), {
+                limit: 20,
+                resetAfter: level / 2,
+            })
+        },
+    }
+}
+
 for (const mode of modes) {
     test(`${mode}: coordinator waits spend no local capacity and do not extend to the full reset`, async () => {
         let grants = 0
@@ -75,20 +95,8 @@ for (const mode of modes) {
 
     test(`${mode}: bursts within Fluxer's refills never wait and never meet a 429`, async () => {
         const client = await setup(mode)
-        // channel:message:create allows 20 per 10 seconds and refills all the time
-        let level = 0
-        let updated = performance.now()
-        let refused = 0
-        stubFetchWithHostedDiscovery(async () => {
-            level = Math.max(0, level - (performance.now() - updated) / 500)
-            updated = performance.now()
-            if (level + 1 > 20) refused++
-            else level++
-            return limited("channel:message:create::channel_id", Math.floor(20 - level), {
-                limit: 20,
-                resetAfter: level / 2,
-            })
-        })
+        const { take, refused } = fluxerCreateBucket()
+        stubFetchWithHostedDiscovery(async () => take())
         for (const size of [10, 8, 6, 6, 6, 6, 6, 6]) {
             const started = performance.now()
             const burst = Array.from({ length: size }, () =>
@@ -99,7 +107,81 @@ for (const mode of modes) {
             expect(performance.now()).toBe(started)
             await vi.advanceTimersByTimeAsync(3_000)
         }
-        expect(refused).toBe(0)
+        expect(refused()).toBe(0)
+    })
+
+    test(`${mode}: one slow answer after a quiet time holds up no other request of its route`, async () => {
+        const client = await setup(mode)
+        const { take, refused } = fluxerCreateBucket()
+        let calls = 0
+        stubFetchWithHostedDiscovery(async () => {
+            const answer = take()
+            // The third request of the second burst is the one that tests the refill, and its answer takes six seconds
+            await new Promise((resolve) => setTimeout(resolve, ++calls === 21 ? 6_000 : 50))
+            return answer
+        })
+        const burst = (size: number) => {
+            const settled: number[] = []
+            const started = performance.now()
+            const all = Array.from({ length: size }, () =>
+                outcome(
+                    client.rest.request({ method: "POST", path: "/channels/20/messages", body: { content: "x" } }),
+                ).then((result) => {
+                    expect(result).toHaveProperty("value")
+                    settled.push(performance.now() - started)
+                }),
+            )
+            return { settled, all: Promise.all(all) }
+        }
+        const first = burst(18)
+        await vi.advanceTimersByTimeAsync(8_000)
+        await first.all
+        const second = burst(12)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(second.settled).toHaveLength(11)
+        await vi.advanceTimersByTimeAsync(6_000)
+        await second.all
+        expect(refused()).toBe(0)
+    })
+
+    test(`${mode}: a rate-limited request that is out of time for an answer fails without being sent`, async () => {
+        const client = await setup(mode)
+        let calls = 0
+        stubFetchWithHostedDiscovery(async () => {
+            const left = [1, 0][calls++] ?? 0
+            await new Promise((resolve) => setTimeout(resolve, 200))
+            return limited("channel:typing::channel_id", left, { limit: 5, resetAfter: 5 })
+        })
+        const write = (timeoutMs?: number) =>
+            outcome(client.messages.typing("20", timeoutMs === undefined ? {} : { timeoutMs }))
+        const answered = [write(), write()]
+        await hostTurnsUntil(() => calls === 2)
+        await vi.advanceTimersByTimeAsync(200)
+        for (const result of await Promise.all(answered)) expect(result).toHaveProperty("value")
+        // The bucket is empty and gets a free request in one second. Every answer so far took 200 ms
+        const late = write(1_100)
+        const inTime = write(1_300)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(await late).toMatchObject({ error: { reason: "rateLimit", outcome: "notDispatched" } })
+        await vi.advanceTimersByTimeAsync(1_300)
+        expect(await inTime).toHaveProperty("value")
+        expect(calls).toBe(3)
+    })
+
+    test(`${mode}: a request that no rate limit holds is sent however little time it has`, async () => {
+        const client = await setup(mode)
+        let calls = 0
+        stubFetchWithHostedDiscovery(async () => {
+            await new Promise((resolve) => setTimeout(resolve, ++calls === 1 ? 200 : 20))
+            return limited("channel:typing::channel_id", 4, { limit: 5, resetAfter: 1 })
+        })
+        const first = outcome(client.messages.typing("20"))
+        await hostTurnsUntil(() => calls === 1)
+        await vi.advanceTimersByTimeAsync(200)
+        expect(await first).toHaveProperty("value")
+        const short = outcome(client.messages.typing("20", { timeoutMs: 50 }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(await short).toHaveProperty("value")
     })
 
     test(`${mode}: refusing a short deadline preserves a coordinator pause and returns the last local slot`, async () => {
@@ -631,7 +713,8 @@ test("zero remaining uses one conservative refill probe without inferring a reus
     expect(state.wait(route.key, 1000)).toBe(0)
     state.reserve(route.key, 1000)
     const probe = state.begin(route)
-    expect(state.wait(route.key, 1000)).toBe(4000)
+    // The next one may follow after the longest time one refill can take, not only after the full reset
+    expect(state.wait(route.key, 1000)).toBe(1000 + Math.ceil(4000 / 3))
     state.observe(probe, limited("channel:message:read::channel_id", 0, { limit: 4, resetAfter: 4 }), 1001)
     expect(state.wait(route.key, 1002)).toBe(2001)
 })
@@ -698,7 +781,7 @@ test("an older response cannot release a newer refill probe", () => {
     state.reserve(route.key, 1000)
     const probe = state.begin(route)
     state.observe(older, limited("channel:message:read::channel_id", 0, { limit: 4, resetAfter: 4 }), 1001)
-    expect(state.wait(route.key, 1002)).toBe(5001)
+    expect(state.wait(route.key, 1002)).toBe(1000 + Math.ceil(4000 / 3))
     state.observe(probe, limited("channel:message:read::channel_id", 0, { limit: 4, resetAfter: 4 }), 1003)
     expect(state.wait(route.key, 1004)).toBe(2003)
 })
@@ -712,9 +795,10 @@ test("a later unmapped route cannot unlock or overrule an outstanding refill pro
     const probe = state.begin(route)
     const other = state.begin(otherRoute)
     const key = state.observe(other, limited("channel:message:read::channel_id", 0, { limit: 4, resetAfter: 4 }), 1001)
-    expect(state.wait(route.key, 1002)).toBe(5001)
+    const nextProbe = 1000 + Math.ceil(4000 / 3)
+    expect(state.wait(route.key, 1002)).toBe(nextProbe)
     state.pause(key, 1500, 1002, other.sequence)
-    expect(state.wait(route.key, 1003)).toBe(5001)
+    expect(state.wait(route.key, 1003)).toBe(nextProbe)
 
     state.observe(probe, limited("channel:message:read::channel_id", 2, { limit: 4, resetAfter: 2 }), 1004)
     // The other route's empty bucket still holds, for the longest time one refill can take instead of the full reset
@@ -1051,7 +1135,7 @@ test("a lost request that used the last free request costs one refill instead of
     expect(spendable(state, route, 1_002)).toBe(2)
 })
 
-test("a depleted bucket reopens only after its known refill time and never during a refill probe", () => {
+test("a depleted bucket reopens only after its known refill time, and never for the request that tests it", () => {
     const route = channelRoute("20")
     const answer = (remaining: number) =>
         limited("channel:message:read::channel_id", remaining, { limit: 4, resetAfter: 4 })
@@ -1062,18 +1146,69 @@ test("a depleted bucket reopens only after its known refill time and never durin
         state.observe(spent.attempt, answer(0), 0)
         return { state, slow }
     }
-    // Requests in flight when the bucket was empty say nothing about later capacity
+    // Requests in flight when the bucket was empty say nothing about later capacity, and can take the first refill
     const early = depleted()
     early.state.observe(early.slow[0]!.attempt, answer(3), 500)
-    expect(early.state.wait(route.key, 500)).toBe(1000)
+    expect(early.state.wait(route.key, 500)).toBe(Math.ceil(4000 / 3))
 
     const probing = depleted()
-    probing.state.reserve(route.key, 1000)
-    const probe = probing.state.begin(route)
-    probing.state.observe(sent(probing.state, channelRoute("20", "POST"), 1000).attempt, answer(3), 1001)
-    expect(probing.state.wait(route.key, 1002)).toBeGreaterThan(1002)
-    probing.state.observe(probe, answer(2), 1003)
-    expect(probing.state.wait(route.key, 1004)).toBe(0)
+    const probe = sent(probing.state, route, 1400)
+    const other = sent(probing.state, channelRoute("20", "POST"), 1400)
+    // Fluxer may still count the two slow requests and the probe after this one, so all three free requests are spoken for
+    probing.state.observe(other.attempt, answer(3), 1401)
+    expect(probing.state.wait(route.key, 1402)).toBeGreaterThan(1402)
+    probing.state.observe(probe.attempt, answer(3), 1403)
+    expect(spendable(probing.state, route, 1404)).toBe(1)
+})
+
+test("answers reopen a bucket while the request that tests it waits for its own answer", () => {
+    const route = channelRoute("20")
+    const state = new RateLimits()
+    const answer = (remaining: number, resetAfter: number) =>
+        limited("channel:message:read::channel_id", remaining, { limit: 10, resetAfter })
+    state.observe(sent(state, route, 0).attempt, answer(1, 9), 0)
+    // After a quiet time the known count is out of date. It allows one request, and another one tests the refill
+    const known = sent(state, route, 5_000)
+    const probe = sent(state, route, 5_000)
+    expect(state.wait(route.key, 5_000)).toBeGreaterThan(5_000)
+    state.observe(known.attempt, answer(6, 5), 5_050)
+    // One of the six free requests belongs to the probe, whose answer takes seconds
+    expect(spendable(state, route, 5_051)).toBe(5)
+    state.observe(probe.attempt, answer(5, 5), 8_000)
+    expect(state.inspect().flights).toBe(0)
+})
+
+test("a test request without an answer holds the others for one refill, and its loss moves the full reset back", () => {
+    const route = channelRoute("20")
+    const state = new RateLimits()
+    const answer = (remaining: number) =>
+        limited("channel:message:read::channel_id", remaining, { limit: 5, resetAfter: 10 })
+    const refillMs = 2_500
+    const test = (now: number) => {
+        const reservation: { finish?: (now: number) => void } = {}
+        expect(state.wait(route.key, now - 1), `just before ${now}`).toBe(now)
+        expect(state.wait(route.key, now), `at ${now}`).toBe(0)
+        state.reserve(route.key, now, reservation)
+        state.depart(route.key, reservation)
+        const attempt = state.begin(route, undefined, reservation)
+        expect(state.wait(route.key, now), `after ${now}`).toBe(now + refillMs)
+        const end = (at: number) => {
+            reservation.finish!(at)
+            state.land(reservation)
+        }
+        return { attempt, end }
+    }
+    state.observe(sent(state, route, 0).attempt, answer(0), 0)
+    const slow = test(2_000)
+    // Fluxer counts every lost test, so far past the reset that the last answer named it still has room for one per refill
+    let now = 2_000 + refillMs
+    for (; now < 40_000; now += refillMs) test(now).end(now)
+    // The first answer that proves free requests ends that, less the slow one that is still on its way
+    state.observe(sent(state, route, now).attempt, answer(4), now + 1)
+    expect(spendable(state, route, now + 1)).toBe(3)
+    state.observe(slow.attempt, answer(0), now + 2)
+    slow.end(now + 2)
+    expect(state.inspect().flights).toBe(0)
 })
 
 test("delayed positive capacity cannot discard a known refill time or override its response", () => {

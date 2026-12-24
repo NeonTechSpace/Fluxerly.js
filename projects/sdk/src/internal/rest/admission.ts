@@ -4,8 +4,9 @@
  * Invariant: Admission coordinates requests and rate state within one client. The only state that crosses processes is
  * a global pause Fluxer declared, which a supervised child shares with the other children of its supervisor. A 429 that
  * names no limiter pauses this client only. A request waits in the
- * queue only while count and JSON-byte budgets allow it and no learned wait outlasts its deadline, media transfers use
- * their own slots so upload sources cannot starve their own reads, and closure fails every waiting request.
+ * queue only while count and JSON-byte budgets allow it and no learned wait outlasts its deadline or leaves it less time
+ * than the fastest recent answer took, media transfers use their own slots so upload sources cannot starve their own
+ * reads, and closure fails every waiting request.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
@@ -23,6 +24,8 @@ import { concurrencyPerShard, defaultRestConfiguration, maximumConcurrency, type
 const maximumUnidentifiedPauseMs = 60_000
 /** Most jitter added to a grown unidentified pause */
 const maximumUnidentifiedJitterMs = 1_000
+/** How much one slower request raises the fastest recent answer time, so a lasting slowdown shows after a few of them */
+const fastestAnswerGrowth = 1.25
 /** A rate limit that holds queued requests this long is reported, so short waits stay quiet */
 const rateLimitHoldReportMs = 1_000
 
@@ -61,7 +64,7 @@ type Pending = {
  * Releases an admitted request's slot. Safe to call more than once. Each admission returns its own function, which
  * also identifies that attempt when it reports a response, so only the selected probe can end a recovery
  */
-export type AdmissionRelease = (() => void) & RateReservation
+export type AdmissionRelease = (() => void) & RateReservation & { answered?: boolean }
 
 /** Where a waiting request goes and what it charges */
 export interface AdmissionRequest {
@@ -74,8 +77,8 @@ export interface AdmissionRequest {
     /** Logical time before which it may not enter, used for retry backoff */
     readonly until?: number
     /**
-     * Logical deadline of the request. When a learned route or global wait lasts until then, the request fails at once
-     * with reason rateLimit and the remaining wait instead of waiting
+     * Logical deadline of the request. When a learned route or global wait lasts until then, or leaves less time than the
+     * fastest recent answer took, the request fails at once with reason rateLimit and the remaining wait
      */
     readonly deadline?: number
     /** Whether learned route and global waits apply. Discovery and media reads are not rate limited */
@@ -117,6 +120,8 @@ export class RestAdmission {
     #bytes = 0
     #active = 0
     #activeMedia = 0
+    /** How long the fastest of the recent API requests took, in milliseconds. Infinity until one got an answer */
+    #fastestAnswerMs = Infinity
     #timer: LogicalTimer | undefined
     #closed = false
     #globalUntil = 0
@@ -344,6 +349,7 @@ export class RestAdmission {
      * sent before the pause began, says nothing about the limit and is ignored
      */
     responded(attempt?: AdmissionRelease) {
+        if (attempt !== undefined) attempt.answered = true
         if (this.#probe.kind !== "inFlight" || attempt === undefined || attempt !== this.#probe.attempt) return
         this.#probe = { kind: "none" }
         this.#pump()
@@ -392,6 +398,8 @@ export class RestAdmission {
             released = true
             if (item.media) this.#activeMedia--
             else this.#active--
+            if (item.rateLimited && item.probe)
+                this.#learnAnswerTime(this.logical.now() - now, release.answered === true)
             release.finish?.(this.logical.now())
             this.rates.land(release)
             // A probe that ended without a response, such as after a network failure, passes the probe on. A probe
@@ -424,6 +432,23 @@ export class RestAdmission {
         }
         item.resume(Effect.succeed(release))
         return exhausted
+    }
+
+    /** A request that ended without an answer, such as at its deadline, only shows that an answer takes longer than that */
+    #learnAnswerTime(tookMs: number, answered: boolean) {
+        if (answered || tookMs > this.#fastestAnswerMs)
+            this.#fastestAnswerMs = Math.min(tookMs, this.#fastestAnswerMs * fastestAnswerGrowth)
+    }
+
+    /**
+     * Whether a request that waited for a rate limit can still start before its deadline, but no recent answer came fast
+     * enough for it. Sending it would spend a free request on a timeout with an unknown outcome
+     */
+    #tooLate(item: Pending, held: number, now: number): boolean {
+        if (held <= now && item.reportedWaitUntil === 0) return false
+        const start = Math.max(held, now)
+        const expectedMs = this.#fastestAnswerMs === Infinity ? 0 : this.#fastestAnswerMs
+        return start < item.deadline && start + expectedMs > item.deadline
     }
 
     #updateHold(now: number, hasQueuedRateLimited: boolean, hasRouteWait: boolean, bucketExhausted: boolean) {
@@ -503,10 +528,10 @@ export class RestAdmission {
             if (this.#closed) break
             const item = this.#queue[index]
             if (item === undefined) continue
-            // A request that cannot enter before its deadline would only time out, so it fails now with the remaining wait
+            // A request that cannot enter in time for an answer would only time out, so it fails now with the remaining wait
             const routeFirm = item.rateLimited ? this.rates.wait(item.route, now, true) : 0
             const held = item.rateLimited ? Math.max(this.#globalUntil, routeFirm) : 0
-            if (held > now && held >= item.deadline) {
+            if (item.rateLimited && ((held > now && held >= item.deadline) || this.#tooLate(item, held, now))) {
                 this.#remove(item)
                 this.#bytes -= item.bytes
                 item.resume(
@@ -514,7 +539,7 @@ export class RestAdmission {
                         new RestFailure({
                             reason: "rateLimit",
                             outcome: "notDispatched",
-                            retryAfterMs: Math.ceil(held - now),
+                            retryAfterMs: Math.max(0, Math.ceil(held - now)),
                         }),
                     ),
                 )

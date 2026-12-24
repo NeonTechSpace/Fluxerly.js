@@ -325,6 +325,32 @@ describe("reaction radio with a client that reads reactions", () => {
         expect(calls).toEqual(["select unicode:🔴"])
     })
 
+    test("the event context tells a late removal from the one that ends the newest pick", async () => {
+        const server = readingServer()
+        const calls: string[] = []
+        const radio = createReactionRadio({
+            client: server.client,
+            options: ["🔴", "🟢"],
+            onSelect: () => void calls.push("select"),
+            onDeselect: (_reaction, _selection, reason) => void calls.push(reason),
+        })
+        const { signal } = new AbortController()
+        await radio.handle(server.add("🔴"), signal, { receipt: 1 })
+        server.remove("🔴", false)
+        await radio.handle(server.add("🔴"), signal, { receipt: 3 })
+        await radio.handleRemove(reaction("🔴"), signal, { receipt: 2 })
+        expect(calls).toEqual(["select", "select"])
+        server.remove("🔴", false)
+        await radio.handleRemove(reaction("🔴"), signal, { receipt: 4 })
+        expect(calls).toEqual(["select", "select", "removed"])
+
+        // Without a context the order of the calls counts, also when the pick had one
+        await radio.handle(server.add("🔴"), signal, { receipt: 5 })
+        server.remove("🔴", false)
+        await radio.handleRemove(reaction("🔴"))
+        expect(calls.slice(3)).toEqual(["select", "removed"])
+    })
+
     test("onDeselect ends a choice once, also one from before a restart, and never a replaced or denied one", async () => {
         const server = readingServer()
         const calls: string[] = []

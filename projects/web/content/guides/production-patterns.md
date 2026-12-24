@@ -94,11 +94,32 @@ When `locksChannels: true` is declared on a feature, preflight checks whether de
 
 Persistent reaction-role and ticket panels must never post duplicate messages when an edit or send times out with an uncertain write outcome (`errors.outcome(error) === "unknown"`). The `syncPanel` helper from `@neontechspace/fluxerly/panels` edits the stored message in place, posts a fresh copy only on confirmed HTTP 404 (`UNKNOWN_MESSAGE`), reconciles uncertain writes by scanning recent channel history with `matchUncertain` (and can adopt an existing panel when local storage is empty via `adoptExisting: true`), saves the winning message ID and synchronizes the panel's reactions via `syncReactions`
 
-Two syncs of one panel can overlap, for example when a command runs while the bot is still starting. Through one client, syncs of the same channel run in the order they were called, so the second loads the ID that the first saved and edits that message, and the content of the last call stays. This works when `loadMessageId` reads the storage each time it is called. Several processes that manage the same panel still need a shared lock, or a single process that owns the panel
+Two syncs of one panel can overlap, for example when a command runs while the bot is still starting. Through one client, syncs of the same channel run in the order they were called, so the second loads the ID that the first saved and edits that message, and the content of the last call stays. This works when `loadMessageId` reads the storage each time it is called. Many panels in one channel take longer in total, because their syncs no longer overlap. A sync waits up to 30 seconds for the one before it and then goes ahead, so storage that never answers cannot block the channel. Several processes that manage the same panel still need a shared lock, or a single process that owns the panel
 
 An edit replaces both the text and the embeds, so a panel that changes from an embed to plain text keeps nothing of the old one. Attached files stay, and so do the message's flags unless `desired.flags` sets them
 
 A reaction radio lets each user hold one option. Give a role in `onSelect` and take it back in `onDeselect`. The radio runs both for one user in order and follows the reactions on the message, so the role still fits after fast clicks, a restart or a slow request. For a user it does not know yet, it reads which options they have and removes only those
+
+The `attach` method subscribes to every event the radio needs. A bot that filters events first can call the radio in its own handlers instead. Pass the event context on there, because a slow handler can run a removal after a newer pick, and only the context tells which came first:
+
+```ts
+import type { Client } from "@neontechspace/fluxerly"
+import type { ReactionRadio } from "@neontechspace/fluxerly/panels"
+
+export function followRadio(client: Client, radio: ReactionRadio, guildId: string) {
+    client.on("messageReactionAdd", (reaction, signal, context) =>
+        reaction.guildId === guildId ? radio.handle(reaction, signal, context) : undefined,
+    )
+    client.on("messageReactionAddMany", (batch, signal, context) =>
+        batch.guildId === guildId ? radio.handleBatch(batch, signal, context) : undefined,
+    )
+    client.on("messageReactionRemove", (reaction, signal, context) =>
+        reaction.guildId === guildId ? radio.handleRemove(reaction, signal, context) : undefined,
+    )
+}
+```
+
+In an Effect bot, pass the context as the second argument, as in `radio.handle(reaction, context)`
 
 A removal that is already on its way to Fluxer can take a reaction that the user adds again in that moment. No bot can prevent that, but the radio notices: The earlier choice stays, and `onDeselect` runs with the reason `lost`, for example to ask the user to pick again
 

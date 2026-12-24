@@ -207,7 +207,7 @@ test("two hosts share bucket and global 429 pacing through one loopback HTTP coo
 
     // 1. Host 1 hits a bucket 429 on /channels/77/messages and reports to the sidecar
     const host1Err = await expectErr(
-        host1.rest.request({ method: "GET", path: "/channels/77/messages", timeoutMs: 120 }),
+        host1.rest.request({ method: "GET", path: "/channels/77/messages", timeoutMs: 400 }),
     )
     expect(host1Err).toMatchObject({ reason: "rateLimit" })
 

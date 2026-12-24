@@ -5,9 +5,10 @@
  * eviction, an older response never overwrites a newer alias, alias keys never keep credential-bearing URLs or query strings, and
  * no learning crosses REST owners, credentials or instance selections. A live bucket's free requests rise only to what an
  * answer and every other answer that arrived while it was in flight allow, less the requests whose answers are still
- * missing. A coordinator server counts each grant to another host the same way until its report arrives or is overdue,
- * and an overdue or evicted grant counts as possibly spent. History and single-message fetches use separate provisional
- * groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
+ * missing. A used-up bucket admits one request per refill to test it. A test without an answer holds the next one for one
+ * refill, or until the full reset when Fluxer could refuse one of the requests in flight. A coordinator server counts each
+ * grant to another host the same way until its report arrives or is overdue, and an overdue or evicted grant counts as
+ * possibly spent. History and single-message fetches use separate provisional groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { randomUUID } from "node:crypto"
 import { rateLimitParameters } from "./rate-limit-templates.js"
@@ -54,14 +55,17 @@ type Flight = {
     unreported: number
 }
 
-/** State of the single refill probe allowed once integer remaining reaches zero */
+/** State of the newest refill probe, of which one is allowed per refill once integer remaining reaches zero */
 export type BucketProbe =
     | { readonly kind: "none" }
     | {
           readonly kind: "reserved"
-          remote?: { readonly requestId: string; readonly retryAt: number }
+          /** ID of the grant that a probe of another host reports with */
+          requestId?: string
           readonly route: string
           readonly owner: RateReservation | undefined
+          /** When another request may test the bucket although this one has no answer */
+          readonly retryAt: number
           remaining: number | undefined
           incomplete: boolean
       }
@@ -69,6 +73,7 @@ export type BucketProbe =
           readonly kind: "inFlight"
           readonly route: string
           readonly owner: RateReservation | undefined
+          readonly retryAt: number
           readonly sequence: number
           remaining: number | undefined
           incomplete: boolean
@@ -286,25 +291,28 @@ type BucketObservation = {
 }
 
 /** An integer remaining means the hidden bucket level is in (limit - remaining - 1, limit - remaining]. The full drain
- * time divided by that upper bound is when one request more than remaining is free. A positive number shows this only for
- * a tracked request of a known bucket, and only after a slowest possible whole refill when more requests are missing than
- * remain. If a probe loses its response, allow for that whole refill, too. Incomplete metadata uses the full drain
+ * time divided by that upper bound is when one request more than remaining is free. When more requests are missing than
+ * remain, one of them can take it, so allow for a slowest possible whole refill. A positive number shows any of this only
+ * for a tracked request of a known bucket. If a probe loses its response, allow for that whole refill, too. Incomplete
+ * metadata uses the full drain
  */
 function refillSchedule(
     { remaining, limit, delay }: { readonly remaining: number; readonly limit: number; readonly delay: number },
     now: number,
     missing: number | undefined,
+    active: Bucket | undefined,
 ) {
     if (!Number.isSafeInteger(limit) || limit <= 0 || remaining > limit) return { limit: undefined, next: undefined }
     const used = limit - remaining
     if (remaining > 0 && (used === 0 || missing === undefined)) return { limit, next: undefined }
-    const refillMs = used > 1 ? Math.ceil(delay / (used - 1)) : undefined
-    const refilled = Math.ceil(delay / used)
+    // Every answer bounds the same refill time while the limit stays, so the smallest bound holds
+    const known = active?.limit === limit ? active.refillMs : undefined
+    const bound = Math.min(known ?? Infinity, used > 1 ? Math.ceil(delay / (used - 1)) : Infinity)
+    const refillMs = bound === Infinity ? undefined : bound
+    const free = now + (missing !== undefined && missing > remaining && refillMs ? refillMs : Math.ceil(delay / used))
     return {
         limit,
-        ...(remaining === 0
-            ? { next: now + refilled }
-            : { next: undefined, spare: now + (missing! > remaining ? (refillMs ?? refilled) : refilled) }),
+        ...(remaining === 0 ? { next: free } : { next: undefined, spare: free }),
         ...(refillMs === undefined ? {} : { refillMs }),
     }
 }
@@ -312,7 +320,7 @@ function refillSchedule(
 /** No second grant for the same route can precede a reserved remote probe's report */
 function predatesProbe(probe: BucketProbe, attempt: RateAttempt): boolean {
     if (probe.kind === "none" || probe.route !== attempt.route.key) return false
-    return probe.kind === "reserved" ? probe.remote !== undefined : attempt.sequence < probe.sequence
+    return probe.kind === "reserved" ? probe.requestId !== undefined : attempt.sequence < probe.sequence
 }
 
 /** How an observation relates to the live bucket it updates */
@@ -324,15 +332,17 @@ function compareObservation(active: Bucket | undefined, observation: BucketObser
     const refreshedProbe = probe.kind === "inFlight" && sequence === probe.sequence
     const observedProbeRemaining = probe.kind === "none" ? undefined : Math.min(probe.remaining ?? remaining, remaining)
     const conservativeProbe = probe.kind !== "none" && (probe.incomplete || changedLimit)
-    const sameLimit = active !== undefined && limit !== undefined && active.limit === limit && probe.kind === "none"
+    const sameLimit = active !== undefined && limit !== undefined && active.limit === limit
     // Fluxer refills a bucket all the time, so add back what the answer proves. A depleted bucket still waits for its
-    // known refill time, and for the probe that tests it
+    // known refill time, but not for the answer of the probe that tests it, which is already left out of proven
     const refilled =
         sameLimit &&
+        !refreshedProbe &&
+        !conservativeProbe &&
         proven > Math.min(active.remaining, remaining) &&
         (active.remaining > 0 || active.next === undefined || active.next <= now)
     // An older answer can report an empty bucket that has no refill time yet. One refill then ends the wait
-    const startsSchedule = sameLimit && remaining === 0 && active.next === undefined
+    const startsSchedule = sameLimit && probe.kind === "none" && remaining === 0 && active.next === undefined
     // Any other positive response cannot reopen a depleted bucket. Keep the same known refill time, too
     const keepRefill = active?.remaining === 0 && remaining > 0 && !changedLimit && limit !== undefined
     const refreshesSchedule = (newest && !keepRefill) || refreshedProbe || refilled || startsSchedule
@@ -356,14 +366,14 @@ function compareObservation(active: Bucket | undefined, observation: BucketObser
     }
 }
 
-/** Advance a live probe after an observation from another attempt, or clear it once the probe itself answered */
+/** Advance a live probe after an observation from another attempt, or clear it once an answer settled what it tests */
 function nextProbe(
     probe: BucketProbe,
-    refreshed: boolean,
+    settled: boolean,
     remaining: number | undefined,
     incomplete: boolean,
 ): BucketProbe {
-    if (refreshed) return noProbe
+    if (settled) return noProbe
     switch (probe.kind) {
         case "none":
             return noProbe
@@ -375,12 +385,12 @@ function nextProbe(
 
 /**
  * When a bucket that grants empty may be tested, after an answer that found requests left. The answer can be older than
- * the last one, so the later of both times holds
+ * the last one, so the later of both times holds, but no longer than one whole refill from now
  */
-function nextSpare(active: Bucket | undefined, { remaining, spare, refillMs }: BucketObservation) {
+function nextSpare(active: Bucket | undefined, { remaining, spare, refillMs }: BucketObservation, now: number) {
     const known = active?.spare ?? spare
     if (known === undefined || remaining === 0) return undefined
-    return { at: Math.max(known, spare ?? known), refillMs: refillMs ?? active?.refillMs }
+    return Math.min(Math.max(known, spare ?? known), now + (refillMs ?? active?.refillMs ?? Infinity))
 }
 
 /** Free requests of a bucket after one observation */
@@ -403,6 +413,7 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
     const comparison = compareObservation(active, observation, now)
     const {
         changedLimit,
+        refilled,
         deniedProbe,
         refreshedProbe,
         observedProbeRemaining,
@@ -414,7 +425,7 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
         deniedProbe && active?.refillMs && observation.spare === undefined
             ? { next: now + active.refillMs, refillMs: active.refillMs }
             : undefined
-    const spare = changedLimit || conservativeProbe ? undefined : nextSpare(active, observation)
+    const spare = changedLimit || conservativeProbe ? undefined : nextSpare(active, observation, now)
     const schedule =
         oneRefill ?? (!refreshesSchedule ? active : !changedLimit && !conservativeProbe ? observation : undefined)
     return {
@@ -422,12 +433,17 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
         until: Math.max(active?.until ?? 0, until),
         pending: active?.pending,
         coordinatorUntil: active?.coordinatorUntil ?? 0,
-        refillMs: schedule?.refillMs ?? spare?.refillMs,
+        refillMs: changedLimit || conservativeProbe ? undefined : (observation.refillMs ?? active?.refillMs),
         ...(schedule?.next !== undefined ? { next: Math.max(active?.next ?? 0, schedule.next) } : {}),
-        ...(spare === undefined ? {} : { spare: spare.at }),
+        ...(spare === undefined ? {} : { spare }),
         ...(retainedLimit === undefined ? {} : { limit: retainedLimit }),
         sequence: Math.max(active?.sequence ?? 0, sequence),
-        probe: nextProbe(active?.probe ?? noProbe, refreshedProbe, observedProbeRemaining, conservativeProbe),
+        probe: nextProbe(
+            active?.probe ?? noProbe,
+            refreshedProbe || refilled,
+            observedProbeRemaining,
+            conservativeProbe,
+        ),
     }
 }
 
@@ -453,9 +469,7 @@ export class RateLimits {
         const requestId = randomUUID()
         this.reserve(route, now)
         const bucket = this.#bucket(route)
-        // A host can disappear without reporting. Charge its request and wait for one whole refill
-        if (bucket?.probe.kind === "reserved" && !bucket.probe.remote)
-            bucket.probe.remote = { requestId, retryAt: bucket.refillMs ? now + bucket.refillMs : bucket.until }
+        if (bucket?.probe.kind === "reserved" && !bucket.probe.requestId) bucket.probe.requestId = requestId
         this.depart(route.key, requestId, now + grantLifetimeMs, route.parameters)
         return requestId
     }
@@ -498,6 +512,13 @@ export class RateLimits {
         if (!flight) return
         this.#flights.delete(id)
         this.#endUnreported(flight)
+    }
+
+    /** Requests in flight that surely spend from this bucket */
+    #unanswered(key: RateBucketKey): number {
+        let count = 0
+        for (const { route } of this.#flights.values()) if (this.#aliases.get(route)?.key === key) count++
+        return count
     }
 
     #endUnreported(flight: Flight) {
@@ -548,12 +569,13 @@ export class RateLimits {
         if (
             bucket?.probe.kind === "reserved" &&
             bucket.probe.route === route.key &&
-            bucket.probe.remote?.requestId === requestId
+            bucket.probe.requestId === requestId
         )
             bucket.probe = {
                 kind: "inFlight",
                 route: bucket.probe.route,
                 owner: bucket.probe.owner,
+                retryAt: bucket.probe.retryAt,
                 sequence,
                 remaining: bucket.probe.remaining,
                 incomplete: bucket.probe.incomplete,
@@ -597,11 +619,18 @@ export class RateLimits {
         const probe = bucket.probe
         const next = bucket.next ?? bucket.spare
         if (probe.kind !== "none" && !firm) {
-            if (probe.kind !== "reserved" || !probe.remote || probe.incomplete || next === undefined)
-                return Math.max(hold, bucket.until)
-            // A newer denial can extend this wait. Expiring the reservation never grants a second probe early
-            const retryAt = Math.min(bucket.until, Math.max(probe.remote.retryAt, next))
+            if (probe.incomplete || next === undefined) return Math.max(hold, bucket.until)
+            // Fluxer refills while the probe's answer is missing, slow or lost with its host, so one whole refill later
+            // another request may test the bucket. A newer denial can extend this wait
+            const retryAt = Math.min(bucket.until, Math.max(probe.retryAt, next))
             if (retryAt > now) return Math.max(hold, retryAt)
+            // Every request in flight can still reach Fluxer after the others, so all of them must fit
+            if (
+                bucket.refillMs &&
+                bucket.limit !== undefined &&
+                Math.ceil((bucket.until - now) / bucket.refillMs) + this.#unanswered(key) >= bucket.limit
+            )
+                return Math.max(hold, bucket.until)
             bucket.probe = noProbe
         }
         return Math.max(hold, next !== undefined && next < bucket.until ? next : bucket.until)
@@ -645,17 +674,29 @@ export class RateLimits {
         const next = bucket.next ?? bucket.spare
         if (next !== undefined && next <= now && bucket.probe.kind === "none") {
             bucket.next = next
-            // Once integer remaining reaches zero, only one request may test the next refill
-            bucket.probe = { kind: "reserved", route: resolved.key, owner, remaining: undefined, incomplete: false }
+            // Once integer remaining reaches zero, only one request may test each refill
+            bucket.probe = {
+                kind: "reserved",
+                route: resolved.key,
+                owner,
+                retryAt: bucket.refillMs ? now + bucket.refillMs : bucket.until,
+                remaining: undefined,
+                incomplete: false,
+            }
             if (owner)
                 owner.finish = (finishedAt) => {
                     const current = this.#buckets.get(key)
-                    if (!current || current.probe.kind === "none" || current.probe.owner !== owner) return
-                    // A failed send may have spent a request. Wait one more conservative refill, never undo a
-                    // newer hold, and keep the full reset if the metadata no longer justifies another probe
-                    if (current.probe.kind === "inFlight") {
-                        if (current.next === undefined || !current.refillMs || current.probe.incomplete)
-                            delete current.next
+                    if (!current) return
+                    const probe =
+                        current.probe.kind !== "none" && current.probe.owner === owner ? current.probe : undefined
+                    // Fluxer may have counted a request that is still in flight here and got no answer, which moves the
+                    // full reset back by one refill
+                    if (probe?.kind !== "reserved" && this.#flights.has(owner)) current.until += current.refillMs ?? 0
+                    if (!probe) return
+                    // Test again after one more conservative refill, never undo a newer hold, and keep the full reset
+                    // if the metadata no longer justifies another probe
+                    if (probe.kind === "inFlight") {
+                        if (current.next === undefined || !current.refillMs || probe.incomplete) delete current.next
                         else current.next = Math.max(current.next, finishedAt + current.refillMs)
                     }
                     current.probe = noProbe
@@ -794,7 +835,8 @@ export class RateLimits {
             const until = now + delay
             const active = this.#buckets.get(key)
             const settled = this.#settle(attempt, key, remaining, bound)
-            // Older successes can extend the reset but cannot spend a later refill.
+            const free = bound ? settled : { proven: 0, missing: undefined, initial: remaining }
+            // Older successes that prove no free request can extend the reset but cannot spend a later refill.
             // Denials and observations from other routes still constrain it
             if (
                 active &&
@@ -804,13 +846,14 @@ export class RateLimits {
                 response.status < 300 &&
                 limit === active.limit &&
                 remaining <= limit &&
+                free.proven === 0 &&
                 predatesProbe(active.probe, attempt)
             ) {
                 active.until = Math.max(active.until, until)
                 return key
             }
-            const free = bound ? settled : { proven: 0, missing: undefined, initial: remaining }
-            const schedule = refillSchedule({ remaining, limit, delay }, now, free.missing)
+            const live = active && active.until > now ? active : undefined
+            const schedule = refillSchedule({ remaining, limit, delay }, now, free.missing, live)
             this.#store(key, { remaining, until, sequence, ...schedule, ...free }, now)
             if (missingParameters && (remaining === 0 || response.status === 429))
                 this.#overflowUntil = Math.max(this.#overflowUntil, until)

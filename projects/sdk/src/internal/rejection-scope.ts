@@ -186,20 +186,68 @@ export function currentCallbackRun(): CallbackRun | undefined {
     return run instanceof CallbackRun ? run : undefined
 }
 
+/** The client whose closure a promise reports, and whether that closure has begun */
+interface Closure {
+    readonly owner: object
+    readonly closing: () => boolean
+}
+
+/**
+ * Whether JavaScript itself made this function, as it does for the nameless pair that await, a returned promise and
+ * Promise.all pass to then. Application code that only chains on a promise passes its own functions, which may be bound
+ */
+const madeByRuntime = (value: unknown): boolean =>
+    typeof value === "function" &&
+    value.name === "" &&
+    /\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(value))
+
+/**
+ * A promise that settles only when a client has closed. Awaiting it releases the collector callback that does so, also
+ * after then, catch, finally or a method of a ResultAsync. Its own class makes await call then, which it skips for a plain
+ * promise, and gives every promise derived from it the same class
+ */
+class ClosurePromise<A> extends Promise<A> {
+    #closure: Closure | undefined
+    /** finally passes two functions of the runtime to then, although nothing awaits the promise yet */
+    #chaining = false
+
+    static of<A>(promise: Promise<A>, closure: Closure): ClosurePromise<A> {
+        const created = new ClosurePromise<A>((resolve, reject) => void promise.then(resolve, reject))
+        created.#closure = closure
+        return created
+    }
+
+    // oxlint-disable-next-line unicorn/no-thenable -- The class is a promise already
+    override then<B = A, C = never>(
+        onFulfilled?: ((value: A) => B | PromiseLike<B>) | null,
+        onRejected?: ((reason: unknown) => C | PromiseLike<C>) | null,
+    ): Promise<B | C> {
+        const closure = this.#closure
+        if (closure !== undefined && !this.#chaining && madeByRuntime(onFulfilled) && madeByRuntime(onRejected)) {
+            const run = storage.getStore()
+            if (run instanceof CollectorRun && closure.closing()) run.release(closure.owner)
+        }
+        const derived = super.then(onFulfilled, onRejected)
+        if (derived instanceof ClosurePromise) derived.#closure = closure
+        return derived
+    }
+
+    override finally(onFinally?: (() => void) | null): Promise<A> {
+        this.#chaining = true
+        try {
+            return super.finally(onFinally)
+        } finally {
+            this.#chaining = false
+        }
+    }
+}
+
 /**
  * Release the collector callback that awaits this promise, which settles only when the client has closed. A callback that
- * starts a shutdown without awaiting it is not released, so closure still waits for the rest of its work
+ * starts a shutdown and only chains on it is not released, so closure still waits for the rest of its work
  */
 export function releaseAwaitingCollector<A>(promise: Promise<A>, owner: object, closing: () => boolean): Promise<A> {
-    // Both await and the methods of a ResultAsync observe a promise through its then method
-    // oxlint-disable-next-line unicorn/no-thenable -- The object already is a promise
-    return Object.defineProperty(promise, "then", {
-        value: (...handlers: Parameters<Promise<A>["then"]>) => {
-            const run = storage.getStore()
-            if (run instanceof CollectorRun && closing()) run.release(owner)
-            return Promise.prototype.then.apply(promise, handlers)
-        },
-    })
+    return ClosurePromise.of(promise, { owner, closing })
 }
 
 /** The scope of the running default-API handler code, if any */

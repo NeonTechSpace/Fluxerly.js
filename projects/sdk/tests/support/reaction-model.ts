@@ -27,6 +27,11 @@ export interface ReactionModelOptions {
     readonly guarded?: boolean
     /** Let some requests be refused, and lose the answer of others after Fluxer applied them */
     readonly faulty?: boolean
+    /**
+     * Pass events to handle and handleRemove in handlers of the bot's own instead of attaching the radio. The bot does not
+     * wait for every handle call, and its removal handler does other work first
+     */
+    readonly ownHandlers?: boolean
 }
 
 export interface ReactionModelUser {
@@ -56,7 +61,7 @@ const valueOf = (name: string) => choices.find((choice) => reactions.matches(cho
 
 /** Click through one random conversation of users with the radio and report where everything settled */
 export async function runReactionModel(options: ReactionModelOptions): Promise<ReactionModelResult> {
-    const { mode, maxDelay, canRead, guarded = false, faulty = false } = options
+    const { mode, maxDelay, canRead, guarded = false, faulty = false, ownHandlers = false } = options
     const random = seededRandom(options.seed)
     const delay = () => Math.floor(random() * maxDelay)
     const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!
@@ -171,8 +176,24 @@ export async function runReactionModel(options: ReactionModelOptions): Promise<R
     }
 
     const scope = Scope.makeUnsafe()
+    /** Handlers that a bot could write itself */
+    const subscribe = (
+        handle: (delivery: Delivery) => Promise<unknown>,
+        handleRemove: (delivery: Delivery) => Promise<unknown>,
+    ) => {
+        listen("messageReactionAdd", (delivery) => {
+            const handled = handle(delivery)
+            if (random() < 0.5) return handled
+            handled.catch((error: unknown) => failures.push(error))
+            return undefined
+        })
+        listen("messageReactionRemove", async (delivery) => {
+            await time.sleep(delay())
+            await handleRemove(delivery)
+        })
+    }
     if (mode === "default") {
-        createReactionRadio({
+        const radio = createReactionRadio({
             client: {
                 messages: {
                     removeUserReaction: (_message, emoji, userId) => removeRequest(emoji, userId),
@@ -188,10 +209,17 @@ export async function runReactionModel(options: ReactionModelOptions): Promise<R
             canSelect,
             onSelect,
             onDeselect,
-        }).attach({
-            on: (event: string, handler: (reaction: never, signal: undefined, context: unknown) => unknown) =>
-                listen(event, ({ reaction, context }) => handler(reaction as never, undefined, context)),
-        } as ReactionEventClient)
+        })
+        if (ownHandlers)
+            subscribe(
+                ({ reaction, context }) => radio.handle(reaction, undefined, context),
+                ({ reaction, context }) => radio.handleRemove(reaction, undefined, context),
+            )
+        else
+            radio.attach({
+                on: (event: string, handler: (reaction: never, signal: undefined, context: unknown) => unknown) =>
+                    listen(event, ({ reaction, context }) => handler(reaction as never, undefined, context)),
+            } as ReactionEventClient)
     } else {
         const request = <A>(run: () => Promise<Result<A, MessageOperationError>>) =>
             Effect.flatMap(Effect.promise(run), (result) =>
@@ -214,22 +242,28 @@ export async function runReactionModel(options: ReactionModelOptions): Promise<R
             onSelect: (reaction, selection) => Effect.promise(() => onSelect(reaction, selection)),
             onDeselect: (reaction, selection) => Effect.promise(() => onDeselect(reaction, selection)),
         })
-        await Effect.runPromise(
-            radio
-                .attach({
-                    on: (
-                        event: string,
-                        handler: (reaction: never, context: unknown) => Effect.Effect<unknown, unknown, never>,
-                    ) =>
-                        Effect.sync(() => {
-                            listen(event, ({ reaction, context }) =>
-                                Effect.runPromise(handler(reaction as never, context)),
-                            )
-                            return { close: () => Effect.void }
-                        }),
-                } as never)
-                .pipe(Scope.provide(scope)),
-        )
+        if (ownHandlers)
+            subscribe(
+                ({ reaction, context }) => Effect.runPromise(radio.handle(reaction, context)),
+                ({ reaction, context }) => Effect.runPromise(radio.handleRemove(reaction, context)),
+            )
+        else
+            await Effect.runPromise(
+                radio
+                    .attach({
+                        on: (
+                            event: string,
+                            handler: (reaction: never, context: unknown) => Effect.Effect<unknown, unknown, never>,
+                        ) =>
+                            Effect.sync(() => {
+                                listen(event, ({ reaction, context }) =>
+                                    Effect.runPromise(handler(reaction as never, context)),
+                                )
+                                return { close: () => Effect.void }
+                            }),
+                    } as never)
+                    .pipe(Scope.provide(scope)),
+            )
     }
 
     for (const user of users) {

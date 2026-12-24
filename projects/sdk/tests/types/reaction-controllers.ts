@@ -39,6 +39,21 @@ export function defaultControllers(client: Client) {
     ]
 }
 
+/** A radio's methods are event handlers themselves, which receive the event context that way */
+export function ownHandlers(client: Client, native: NativeClient) {
+    const radio = createReactionRadio({ client, options: ["1️⃣", "2️⃣"] })
+    const nativeRadio = createReactionRadioEffect({ client: native, options: ["1️⃣", "2️⃣"] })
+    client.on("messageReactionAdd", (reaction, signal, context) => radio.handle(reaction, signal, context))
+    return [
+        client.on("messageReactionAdd", radio.handle),
+        client.on("messageReactionAddMany", radio.handleBatch),
+        client.on("messageReactionRemove", radio.handleRemove),
+        native.on("messageReactionAdd", nativeRadio.handle),
+        native.on("messageReactionAddMany", nativeRadio.handleBatch),
+        native.on("messageReactionRemove", nativeRadio.handleRemove),
+    ]
+}
+
 export function nativeRadio(client: NativeClient) {
     const radio = createReactionRadioEffect({
         client,

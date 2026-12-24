@@ -595,7 +595,7 @@ export const logCodes = {
     "ratelimit.deadline": {
         levels: ["debug", "warn"],
         meaning:
-            "A rate-limit wait would pass the operation's timeout, so the request fails without waiting. When a 429 response caused it, the fields repeat what that response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one",
+            "A rate-limit wait would pass the operation's timeout, or leave less time than the fastest recent answer took, so the request fails instead of waiting. When a 429 response caused it, the fields repeat what that response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one",
         action: "Raise timeoutMs, or send fewer requests on that route",
     },
     "ratelimit.notResent": {

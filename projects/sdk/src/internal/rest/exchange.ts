@@ -232,7 +232,7 @@ export function runExchange<M extends MessageCore, A>(
         let kept: { readonly grant: RateLimitGrant; readonly until: number } | undefined
         /** Log a failed attempt that the application should hear about whether or not the request retries */
         const logAttemptFailure = (error: unknown) => {
-            // Admission fails a request whose learned wait outlasts its deadline. That is the only rate-limit
+            // Admission fails a request whose learned wait leaves no time for an answer. That is the only rate-limit
             // failure without an HTTP status, and it is logged like a 429 whose wait passes the deadline
             if (
                 error instanceof RestFailure &&
@@ -245,7 +245,10 @@ export function runExchange<M extends MessageCore, A>(
                         level: deadlineLevel(template, error.retryAfterMs),
                         category: "ratelimit",
                         code: "ratelimit.deadline",
-                        message: `${request.method} ${template} is rate-limited for another ${error.retryAfterMs} ms, which is past its timeout, so it fails without waiting`,
+                        message:
+                            error.retryAfterMs > 0
+                                ? `${request.method} ${template} is rate-limited for another ${error.retryAfterMs} ms, which leaves no time for an answer before its timeout, so it fails without waiting`
+                                : `${request.method} ${template} waited for its rate limit until too little time was left for an answer before its timeout, so it fails without being sent`,
                         requestId,
                         route: template,
                         delayMs: error.retryAfterMs,

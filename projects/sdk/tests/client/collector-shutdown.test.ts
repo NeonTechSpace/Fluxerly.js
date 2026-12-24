@@ -3,6 +3,7 @@
  * that closure must not hold it open, while the rest of a callback's work and every cleanup defect still count
  */
 import { Cause, Effect, Exit, Scope } from "effect"
+import { ok, type ResultAsync } from "neverthrow"
 import { expect, onTestFinished, test } from "vitest"
 import { SdkDefect, type Client, type FailureReport } from "../../src/index.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
@@ -67,22 +68,47 @@ async function openDefault() {
     }
 }
 
+/** The ways a callback can chain work on the closure it started, which only a wait for the chain turns into a wait */
+const chains: Record<
+    string,
+    (
+        shutdown: ReturnType<Client["shutdown"]>,
+        work: () => undefined,
+    ) => ResultAsync<unknown, unknown> | PromiseLike<unknown>
+> = {
+    "then with one function": (shutdown, work) => shutdown.then(work),
+    "then with two functions": (shutdown, work) => shutdown.then(work, work),
+    "then with two bound functions": (shutdown, work) => shutdown.then(work.bind(undefined), work.bind(undefined)),
+    map: (shutdown, work) => shutdown.map(work),
+    mapErr: (shutdown, work) => shutdown.mapErr(work),
+    andThen: (shutdown, work) => shutdown.andThen(() => ok(work())),
+    match: (shutdown, work) => shutdown.match(work, work),
+    "match and catch": (shutdown, work) => shutdown.match(work, work).catch(work),
+    "match and finally": (shutdown, work) => shutdown.match(work, work).finally(work),
+    "several methods": (shutdown, work) =>
+        shutdown.map(work).match(work, work).then(work).finally(work).then(work, work),
+}
+
 /** The ways a callback can wait for the closure it started */
 const waits: Record<string, (client: Client, drainMs: number) => unknown> = {
     "awaits shutdown": async (client, drainMs) => {
         await client.shutdown({ drainMs })
     },
     "returns shutdown": (client, drainMs) => client.shutdown({ drainMs }),
-    "awaits a method of the shutdown result": async (client, drainMs) => {
-        await client.shutdown({ drainMs }).match(
-            () => undefined,
-            () => undefined,
-        )
+    "awaits Promise.all with shutdown": async (client, drainMs) => {
+        await Promise.all([client.shutdown({ drainMs }), Promise.resolve()])
     },
     "awaits waitForClose after starting shutdown": async (client, drainMs) => {
         void client.shutdown({ drainMs })
         await client.waitForClose()
     },
+}
+
+for (const [name, chain] of Object.entries(chains)) {
+    waits[`awaits shutdown with ${name}`] = async (client, drainMs) => {
+        await chain(client.shutdown({ drainMs }), () => undefined)
+    }
+    waits[`returns shutdown with ${name}`] = (client, drainMs) => chain(client.shutdown({ drainMs }), () => undefined)
 }
 
 for (const [name, wait] of Object.entries(waits))
@@ -110,29 +136,48 @@ for (const [name, wait] of Object.entries(waits))
         },
     )
 
-test.each(cases)(
-    "closure still waits for a default $kind collector callback that starts a shutdown of $drainMs ms without awaiting it",
-    async ({ kind, drainMs }) => {
+const unawaited = Object.entries(chains).flatMap(([name, chain]) => cases.map((each) => ({ ...each, name, chain })))
+test.each(unawaited)(
+    "closure still waits for a default $kind collector callback that chains $name on a shutdown of $drainMs ms without awaiting it",
+    async ({ kind, drainMs, chain }) => {
         const { bot, collect, run } = await openDefault()
         const order: string[] = []
         const working = Promise.withResolvers<void>()
         const aborted = Promise.withResolvers<void>()
         collect(kind, async (signal) => {
             signal.addEventListener("abort", () => aborted.resolve(), { once: true })
-            void bot.client.shutdown({ drainMs }).then(() => order.push("closed"))
+            void chain(bot.client.shutdown({ drainMs }), () => undefined)
             await working.promise
             order.push("callback")
         })
         await run(kind)
         await aborted.promise
+        void bot.client.waitForClose().then(() => order.push("closed"))
         await hostTurnsUntil(() => bot.client.state === "Closing")
+        // Closure must stay open for as long as the callback works, so give it more turns than it needs to finish
+        let turns = 0
+        await hostTurnsUntil(() => ++turns > 20)
         expect(order).toEqual([])
         working.resolve()
-        await bot.client.waitForClose()
         await hostTurnsUntil(() => order.length === 2)
         expect(order).toEqual(["callback", "closed"])
     },
 )
+
+test("a promise chained on a shutdown keeps its value and its failure", async () => {
+    const { bot } = await openDefault()
+    const shutdown = bot.client.shutdown()
+    const closed = shutdown.then((result) => result.isOk())
+    expect(closed).toBeInstanceOf(Promise)
+    expect(await closed).toBe(true)
+    expect(await Promise.all([closed, shutdown.map(() => 1).unwrapOr(2)])).toEqual([true, 1])
+    const failure = new Error("chained")
+    const failed = shutdown.then(() => {
+        throw failure
+    })
+    await expect(failed).rejects.toBe(failure)
+    await expect(Promise.resolve(failed).finally(() => undefined)).rejects.toBe(failure)
+})
 
 test("a default collector callback that awaits another client's shutdown still holds its own client open", async () => {
     const first = await openDefault()

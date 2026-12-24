@@ -3,7 +3,8 @@
  * Drives randomized sequences of begin, out-of-order observe, pause, reserve, acquire, cancellation,
  * pauseGlobal, pauseClient, responded, capacity overflow (> 2048), clock jumps and close, checking
  * universal state-machine invariants after every single step. Also runs RateLimits against a copy of Fluxer's bucket, for
- * one client and for a coordinator server that several hosts share
+ * one client and for a coordinator server that several hosts share, and compares how long RestAdmission holds requests back
+ * with what version 1015.0.0 did
  */
 import { createHash } from "node:crypto"
 import { Cause, Effect, Exit, Fiber } from "effect"
@@ -64,6 +65,7 @@ function headerResponse(options: {
     readonly resetAfter?: number
     readonly limit?: number
     readonly malformedBucket?: boolean
+    readonly status?: number
 }): Response {
     const headers: Record<string, string> = {}
     if (options.malformedBucket) headers["x-ratelimit-bucket"] = "bad header value!"
@@ -71,7 +73,7 @@ function headerResponse(options: {
     if (options.remaining !== undefined) headers["x-ratelimit-remaining"] = String(options.remaining)
     if (options.resetAfter !== undefined) headers["x-ratelimit-reset-after"] = String(options.resetAfter)
     if (options.limit !== undefined) headers["x-ratelimit-limit"] = String(options.limit)
-    return new Response(null, { status: options.remaining === 0 ? 429 : 204, headers })
+    return new Response(null, { status: options.status ?? (options.remaining === 0 ? 429 : 204), headers })
 }
 
 /** Deterministic synchronous LogicalScheduler stand-in for exhaustive RestAdmission model steps */
@@ -99,6 +101,23 @@ class ManualLogicalScheduler {
 
     clear(timer: LogicalTimer | undefined): void {
         if (timer !== undefined) this.#entries.delete(timer)
+    }
+
+    /** Move to the next timer and run it. False when no timer is left */
+    step(): boolean {
+        let next: LogicalTimer | undefined
+        let deadline = Infinity
+        for (const [timer, entry] of this.#entries)
+            if (entry.deadline < deadline) {
+                next = timer
+                deadline = entry.deadline
+            }
+        const entry = next && this.#entries.get(next)
+        if (!next || !entry) return false
+        this.#entries.delete(next)
+        this.#now = Math.max(this.#now, deadline)
+        entry.callback()
+        return true
     }
 
     advance(deltaMs: number): void {
@@ -555,7 +574,8 @@ function fluxerBucket(limit: number, windowMs: number) {
         const allowed = level + 1 <= limit + 1e-9
         if (allowed) level += 1
         const resetMs = Math.max(1, Math.ceil((level * windowMs) / limit))
-        return { allowed, remaining: allowed ? Math.max(0, Math.floor(limit - level + 1e-9)) : 0, resetMs }
+        const retryMs = allowed ? 0 : Math.max(1, Math.ceil(((level + 1 - limit) * windowMs) / limit))
+        return { allowed, remaining: allowed ? Math.max(0, Math.floor(limit - level + 1e-9)) : 0, resetMs, retryMs }
     }
 }
 
@@ -641,10 +661,11 @@ function drive(seed: number, losses: boolean) {
         } else now += rng.below(Math.ceil((windowMs / limit) * 1.5))
 
         if (!losses && travelling.length + answering.length === 0) {
-            // With every answer in, a wait never lasts longer than the longest time one refill can take
+            // With every answer in, a wait lasts for one refill. Answers from a nearly unused bucket bound that time only by
+            // twice its real length
             const wait = limits.wait(routes[0]!.key, now)
             expect(wait === 0 ? 0 : wait - now, `seed=${seed} step=${step}: idle wait`).toBeLessThanOrEqual(
-                Math.ceil(windowMs / (limit - 1)),
+                Math.ceil((2 * windowMs) / limit),
             )
         }
     }
@@ -652,10 +673,11 @@ function drive(seed: number, losses: boolean) {
 }
 
 test("RateLimits follows Fluxer's refills without one refused request, whatever order answers arrive in", () => {
-    for (let trial = 0; trial < rateLimitTrials * 5; trial++) {
-        const seed = (baseSeed + 9_000 + trial * 17) >>> 0
+    const seeds = Array.from({ length: rateLimitTrials * 5 }, (_, trial) => (baseSeed + 9_000 + trial * 17) >>> 0)
+    // Rare orders that led to a refusal or a longer wait before: A test after a full reset that passed while another
+    // request was still on its way, and tests that followed several requests without an answer
+    for (const seed of [391, 748, 847, 890, 1_192, 1_797, 13_493, 54_379, ...seeds])
         expect(drive(seed, false).refused, `seed=${seed}`).toBe(0)
-    }
 })
 
 test("RateLimits lets a request without an answer cost at most one refusal", () => {
@@ -800,4 +822,243 @@ test("a coordinator server keeps a bounded number of grants without a report", (
     expect(limits.inspect().flights).toBe(1)
     limits.clear()
     expect(limits.inspect().flights).toBe(0)
+})
+
+interface ModelRequest {
+    readonly at: number
+    /** Time until Fluxer counts it, and from then until its answer arrives */
+    readonly up: number
+    readonly down: number
+    /** What gets lost, and how long until the client notices */
+    readonly lost: "request" | "answer" | undefined
+    readonly lostMs: number
+}
+interface Traffic {
+    /** Chance that an answer takes seconds, and that a request gets none */
+    readonly slow: number
+    readonly lost: number
+    /** Requests for each one that Fluxer allows, spread evenly. Without it they come in bursts after quiet times */
+    readonly overload?: number
+    /** How long a caller waits for its request, without a limit by default */
+    readonly giveUpMs?: number
+}
+const trafficWindowMs = 10_000
+
+/** Bursts of up to the whole limit, each after a quiet time in which Fluxer refills most of it, or a steady overload */
+function modelTraffic(seed: number, limit: number, { slow, lost, overload }: Traffic): readonly ModelRequest[] {
+    const rng = prng(seed)
+    const request = (at: number): ModelRequest => ({
+        at,
+        up: 5 + rng.next() * 95,
+        down: rng.chance(slow) ? 500 + rng.next() * 7_500 : 10 + rng.next() * 140,
+        lost: rng.chance(lost) ? rng.pick(["request", "answer"] as const) : undefined,
+        lostMs: 20 + rng.next() * 480,
+    })
+    if (overload !== undefined)
+        return Array.from({ length: 12 * limit }, (_, index) => request((index * trafficWindowMs) / limit / overload))
+    let at = 0
+    return Array.from({ length: 20 }, () => {
+        const size = 1 + rng.below(limit)
+        const burst = Array.from({ length: size }, () => request(at))
+        at += (size / limit) * trafficWindowMs * (0.8 + rng.next() * 0.8)
+        return burst
+    }).flat()
+}
+
+/** Send traffic through RestAdmission to one Fluxer bucket, and report how long requests waited and what became of them */
+async function admit(requests: readonly ModelRequest[], limit: number, concurrency: number, giveUpMs = Infinity) {
+    const scheduler = new ManualLogicalScheduler()
+    const admission = new RestAdmission(scheduler.asLogicalScheduler(), {
+        concurrency,
+        concurrencyScales: false,
+        mediaConcurrency: 1,
+        maxQueued: requests.length,
+        queuedJsonMaxBytes: 1,
+        defaultTimeoutMs: 30_000,
+    })
+    const route = rateRoute("POST", "/channels/10/messages", "10")
+    const take = fluxerBucket(limit, trafficWindowMs)
+    const result = { waits: [] as number[], refused: 0, answered: 0, ended: 0 }
+    const after = (ms: number, run: () => void) => scheduler.set(run, ms, "model")
+    const send = async (request: ModelRequest, until: number) => {
+        const deadline = request.at + giveUpMs
+        const admitted = await Effect.runPromiseExit(
+            admission.acquire({ route: route.key, bytes: 0, until, deadline: until === 0 ? deadline : Infinity }),
+        )
+        if (Exit.isFailure(admitted)) return void result.ended++
+        const release = admitted.value
+        const sent = scheduler.now()
+        const attempt = admission.rates.begin(route, undefined, release)
+        let open = true
+        const close = () => {
+            if (!open) return false
+            open = false
+            scheduler.clear(givingUp)
+            return true
+        }
+        const end = () => {
+            if (!close()) return
+            release()
+            result.waits.push(sent - request.at)
+            result.ended++
+        }
+        const givingUp = giveUpMs === Infinity ? undefined : after(Math.max(0, deadline - sent), end)
+        after(request.up, () => {
+            if (request.lost === "request") return after(request.lostMs, end)
+            const { allowed, remaining, resetMs, retryMs } = take(scheduler.now())
+            if (!allowed) result.refused++
+            if (request.lost === "answer") return after(request.lostMs, end)
+            after(request.down, () => {
+                if (!open) return
+                const now = scheduler.now()
+                const target = admission.rates.observe(
+                    attempt,
+                    headerResponse({
+                        template: "channel:message:create::channel_id",
+                        limit,
+                        remaining,
+                        resetAfter: resetMs / 1_000,
+                        status: allowed ? 204 : 429,
+                    }),
+                    now,
+                )
+                admission.responded(release)
+                if (allowed) {
+                    result.answered++
+                    return end()
+                }
+                admission.rates.pause(target, now + retryMs, now, attempt.sequence)
+                close()
+                release()
+                void send(request, now + retryMs)
+            })
+        })
+    }
+    for (const request of requests) after(request.at, () => void send(request, 0))
+    while (scheduler.step()) await new Promise((resolve) => setImmediate(resolve))
+    expect(result.ended, "every request ends").toBe(requests.length)
+    return result
+}
+
+/**
+ * What the same traffic met with version 1015.0.0, as limit per 10 seconds, API request slots, mean wait and longest wait
+ * in milliseconds, requests that Fluxer refused and requests that got an answer
+ */
+const published: Record<string, Traffic & { readonly rows: readonly (readonly number[])[] }> = {
+    "bursts with fast answers": {
+        slow: 0,
+        lost: 0,
+        rows: [
+            [5, 4, 24, 2014, 0, 281],
+            [5, 16, 20, 2014, 0, 281],
+            [10, 4, 86, 2566, 0, 503],
+            [10, 16, 40, 3122, 0, 503],
+            [20, 4, 151, 1158, 0, 999],
+            [20, 16, 12, 1055, 0, 999],
+            [30, 4, 266, 931, 0, 1574],
+            [30, 16, 25, 358, 0, 1574],
+        ],
+    },
+    "bursts with some slow answers": {
+        slow: 1 / 12,
+        lost: 0,
+        rows: [
+            [5, 4, 89, 7794, 0, 281],
+            [5, 16, 48, 2014, 0, 281],
+            [10, 4, 122, 7319, 0, 503],
+            [10, 16, 49, 3122, 0, 503],
+            [20, 4, 192, 7464, 0, 999],
+            [20, 16, 23, 6764, 0, 999],
+            [30, 4, 406, 6223, 0, 1574],
+            [30, 16, 42, 6136, 0, 1574],
+        ],
+    },
+    "bursts with some lost requests": {
+        slow: 0,
+        lost: 1 / 10,
+        rows: [
+            [5, 4, 174, 8178, 0, 286],
+            [5, 16, 68, 6885, 0, 286],
+            [10, 4, 69, 9166, 0, 460],
+            [10, 16, 5, 227, 0, 460],
+            [20, 4, 180, 1139, 0, 986],
+            [20, 16, 73, 9594, 0, 986],
+            [30, 4, 308, 1261, 0, 1435],
+            [30, 16, 55, 9368, 0, 1435],
+        ],
+    },
+    "bursts with slow answers and lost requests": {
+        slow: 1 / 12,
+        lost: 1 / 10,
+        rows: [
+            [5, 4, 210, 10811, 0, 286],
+            [5, 16, 121, 6391, 0, 286],
+            [10, 4, 168, 9121, 0, 460],
+            [10, 16, 62, 4187, 0, 460],
+            [20, 4, 287, 6544, 0, 986],
+            [20, 16, 96, 6804, 0, 986],
+            [30, 4, 452, 5235, 0, 1435],
+            [30, 16, 166, 11522, 0, 1435],
+        ],
+    },
+    "overload with the default timeout": {
+        slow: 1 / 30,
+        lost: 0,
+        overload: 1.4,
+        giveUpMs: 30_000,
+        rows: [
+            [5, 4, 10770, 27776, 0, 120],
+            [5, 16, 10718, 33209, 4, 119],
+            [10, 4, 9526, 26400, 0, 236],
+            [10, 16, 9523, 26400, 0, 236],
+            [20, 4, 9144, 26780, 0, 465],
+            [20, 16, 9075, 26771, 0, 465],
+            [30, 4, 9016, 23120, 0, 695],
+            [30, 16, 8962, 25005, 0, 696],
+        ],
+    },
+    "overload with answers slower than the timeout": {
+        slow: 1,
+        lost: 0,
+        overload: 1.4,
+        giveUpMs: 5_000,
+        rows: [
+            [5, 4, 1714, 9878, 6, 43],
+            [5, 16, 1714, 9878, 6, 43],
+            [10, 4, 2213, 4978, 0, 50],
+            [10, 16, 1611, 4998, 2, 61],
+            [20, 4, 3325, 4920, 0, 53],
+            [20, 16, 1306, 4971, 0, 120],
+            [30, 4, 4012, 4998, 5, 35],
+            [30, 16, 1760, 4990, 0, 158],
+        ],
+    },
+}
+
+test.each(Object.keys(published))("%s: requests fare no worse than with version 1015.0.0", async (name) => {
+    const { rows, ...traffic } = published[name]!
+    const worse = await Promise.all(
+        rows.map(async ([limit = 0, slots = 0, mean = 0, longest = 0, refused = 0, answered = 0]) => {
+            // The seeds stay the same, because the published numbers belong to them
+            const seeds = Array.from({ length: traffic.overload ? 2 : 5 }, (_, seed) => (seed + 1) * 7_919 + limit)
+            const runs = await Promise.all(
+                seeds.map((seed) => admit(modelTraffic(seed, limit, traffic), limit, slots, traffic.giveUpMs)),
+            )
+            const waits = runs.flatMap((run) => run.waits)
+            const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0)
+            const now = {
+                mean: Math.round(total(waits) / waits.length),
+                longest: Math.round(Math.max(...waits)),
+                refused: total(runs.map((run) => run.refused)),
+                answered: total(runs.map((run) => run.answered)),
+            }
+            const fine =
+                now.mean <= mean * 1.2 + 20 &&
+                now.longest <= longest * 1.25 + 100 &&
+                now.refused <= refused &&
+                now.answered >= answered
+            return fine ? [] : [{ limit, slots, now, before: { mean, longest, refused, answered } }]
+        }),
+    )
+    expect(worse.flat()).toEqual([])
 })

@@ -1,6 +1,6 @@
 import { Effect, Exit, Fiber, Scope } from "effect"
 import { err, errAsync, ok, okAsync, type Result } from "neverthrow"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { AllowedMentions, CancelledError, errors, MessageFlags } from "../../src/index.js"
 import type { EmbedInput } from "../../src/embeds.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
@@ -410,6 +410,77 @@ describe.each(modes)("%s overlapping panel syncs", (mode) => {
         expect(await outer).toMatchObject({ action: "created" })
         await later
         expect([...channel.messages.values()].sort()).toEqual(["late 2", "overview", "tickets"])
+    })
+
+    test("a storage callback that never settles holds up its channel for 30 seconds, once", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+        onTestFinished(() => void vi.useRealTimers())
+        const time = new VirtualTime()
+        const channel = slowChannel(mode, () => time.sleep(10))
+        const saved = new Map<string, string>()
+        const sync = (panel: string, desired: string) =>
+            channel.sync({
+                desired,
+                loadMessageId: () => saved.get(panel),
+                saveMessageId: (id) => void saved.set(panel, id),
+            })
+        const never = () => new Promise<never>(() => undefined)
+        for (const stuck of [
+            { loadMessageId: never, saveMessageId: () => undefined },
+            { loadMessageId: () => undefined, saveMessageId: never },
+        ]) {
+            channel.messages.clear()
+            saved.clear()
+            void channel.sync({ ...stuck, desired: "stuck" })
+            await time.finish()
+            // Without another sync, nothing keeps the process alive
+            expect(vi.getTimerCount()).toBe(0)
+            const waiting = Promise.all([sync("roles", "roles 1"), sync("roles", "roles 2"), sync("rules", "rules")])
+            await time.finish()
+            vi.advanceTimersByTime(29_999)
+            await time.finish()
+            expect([...channel.messages.values()].filter((content) => content !== "stuck")).toEqual([])
+            vi.advanceTimersByTime(1)
+            await time.finish()
+            expect(await waiting).toMatchObject([{ action: "created" }, { action: "edited" }, { action: "created" }])
+            expect(await Promise.all([sync("roles", "roles 3"), time.finish()])).toMatchObject([
+                { action: "edited" },
+                undefined,
+            ])
+            expect([...channel.messages.values()].filter((content) => content !== "stuck")).toEqual([
+                "roles 3",
+                "rules",
+            ])
+            expect(vi.getTimerCount()).toBe(0)
+        }
+    })
+
+    test("a sync waits longer than 30 seconds while the ones before it keep finishing", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+        onTestFinished(() => void vi.useRealTimers())
+        const finish: (() => void)[] = []
+        const channel = slowChannel(mode, async () => undefined)
+        const time = new VirtualTime()
+        const syncs = Promise.all(
+            [1, 2, 3].map((call) =>
+                channel.sync({
+                    desired: `call ${call}`,
+                    loadMessageId: () =>
+                        new Promise<undefined>((resolve) => void finish.push(() => resolve(undefined))),
+                    saveMessageId: () => undefined,
+                }),
+            ),
+        )
+        for (let call = 1; call <= 3; call++) {
+            await time.finish()
+            vi.advanceTimersByTime(20_000)
+            await time.finish()
+            expect(finish.length).toBe(call)
+            finish.at(-1)!()
+        }
+        await syncs
+        expect([...channel.messages.values()]).toEqual(["call 1", "call 2", "call 3"])
+        expect(vi.getTimerCount()).toBe(0)
     })
 
     test("cancelling a waiting sync ends it at once and lets the later ones run", async () => {

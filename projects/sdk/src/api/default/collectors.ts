@@ -133,8 +133,9 @@ export interface CollectorOptions<M extends MessageCore = Message> extends Event
      * The failure is also reported to the client-level onError with kind collector and the message IDs, or logged at Error.
      * Terminal completion aborts the callback's signal and waits for its returned Promise, including on stop, timeout and shutdown.
      * Work that ignores the signal can hold completion open indefinitely. Do not await this collector's completion here.
-     * Awaiting this client's shutdown is safe: Collection fails with ClientClosedError, and closure does not wait for the callback.
-     * A callback that starts a shutdown without awaiting it is still waited for
+     * Awaiting this client's shutdown is safe, also after then, map or another method of its result: Collection fails with
+     * ClientClosedError, and closure does not wait for the callback. A callback that starts a shutdown and awaits neither it
+     * nor what is chained on it is still waited for. An await in a function that the callback calls counts as its own
      * Requests already dispatched by the callback are not rolled back
      */
     readonly onMessage?: (message: M, signal: AbortSignal) => unknown
@@ -205,8 +206,9 @@ export interface ReactionCollectorOptions extends EventBufferOptions {
      * The failure is also reported to the client-level onError with kind collector and the message IDs, or logged at Error.
      * Stop, deadlines, cancellation, recovery and shutdown abort the callback signal and wait for its returned Promise.
      * Ignoring the signal can delay completion indefinitely. Do not await collection completion here.
-     * Awaiting this client's shutdown is safe: Collection fails with ClientClosedError, and closure does not wait for the callback.
-     * A callback that starts a shutdown without awaiting it is still waited for
+     * Awaiting this client's shutdown is safe, also after then, map or another method of its result: Collection fails with
+     * ClientClosedError, and closure does not wait for the callback. A callback that starts a shutdown and awaits neither it
+     * nor what is chained on it is still waited for. An await in a function that the callback calls counts as its own
      * Callback requests already dispatched are not rolled back
      */
     readonly onReaction?: (reaction: MessageReaction, signal: AbortSignal) => unknown

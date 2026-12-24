@@ -46,7 +46,7 @@ No. The default `@neontechspace/fluxerly` entry point works with plain JavaScrip
 
 Usually not. For Fluxer API requests, an HTTP 429 with a usable retry delay is retried when the request body can be reused and the wait fits within the request's deadline. An inline attachment or webhook request carrying a `file` or `stream` attachment fails instead, because that body cannot be sent again
 
-A response without a usable retry delay also fails. Waits of a second or longer are logged as `ratelimit.wait`. For a request whose body can be reused, a known wait that would reach or pass its deadline fails with a `ratelimit.deadline` record instead. See [rate limit](/docs/glossary/#rate-limit) and [troubleshooting](/docs/troubleshooting/)
+A response without a usable retry delay also fails. Waits of a second or longer are logged as `ratelimit.wait`. For a request whose body can be reused, a known wait that would pass its deadline, or leave too little time for an answer, fails with a `ratelimit.deadline` record instead. See [rate limit](/docs/glossary/#rate-limit) and [troubleshooting](/docs/troubleshooting/)
 
 ## How can a bot be tested without Fluxer?
 
