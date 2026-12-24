@@ -35,12 +35,12 @@
 /* One screen of a scene, in the page's own pixels. The cap keeps it a screen in a crawler's very tall window */
 :root {
     --screen: calc(min(100svh, 1500px) / var(--page-zoom, 1));
-    --scene-gap: clamp(120px, 17svh, 240px);
+    --scene-gap: clamp(96px, 13svh, 190px);
 }
 
 @media (max-width: 899px) {
     :root {
-        --scene-gap: clamp(88px, 13svh, 128px);
+        --scene-gap: clamp(72px, 10svh, 104px);
     }
 }
 

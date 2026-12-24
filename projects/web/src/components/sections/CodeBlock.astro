@@ -16,4 +16,4 @@ const raw = code.replace(/\n$/, "").split("\n")
 const lines = codeLines(code, language)
 ---
 
-<pre class:list={["code", className]} tabindex="0" role="group" aria-label={label}><code>{lines.map((pieces, index) => <span class="ln" style={codeIndentStyle(raw[index])}>{pieces.map((piece) => piece.space ? piece.text : <>{piece.seam && <wbr />}<span class={piece.kind === "plain" ? "tw" : `tw tk-${piece.kind}`}>{piece.text}</span></>)}</span>)}</code></pre>
+<pre class:list={["code", className]} tabindex="0" role="group" aria-label={label}><code>{lines.map((pieces, index) => <span class="ln" style={codeIndentStyle(raw[index])}>{pieces.map((piece, at) => piece.space ? (at === 0 ? <span class="ln-in">{piece.text}</span> : piece.text) : <>{piece.seam && <wbr />}<span class={piece.kind === "plain" ? "tw" : `tw tk-${piece.kind}`}>{piece.text}</span></>)}</span>)}</code></pre>

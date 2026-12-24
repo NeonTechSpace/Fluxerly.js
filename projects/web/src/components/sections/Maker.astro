@@ -227,7 +227,7 @@ const place = (reading?: Reading) => `--x: ${reading?.x ?? 0}; --y: ${reading?.y
             event.preventDefault()
         })
 
-        // src/acts/history.ts lets the line grow with the page's scroll and says how far it is. The mark and the figure go with it
+        // src/acts/history.ts lets the line grow with the page's scroll and says how far it is. The mark goes with it, while the figure keeps the real total
         figure.addEventListener("history:grown", (event) => {
             const share = (event as CustomEvent<number>).detail
             const done = share >= 1
@@ -240,8 +240,6 @@ const place = (reading?: Reading) => `--x: ${reading?.x ?? 0}; --y: ${reading?.y
             const from = readings[after - 1] ?? { x: 0, y: 100, total: "0" }
             const way = Math.max(0, Math.min(1, (x - from.x) / (to.x - from.x || 1)))
             ride(x, from.y + (to.y - from.y) * way)
-            const before = Number(from.total.replace(/\D/g, ""))
-            passing.textContent = formatCount(Math.round(before + (amountOf(to) - before) * way))
         })
         figure.dispatchEvent(new Event("history:ready"))
 
@@ -538,11 +536,11 @@ const place = (reading?: Reading) => `--x: ${reading?.x ?? 0}; --y: ${reading?.y
         contain: layout;
     }
 
-    .downloads:is([data-reading], [data-growing]) .passing {
+    .downloads[data-reading] .passing {
         visibility: visible;
     }
 
-    .downloads:is([data-reading], [data-growing]) .settled {
+    .downloads[data-reading] .settled {
         visibility: hidden;
     }
 

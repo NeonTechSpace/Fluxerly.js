@@ -1009,6 +1009,13 @@ section[id] {
         color var(--speed-fast) var(--ease-out);
 }
 
+/* A finger gets the whole height it needs, while the words keep their place in the line */
+@media (any-pointer: coarse) {
+    .go-link {
+        min-height: 44px;
+    }
+}
+
 .go-link svg {
     flex: none;
     transition: transform var(--speed-normal) var(--ease-spring);
@@ -1075,14 +1082,21 @@ section[id] {
     white-space: nowrap;
 }
 
-/* A phone's line is short, so padding tightens and a deep indent hangs less, or a turned line would have no room left */
+/* A phone's line is short, so padding tightens and an indent is drawn at half its width. The spaces stay whole for a copy */
 @media (max-width: 599px) {
     .code {
         --code-pad: 14px;
     }
 
     .code .ln {
-        --hang: min(calc(var(--indent) + 2ch), 5ch);
+        --hang: calc(var(--indent) / 2 + 2ch);
+    }
+
+    .code .ln-in {
+        display: inline-block;
+        width: calc(var(--indent) / 2);
+        overflow: hidden;
+        vertical-align: bottom;
     }
 }
 

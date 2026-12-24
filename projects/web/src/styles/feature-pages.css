@@ -138,7 +138,7 @@
 
 @media (min-width: 900px) {
     .step[data-reading] :is(.ln, [data-line]):not([data-lit]) {
-        opacity: 0.74;
+        opacity: 0.8;
     }
 
     .step[data-reading] .ln[data-lit] {

@@ -103,6 +103,12 @@ export default function CodeLines({ code, lit = -1, quiet = -1, hints }: Props) 
                             const start = offset
                             const end = offset + piece.text.length
                             offset = end
+                            if (at === 0 && piece.space)
+                                return (
+                                    <span key={at} className="ln-in">
+                                        {piece.text}
+                                    </span>
+                                )
                             const match = inlineHints.find((hint) => hint.at > start && hint.at <= end)
                             return <Fragment key={at}>{renderPiece(piece, match?.text, match ? match.at - start : undefined)}</Fragment>
                         })}

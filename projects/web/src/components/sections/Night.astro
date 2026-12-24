@@ -48,7 +48,8 @@ const lights = ["cyan", "violet", "teal", "gold"] as const
         let current: HTMLElement | undefined
         const arrive = () => {
             const next = sections.findLast((section) => inView.has(section))
-            log?.toggleAttribute("data-visible", next !== undefined)
+            // The room of six parts has its own way around, and the rail would run through its words
+            log?.toggleAttribute("data-visible", next !== undefined && next.dataset.act !== "gallery")
             if (!next || next === current) return
             current = next
             for (const link of links) {

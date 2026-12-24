@@ -1164,13 +1164,13 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
 }
 
 .pg-object {
-    --object: clamp(96px, min(46cqw, 44cqh), 340px);
+    --object: clamp(96px, min(42cqw, 38cqh), 320px);
 
     position: relative;
     justify-self: end;
     width: var(--object);
     height: var(--object);
-    margin: -8px 2% calc(var(--object) * -0.46) 0;
+    margin: -8px 2% calc(var(--object) * -0.14) 0;
     pointer-events: none;
     user-select: none;
 }
