@@ -10,7 +10,8 @@
  * passes on in its fiber context.
  * A scope is also the callback run of its invocation: Each default operation the invocation's code starts counts as an
  * SDK call of the run until it settles, so a manual test clock can tell a run awaiting the SDK from one awaiting its own
- * work. A client scheduled task run is a callback run without a rejection scope.
+ * work. A client scheduled task run is a callback run without a rejection scope. A collector callback has neither. Its
+ * async context only tells client closure, which waits for the callback, that the callback awaits that closure itself.
  * Implements [SDK contracts: User-handler failures](/docs/SDK-CONTRACTS.md#user-handler-failures)
  */
 import { AsyncLocalStorage } from "node:async_hooks"
@@ -80,6 +81,23 @@ export class CallbackRuns {
     }
 }
 
+/** One running default-API collector callback, which client closure waits for. Its SDK calls are not counted */
+export class CollectorRun {
+    readonly #released = Promise.withResolvers<void>()
+
+    /** The owner is the client whose closure waits for this callback */
+    constructor(private readonly owner: object) {}
+
+    /** Settles once the callback's code awaits the closure of its own client, which would otherwise wait forever */
+    get released(): Promise<void> {
+        return this.#released.promise
+    }
+
+    release(owner: object) {
+        if (owner === this.owner) this.#released.resolve()
+    }
+}
+
 export class RejectionScope extends CallbackRun {
     #held: HeldRecord[] = []
     #timer: ReturnType<typeof setTimeout> | undefined
@@ -142,7 +160,7 @@ const CurrentRejectionScope = Context.Reference<RejectionScope | undefined>("@ne
 })
 
 /** The run of the default-API callback whose code is running, read when an operation starts */
-const storage = new AsyncLocalStorage<CallbackRun>()
+const storage = new AsyncLocalStorage<CallbackRun | CollectorRun>()
 
 /** Run default-API callback code outside any ambient handler rejection scope or callback run */
 export function withoutRejectionScope<A>(run: () => A): A {
@@ -157,9 +175,31 @@ export function inRejectionScope<A>(scope: CallbackRun | undefined, run: () => A
     return scope === undefined ? storage.exit(run) : storage.run(scope, run)
 }
 
+/** Run default-API collector callback code, outside any ambient handler rejection scope or callback run */
+export function inCollectorRun<A>(collector: CollectorRun, run: () => A): A {
+    return storage.run(collector, run)
+}
+
 /** The run of the running default-API callback code, if any */
 export function currentCallbackRun(): CallbackRun | undefined {
-    return storage.getStore()
+    const run = storage.getStore()
+    return run instanceof CallbackRun ? run : undefined
+}
+
+/**
+ * Release the collector callback that awaits this promise, which settles only when the client has closed. A callback that
+ * starts a shutdown without awaiting it is not released, so closure still waits for the rest of its work
+ */
+export function releaseAwaitingCollector<A>(promise: Promise<A>, owner: object, closing: () => boolean): Promise<A> {
+    // Both await and the methods of a ResultAsync observe a promise through its then method
+    // oxlint-disable-next-line unicorn/no-thenable -- The object already is a promise
+    return Object.defineProperty(promise, "then", {
+        value: (...handlers: Parameters<Promise<A>["then"]>) => {
+            const run = storage.getStore()
+            if (run instanceof CollectorRun && closing()) run.release(owner)
+            return Promise.prototype.then.apply(promise, handlers)
+        },
+    })
 }
 
 /** The scope of the running default-API handler code, if any */

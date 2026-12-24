@@ -2,7 +2,8 @@
  * Zero-dependency HTTP/JSON multi-host REST rate-limit coordinator server and client.
  * Invariant: The server reuses Fluxerly's bounded RateLimits state machine, caps every request body at maxBodyBytes
  * (default 8 KiB), verifies optional bearer tokens with crypto.timingSafeEqual, and validates every JSON field before
- * updating rate state. The HTTP client always bounds calls with AbortSignal.any and fails open to { delayMs: 0 } on
+ * updating rate state. Every immediate grant carries an ID, and only a report with that ID can add requests back to a
+ * shared bucket. The HTTP client always bounds calls with AbortSignal.any and fails open to { delayMs: 0 } on
  * any network error, timeout, non-2xx response or malformed grant.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
@@ -329,7 +330,10 @@ function closeHttpServer(target: Server): Promise<void> {
 }
 
 /**
- * Create a zero-dependency HTTP/JSON multi-host REST rate-limit coordinator server backed by RateLimits
+ * Create a zero-dependency HTTP/JSON multi-host REST rate-limit coordinator server backed by RateLimits.
+ * Every immediate grant carries a requestId and counts as in flight until its report arrives, for up to 30 seconds and at most
+ * 2,048 grants. Later it counts as possibly spent. Reports with that ID add back the requests Fluxer refilled, while a report
+ * without one can only lower what the server believes is free
  *
  * @category Sharding and supervision
  */
@@ -433,8 +437,7 @@ export function createRateLimitCoordinatorServer(
                     sendJson(response, 200, { delayMs: routeDelay, scope: "bucket" })
                     return
                 }
-                const requestId = rates.reserveRemote(route, now)
-                sendJson(response, 200, { delayMs: 0, requestId })
+                sendJson(response, 200, { delayMs: 0, requestId: rates.reserveRemote(route, now) })
                 return
             }
             const parsed = parseReportRequest(body.value)
@@ -443,7 +446,7 @@ export function createRateLimitCoordinatorServer(
                 return
             }
             const route = toRateRoute(parsed)
-            const attempt = rates.begin(route, parsed.requestId)
+            const attempt = rates.beginRemote(route, parsed.requestId, now)
             const headers = new Headers()
             if (parsed.bucket !== undefined) headers.set("x-ratelimit-bucket", parsed.bucket)
             if (parsed.limit !== undefined) headers.set("x-ratelimit-limit", String(parsed.limit))

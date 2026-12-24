@@ -16,6 +16,16 @@ export class AsyncLocalStorage<T> {
         }
     }
 
+    exit<R>(callback: (...args: unknown[]) => R, ...args: unknown[]): R {
+        const outer = this.#stack
+        this.#stack = []
+        try {
+            return callback(...args)
+        } finally {
+            this.#stack = outer
+        }
+    }
+
     enterWith(store: T): void {
         if (this.#stack.length === 0) this.#stack.push(store)
         else this.#stack[this.#stack.length - 1] = store

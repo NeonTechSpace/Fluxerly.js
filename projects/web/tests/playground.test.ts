@@ -122,6 +122,47 @@ test("public poll controls replace, add or withdraw answers and lock after close
     assert.ok(render(true, true).every((answer) => answer.disabled))
 })
 
+test("a default collector callback runs in the sandbox", async () => {
+    const sandbox = await startSandboxVm(true)
+    try {
+        sandbox.send({
+            type: "run",
+            runId: 1,
+            mode: "default",
+            code: `import { defineBot } from "@neontechspace/fluxerly"
+export default defineBot({
+    commands: {
+        prefix: "!",
+        commands: {
+            listen: {
+                execute: ({ client, message, reply }) => {
+                    client.messages.collect(message.channelId, {
+                        filter: (answer) => answer.content === "go",
+                        maxMessages: 1,
+                        onMessage: async (answer) => { await client.messages.send(answer.channelId, "collected") },
+                    })
+                    return reply("listening")
+                },
+            },
+        },
+    },
+})`,
+        })
+        assert.equal((await sandbox.nextMessage("runResult")).ok, true)
+        for (const [requestId, [content, expected]] of [
+            ["!listen", "listening"],
+            ["go", "collected"],
+        ].entries()) {
+            sandbox.send({ type: "say", requestId, content })
+            const result = await sandbox.nextMessage("sayResult")
+            assert.equal(result.ok, true, JSON.stringify(result.error))
+            assert.equal((result.replies as { content: string }[]).map((reply) => reply.content).join(), expected)
+        }
+    } finally {
+        await sandbox.close()
+    }
+})
+
 test("real browser Fluxerly SDK runtime boots and executes every playground preset", async () => {
     // Exercise the production compiler and its private property renaming on every preset
     const sandbox = await startSandboxVm(true)

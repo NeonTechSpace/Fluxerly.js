@@ -34,6 +34,12 @@ const laterReadRetryMs = 250
 /** Rate-limit waits of at least this long are logged at Warn */
 const longRateLimitWaitMs = 1_000
 
+/**
+ * How long a request keeps a coordinator grant that a newer local pause held back. Stays well below the time after
+ * which the built-in coordinator server gives up on a report
+ */
+const keptGrantMs = 5_000
+
 /** How one operation is scheduled through repeated attempts */
 export interface ExchangeOptions<A> {
     readonly request: Request<A>
@@ -222,6 +228,8 @@ export function runExchange<M extends MessageCore, A>(
         let until = 0
         let reportedWaitUntil = 0
         let attemptEnqueuedAt: number | undefined
+        /** An unused grant with an ID. The coordinator counts it until a report, so asking again would spend a second one */
+        let kept: { readonly grant: RateLimitGrant; readonly until: number } | undefined
         /** Log a failed attempt that the application should hear about whether or not the request retries */
         const logAttemptFailure = (error: unknown) => {
             // Admission fails a request whose learned wait outlasts its deadline. That is the only rate-limit
@@ -410,13 +418,17 @@ export function runExchange<M extends MessageCore, A>(
                                     const coordinator =
                                         request.put === undefined ? runtime.settings.rateLimitCoordinator : undefined
                                     if (coordinator !== undefined) {
-                                        const grant = yield* acquireFromCoordinator(
-                                            runtime,
-                                            coordinator,
-                                            acquireRequest,
-                                            Math.min(deadline - now, runtime.settings.coordinatorTimeoutMs ?? 250),
-                                            fiber.context,
-                                        )
+                                        const usable = kept !== undefined && now < kept.until ? kept : undefined
+                                        kept = undefined
+                                        const grant =
+                                            usable?.grant ??
+                                            (yield* acquireFromCoordinator(
+                                                runtime,
+                                                coordinator,
+                                                acquireRequest,
+                                                Math.min(deadline - now, runtime.settings.coordinatorTimeoutMs ?? 250),
+                                                fiber.context,
+                                            ))
                                         const afterAcquire = runtime.logical.now()
                                         if (grant.delayMs > 0) {
                                             // Even if this caller's deadline refuses the wait, later requests still owe it
@@ -439,8 +451,11 @@ export function runExchange<M extends MessageCore, A>(
                                             return yield* Effect.fail(
                                                 new RestFailure({ reason: "timeout", outcome: progress.outcome }),
                                             )
-                                        if (!runtime.admission.confirmGrant(route.key, admission, afterAcquire))
+                                        if (!runtime.admission.confirmGrant(route.key, admission, afterAcquire)) {
+                                            if (grant.requestId !== undefined)
+                                                kept = usable ?? { grant, until: afterAcquire + keptGrantMs }
                                             return { kind: "admitAgain" }
+                                        }
                                         coordinatorRequestId = grant.requestId
                                     }
                                     const queuedMs = Math.max(0, Math.round(runtime.logical.now() - enqueuedAt))

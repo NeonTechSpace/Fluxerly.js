@@ -154,6 +154,49 @@ for (const mode of modes) {
         expect(calls).toBe(3)
     })
 
+    test.each([
+        ["uses a grant with an ID after a newer local pause", { ids: true, resetAfter: 10, asked: 3 }],
+        ["asks again after a pause that a grant with an ID may not outlast", { ids: true, resetAfter: 40, asked: 4 }],
+        ["asks again when the grant had no ID", { ids: false, resetAfter: 10, asked: 4 }],
+    ] as const)(`${mode}: a coordinated request %s`, async (_title, { ids, resetAfter, asked }) => {
+        const held = Promise.withResolvers<void>()
+        const drained = Promise.withResolvers<Response>()
+        const reported: (string | undefined)[] = []
+        let grants = 0
+        let calls = 0
+        const client = await setup(mode, {
+            acquire: async () => {
+                const id = `grant_${++grants}`
+                if (grants === 3) await held.promise
+                return { delayMs: 0, ...(ids ? { requestId: id } : {}) }
+            },
+            report: async (observation) => {
+                reported.push(observation.requestId)
+            },
+        })
+        stubFetchWithHostedDiscovery(async () => {
+            calls++
+            if (calls === 2) return drained.promise
+            return limited("channel:typing::channel_id", 2, { limit: 5, resetAfter })
+        })
+        const write = () => outcome(client.messages.typing("20"))
+        expect(await write()).toHaveProperty("value")
+        const second = write()
+        await hostTurnsUntil(() => calls === 2)
+        const third = write()
+        await hostTurnsUntil(() => grants === 3)
+        // This answer empties the bucket while the coordinator still grants the third request
+        drained.resolve(limited("channel:typing::channel_id", 0, { limit: 5, resetAfter }))
+        expect(await second).toHaveProperty("value")
+        held.resolve()
+        await vi.advanceTimersByTimeAsync(resetAfter * 200 - 1)
+        expect(calls).toBe(2)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await third).toHaveProperty("value")
+        expect(grants).toBe(asked)
+        expect(reported).toEqual(ids ? ["grant_1", "grant_2", `grant_${asked}`] : [undefined, undefined, undefined])
+    })
+
     test.each(["network", "timeout"] as const)(
         `${mode}: a %s failure releases a refill probe after one conservative interval`,
         async (failure) => {
@@ -991,6 +1034,21 @@ test("an answer adds capacity less every request that Fluxer may have counted af
     unknown.observe(sent(unknown, route, 0).attempt, future(2), 0)
     unknown.observe(sent(unknown, route, 0).attempt, future(8), 1)
     expect(spendable(unknown, route, 2)).toBe(1)
+})
+
+test("a lost request that used the last free request costs one refill instead of the full reset", () => {
+    const route = channelRoute("20")
+    const state = new RateLimits()
+    const answer = (remaining: number, resetAfter: number) =>
+        limited("channel:message:read::channel_id", remaining, { limit: 10, resetAfter })
+    state.observe(sent(state, route, 0).attempt, answer(1, 9), 0)
+    state.land(sent(state, route, 0).reservation)
+    expect(state.wait(route.key, 1)).toBe(1_000)
+    // One request tests the refill, and the others wait for its answer
+    const probe = sent(state, route, 1_000)
+    expect(state.wait(route.key, 1_000)).toBeGreaterThan(1_000)
+    state.observe(probe.attempt, answer(2, 8), 1_001)
+    expect(spendable(state, route, 1_002)).toBe(2)
 })
 
 test("a depleted bucket reopens only after its known refill time and never during a refill probe", () => {

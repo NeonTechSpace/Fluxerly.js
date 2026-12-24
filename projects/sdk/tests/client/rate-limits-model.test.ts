@@ -2,7 +2,8 @@
  * Seeded stateful model tests for RateLimits and RestAdmission.
  * Drives randomized sequences of begin, out-of-order observe, pause, reserve, acquire, cancellation,
  * pauseGlobal, pauseClient, responded, capacity overflow (> 2048), clock jumps and close, checking
- * universal state-machine invariants after every single step. Also runs RateLimits against a copy of Fluxer's bucket
+ * universal state-machine invariants after every single step. Also runs RateLimits against a copy of Fluxer's bucket, for
+ * one client and for a coordinator server that several hosts share
  */
 import { createHash } from "node:crypto"
 import { Cause, Effect, Exit, Fiber } from "effect"
@@ -292,7 +293,7 @@ test("RateLimits bounds storage at 2048 under capacity overflow without dropping
     const postExpiry = rateRoute("GET", "/channels/888888/messages/1", "888888")
     expect(limits.wait(postExpiry.key, now)).toBe(0)
     limits.clear()
-    expect(limits.inspect()).toEqual({ buckets: 0, aliases: 0, overflowUntil: 0, probes: [] })
+    expect(limits.inspect()).toEqual({ flights: 0, buckets: 0, aliases: 0, overflowUntil: 0, probes: [] })
 })
 
 test("RestAdmission preserves slot, byte, probe-exclusivity and close invariants across random interleavings", async () => {
@@ -663,4 +664,140 @@ test("RateLimits lets a request without an answer cost at most one refusal", () 
         const { refused, lost } = drive(seed, true)
         expect(refused, `seed=${seed} lost=${lost}`).toBeLessThanOrEqual(lost)
     }
+})
+
+type Grant = { readonly host: number; readonly route: RateRoute; readonly requestId: string; readonly granted: number }
+
+/**
+ * Several hosts that share one server's view of a Fluxer bucket. Reports arrive in any order. With losses, hosts skip
+ * reports, some of them without having sent the request, and one host dies with everything it had in flight. Returns how
+ * many requests Fluxer refused, how many grants were never reported and the longest wait with nothing in flight
+ */
+function driveServer(seed: number, losses: boolean) {
+    const rng = prng(seed)
+    // With a limit of 2, a single slow request can outlast the bucket's whole reset, which no answer can show in time
+    const limit = rng.pick([5, 10, 20])
+    const windowMs = rng.pick([2_000, 10_000])
+    const template = "channel:message:create::channel_id"
+    const routes = [
+        rateRoute("POST", "/channels/10/messages", "10"),
+        rateRoute("PATCH", "/channels/10/messages/1", "10"),
+    ]
+    const limits = new RateLimits()
+    const take = fluxerBucket(limit, windowMs)
+    const travelling: Grant[] = []
+    const reporting: (Grant & { readonly answer: ReturnType<typeof take> })[] = []
+    const concurrency = Math.min(limit, 16)
+    const hosts = [0, 1, 2]
+    let now = 0
+    let refused = 0
+    let lost = 0
+    let longestIdle = 0
+
+    const send = (host: number, route: RateRoute) =>
+        travelling.push({ host, route, requestId: limits.reserveRemote(route, now), granted: now })
+    const arrive = (index: number) => {
+        const [grant] = travelling.splice(index, 1)
+        const answer = take(now)
+        if (!answer.allowed) refused++
+        reporting.push({ ...grant!, answer })
+    }
+    const report = (index: number) => {
+        const [{ route, requestId, answer }] = reporting.splice(index, 1) as [(typeof reporting)[number]]
+        limits.observe(
+            limits.beginRemote(route, requestId, now),
+            headerResponse({ template, limit, remaining: answer.remaining, resetAfter: answer.resetMs / 1_000 }),
+            now,
+        )
+    }
+    const lose = (index: number) => {
+        lost++
+        if (index < travelling.length) {
+            travelling.splice(index, 1)
+            if (rng.chance(0.5) && !take(now).allowed) refused++
+        } else reporting.splice(index - travelling.length, 1)
+    }
+
+    for (const route of routes) {
+        send(0, route)
+        arrive(0)
+        report(0)
+    }
+    const death = losses ? 100 + rng.below(200) : Infinity
+    for (let step = 0; step < 400; step++) {
+        if (step === death) {
+            const dead = hosts.pop()
+            for (let index = travelling.length + reporting.length - 1; index >= 0; index--)
+                if ((travelling[index] ?? reporting[index - travelling.length])!.host === dead) lose(index)
+        }
+        const action = rng.below(100)
+        const open = travelling.length + reporting.length
+        if (action < 45) {
+            const route = rng.pick(routes)
+            if (open < concurrency && limits.wait(route.key, now) === 0) send(rng.pick(hosts), route)
+        } else if (action < 65) {
+            if (travelling.length > 0) arrive(rng.below(travelling.length))
+        } else if (action < 85) {
+            if (reporting.length > 0) report(rng.below(reporting.length))
+        } else if (losses && action < 88) {
+            if (open > 0) lose(rng.below(open))
+        } else {
+            const step = rng.below(Math.ceil((windowMs / limit) * 1.5))
+            // A request reaches Fluxer within half a refill, and its report comes within one
+            const older = ({ granted }: Grant, refills: number) => now + step - granted >= (windowMs / limit) * refills
+            for (let index = travelling.length - 1; index >= 0; index--)
+                if (older(travelling[index]!, 0.5)) arrive(index)
+            for (let index = reporting.length - 1; index >= 0; index--) if (older(reporting[index]!, 1)) report(index)
+            now += step
+        }
+        if (travelling.length + reporting.length === 0) {
+            const wait = limits.wait(routes[0]!.key, now)
+            longestIdle = Math.max(longestIdle, wait === 0 ? 0 : wait - now)
+        }
+    }
+    while (travelling.length > 0) arrive(0)
+    while (reporting.length > 0) report(0)
+    // Every lost grant is overdue and Fluxer's bucket is empty again, so the whole limit is free
+    now += 40_000
+    let free = 0
+    while (free < limit && limits.wait(routes[0]!.key, now) === 0) {
+        send(0, routes[0]!)
+        arrive(0)
+        report(0)
+        free++
+    }
+    return { refused, lost, longestIdle, refillMs: Math.ceil(windowMs / (limit - 1)), free, limit }
+}
+
+test("a coordinator server follows Fluxer's refills without one refused request, whatever order reports arrive in", () => {
+    for (let trial = 0; trial < rateLimitTrials * 5; trial++) {
+        const seed = (baseSeed + 200_000 + trial * 17) >>> 0
+        const { refused, longestIdle, refillMs, free, limit } = driveServer(seed, false)
+        expect(refused, `seed=${seed}`).toBe(0)
+        // With every report in, a wait never lasts longer than the longest time one refill can take
+        expect(longestIdle, `seed=${seed}: idle wait`).toBeLessThanOrEqual(refillMs)
+        expect(free, `seed=${seed}: free after a pause`).toBe(limit)
+    }
+})
+
+test("a coordinator server lets a grant without a report cost at most one refusal and frees it in time", () => {
+    for (let trial = 0; trial < rateLimitTrials * 5; trial++) {
+        const seed = (baseSeed + 300_000 + trial * 17) >>> 0
+        const { refused, lost, free, limit } = driveServer(seed, true)
+        expect(refused, `seed=${seed} lost=${lost}`).toBeLessThanOrEqual(lost)
+        expect(free, `seed=${seed}: free after a pause`).toBe(limit)
+    }
+})
+
+test("a coordinator server keeps a bounded number of grants without a report", () => {
+    const limits = new RateLimits()
+    const routes = Array.from({ length: 3_000 }, (_, index) =>
+        rateRoute("POST", `/channels/${1_000 + index}/messages`, String(1_000 + index)),
+    )
+    for (const route of routes) limits.reserveRemote(route, 0)
+    expect(limits.inspect().flights).toBe(2_048)
+    limits.reserveRemote(routes[0]!, 60_000)
+    expect(limits.inspect().flights).toBe(1)
+    limits.clear()
+    expect(limits.inspect().flights).toBe(0)
 })

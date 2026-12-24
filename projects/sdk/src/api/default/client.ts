@@ -13,6 +13,7 @@ import {
     CallbackRun,
     fiberRejectionScope,
     inRejectionScope,
+    releaseAwaitingCollector,
     withoutRejectionScope,
 } from "#sdk/internal/rejection-scope"
 import { registerClientOwner } from "#sdk/internal/client-registry"
@@ -597,6 +598,7 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      *
      * @remarks
      * Handlers and callbacks receive cancellation through their signal, and returned collector callback promises are awaited.
+     * A collector callback may await this shutdown of its own client, and shutdown then does not wait for that callback.
      * Application reporter promises are not awaited.
      * No signal is accepted.
      * Invalid options throw ConfigurationError before shutdown starts.
@@ -735,6 +737,9 @@ export function createClient<const F extends MessageFields | undefined = undefin
     // event bus returns an already-closed source for it
     const register = <A, E>(effect: Effect.Effect<A, E>, operation: "on" | "onMany" | "subscribe"): A =>
         localValue(owner.logging.provide(effect), operation)
+    /** An operation that settles only once this client has closed, which one of its own collector callbacks may await */
+    const awaitsClosure = <A, E>(result: ResultAsync<A, E>): ResultAsync<A, E> =>
+        new ResultAsync(releaseAwaitingCollector((async () => await result)(), owner, () => !owner.events.accepting))
     const shutdown = (options?: ShutdownOptions) => {
         let drainMs: number | ConfigurationError
         try {
@@ -747,8 +752,10 @@ export function createClient<const F extends MessageFields | undefined = undefin
             Error.captureStackTrace(drainMs, shutdown)
             throw drainMs
         }
-        return runShutdown(
-            owner.logging.provide(owner.shutdown(drainMs).pipe(Effect.ensuring(Scope.close(scope, Exit.void)))),
+        return awaitsClosure(
+            runShutdown(
+                owner.logging.provide(owner.shutdown(drainMs).pipe(Effect.ensuring(Scope.close(scope, Exit.void)))),
+            ),
         )
     }
     const schedule = (task: (signal: AbortSignal) => unknown, options?: ScheduleOptions): ScheduledTask => {
@@ -960,8 +967,9 @@ export function createClient<const F extends MessageFields | undefined = undefin
         },
         shardIdForGuild: (guildId: string) => owner.ownedShardForGuild(guildId),
         connect: (options?: OperationOptions) => execute(owner.connect(), "connect", options),
-        run: (options?: OperationOptions) => execute(owner.run(), "run", options),
-        waitForClose: (options?: OperationOptions) => execute(owner.waitForClose(), "waitForClose", options),
+        run: (options?: OperationOptions) => awaitsClosure(execute(owner.run(), "run", options)),
+        waitForClose: (options?: OperationOptions) =>
+            awaitsClosure(execute(owner.waitForClose(), "waitForClose", options)),
         shutdown,
         [Symbol.asyncDispose]: async () => {
             await shutdown()

@@ -139,9 +139,13 @@ await runBot({
 
 Coordinator calls never block Fluxer traffic if the sidecar has trouble. When a call exceeds `rest.coordinatorTimeoutMs` (default `250` ms, bounds 10 through 30,000 ms) or the sidecar is unreachable, the client logs `ratelimit.coordinatorUnavailable` at Warn at most once a minute and falls back to local pacing. The built-in server bounds JSON body size (`maxBodyBytes`, default 8,192 bytes) and checks `authToken` in constant time
 
-When a shared bucket runs out, the server can let one host test whether capacity has returned. Its immediate grant includes a `requestId`. Both clients echo it in that attempt's report, so an earlier response cannot release the waiting hosts. The ID stays between the client and coordinator
+The server follows Fluxer's refills for all hosts together, as each client does on its own. Every immediate grant includes a `requestId`, and both clients echo it in the matching report. The server counts a grant as in flight until that report arrives, so it adds back only the requests that no other host may have used. When a shared bucket runs out, one host tests whether capacity has returned. The ID stays between the client and coordinator
 
-Custom HTTP clients should copy the grant's `requestId` into the matching report when present. Without a matching report, the server counts the request as spent and waits for another whole refill interval. Incomplete rate information requires a full reset. Upgrade both the server and bot hosts to use this protection
+A grant can stay without a report, such as after a crash, a cancelled call or a lost response. The server then counts it as possibly spent for up to 30 seconds and lets one request at a time test the next refills. It tracks at most 2,048 grants without a report
+
+Custom HTTP clients should copy the grant's `requestId` into the matching report. A report without it can only lower what the server believes is free. Bot hosts before 1013.0.0 send no ID, so they still wait for the full reset of a shared bucket. Upgrade the server and the bot hosts to get the shorter waits
+
+A custom `RateLimitCoordinator` needs no change. One that returns a `requestId` with every immediate grant can match reports to grants and count requests in flight the same way. When a newer rate limit holds a granted request back, the client keeps a grant with an ID for up to 5 seconds instead of asking for another
 
 Reports run in the background. Shutdown cancels outstanding reports and waits up to the coordinator timeout for cleanup
 

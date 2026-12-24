@@ -149,7 +149,7 @@ Do not create another client or repeat `connect()` merely because the existing c
 
 ## Shutdown is waiting, or application work finishes afterward
 
-Check which work is still running. SDK shutdown waits for its own resources to close. It also waits for collector progress callbacks and native scoped [finalizers](/docs/glossary/#finalizer), so one of those that never finishes can hold up shutdown. The `lifecycle.shutdownComplete` record reports how long cleanup took, and each failed cleanup step is logged as `lifecycle.cleanupFailed`
+Check which work is still running. SDK shutdown waits for its own resources to close. It also waits for collector progress callbacks and native scoped [finalizers](/docs/glossary/#finalizer), so one of those that never finishes can hold up shutdown. A collector callback may await `client.shutdown()` itself, and shutdown then does not wait for it. The `lifecycle.shutdownComplete` record reports how long cleanup took, and each failed cleanup step is logged as `lifecycle.cleanupFailed`
 
 Handlers are different. A stop requested through the `runBot` signal or a process signal, or a call to `client.shutdown({ drainMs })`, lets running handlers, scheduled tasks and their REST requests finish for a limited time, logged as `lifecycle.draining`, and then cancels what is left
 

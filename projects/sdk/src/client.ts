@@ -794,8 +794,9 @@ export interface ShutdownOptions {
      * A shutdown call while another is in progress shares that shutdown and its drain
      *
      * A default API handler or scheduled task that awaits a draining shutdown of its own client keeps the drain waiting
-     * until the time runs out, so start the shutdown without awaiting it there. A native handler, collector callback or
-     * scheduled task that calls shutdown ends at once, and the drain continues for the other work.
+     * until the time runs out, so start the shutdown without awaiting it there. A drain does not wait for a default API
+     * collector callback, which may await it. A native handler, collector callback or scheduled task that calls shutdown
+     * ends at once, and the drain continues for the other work.
      * An invalid value throws ConfigurationError in the default API and dies with it in the Effect API, before shutdown starts
      */
     readonly drainMs?: number

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { createServer, Server as HttpServer } from "node:http"
 import { createConnection, type AddressInfo } from "node:net"
 import { afterEach, expect, test, vi } from "vitest"
@@ -101,7 +102,7 @@ test("HTTP coordinator server enforces health, timing-safe Bearer auth, JSON val
         body: sampleAcquire,
     })
     expect(okRes.status).toBe(200)
-    expect(await okRes.json()).toEqual({ delayMs: 0 })
+    expect(await okRes.json()).toEqual({ delayMs: 0, requestId: expect.any(String) })
 
     // Malformed JSON and extra unknown fields return 400
     const badJson = await fetch(`${url}/v1/acquire`, {
@@ -570,7 +571,7 @@ test("HTTP coordinator server settles cleanly on abrupt client TCP close mid-bod
         }),
     })
     expect(acquire.status).toBe(200)
-    expect(await acquire.json()).toEqual({ delayMs: 0 })
+    expect(await acquire.json()).toEqual({ delayMs: 0, requestId: expect.any(String) })
 
     await server.close()
 })
@@ -590,8 +591,8 @@ test("only the granted refill request can reopen a shared bucket after an out-of
     }
     const report = { ...route, bucket: "server-bucket", limit: 5, remaining: 2, resetAfterMs: 10_000, status: 200 }
     const signal = AbortSignal.timeout(5000)
-    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0 })
-    expect(await second.acquire(route, signal)).toEqual({ delayMs: 0 })
+    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0, requestId: expect.any(String) })
+    expect(await second.acquire(route, signal)).toEqual({ delayMs: 0, requestId: expect.any(String) })
     await second.report({ ...report, remaining: 0 })
     now = 3000
     const grant = await second.acquire(route, signal)
@@ -603,7 +604,7 @@ test("only the granted refill request can reopen a shared bucket after an out-of
     await first.report({ ...report, requestId: "stale" })
     expect((await first.acquire(route, signal)).delayMs).toBeGreaterThan(0)
     await second.report({ ...report, requestId: grant.requestId! })
-    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0 })
+    expect(await first.acquire(route, signal)).toEqual({ delayMs: 0, requestId: expect.any(String) })
 })
 
 test("REST echoes the grant ID to the coordinator only", async () => {
@@ -662,7 +663,7 @@ test("an unanswered remote probe spends one refill, and its late report cannot r
     await host.report({ ...report, requestId: lost.requestId!, remaining: 5 })
     expect((await ask()).delayMs).toBeGreaterThan(0)
     await host.report({ ...report, requestId: next.requestId!, remaining: 1 })
-    expect(await ask()).toEqual({ delayMs: 0 })
+    expect(await ask()).toEqual({ delayMs: 0, requestId: expect.any(String) })
 })
 
 test("shutdown cancels coordinator reports and waits for cleanup only up to the coordinator timeout", async () => {
@@ -783,4 +784,95 @@ test("a 429 without the resource needed to identify the bucket still pauses all 
         AbortSignal.timeout(2000),
     )
     expect(grant.delayMs).toBe(5000)
+})
+
+/** One shared Fluxer bucket with the limits of message sends, and hosts that ask one server before they spend from it */
+async function sharedBucket() {
+    let now = 0
+    let level = 0
+    let updated = 0
+    const limit = 20
+    const server = createRateLimitCoordinatorServer({ host: await fixtureHost(), now: () => now })
+    const coordinator = createHttpRateLimitCoordinator({ url: await server.start(), timeoutMs: 5_000 })
+    const route = {
+        method: "POST",
+        routeKey: "r:1|r:1",
+        routeTemplate: "/channels/:id/messages",
+        provisionalBucket: "r:1",
+        parameters: { channel_id: "77" },
+    }
+    const ask = () => coordinator.acquire(route, AbortSignal.timeout(5_000))
+    /** Fluxer counts one request and answers with what is left. A refused request would fail the test */
+    const spend = () => {
+        level = Math.max(0, level - (now - updated) / 500)
+        updated = now
+        level++
+        expect(level).toBeLessThanOrEqual(limit)
+        return { status: 200, limit, remaining: Math.floor(limit - level), resetAfterMs: Math.ceil(level * 500) }
+    }
+    return {
+        ask,
+        spend,
+        report: (answer: ReturnType<typeof spend>, requestId?: string) =>
+            coordinator.report({
+                ...route,
+                ...answer,
+                bucket: createHash("sha256").update("channel:message:create::channel_id").digest("hex").slice(0, 16),
+                ...(requestId === undefined ? {} : { requestId }),
+            }),
+        advance: (ms: number) => {
+            now += ms
+        },
+        [Symbol.asyncDispose]: () => server.close(),
+    }
+}
+
+test("bursts within Fluxer's refills never wait at the shared server, in whatever order hosts report", async () => {
+    await using shared = await sharedBucket()
+    for (const size of [10, 8, 6, 6, 6, 6, 6, 6]) {
+        const answers = []
+        for (let index = 0; index < size; index++) {
+            const grant = await shared.ask()
+            expect(grant).toEqual({ delayMs: 0, requestId: expect.any(String) })
+            answers.push({ answer: shared.spend(), id: grant.requestId! })
+        }
+        for (const { answer, id } of answers.reverse()) await shared.report(answer, id)
+        shared.advance(3_000)
+    }
+})
+
+test("a report without its grant's ID ends one grant but never adds shared requests", async () => {
+    await using shared = await sharedBucket()
+    for (let index = 0; index < 19; index++) {
+        expect((await shared.ask()).delayMs).toBe(0)
+        await shared.report(shared.spend())
+    }
+    // Fluxer refilled 10 requests, but the answer of an older client leaves the known single request as it was
+    shared.advance(5_000)
+    expect((await shared.ask()).delayMs).toBe(0)
+    await shared.report(shared.spend())
+    expect((await shared.ask()).delayMs).toBeGreaterThan(0)
+})
+
+test("grants that a dead host never reports hold back shared requests for a limited time only", async () => {
+    await using shared = await sharedBucket()
+    const first = await shared.ask()
+    await shared.report(shared.spend(), first.requestId)
+    const lost = []
+    for (let index = 0; index < 10; index++) lost.push((await shared.ask()).requestId!)
+    // Fluxer counted none of them, but it could count any of them later
+    const alive = await shared.ask()
+    await shared.report(shared.spend(), alive.requestId)
+    let spare = 0
+    while ((await shared.ask()).delayMs === 0) spare++
+    expect(spare).toBe(8)
+    shared.advance(60_000)
+    for (let index = 0; index < 20; index++) {
+        const grant = await shared.ask()
+        expect(grant.delayMs).toBe(0)
+        await shared.report(shared.spend(), grant.requestId)
+    }
+    // A report after the limit says nothing about requests granted since
+    await shared.report({ status: 200, limit: 20, remaining: 19, resetAfterMs: 500 }, lost[0])
+    expect((await shared.ask()).delayMs).toBeGreaterThan(0)
 })

@@ -225,7 +225,7 @@ A shutdown can drain first. With `client.shutdown({ drainMs: 10_000 })`, the cli
 
 In both APIs, a child of the [supervisor](/docs/sharding/#run-shards-in-several-processes) drains when the parent stops it, including an automatic move to a larger shard plan, for up to the supervisor's `shutdownTimeoutMs` minus one second, which is 4 seconds with the default of 5,000 ms. A child failure or loss of the parent's message channel stops running work without draining. The drain covers only work that handlers return and scheduled tasks, not detached Promises
 
-Collector progress callbacks behave differently: Their completion waits for the returned callback work. Native Effect handlers use interruption and awaited scoped [finalizers](/docs/glossary/#finalizer), as shown in the [Effect application testing guide](/docs/effect-application-testing/)
+Collector progress callbacks behave differently: Their completion waits for the returned callback work, unless that work awaits the client's own shutdown. Native Effect handlers use interruption and awaited scoped [finalizers](/docs/glossary/#finalizer), as shown in the [Effect application testing guide](/docs/effect-application-testing/)
 
 When an external operation must finish before process exit, retain its Promise in an application-owned set. Remove it on either settlement path without creating an unobserved rejected Promise. Stop intake first, then inspect the outcomes of the retained work
 

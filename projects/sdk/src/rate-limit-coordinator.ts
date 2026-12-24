@@ -32,7 +32,13 @@ export interface RateLimitAcquireRequest {
  * @category Options
  */
 export interface RateLimitGrant {
-    /** Optional ID on an immediate grant, echoed in the response report. Use 1 to 64 ASCII letters, digits, underscores or hyphens */
+    /**
+     * Optional ID on an immediate grant, echoed in the response report. Use 1 to 64 ASCII letters, digits, underscores or hyphens.
+     * The built-in server returns one with every immediate grant. A custom coordinator that does the same can match each report
+     * to its grant and tell which requests are still in flight, so it can add back the requests Fluxer refilled.
+     * When a newer local rate limit holds the granted request back, the client keeps a grant with an ID for up to 5 seconds
+     * and sends the request with it. Without an ID the client asks again, and the first grant gets no report
+     */
     readonly requestId?: string
     /** Required wait in milliseconds before dispatching, or 0 when the request may proceed now */
     readonly delayMs: number
@@ -46,7 +52,10 @@ export interface RateLimitGrant {
  * @category Options
  */
 export interface RateLimitReport {
-    /** The matching grant's request ID when supplied. This value never goes to Fluxer */
+    /**
+     * The matching grant's request ID when supplied. It is missing when the coordinator gave no ID or did not answer in time.
+     * This value never goes to Fluxer
+     */
     readonly requestId?: string
     /** HTTP method of the completed Fluxer request */
     readonly method: string
@@ -89,7 +98,8 @@ export interface RateLimitCoordinator {
     acquire(request: RateLimitAcquireRequest, signal: AbortSignal): Promise<RateLimitGrant>
     /**
      * Report observed Fluxer rate-limit headers and 429 waits after a response arrives.
-     * Reports never delay the request. Shutdown aborts outstanding reports and waits up to the coordinator timeout for cleanup
+     * A granted request without a response, such as a cancelled or lost one, gets no report, though Fluxer may have counted it.
+     * Reports can arrive in another order than their responses, and never delay the request. Shutdown aborts outstanding reports and waits up to the coordinator timeout for cleanup
      */
     report(observation: RateLimitReport, signal?: AbortSignal): Promise<void>
 }

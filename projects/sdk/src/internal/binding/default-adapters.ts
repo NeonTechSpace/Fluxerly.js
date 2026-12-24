@@ -37,7 +37,7 @@ import { defectReason, readCaller, readInput, suspendMarked } from "#sdk/interna
 import { memberChunkIterationOptions } from "#sdk/internal/member-chunks"
 import { operationSignalError } from "#sdk/internal/operation-signal"
 import { collectReactions } from "#sdk/internal/reaction-collector"
-import { withoutRejectionScope } from "#sdk/internal/rejection-scope"
+import { CollectorRun, inCollectorRun, withoutRejectionScope } from "#sdk/internal/rejection-scope"
 import { usedAttachmentStream, type AttachmentDownloadSource } from "#sdk/internal/rest"
 import type { RestCallInput as DefaultRestCallInput, RestRequest as DefaultRestRequest } from "#sdk/api/default/rest"
 import type { RestCallArguments, RestRoute, RestRouteResponse } from "#sdk/rest"
@@ -104,15 +104,17 @@ function defaultCollector<A>(
     })
 }
 
-function collectorHandler<A>(handler: (item: A, signal: AbortSignal) => unknown) {
+function collectorHandler<A>(owner: object, handler: (item: A, signal: AbortSignal) => unknown) {
     return (item: A) =>
         Effect.suspend(() => {
             const controller = new AbortController()
+            const run = new CollectorRun(owner)
             let settled: Promise<void> = Promise.resolve()
             return Effect.callback<void, unknown>((resume) => {
                 settled = withoutRejectionScope(() =>
                     Promise.resolve()
-                        .then(() => handler(item, controller.signal))
+                        // The async function adopts a returned promise inside the run, as an await in the callback does
+                        .then(() => inCollectorRun(run, async () => handler(item, controller.signal)))
                         // An Err result from the callback fails collection like a throw of its error
                         .then(throwIfErr)
                         .then(
@@ -129,7 +131,8 @@ function collectorHandler<A>(handler: (item: A, signal: AbortSignal) => unknown)
                 Effect.ensuring(
                     Effect.promise(async () => {
                         controller.abort()
-                        await settled
+                        // A callback that awaits its own client's shutdown cannot finish before this cleanup does
+                        await Promise.race([settled, run.released])
                     }),
                 ),
             )
@@ -444,7 +447,7 @@ const defaultCollect =
                             channelId,
                             options,
                             true,
-                            typeof onMessage === "function" ? collectorHandler(onMessage) : undefined,
+                            typeof onMessage === "function" ? collectorHandler(owner, onMessage) : undefined,
                         ),
                     ),
                 ),
@@ -469,7 +472,7 @@ const defaultCollectReactions =
                 target,
                 options,
                 true,
-                typeof callback === "function" ? collectorHandler(callback) : undefined,
+                typeof callback === "function" ? collectorHandler(owner, callback) : undefined,
             ),
         )
         return openCollector(

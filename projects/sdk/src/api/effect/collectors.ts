@@ -65,6 +65,7 @@ export interface ReactionCollectorOptions<E = never, R = never> extends EventBuf
      * The failure is also reported to the client-level onError with kind collector, the message IDs and the full Cause, or logged at Error.
      * Stop, timeout, idle completion, scope closure, recovery and shutdown interrupt active work and await its finalizers.
      * Uninterruptible work can delay closure. Do not await this collector's completion inside its handler.
+     * Shutting down this client inside its handler interrupts the handler and fails collection with ClientClosedError.
      * Already-dispatched effects are not rolled back. Callbacks are never retried
      */
     readonly onReaction?: (reaction: MessageReaction) => Effect.Effect<unknown, E, R>
@@ -116,7 +117,8 @@ export interface CollectorOptions<E = never, R = never, M extends MessageCore = 
      * Failures and defects while active fail collection with CollectorError handler, whose cause is the original failure or defect.
      * The failure is also reported to the client-level onError with kind collector, the message IDs and the full Cause, or logged at Error.
      * Stop, timeout, idle completion, scope closure, recovery and shutdown interrupt active work and await its finalizers.
-     * Uninterruptible work can delay closure. Do not await this collector's completion or client shutdown inside its handler.
+     * Uninterruptible work can delay closure. Do not await this collector's completion inside its handler.
+     * Shutting down this client inside its handler interrupts the handler and fails collection with ClientClosedError.
      * Already-dispatched effects are not rolled back. Callbacks are never retried
      */
     readonly onMessage?: (message: M) => Effect.Effect<unknown, E, R>

@@ -216,7 +216,7 @@ The collector returns any messages it gathered before the timeout. The `finally`
 <summary>When does a collector fail?</summary>
 
 A [gateway gap](/docs/glossary/#gateway-gap), such as a lost connection, fails collection because messages may have been missed, and so does a client that shuts down while the collector runs. A per-message or per-reaction callback that throws fails collection with a `CollectorError` whose reason is `handler`.
-Do not shut the client down or await the same collector's `result()` from inside its own callbacks
+A callback may call `client.shutdown()` and await it. The collector then ends with `ClientClosedError`. Do not await the same collector's `result()` from inside its own callbacks
 
 </details>
 
