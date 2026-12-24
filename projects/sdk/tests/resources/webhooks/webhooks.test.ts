@@ -249,9 +249,7 @@ test.each(modes)("%s sends and manages owned messages without bot authentication
         allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
     })
     expect(calls[0]!.body).not.toHaveProperty("nonce")
-    expect(calls[2]!.body).toMatchObject({
-        allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
-    })
+    expect(calls[2]!.body).toEqual({ content: "Deployed", embeds: [] })
     expect(calls.slice(1).every((call) => call.url.endsWith("/messages/400"))).toBe(true)
 })
 

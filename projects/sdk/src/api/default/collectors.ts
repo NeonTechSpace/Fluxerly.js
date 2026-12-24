@@ -163,7 +163,7 @@ export interface ReactionCollectorOptions extends EventBufferOptions {
     /** Collect only one emoji or any emoji in a nonempty array, or omit to accept any emoji.
      * Use any ReactionEmojiInput, including Unicode, custom markup and parsed or received emoji, or a nonempty array of them.
      * The SDK normalizes and copies the selector at registration.
-     * Unicode text must match exactly after Fluxer's normalization, which removes U+000C and U+202E and trims whitespace, including skin tone and variation selectors. Custom emoji match by ID even after renaming.
+     * Unicode text matches after Fluxer's normalization, which removes U+000C and U+202E and trims whitespace. Skin tone counts, but the variation selector U+FE0F does not, so `"❤"` and `"❤️"` select the same reactions. Custom emoji match by ID even after renaming.
      * A custom input still needs a valid name. An empty array or invalid entry fails registration with ConfigurationError field emoji, without a request.
      * Matching runs before filter and onReaction, but after the event enters the queue, so other emoji can still fill the pending queue
      */

@@ -7,8 +7,11 @@
  * 4749eb7f866ceba0c9622014a9824900d5be8172 that their comments name. Source references are relative to
  * fluxer_api/src/api.
  * An operation whose rejection the source does not tie to one set of permissions has no entry and keeps the generic hint.
- * Channel-authenticated routes first check View Channel in channel/services/BaseChannelAuthService.ts:213 and reject
- * it with MISSING_PERMISSIONS, so their entries include it.
+ * An entry lists everything the operation needs, which the invite inspection also reads. Fluxer answers a channel the bot
+ * cannot view with UNKNOWN_CHANNEL (channel/services/BaseChannelAuthService.ts:210, 368 and 477 at dceea4e2) and a message
+ * it cannot read for lack of Read Message History with UNKNOWN_MESSAGE
+ * (channel/services/interaction/MessageInteractionGuards.ts:17-28 at dceea4e2). An entry marks those as hidden, so a
+ * MISSING_PERMISSIONS rejection never names a permission that cannot have caused it.
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
 import type { Operation } from "#sdk/errors"
@@ -25,17 +28,42 @@ type PermissionScope = "channel" | "guild" | "guildAndChannel"
 export interface PermissionRequirement {
     /** Permissions that Fluxer checks on the operation's usual path */
     readonly permissions: readonly PermissionName[]
+    /** The listed permissions whose absence Fluxer answers with a not-found code or an empty list. Absent when none is */
+    readonly hidden?: readonly PermissionName[]
     readonly scope: PermissionScope
     /** Other checks behind the same rejection, such as role hierarchy or permissions that only some inputs need */
     readonly also?: string
 }
 
-const requires = (scope: PermissionScope, permissions: readonly PermissionName[], also?: string) =>
-    Object.freeze({
+const requires = (
+    scope: PermissionScope,
+    permissions: readonly PermissionName[],
+    also?: string,
+    hides: readonly PermissionName[] = ["ViewChannel"],
+) => {
+    const hidden = permissions.filter((name) => hides.includes(name))
+    return Object.freeze({
         permissions: Object.freeze([...permissions]),
+        ...(hidden.length === 0 ? {} : { hidden: Object.freeze(hidden) }),
         scope,
         ...(also === undefined ? {} : { also }),
     }) satisfies PermissionRequirement
+}
+
+/** An operation on existing messages, which a bot without Read Message History cannot find */
+const requiresHistory = (permissions: readonly PermissionName[] = [], also?: string) =>
+    requires("channel", ["ViewChannel", "ReadMessageHistory", ...permissions], also, [
+        "ViewChannel",
+        "ReadMessageHistory",
+    ])
+
+/** The listed permissions a MISSING_PERMISSIONS answer can be about. An older Fluxer server also gives that answer for a
+ * hidden permission, so an operation that needs nothing else names those
+ */
+export function refusablePermissions(requirement: PermissionRequirement): readonly PermissionName[] {
+    const refusable = requirement.permissions.filter((name) => requirement.hidden?.includes(name) !== true)
+    return refusable.length === 0 ? requirement.permissions : Object.freeze(refusable)
+}
 
 const memberHierarchy =
     "Fluxer also requires the bot's highest role to be above the member's highest role, and never allows acting on the community owner"
@@ -75,7 +103,8 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "stages.fetch": requires("channel", ["ViewChannel"]),
         "stages.edit": requires("channel", ["ViewChannel", "ModerateStage"], stageModeratorFallback),
         "stages.delete": requires("channel", ["ViewChannel", "ModerateStage"], stageModeratorFallback),
-        "voice.fetchUserState": requires("channel", ["ViewChannel", "Connect"]),
+        // A state the bot may not see answers UNKNOWN_VOICE_STATE (stage/StageService.ts:397 at dceea4e2)
+        "voice.fetchUserState": requires("channel", ["ViewChannel", "Connect"], undefined, ["ViewChannel", "Connect"]),
         "voice.updateSelfState": requires(
             "channel",
             ["RequestToSpeak"],
@@ -138,13 +167,15 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "channels.follow": requires(
             "guildAndChannel",
             ["ViewChannel", "ManageWebhooks"],
-            `Fluxer checks ${label("ViewChannel")} in both channels and ${label("ManageWebhooks")} in the destination`,
+            `Fluxer checks ${label("ManageWebhooks")} in the destination`,
         ),
         // Upstream 4749eb7f, channel/services/ChannelRequestService.ts:164-171, where the three tag routes in
         // channel/controllers/ForumController.ts check Manage Channels before changing the channel's tags
         "channels.createForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
         "channels.editForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
         "channels.deleteForumTag": requires("channel", ["ViewChannel", "ManageChannels"]),
+        // Operations on one webhook ID check both permissions together and answer MISSING_PERMISSIONS for either
+        // (webhook/WebhookService.ts:771-793 at dceea4e2).
         // webhook/WebhookService.ts at 303b2e973f (PR #4477): Channel-targeted webhook operations check ViewChannel and
         // ManageWebhooks on the webhook's channel (plus guild MFA) without requiring a guild-level ManageWebhooks grant.
         // Fluxer's http-api/webhooks.mdx still states guild-level ManageWebhooks is required on all management routes,
@@ -153,14 +184,15 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "webhooks.fetchForChannel": requires("channel", ["ViewChannel", "ManageWebhooks"]),
         // webhook/WebhookService.ts getGuildWebhooks still requires guild-level ManageWebhooks and filters by channel
         "webhooks.fetchForGuild": requires("guild", ["ManageWebhooks"]),
-        "webhooks.fetch": requires("channel", ["ViewChannel", "ManageWebhooks"]),
-        "webhooks.fetchCredentials": requires("channel", ["ViewChannel", "ManageWebhooks"]),
+        "webhooks.fetch": requires("channel", ["ViewChannel", "ManageWebhooks"], undefined, []),
+        "webhooks.fetchCredentials": requires("channel", ["ViewChannel", "ManageWebhooks"], undefined, []),
         "webhooks.edit": requires(
             "channel",
             ["ViewChannel", "ManageWebhooks"],
             "Moving the webhook to another channel also needs them in that channel",
+            [],
         ),
-        "webhooks.delete": requires("channel", ["ViewChannel", "ManageWebhooks"]),
+        "webhooks.delete": requires("channel", ["ViewChannel", "ManageWebhooks"], undefined, []),
         // invite/InviteService.ts:151, 189-198
         "invites.create": requires("channel", ["ViewChannel", "CreateInstantInvite"]),
         // invite/InviteService.ts:117-129
@@ -206,12 +238,12 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
             "Eligible self-assignable roles do not need this permission",
         ),
         // channel/services/interaction/PollVoteService.ts and channel/services/message/MessagePollService.ts at 9f5fcfc3
-        fetchPollVoters: requires(
-            "channel",
-            ["ViewChannel"],
+        // Both also check Read Message History (PollVoteService.ts:273, MessagePollService.ts:114 at dceea4e2)
+        fetchPollVoters: requiresHistory(
+            [],
             `Counts must be visible. Anonymous polls also require the channel opt-in and ${label("SeeVotesOnAnonymousPolls")}`,
         ),
-        endPoll: requires("channel", ["ViewChannel"], "Only the author can end an active poll"),
+        endPoll: requiresHistory([], "Only the author can end an active poll"),
         // guild/services/data/GuildVanityService.ts:34
         "guilds.fetchVanityUrl": requires("guild", ["ManageGuild"]),
         // guild/services/data/GuildVanityService.ts:61
@@ -309,14 +341,15 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         send: requires(
             "channel",
             ["ViewChannel", "SendMessages"],
-            `Embeds need ${label("EmbedLinks")}, files need ${label("AttachFiles")}, polls need ${label("SendPolls")}, forwards need ${label("ViewChannel")} at source. ${threadSend}`,
+            `Embeds need ${label("EmbedLinks")}, files need ${label("AttachFiles")}, polls need ${label("SendPolls")}. ${threadSend}`,
         ),
         // channel/services/MessageInteractionService.ts:75-76
         typing: requires("channel", ["ViewChannel", "SendMessages"], threadSend),
-        // channel/services/message/MessageRetrievalService.ts:76
-        fetch: requires("channel", ["ViewChannel"]),
-        "messages.getOrFetch": requires("channel", ["ViewChannel"]),
-        fetchHistory: requires("channel", ["ViewChannel"]),
+        // channel/services/message/MessageRetrievalService.ts:60-66, 126-133, 203-206 at dceea4e2. Without Read Message
+        // History, a message is unknown and a history page is empty, unless the community set a history cutoff
+        fetch: requiresHistory(),
+        "messages.getOrFetch": requiresHistory(),
+        fetchHistory: requiresHistory(),
         // channel/services/message/MessageEditService.ts:71-93
         edit: requires(
             "channel",
@@ -349,29 +382,21 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         pin: requires("channel", ["ViewChannel", "PinMessages"]),
         // channel/services/MessageInteractionService.ts:136, channel/services/interaction/MessagePinService.ts:206
         unpin: requires("channel", ["ViewChannel", "PinMessages"]),
-        // channel/services/MessageInteractionService.ts:98
-        fetchPins: requires("channel", ["ViewChannel"]),
-        // channel/services/MessageInteractionService.ts:162
-        fetchReactionUsers: requires("channel", ["ViewChannel"]),
-        fetchHasReaction: requires("channel", ["ViewChannel"]),
-        // channel/services/MessageInteractionService.ts:227, channel/services/interaction/MessageReactionService.ts:221-222, 409-418
-        addReaction: requires(
-            "channel",
-            ["ViewChannel", "AddReactions"],
+        // channel/services/interaction/MessagePinService.ts:62 at dceea4e2, where pins without it are left out
+        fetchPins: requiresHistory(),
+        // channel/services/interaction/MessageReactionService.ts:99 at dceea4e2
+        fetchReactionUsers: requiresHistory(),
+        fetchHasReaction: requiresHistory(),
+        // channel/services/interaction/MessageReactionService.ts:141, 171-173 at dceea4e2
+        addReaction: requiresHistory(
+            ["AddReactions"],
             `Adding to an existing reaction needs no ${label("AddReactions")}, and a new reaction with a custom emoji from another community also needs ${label("UseExternalEmojis")}`,
         ),
-        // channel/services/MessageInteractionService.ts:227, channel/services/interaction/MessageReactionService.ts:276-278
-        removeReaction: requires("channel", ["ViewChannel"]),
-        // channel/services/interaction/MessageReactionService.ts:276-278, 363-376
-        removeUserReaction: requires(
-            "channel",
-            ["ViewChannel", "ManageMessages"],
-            "Fluxer allows it only in community channels",
-        ),
-        // channel/services/MessageInteractionService.ts:260, channel/services/interaction/MessageReactionService.ts:316
-        clearReaction: requires("channel", ["ViewChannel", "ManageMessages"]),
-        // channel/services/MessageInteractionService.ts:273, channel/services/interaction/MessageReactionService.ts:347
-        clearReactions: requires("channel", ["ViewChannel", "ManageMessages"]),
+        // channel/services/interaction/MessageReactionService.ts:49-57 at dceea4e2, checked before every removal
+        removeReaction: requiresHistory(),
+        removeUserReaction: requiresHistory(["ManageMessages"], "Fluxer allows it only in community channels"),
+        clearReaction: requiresHistory(["ManageMessages"]),
+        clearReactions: requiresHistory(["ManageMessages"]),
         // Paths starting with fluxer_common/ are relative to the repository root. Fluxer reads a thread's permissions in its parent
         // channel, and a thread it cannot view fails with MISSING_ACCESS instead, so thread-targeted entries leave out
         // View Channel. Join, leave, fetchActive and member reads have no entry because none of their checks fails with
@@ -429,11 +454,12 @@ export function permissionRequirement(operation: string): PermissionRequirement 
 
 /** The suggested fix for a missing-permission rejection of an operation with a known requirement */
 export function requiredPermissionsHint(requirement: PermissionRequirement): string {
-    const labels = requirement.permissions.map((name) => label(name))
+    const named = refusablePermissions(requirement)
+    const labels = named.map((name) => label(name))
     const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`
     const them = labels.length === 1 ? "it" : "them"
     // A channel's permission overrides title some permissions differently, so name those titles to be found there
-    const titled = requirement.permissions.flatMap((name) => {
+    const titled = named.flatMap((name) => {
         const title = channelScreenLabel(name)
         return title === undefined ? [] : [`${label(name)} is titled "${title}"`]
     })

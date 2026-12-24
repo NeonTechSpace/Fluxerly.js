@@ -22,7 +22,7 @@ import { ConfigurationError } from "#sdk/errors"
 import { AllowedMentions, MessageFlags, MessageLimits, type MessageInput } from "#sdk/messages"
 import { text } from "#sdk/text"
 import { inputId, record } from "./decode/primitives.js"
-import { timestamp as isIsoTimestamp } from "./decode/timestamp.js"
+import { embedTimestamp, embedTimestampExplanation } from "./decode/timestamp.js"
 import { normalizeText } from "./text-normalize.js"
 
 const defaultContinuationSuffix = " (continued)"
@@ -792,16 +792,8 @@ function validateEmbedSection(
     if (color !== undefined && parseEmbedColor(color) === undefined)
         addIssue(issues, `${prefix}.color`, "range", embedColorExplanation)
 
-    if (value.timestamp !== undefined) {
-        if (typeof value.timestamp !== "string" || !isIsoTimestamp(value.timestamp)) {
-            addIssue(
-                issues,
-                `${prefix}.timestamp`,
-                "format",
-                "Embed timestamp must be a valid ISO 8601 date-time string with a timezone",
-            )
-        }
-    }
+    if (value.timestamp !== undefined && !embedTimestamp(value.timestamp))
+        addIssue(issues, `${prefix}.timestamp`, "format", embedTimestampExplanation)
 
     totalChars += validateEmbedAuthorAndFooter(issues, value, prefix, requireTld)
     validateEmbedMediaObjects(issues, value, prefix, requireTld)
@@ -1058,20 +1050,28 @@ function validateAllowedMentionsInput(
         return
     }
     checkUnknownKeys(issues, rawMentions, allowedMentionsKeys, "allowedMentions")
-    let userCount = 0
-    let roleCount = 0
+    let listedCount = 0
+    let wholeCategory = rawMentions.everyone === true
     for (const [key, limit] of [
         ["users", MessageLimits.mentionUsers],
         ["roles", MessageLimits.mentionRoles],
     ] as const) {
         const list = rawMentions[key]
         if (list === undefined) continue
-        if (!Array.isArray(list)) {
-            addIssue(issues, `allowedMentions.${key}`, "type", `Allowed mentions ${key} must be an array`)
+        if (list === "all") {
+            wholeCategory = true
             continue
         }
-        if (key === "users") userCount = list.length
-        else roleCount = list.length
+        if (!Array.isArray(list)) {
+            addIssue(
+                issues,
+                `allowedMentions.${key}`,
+                "type",
+                `Allowed mentions ${key} must be an array of IDs or "all"`,
+            )
+            continue
+        }
+        listedCount += list.length
         if (list.length > limit) {
             addIssue(
                 issues,
@@ -1096,12 +1096,12 @@ function validateAllowedMentionsInput(
             addIssue(issues, `allowedMentions.${key}`, "type", `Allowed mentions ${key} must be a boolean`)
         }
     }
-    if (mixedChecked && rawMentions.everyone === true && (userCount > 0 || roleCount > 0)) {
+    if (mixedChecked && wholeCategory && listedCount > 0) {
         addIssue(
             issues,
             "allowedMentions",
             "relationship",
-            "Allowed mentions cannot enable everyone together with explicit user or role IDs",
+            'Allowed mentions cannot combine listed user or role IDs with everyone or "all"',
         )
     }
 }

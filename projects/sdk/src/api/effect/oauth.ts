@@ -68,8 +68,7 @@ export interface OAuthClient {
      * The application must retain state correlation and the PKCE verifier.
      * Bot community and permission parameters are consent hints, not proof of installation or authorization.
      * This returns the URL without opening it.
-     * Pass prompt as "none" to skip the consent page when the user already granted at least the requested scopes, or
-     * "consent" to always prompt. With the bot scope, prompt=none redirects with error=consent_required.
+     * Fluxer's consent page currently ignores prompt, so users always see the consent screen.
      * Network failures retain only sanitized transport facts in cause
      */
     authorizationUrl(

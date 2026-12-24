@@ -366,7 +366,9 @@ export interface EdgeRestClient {
 export interface EdgeOAuthClientOptions {
     /** Decimal Fluxer application ID */
     readonly clientId: string
-    /** Application client secret for confidential server-side token exchange, refresh and revocation */
+    /** Application client secret, required to exchange, refresh and revoke tokens. Without it, those methods return
+     * invalid_input before any request, because Fluxer refuses them, while authorizeUrl and access-token reads still work
+     */
     readonly clientSecret?: string
     /** Authentication style for confidential client credentials on token exchange, refresh and revocation. Use "basic" for HTTP Basic authorization or "body" for form-encoded client_id and client_secret fields. Defaults to "basic" */
     readonly clientAuthMethod?: "basic" | "body"
@@ -408,7 +410,9 @@ export interface EdgeOAuthAuthorizeInput {
     readonly permissions?: bigint
     /** Hide community selection on the consent page when requesting the bot scope */
     readonly disableGuildSelect?: boolean
-    /** Control whether Fluxer always shows consent ("consent") or skips when already granted ("none") */
+    /** Consent preference added to the URL. Fluxer's consent page currently ignores it, so users always see the consent
+     * screen, even with "none" and an earlier grant
+     */
     readonly prompt?: "consent" | "none"
 }
 
@@ -583,7 +587,7 @@ export interface EdgeWebhookMessageInput {
      * Invalid colors return invalid_input before dispatch
      */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mention notification settings, defaulting to AllowedMentions.none. Each list accepts up to 100 decimal IDs. A text send cannot combine everyone with selected users or roles */
+    /** Mention notification settings, defaulting to AllowedMentions.none. Users and roles each accept `"all"` or up to 100 decimal IDs. A text send cannot combine listed IDs with everyone or `"all"` */
     readonly allowedMentions?: AllowedMentions
     /** Zero or any combination of MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications. Voice messages require a file upload, which edge webhooks do not support */
     readonly flags?: number
@@ -619,7 +623,12 @@ export interface EdgeWebhookMessageEdit {
      * Empty strings count as absent. Invalid colors and embeds with no retained value return invalid_input before dispatch
      */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Mentions to retain, defaulting to none. Each list accepts up to 100 decimal IDs. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
+    /** Which mentions Fluxer stores and highlights in the edited message. Edits never notify anyone.
+     * Omission leaves the setting out of the request: Without new content or embeds, the stored mentions stay, and otherwise
+     * Fluxer stores the user mentions in the resulting text, but no role or everyone mentions.
+     * AllowedMentions.none removes stored mentions. Users and roles each accept `"all"` or up to 100 decimal IDs.
+     * Combining listed IDs with everyone or `"all"` returns invalid_input before dispatch
+     */
     readonly allowedMentions?: AllowedMentions
     /** Replacement flags, either zero or any combination of MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications */
     readonly flags?: number
@@ -2566,10 +2575,15 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             : {}),
     })
 
+    // Fluxer refuses every token request without the secret, even with PKCE
+    // (fluxer_api/src/api/oauth/OAuth2Service.ts:273-279 at dceea4e2)
+    const missingSecret = (): EdgeResult<never> | undefined =>
+        clientSecret === undefined
+            ? edgeError(0, "invalid_input", "Edge OAuth clientSecret is required to exchange, refresh or revoke tokens")
+            : undefined
+
     const applyClientAuthBody = (form: URLSearchParams): void => {
-        if (clientSecret === undefined) {
-            form.set("client_id", clientId)
-        } else if (clientAuthMethod === "body") {
+        if (clientAuthMethod === "body" && clientSecret !== undefined) {
             form.set("client_id", clientId)
             form.set("client_secret", clientSecret)
         }
@@ -2588,6 +2602,8 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             input: EdgeOAuthCodeExchangeInput,
             requestOptions?: EdgeRequestOptions,
         ): Promise<EdgeResult<OAuthTokens>> {
+            const secretFailure = missingSecret()
+            if (secretFailure) return secretFailure
             if (!record(input)) return edgeError(0, "invalid_input", "OAuth code exchange input must be an object")
             if (!canonicalOAuthText(input.code)) {
                 return edgeError(0, "invalid_input", "Authorization code must be 1 through 256 characters")
@@ -2620,6 +2636,8 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             refreshToken: string,
             requestOptions?: EdgeRequestOptions,
         ): Promise<EdgeResult<OAuthTokens>> {
+            const secretFailure = missingSecret()
+            if (secretFailure) return secretFailure
             if (!canonicalOAuthToken(refreshToken)) {
                 return edgeError(
                     0,
@@ -2642,6 +2660,8 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
             })
         },
         async revokeToken(input: EdgeOAuthRevokeInput, requestOptions?: EdgeRequestOptions): Promise<EdgeResult<void>> {
+            const secretFailure = missingSecret()
+            if (secretFailure) return secretFailure
             if (!record(input)) {
                 return edgeError(0, "invalid_input", "Revocation input must be an object")
             }
@@ -2788,27 +2808,38 @@ function validateEdgeAllowedMentions(
         return { ok: false, message: "Webhook allowedMentions must be a plain object" }
     }
     const { everyone, repliedUser, users: rawUsers, roles: rawRoles } = input
+    const parse = [
+        ...(rawUsers === "all" ? ["users"] : []),
+        ...(rawRoles === "all" ? ["roles"] : []),
+        ...(everyone === true ? ["everyone"] : []),
+    ]
     if (everyone !== undefined && typeof everyone !== "boolean") {
         return { ok: false, message: "Webhook allowedMentions.everyone must be a boolean" }
     }
     if (repliedUser !== undefined && typeof repliedUser !== "boolean") {
         return { ok: false, message: "Webhook allowedMentions.repliedUser must be a boolean" }
     }
-    const users = rawUsers === undefined ? [] : inputIds(rawUsers, 100)
+    const users = rawUsers === undefined || rawUsers === "all" ? [] : inputIds(rawUsers, 100)
     if (users === undefined) {
-        return { ok: false, message: "Webhook allowedMentions.users must be an array of at most 100 decimal user IDs" }
+        return {
+            ok: false,
+            message: 'Webhook allowedMentions.users must be "all" or an array of at most 100 decimal user IDs',
+        }
     }
-    const roles = rawRoles === undefined ? [] : inputIds(rawRoles, 100)
+    const roles = rawRoles === undefined || rawRoles === "all" ? [] : inputIds(rawRoles, 100)
     if (roles === undefined) {
-        return { ok: false, message: "Webhook allowedMentions.roles must be an array of at most 100 decimal role IDs" }
+        return {
+            ok: false,
+            message: 'Webhook allowedMentions.roles must be "all" or an array of at most 100 decimal role IDs',
+        }
     }
-    if (parseMentions && everyone && (users.length || roles.length)) {
-        return { ok: false, message: "Webhook mentions cannot combine everyone with listed users or roles" }
+    if (parseMentions && parse.length > 0 && (users.length || roles.length)) {
+        return {
+            ok: false,
+            message: 'Webhook mentions cannot combine listed user or role IDs with everyone or "all"',
+        }
     }
-    return {
-        ok: true,
-        encoded: { parse: everyone ? ["everyone"] : [], users, roles, replied_user: repliedUser ?? false },
-    }
+    return { ok: true, encoded: { parse, users, roles, replied_user: repliedUser ?? false } }
 }
 
 function encodeEdgeEmbeds(
@@ -3159,12 +3190,16 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
             if (unsupported) return edgeError(0, "invalid_input", unsupported.detail.explanation)
             const { content, flags } = normalized
             if (!validEdgeWebhookFlags(flags)) return edgeError(0, "invalid_input", invalidWebhookFlags)
-            const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions, true)
-            if (!allowedMentionsResult.ok) return edgeError(0, "invalid_input", allowedMentionsResult.message)
+            // Fluxer recomputes the stored mentions whenever allowed_mentions is present, so an omitted setting stays out
+            const allowedMentionsResult =
+                normalized.allowedMentions === undefined
+                    ? undefined
+                    : validateEdgeAllowedMentions(normalized.allowedMentions, true)
+            if (allowedMentionsResult?.ok === false) return edgeError(0, "invalid_input", allowedMentionsResult.message)
             const embedsResult = encodeEdgeEmbeds(normalized.embeds, true)
             if (!embedsResult.ok) return edgeError(0, "invalid_input", embedsResult.message)
             const payload: Record<string, unknown> = {
-                allowed_mentions: allowedMentionsResult.encoded,
+                ...(allowedMentionsResult === undefined ? {} : { allowed_mentions: allowedMentionsResult.encoded }),
                 ...(content === undefined ? {} : { content }),
                 ...(embedsResult.embeds === undefined ? {} : { embeds: embedsResult.embeds }),
                 ...(flags === undefined ? {} : { flags }),
@@ -3229,9 +3264,13 @@ export const createEdgeWebhookClient: CreateEdgeWebhookClient = /* @__PURE__ */ 
             ...options,
             id: parsed.id,
             token: parsed.token,
-            ...(options?.apiBaseUrl === undefined && options?.instance === undefined && parsed.instance !== undefined
-                ? { instance: parsed.instance }
-                : {}),
+            ...(options?.apiBaseUrl !== undefined || options?.instance !== undefined
+                ? {}
+                : parsed.apiBaseUrl === undefined
+                  ? parsed.instance === undefined
+                      ? {}
+                      : { instance: parsed.instance }
+                  : { apiBaseUrl: parsed.apiBaseUrl }),
         })
     },
 })

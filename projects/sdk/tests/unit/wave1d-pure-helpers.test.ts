@@ -89,7 +89,7 @@ describe("reactions pure helper and U+FE0F normalization", () => {
     })
 
     test("parse, key, matches and encode handle Unicode, markup, ReactionEmoji and GuildEmoji", () => {
-        expect(reactions.parse("⭐\ufe0f")).toEqual({ kind: "unicode", name: "⭐" })
+        expect(reactions.parse("⭐\ufe0f")).toEqual({ kind: "unicode", name: "⭐\ufe0f" })
         expect(reactions.parse("<:party_time:500>")).toEqual({
             kind: "custom",
             name: "party_time",
@@ -125,7 +125,7 @@ describe("reactions pure helper and U+FE0F normalization", () => {
         expect(reactions.matches("👍", { name: "👍", id: "50" })).toBe(false)
         expect(reactions.matches(":bad:", "👍")).toBe(false)
 
-        expect(reactions.encode("⭐\ufe0f")).toBe(encodeURIComponent("⭐"))
+        expect(reactions.encode("⭐\ufe0f")).toBe(encodeURIComponent("⭐\ufe0f"))
         expect(reactions.encode("⭐")).toBe(encodeURIComponent("⭐"))
         expect(reactions.encode(guildEmoji)).toBe(encodeURIComponent("party_time:500"))
         expect(reactions.encode(":bad:")).toBeUndefined()
@@ -152,6 +152,26 @@ describe("reactions pure helper and U+FE0F normalization", () => {
         expect(reactions.matches(summaryCustomNullAnim, "<:party:50>")).toBe(true)
         expect(reactions.encode(summaryUnicode)).toBe(encodeURIComponent("⭐"))
         expect(reactions.encode(summaryCustomNullAnim)).toBe(encodeURIComponent("party:50"))
+    })
+})
+
+describe("reaction emoji spellings", () => {
+    // Every spelling Fluxer's app can send that carries U+FE0F at the end, in the middle, or more than once
+    const spelled = ["❤️", "✌️", "1️⃣", "☀️", "🏳️‍🌈", "👁️‍🗨️", "❤️‍🔥", "🕵️‍♂️"]
+
+    // Fails on the old code: Parse and encode removed U+FE0F, so requests named a reaction Fluxer stores separately
+    test.each(spelled)("keeps U+FE0F in %s for requests and ignores it for matching", (emoji) => {
+        const plain = emoji.replaceAll("\ufe0f", "")
+        expect(plain).not.toBe(emoji)
+        for (const spelling of [emoji, plain]) {
+            expect(decodeURIComponent(reactions.encode(spelling)!)).toBe(spelling)
+            expect(reactions.parse({ name: spelling, id: null })).toEqual({ kind: "unicode", name: spelling })
+            expect(reactions.key(spelling)).toBe(`unicode:${plain}`)
+            expect(reactions.normalizeUnicode(spelling)).toBe(plain)
+        }
+        expect(reactions.matches(emoji, plain)).toBe(true)
+        expect(reactions.matches(plain, { name: emoji })).toBe(true)
+        expect(decodeURIComponent(reactions.encode(` \u202e${emoji}\u000c `)!)).toBe(emoji)
     })
 })
 

@@ -118,10 +118,8 @@ export interface OAuthAuthorizationInput {
     readonly permissions?: bigint
     /** Ask the bot-installation consent page to hide community selection. This does not establish a selected target */
     readonly disableGuildSelect?: boolean
-    /** Control whether Fluxer shows the consent screen. Passing "none" skips consent when the user already authorized
-     * this application with at least the requested scopes, or redirects with error=consent_required when consent is
-     * still needed. With the bot scope, prompt=none redirects with error=consent_required because bot installation
-     * requires explicit consent
+    /** Consent preference added to the URL. Fluxer's consent page currently ignores it, so users always see the consent
+     * screen, even with "none" and an earlier grant, and no error=consent_required redirect follows
      */
     readonly prompt?: "consent" | "none"
 }

@@ -1,6 +1,12 @@
 import { Effect, Exit, Scope } from "effect"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { createWebhookClient, oauth, type FluxerlyError, type LoggingOptions } from "../../src/index.js"
+import {
+    createWebhookClient,
+    oauth,
+    type FluxerlyError,
+    type LoggingOptions,
+    type MessageError,
+} from "../../src/index.js"
 import { createWebhookClient as createNativeWebhook, oauth as nativeOAuth } from "../../src/effect.js"
 import { modes, setup, type Mode } from "../support/both-apis.js"
 import { stubFetchWithHostedDiscovery } from "../support/hosted-discovery.js"
@@ -92,8 +98,8 @@ describe.each(modes)("%s REST rejection guidance", (mode) => {
         {
             operation: "channels.edit",
             call: (client: AnyClient) => client.channels.edit("20", { name: "renamed" }),
-            permissions: ["ViewChannel", "ManageChannels"],
-            labels: ["View channel", "Manage channels"],
+            permissions: ["ManageChannels"],
+            labels: ["Manage channels"],
         },
         {
             operation: "channels.setPermissionOverwrite",
@@ -107,7 +113,7 @@ describe.each(modes)("%s REST rejection guidance", (mode) => {
             operation: "channels.edit",
             call: (client: AnyClient) =>
                 client.channels.edit("20", { permissionOverwrites: [{ id: "50", type: "role", allow: 1n, deny: 0n }] }),
-            permissions: ["ViewChannel", "ManageChannels"],
+            permissions: ["ManageChannels"],
             labels: ["Manage channels", "Manage roles", "Manage permissions"],
         },
         {
@@ -120,20 +126,20 @@ describe.each(modes)("%s REST rejection guidance", (mode) => {
         {
             operation: "send",
             call: (client: AnyClient) => client.messages.send("20", "x"),
-            permissions: ["ViewChannel", "SendMessages"],
-            labels: ["View channel", "Send messages"],
+            permissions: ["SendMessages"],
+            labels: ["Send messages"],
         },
         {
             operation: "pin",
             call: (client: AnyClient) => client.messages.pin({ id: "10", channelId: "20" }),
-            permissions: ["ViewChannel", "PinMessages"],
-            labels: ["View channel", "Pin messages"],
+            permissions: ["PinMessages"],
+            labels: ["Pin messages"],
         },
         {
             operation: "webhooks.create",
             call: (client: AnyClient) => client.webhooks.create("20", { name: "Relay" }),
-            permissions: ["ViewChannel", "ManageWebhooks"],
-            labels: ["View channel", "Manage webhooks"],
+            permissions: ["ManageWebhooks"],
+            labels: ["Manage webhooks"],
         },
         {
             operation: "invites.fetchForGuild",
@@ -165,6 +171,45 @@ describe.each(modes)("%s REST rejection guidance", (mode) => {
             })
             expect(Object.isFrozen(error.details.requiredPermissions)).toBe(true)
             for (const label of labels) expect(error.hint).toContain(label)
+            // Fluxer answers a channel the bot cannot view with UNKNOWN_CHANNEL, so that cannot be the cause here
+            // (fluxer_api/src/api/channel/services/BaseChannelAuthService.ts:368 at dceea4e2)
+            expect(error.hint).not.toContain("View channel")
+        },
+    )
+
+    // Fluxer hides messages from a bot without Read Message History behind the answer for a deleted one
+    // (fluxer_api/src/api/channel/services/interaction/MessageInteractionGuards.ts:17-28 at dceea4e2)
+    // Fails on the old code: The hint named only deleted IDs and hidden channels
+    test.each([
+        ["reply", (client: AnyClient) => client.messages.reply({ id: "10", channelId: "20" }, "x")],
+        ["fetch", (client: AnyClient) => client.messages.fetch({ id: "10", channelId: "20" })],
+        ["addReaction", (client: AnyClient) => client.messages.addReaction({ id: "10", channelId: "20" }, "👍")],
+    ] as const)("an unknown message on %s names the history permission", async (_name, call) => {
+        stubFetchWithHostedDiscovery(async () =>
+            Response.json({ code: "UNKNOWN_MESSAGE", message: "x" }, { status: 404 }),
+        )
+        const error = (await expectErr(call(await setup(mode)) as Operation<unknown, unknown>)) as FluxerlyError
+        expect(error.hint).toContain("Read message history")
+        expect(error.details).not.toHaveProperty("requiredPermissions")
+    })
+
+    // Fluxer checks the caller's address on every route except discovery, and only user sessions can be exempt
+    // (fluxer_api/src/api/middleware/IpBanMiddleware.ts:401-418, NetworkBlockExemptionMiddleware.ts:12-28 at dceea4e2)
+    // Fails on the old code: The codes were unrecognized, and the hint blamed the bot's permissions
+    test.each(["GLOBAL_IP_BANNED", "GLOBAL_IP_TEMPORARILY_BANNED", "GLOBAL_NETWORK_NOT_ALLOWED"])(
+        "%s blames the host's network rather than the bot",
+        async (code) => {
+            stubFetchWithHostedDiscovery(async () => Response.json({ code, message: "x" }, { status: 403 }))
+            const client = await setup(mode)
+            const error = (await expectErr(client.messages.send("20", "x"))) as MessageError
+            expect(error).toMatchObject({ apiError: { code: "networkBlocked", providerCode: code } })
+            expect(error.hint).toContain("IP address")
+            const automatic = await setup(mode, { sharding: { totalShards: "auto" } })
+            const startup = (await expectErr(automatic.connect())) as FluxerlyError
+            expect(startup).toMatchObject({ _tag: "ConnectionError", status: 403 })
+            expect(startup.message).toContain(error.apiError!.explanation)
+            expect(startup.message).not.toContain("community count")
+            expect(startup.hint).toBe(error.hint)
         },
     )
 

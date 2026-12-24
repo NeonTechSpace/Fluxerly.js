@@ -1,7 +1,7 @@
 operation|default|Attachments.download|(attachment: Attachment, options: AttachmentDownloadOptions) => ResultAsync<Uint8Array<ArrayBufferLike>, CancelledError | ConfigurationError | AttachmentDownloadFailure>
 operation|default|Attachments.refreshUrls|(urls: readonly string[], options?: RequestOptions | undefined) => ResultAsync<readonly RefreshedAttachmentUrl[], CancelledError | ConfigurationError | AttachmentRefreshFailure>
 operation|default|Attachments.stream|(attachment: Attachment, options: AttachmentStreamOptions) => AsyncIterable<Result<Uint8Array<ArrayBufferLike>, CancelledError | ConfigurationError | AttachmentDownloadFailure>>
-operation|default|AuditLogs.fetchPage|(guildId: string, query: AuditLogQuery, options?: RequestOptions | undefined) => ResultAsync<AuditLogPage, CancelledError | ConfigurationError | GuildOperationFailure>
+operation|default|AuditLogs.fetchPage|(guildId: string, query?: AuditLogQuery | undefined, options?: RequestOptions | undefined) => ResultAsync<AuditLogPage, CancelledError | ConfigurationError | GuildOperationFailure>
 operation|default|AuditLogs.iterate|(guildId: string, query: AuditLogIterationQuery, options?: RequestOptions | undefined) => AsyncIterable<Result<AuditLogEntry, CancelledError | ConfigurationError | PaginationError | GuildOperationFailure>>
 operation|default|Channels.create|(guildId: string, input: ChannelCreate, options?: AuditedRequestOptions | undefined) => ResultAsync<GuildChannel, CancelledError | ConfigurationError | ChannelOperationFailure>
 operation|default|Channels.createForumTag|(channelId: string, input: ForumTagInput, options?: AuditedRequestOptions | undefined) => ResultAsync<GuildForumChannel | GuildMediaChannel, CancelledError | ConfigurationError | ChannelOperationFailure>
@@ -278,7 +278,7 @@ operation|default|Webhooks.fetchForGuild|(guildId: string, options?: RequestOpti
 operation|native|Attachments.download|(attachment: Attachment, options: AttachmentDownloadOptions) => Effect<Uint8Array<ArrayBufferLike>, AttachmentDownloadFailure, never>
 operation|native|Attachments.refreshUrls|(urls: readonly string[], options?: RequestOptions | undefined) => Effect<readonly RefreshedAttachmentUrl[], AttachmentRefreshFailure, never>
 operation|native|Attachments.stream|(attachment: Attachment, options: AttachmentDownloadOptions) => Stream<Uint8Array<ArrayBufferLike>, AttachmentDownloadFailure, never>
-operation|native|AuditLogs.fetchPage|(guildId: string, query: AuditLogQuery, options?: RequestOptions | undefined) => Effect<AuditLogPage, GuildOperationFailure, never>
+operation|native|AuditLogs.fetchPage|(guildId: string, query?: AuditLogQuery | undefined, options?: RequestOptions | undefined) => Effect<AuditLogPage, GuildOperationFailure, never>
 operation|native|AuditLogs.iterate|(guildId: string, query: AuditLogIterationQuery, options?: RequestOptions | undefined) => Stream<AuditLogEntry, PaginationError | GuildOperationFailure, never>
 operation|native|Channels.create|(guildId: string, input: ChannelCreate, options?: AuditedRequestOptions | undefined) => Effect<GuildChannel, ChannelOperationFailure, never>
 operation|native|Channels.createForumTag|(channelId: string, input: ForumTagInput, options?: AuditedRequestOptions | undefined) => Effect<GuildForumChannel | GuildMediaChannel, ChannelOperationFailure, never>
@@ -623,8 +623,6 @@ union|default|AttachmentInput|AttachmentBytesInput || AttachmentFileInput || Att
 union|default|AttachmentRefreshFailure|AttachmentRefreshError || ClientClosedError
 union|default|AttachmentStreamReadResult|{ readonly done: true; readonly value: Uint8Array<ArrayBufferLike> | undefined; } || { readonly done: true; readonly value?: Uint8Array<ArrayBufferLike>; } || { readonly done?: false; readonly value: Uint8Array<ArrayBufferLike>; }
 union|default|AuditLogChangeValue|AuditLogPermissionsDiff || ForumDefaultReaction || false || null || number || readonly ForumTag[] || readonly number[] || readonly string[] || string || true
-union|default|AuditLogIterationQuery|AuditLogIterationQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogIterationQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
-union|default|AuditLogQuery|AuditLogQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
 union|default|BotApplicationOperationFailure|BotApplicationOperationError || ClientClosedError
 union|default|ChannelCreate|AnnouncementChannelCreate || CategoryChannelCreate || ForumChannelCreate || LinkChannelCreate || MediaChannelCreate || StageChannelCreate || TextChannelCreate || VoiceChannelCreate
 union|default|ChannelOperationFailure|ChannelOperationError || ClientClosedError
@@ -683,8 +681,6 @@ union|native|AttachmentInput|AttachmentBytesInput || AttachmentFileInput || Atta
 union|native|AttachmentRefreshFailure|AttachmentRefreshError || ClientClosedError
 union|native|AttachmentStreamReadResult|{ readonly done: true; readonly value: Uint8Array<ArrayBufferLike> | undefined; } || { readonly done: true; readonly value?: Uint8Array<ArrayBufferLike>; } || { readonly done?: false; readonly value: Uint8Array<ArrayBufferLike>; }
 union|native|AuditLogChangeValue|AuditLogPermissionsDiff || ForumDefaultReaction || false || null || number || readonly ForumTag[] || readonly number[] || readonly string[] || string || true
-union|native|AuditLogIterationQuery|AuditLogIterationQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogIterationQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
-union|native|AuditLogQuery|AuditLogQueryBase & { readonly userId: string; readonly actionType?: AuditLogActionType; } || AuditLogQueryBase & { readonly userId?: string; readonly actionType: AuditLogActionType; }
 union|native|BotApplicationOperationFailure|BotApplicationOperationError || ClientClosedError
 union|native|ChannelCreate|AnnouncementChannelCreate || CategoryChannelCreate || ForumChannelCreate || LinkChannelCreate || MediaChannelCreate || StageChannelCreate || TextChannelCreate || VoiceChannelCreate
 union|native|ChannelOperationFailure|ChannelOperationError || ClientClosedError
@@ -737,8 +733,8 @@ union|native|WebhookMessageInput|WebhookMessageOptions & { readonly messageRefer
 union|native|WebhookOperationFailure|ClientClosedError || WebhookOperationError
 field|shared|AllowedMentions.everyone|boolean | undefined|optional=true|nullable=false
 field|shared|AllowedMentions.repliedUser|boolean | undefined|optional=true|nullable=false
-field|shared|AllowedMentions.roles|readonly string[] | undefined|optional=true|nullable=false
-field|shared|AllowedMentions.users|readonly string[] | undefined|optional=true|nullable=false
+field|shared|AllowedMentions.roles|"all" | readonly string[] | undefined|optional=true|nullable=false
+field|shared|AllowedMentions.users|"all" | readonly string[] | undefined|optional=true|nullable=false
 field|shared|AnnouncementChannelCreate.bitrate|null | number | undefined|optional=true|nullable=true
 field|shared|AnnouncementChannelCreate.contentWarningLevel|number | undefined|optional=true|nullable=false
 field|shared|AnnouncementChannelCreate.contentWarningText|null | string | undefined|optional=true|nullable=true
@@ -757,8 +753,12 @@ field|shared|AnnouncementChannelCreate.userLimit|null | number | undefined|optio
 field|shared|AnnouncementChannelCreate.voiceConnectionLimit|null | number | undefined|optional=true|nullable=true
 field|shared|ApiErrorDetail.code|ApiErrorCode|optional=false|nullable=false
 field|shared|ApiErrorDetail.explanation|string|optional=false|nullable=false
+field|shared|ApiErrorDetail.limit|number | undefined|optional=true|nullable=false
 field|shared|ApiErrorDetail.providerCode|ApiProviderCode|optional=false|nullable=false
+field|shared|ApiErrorDetail.refusedRecipients|readonly ApiRefusedRecipient[] | undefined|optional=true|nullable=false
 field|shared|ApiErrorDetail.validationErrors|readonly ApiValidationErrorDetail[] | undefined|optional=true|nullable=false
+field|shared|ApiRefusedRecipient.reason|"blocked" | "groupDmAddDisabled" | "notFriends" | "unknownUser" | undefined|optional=true|nullable=false
+field|shared|ApiRefusedRecipient.userId|string|optional=false|nullable=false
 field|shared|ApiValidationErrorDetail.explanation|string|optional=false|nullable=false
 field|shared|ApiValidationErrorDetail.path|string | undefined|optional=true|nullable=false
 field|shared|ApiValidationErrorDetail.providerCode|(string & {}) | ApiValidationCode|optional=false|nullable=false
@@ -965,6 +965,8 @@ field|shared|AuditLogEntry.options|AuditLogOptions | undefined|optional=true|nul
 field|shared|AuditLogEntry.reason|string | undefined|optional=true|nullable=false
 field|shared|AuditLogEntry.targetId|null | string | undefined|optional=true|nullable=true
 field|shared|AuditLogEntry.userId|null | string | undefined|optional=true|nullable=true
+field|shared|AuditLogFilter.actionType|AuditLogActionType | undefined|optional=true|nullable=false
+field|shared|AuditLogFilter.userId|string | undefined|optional=true|nullable=false
 field|shared|AuditLogIterationQuery.actionType|AuditLogActionType | undefined|optional=true|nullable=false
 field|shared|AuditLogIterationQuery.before|string | undefined|optional=true|nullable=false
 field|shared|AuditLogIterationQuery.maxItems|number|optional=false|nullable=false
@@ -997,7 +999,7 @@ field|shared|AuditLogPage.users|readonly User[]|optional=false|nullable=false
 field|shared|AuditLogPage.webhooks|readonly AuditLogWebhook[]|optional=false|nullable=false
 field|shared|AuditLogPermissionsDiff.added|readonly string[]|optional=false|nullable=false
 field|shared|AuditLogPermissionsDiff.removed|readonly string[]|optional=false|nullable=false
-field|shared|AuditLogQuery.actionType|1 | 10 | 11 | 110 | 111 | 112 | 12 | 13 | 14 | 15 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 30 | 31 | 32 | 40 | 41 | 42 | 50 | 51 | 52 | 60 | 61 | 62 | 72 | 73 | 74 | 75 | 83 | 84 | 85 | 90 | 91 | 92 | AuditLogActionType | undefined|optional=true|nullable=false
+field|shared|AuditLogQuery.actionType|AuditLogActionType | undefined|optional=true|nullable=false
 field|shared|AuditLogQuery.after|string | undefined|optional=true|nullable=false
 field|shared|AuditLogQuery.before|string | undefined|optional=true|nullable=false
 field|shared|AuditLogQuery.limit|number | undefined|optional=true|nullable=false

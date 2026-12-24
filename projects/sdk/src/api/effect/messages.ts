@@ -350,7 +350,7 @@ export interface Messages<M extends MessageCore = Message> {
      * The userId input is required as a decimal string, and the bot's own ID removes its reaction.
      * Accepts the same ReactionEmojiInput forms as addReaction
      *
-     * Fluxer checks visibility and history access.
+     * Fluxer checks visibility and history access. Without Read Message History, it answers HTTP 404 as for a missing message.
      * Removing another user's reaction requires ManageMessages in a community channel, even when the bot authored the message.
      * This moderation is unavailable in private conversations.
      * Success follows HTTP 204, whether the reaction was present or already absent, without waiting for or synthesizing events.
@@ -421,7 +421,7 @@ export interface Messages<M extends MessageCore = Message> {
      *
      * Invalid input, malformed pages, HTTP failures and timeout fail with MessageOperationError for fetchReactionUsers.
      * HTTP 404 is notFound.
-     * Fluxer decides visibility and history access.
+     * Fluxer decides visibility and history access. Without Read Message History, it answers HTTP 404 as for a missing message.
      * No gateway connection is needed, and cancellation waits for request cleanup
      *
      * @example
@@ -892,7 +892,8 @@ export interface Messages<M extends MessageCore = Message> {
      * Send a reply that references an existing message and return the new reply.
      * A plain string replies with only that text, as shorthand for `{ content }`, and a ready MessageBuilder can be passed directly.
      * Pass the target's id and channelId, plus the reply content or files.
-     * A missing target fails instead of silently sending an unreferenced message.
+     * A missing target fails instead of silently sending an unreferenced message. Without Read Message History, Fluxer
+     * treats every target as missing, or every target older than the community's history cutoff.
      * An invalid target, or input with its own messageReference, fails before the client-closure check.
      * The body is then validated as send validates it.
      * Author notifications are off by default.
@@ -909,7 +910,8 @@ export interface Messages<M extends MessageCore = Message> {
      * Fetch one message from Fluxer, rather than reading the cache.
      * Pass a reference with id and channelId, or an existing Message.
      * The result is a frozen snapshot after response decoding and target-ID checks.
-     * A missing target fails with MessageOperationError reason notFound.
+     * A missing target fails with MessageOperationError reason notFound, and so does one the bot cannot read without Read
+     * Message History.
      * HTTP 404 removes the cached target unless a newer observation or overlapping operation invalidated the read.
      * An enabled cache can retain eligible results, but a full cache does not prevent the read from succeeding.
      * The namespace's bounded read retries apply, so no caller retry loop is needed for eligible transient failures.
@@ -946,7 +948,9 @@ export interface Messages<M extends MessageCore = Message> {
      *
      * The entire page is validated before returning a frozen array of frozen snapshots.
      * No gateway connection, cache read, automatic traversal or prefetch is required.
-     * An empty or short page describes currently accessible results, not necessarily complete history.
+     * An empty or short page describes currently accessible results, not necessarily complete history. Without Read Message
+     * History, Fluxer answers with an empty page instead of an error, or with only the messages after the community's
+     * history cutoff.
      * Pages are separate observations, not a consistent point-in-time snapshot.
      * An enabled cache receives eligible messages oldest first, so tight limits keep the newest
      *
@@ -1023,7 +1027,8 @@ export interface Messages<M extends MessageCore = Message> {
      * A plain string replaces only the text, as shorthand for `{ content }`.
      * Omitted fields remain unchanged.
      * No hidden fetch or cache merge is performed.
-     * Mentions default off.
+     * Edits never notify anyone. Fluxer stores and highlights the mentions in edited text unless allowedMentions limits
+     * them, and an edit without new content or embeds leaves the stored mentions alone.
      * Existing stickers are preserved and cannot be replaced here.
      * Unless flags are supplied, the edit itself must contain visible content, an embed or an attachment, as Fluxer
      * checks the edit rather than the message it leaves, or it fails locally with reason input.

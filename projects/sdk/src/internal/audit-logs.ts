@@ -283,8 +283,6 @@ function encodeQuery(query?: unknown): EncodedAuditLogQuery | InputValidationFai
             "allowedValue",
             "Audit log action type must be a supported action value",
         )
-    if (input.userId === undefined && input.actionType === undefined)
-        return inputValidationFailure("query", "required", "Audit log query must select userId or actionType")
     const params = new URLSearchParams({ limit: String(limit) })
     if (before !== undefined) params.set("before", before)
     if (after !== undefined) params.set("after", after)
@@ -307,6 +305,8 @@ function decodeAuditLogPage(value: unknown, query: EncodedAuditLogQuery, guildId
     const threadValues = value.threads === undefined ? [] : value.threads
     if (!Array.isArray(value.users) || !Array.isArray(value.webhooks) || !Array.isArray(threadValues)) return undefined
     const entries: AuditLogEntry[] = []
+    const unfiltered = query.userId === undefined && query.actionType === undefined
+    const seen = new Set<string>()
     let previous = query.before === undefined ? undefined : BigInt(query.before)
     for (const source of value.audit_log_entries) {
         const item = entry(source)
@@ -316,9 +316,20 @@ function decodeAuditLogPage(value: unknown, query: EncodedAuditLogQuery, guildId
             (query.actionType !== undefined && item.actionType !== query.actionType)
         )
             return undefined
-        if (previous !== undefined && BigInt(item.id) >= previous) return rejectCheck("order")
-        previous = BigInt(item.id)
+        // When merged or hidden records leave an after page short, Fluxer reads on from the page's lowest record, which
+        // returns the higher ones again (fluxer_api/src/api/guild/services/GuildService.ts:344-384 at dceea4e2)
+        if (query.after !== undefined && seen.has(item.id)) continue
+        seen.add(item.id)
         entries.push(item)
+        const id = BigInt(item.id)
+        // An unfiltered read merges neighboring message deletions of one actor and channel into a bulk deletion with a new,
+        // higher ID, which stays where the deletions were
+        // (fluxer_api/src/api/guild/GuildAuditLogService.ts:153-181, 257-283 at dceea4e2)
+        if (previous !== undefined && id >= previous) {
+            if (unfiltered && item.actionType === AuditLogActions.MessageBulkDelete && id > previous) continue
+            return rejectCheck("order")
+        }
+        previous = id
     }
     if (query.after !== undefined && entries.some((item) => BigInt(item.id) <= BigInt(query.after!)))
         return rejectCheck("order")
@@ -354,7 +365,7 @@ function decodeAuditLogPage(value: unknown, query: EncodedAuditLogQuery, guildId
     })
 }
 
-/** Builds a remote-only, filtered audit-log page request without cache admission or a provider-side consolidation write */
+/** Builds a remote-only audit-log page request without cache admission */
 export function auditLogPage(rawGuildId: string, query?: unknown): GuildRequest<AuditLogPage> | InputValidationFailure {
     const encoded = encodeQuery(query)
     const guildId = inputId(rawGuildId)

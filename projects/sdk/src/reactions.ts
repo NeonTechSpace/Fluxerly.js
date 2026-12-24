@@ -86,8 +86,11 @@ export interface ReactionUsersPage {
  * Markup must occupy the whole string. Shortcodes such as `:wave:` and URL-encoded text are rejected.
  * Custom animation flags are optional and do not change the request identity or collector match
  *
- * Unicode input receives Fluxer's normalization, which removes U+000C, U+202E and U+FE0F variation selectors and trims whitespace, and the normalized emoji is what the SDK checks, sends and matches in collectors.
- * It is limited to 64 UTF-16 code units and rejects spaces, control characters and reserved markup characters.
+ * Unicode input receives Fluxer's normalization, which removes U+000C and U+202E and trims whitespace, and requests send the result as given.
+ * Fluxer keeps the variation selector U+FE0F and stores `"❤️"` with it and `"❤"` without it as two separate reactions, so an operation reaches only the spelling it names.
+ * Fluxer's app adds emojis such as `"❤️"` and `"✌️"` with U+FE0F. To act on an existing reaction, pass the emoji from `message.reactions` or the reaction event.
+ * Collectors, `reactions.matches` and `reactions.key` ignore U+FE0F, so either spelling matches a user's reaction.
+ * Unicode input is limited to 64 UTF-16 code units and rejects spaces, control characters and reserved markup characters.
  * Fluxer checks that the emoji is supported and that the bot may use it. The SDK does not fetch the emoji or decide whether the bot has permission to use it
  *
  * @category Messages
@@ -206,7 +209,7 @@ export type ParsedReactionEmoji =
     | {
           /** Identifies a Unicode reaction emoji */
           readonly kind: "unicode"
-          /** Normalized Unicode emoji text with U+FE0F variation selectors removed */
+          /** Unicode emoji text as requests send it, trimmed and without U+000C and U+202E. A U+FE0F variation selector stays */
           readonly name: string
       }
     | {
@@ -227,19 +230,22 @@ export type ParsedReactionEmoji =
  */
 export type ReactionHelpers = Readonly<{
     /**
-     * Normalize a Unicode reaction emoji string by removing U+000C, U+202E and U+FE0F variation selectors and trimming
-     * surrounding whitespace, so equivalent emoji spellings such as `"⭐"` and `"⭐\ufe0f"` match consistently.
-     * Throws HelperError for non-string input
+     * Normalize a Unicode reaction emoji string for comparison by removing U+000C, U+202E and U+FE0F variation selectors
+     * and trimming surrounding whitespace, so spellings such as `"⭐"` and `"⭐\ufe0f"` compare equal.
+     * Fluxer stores the two spellings as separate reactions, so pass the original emoji to reaction requests, not this
+     * result. Throws HelperError for non-string input
      */
     normalizeUnicode(value: string): string
     /**
      * Parse a Unicode string, custom emoji markup (`<:name:id>` or `<a:name:id>`), ReactionEmoji or GuildEmoji into a
-     * frozen ParsedReactionEmoji, or return undefined when the input is malformed or unsupported
+     * frozen ParsedReactionEmoji, or return undefined when the input is malformed or unsupported.
+     * A Unicode name keeps U+FE0F, as Fluxer stores it
      */
     parse(input: ReactionEmojiInput): ParsedReactionEmoji | undefined
     /**
      * Build a canonical, unambiguous string key (`"unicode:<normalized>"` or `"custom:<id>"`) for deduplicating or
-     * indexing reaction emojis in a Map or Set, or return undefined for invalid input
+     * indexing reaction emojis in a Map or Set, or return undefined for invalid input.
+     * Unicode spellings with and without U+FE0F share one key, although Fluxer counts them as separate reactions
      */
     key(input: ReactionEmojiInput): string | undefined
     /**
@@ -250,7 +256,8 @@ export type ReactionHelpers = Readonly<{
     matches(left: ReactionEmojiInput, right: ReactionEmojiInput): boolean
     /**
      * Encode a reaction emoji input into the URL-encoded Fluxer route path segment (`encodeURIComponent(name)` for
-     * Unicode or `encodeURIComponent("name:id")` for custom emoji), or return undefined when the input is invalid
+     * Unicode or `encodeURIComponent("name:id")` for custom emoji), or return undefined when the input is invalid.
+     * A U+FE0F variation selector is kept, because Fluxer treats the two spellings as separate reactions
      */
     encode(input: ReactionEmojiInput): string | undefined
 }>
@@ -266,15 +273,17 @@ const reactionNameValid = (value: unknown): value is string =>
 const customEmojiMarkupPattern = /^<(a?):([A-Za-z0-9_-]{1,32}):([0-9]+)>$/u
 const customEmojiNamePattern = /^[A-Za-z0-9_-]{1,32}$/
 
-/** Normalize Unicode reaction text by stripping Fluxer-stripped characters, trimming and removing U+FE0F */
+/** Loose spelling for comparisons only: Fluxer keeps U+FE0F and stores each spelling as its own reaction
+ * (fluxer_api/src/api/channel/services/interaction/MessageReactionService.ts:373-380 at dceea4e2)
+ */
 function normalizeUnicodeText(value: string): string {
     return normalizeText(value).replaceAll("\ufe0f", "")
 }
 
-/** Validate and normalize a Unicode reaction emoji string */
+/** Validate a Unicode reaction emoji string and normalize it as Fluxer's route does, keeping U+FE0F */
 function parseUnicodeReaction(value: unknown): ParsedReactionEmoji | undefined {
     if (typeof value !== "string") return undefined
-    const normalized = normalizeUnicodeText(value)
+    const normalized = normalizeText(value)
     if (!reactionNameValid(normalized) || normalized.length > 64 || /[%/:<>]/.test(normalized)) return undefined
     return Object.freeze({ kind: "unicode" as const, name: normalized })
 }
@@ -348,14 +357,14 @@ export const reactions: ReactionHelpers = Object.freeze({
     key(input: ReactionEmojiInput): string | undefined {
         const parsed = parseReactionInput(input)
         if (parsed === undefined) return undefined
-        return parsed.kind === "unicode" ? `unicode:${parsed.name}` : `custom:${parsed.id}`
+        return parsed.kind === "unicode" ? `unicode:${normalizeUnicodeText(parsed.name)}` : `custom:${parsed.id}`
     },
     matches(left: ReactionEmojiInput, right: ReactionEmojiInput): boolean {
         const a = parseReactionInput(left)
         const b = parseReactionInput(right)
         if (a === undefined || b === undefined || a.kind !== b.kind) return false
         return a.kind === "unicode"
-            ? a.name === (b as { readonly name: string }).name
+            ? normalizeUnicodeText(a.name) === normalizeUnicodeText((b as { readonly name: string }).name)
             : a.id === (b as { readonly id: string }).id
     },
     encode(input: ReactionEmojiInput): string | undefined {

@@ -187,6 +187,27 @@ test.each(modes)("%s lists explicit frozen timestamp pages without traversal or 
     expect(await api.get()).toBeUndefined()
 })
 
+// Fluxer reads the cursor with Date, and a time without an offset in the server's own timezone
+// (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:493 at dceea4e2)
+// Fails on the old code: Every cursor other than a full timestamp with a Z or ±hh:mm offset was refused
+test.each(modes)(
+    "%s sends any pin cursor Fluxer can read and compares only those that name an instant",
+    async (mode) => {
+        const calls: string[] = []
+        rest(async (url) => {
+            calls.push(new URL(url).searchParams.get("before")!)
+            return Response.json({ items: [pin("10", "2026-09-08T12:00:00.000Z")], has_more: false })
+        })
+        const api = await fixture(mode)
+        // The page's pin time is later than these, which is right wherever the server's timezone is unknown
+        const zoneless = ["2026-09-08", "2026-09-08T11:30:00", "8 Sep 2026 11:00"]
+        for (const before of [...zoneless, "2026-09-08T14:00:01+0200"])
+            expect((await api.pins({ before })).items, before).toHaveLength(1)
+        expect(calls).toEqual([...zoneless, "2026-09-08T14:00:01+0200"])
+        await expect(api.pins({ before: "2026-09-08T13:59:59+0200" })).rejects.toMatchObject({ reason: "response" })
+    },
+)
+
 test.each(modes)("%s rejects ascending pin times and cursor violations below millisecond precision", async (mode) => {
     let body = {
         items: [pin("10", "2026-09-08T12:00:00.0008Z"), pin("11", "2026-09-08T12:00:00.0009Z")],
@@ -248,11 +269,10 @@ test.each(modes)("%s rejects invalid pin inputs and malformed pages without part
         { limit: 51 },
         { limit: 1.5 },
         { after: "10" },
-        { before: "10" },
-        { before: "2026-09-08" },
-        { before: "2025-02-29T00:00:00Z" },
-        { before: "2024-04-31T00:00:00+02:00" },
-        { before: "1900-02-29T00:00:00Z" },
+        { before: "" },
+        { before: "yesterday" },
+        { before: "1234567890123456789" },
+        { before: 1_757_332_800_000 },
     ])
         await expect(api.pins(query as any)).rejects.toMatchObject({
             operation: "fetchPins",

@@ -49,8 +49,8 @@ An expected SDK error, such as a rejected request, prints its code, hint, safe d
 ```text
 2026-09-26 21:27:52.804 ✖ ERROR events     [events.handlerFailed] The messageCreate handler failed event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800006 channelId=1456074443980800002 guildId=1456074443980800001
     │ ✖ MessageError [message.send.rejected]: Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)
-    │   → Hint: The bot needs View channel and Send messages for this operation. Grant them to the bot's role in the community settings or the channel's permission overrides. Embeds also need Embed links, files need Attach files, and a forward needs View channel in its source channel. In a thread, Send messages in threads in the parent channel replaces Send messages
-    │   Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS requiredPermissions=["ViewChannel","SendMessages"]
+    │   → Hint: The bot needs Send messages for this operation. Grant it to the bot's role in the community settings or the channel's permission overrides. Embeds need Embed links, files need Attach files, polls need Create polls. In a thread, Send messages in threads in the parent channel replaces Send messages
+    │   Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS requiredPermissions=["SendMessages"]
     │   ↻ Retry: Do not retry unchanged
 ```
 
@@ -64,7 +64,7 @@ When the handler handles such a rejection itself, or passes it to an `onError` h
 
 ```text
 2026-09-26 21:27:52.802 ▲ WARN  rest       [rest.rejected] POST /channels/:id/messages was rejected for channel 1456074443980800002: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403) #1 route=/channels/:id/messages status=403 method=POST apiError=MISSING_PERMISSIONS
-    → Hint: Grant the bot's role View channel and Send messages in this channel, plus Embed links or Attach files when the message has them, in the community settings or the channel's permission overrides
+    → Hint: Grant the bot's role Send messages in this channel, plus Embed links or Attach files when the message has them, in the community settings or the channel's permission overrides
 ```
 
 ## Look up a record code

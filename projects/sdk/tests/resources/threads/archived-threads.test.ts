@@ -88,6 +88,28 @@ test.each(modes)(
     },
 )
 
+// Fluxer takes an ISO timestamp with any offset form or none, and reads one without an offset in its own timezone
+// (fluxer_common/js/fluxer-schema/src/primitives/DateValidators.ts:4-14 at dceea4e2)
+// Fails on the old code: Only a Z or ±hh:mm offset was accepted
+test.each(modes)("%s starts archived threads from every timestamp form Fluxer accepts", async (mode) => {
+    const api = await open(mode)
+    const parent = api.fixtures.ids.channel
+    const thread = archivedAt(api.fixtures, "50", "2026-10-08T12:00:00.000Z")
+    const route = api.rest.respond(`GET /channels/${parent}/threads/archived/public`, (request) => ({
+        body: { threads: [thread], members: [], has_more: request.query.before?.endsWith("Z") !== true },
+    }))
+    const cursors = ["2026-10-08T14:00:01+0200", "2026-10-08T12:00:01", "2026-10-08T01:00:00"]
+    for (const before of cursors) {
+        // A cursor without an offset can look older or newer than the page, so it never counts as a stalled scan
+        const { threads, failure } = await drain(api.client.threads.iterateArchived(parent, { maxItems: 5, before }))
+        expect(failure, before).toBeUndefined()
+        expect(threads.map((item) => item.id)).toEqual(["50"])
+    }
+    expect(route.requests().map((request) => request.query.before)).toEqual(
+        cursors.flatMap((before) => [before, "2026-10-08T12:00:00.001Z"]),
+    )
+})
+
 // When fewer items remain than a page holds, a shorter page could fill with the previous page's repeated millisecond
 // and move the cursor past a tie that fits a full page
 test.each(modes)("%s keeps a tie that fits a page when maxItems leaves fewer items than a page", async (mode) => {

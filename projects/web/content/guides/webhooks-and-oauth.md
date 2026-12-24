@@ -10,7 +10,7 @@ Fluxerly works with three kinds of credentials. A bot token runs the bot: It rea
 
 A token-authenticated webhook is an incoming webhook, identified by `WebhookType.Incoming`
 
-Store the incoming webhook ID and token in application configuration, like the bot token, or pass a complete Fluxer webhook URL directly to `createWebhookClient.fromUrl(url, options?)`. To inspect a URL locally first, `parseWebhookUrl(url)` extracts `{ id, token, instance? }` without a request and sets `instance` automatically for self-hosted Fluxer URLs
+Store the incoming webhook ID and token in application configuration, like the bot token, or pass a complete Fluxer webhook URL directly to `createWebhookClient.fromUrl(url, options?)`. To inspect a URL locally first, `parseWebhookUrl(url)` extracts `{ id, token, instance?, apiBaseUrl? }` without a request and sets `instance` automatically for self-hosted Fluxer URLs
 
 Channel-level `ViewChannel` and `ManageWebhooks` suffice for channel webhook operations, including reading an existing incoming webhook's metadata and redacted `WebhookCredentials` with `client.webhooks.fetchCredentials(id)`, while listing all webhooks across a community with `client.webhooks.fetchForGuild` requires community-level `ManageWebhooks`
 
@@ -51,7 +51,7 @@ The `send` method takes a plain string for a text-only message, or an object wit
 
 Webhook sends through the SDK explicitly disable notifications unless `allowedMentions` allows them. A raw webhook send that omits `allowed_mentions` allows user mentions
 
-Webhook edits recalculate mentions without sending notifications. The SDK selects none by default, even when changing only flags. Pass `allowedMentions: { users: [userId] }` to keep a user mentioned in the text. Combining `everyone: true` with a list of users or roles fails before the edit is sent
+Webhook edits never notify anyone. Without `allowedMentions`, an edit that changes only flags keeps the stored mentions, and an edit with new text or embeds stores the user mentions in the resulting text, but no role or everyone mentions. Pass `allowedMentions` to choose them, such as `{ roles: [roleId] }` to keep a mentioned role or `AllowedMentions.none` to store none. Combining listed IDs with `everyone: true` or `"all"` fails before the edit is sent
 
 The `finally` block shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
 
@@ -187,7 +187,7 @@ export async function prepareOAuthAuthorization(
 }
 ```
 
-The web server redirects the user's browser to the returned URL and keeps the returned verifier with the matching state. Never put the verifier or client secret in the URL, browser code or logs. Request scopes with the `OAuthScopes` constants. Pass `prompt: "none"` to skip the consent screen when the user already granted at least the requested scopes (with `OAuthScopes.Bot`, Fluxer redirects with `error=consent_required`), or `prompt: "consent"` to show the consent screen every time
+The web server redirects the user's browser to the returned URL and keeps the returned verifier with the matching state. Never put the verifier or client secret in the URL, browser code or logs. Request scopes with the `OAuthScopes` constants. Fluxer's consent page currently ignores the `prompt` option, so a returning user sees the consent screen again even with `prompt: "none"`. Keep a session of the application's own to avoid sending the user through consent on every visit
 
 <details>
 <summary>Asking to add the bot through OAuth</summary>

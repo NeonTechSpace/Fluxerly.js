@@ -312,6 +312,30 @@ test.each(modes)(
     },
 )
 
+test.each(modes)("%s confirm adds the given emoji spelling and accepts either one from a user", async (mode) => {
+    const clock = sdkClock()
+    const driver = await open(mode, newState())
+    const server = confirmServer(driver, "905")
+    const pending = driver.confirm(server.channel, "Keep it?", {
+        users: ["30"],
+        approveEmoji: "\u2764\ufe0f",
+        cancelEmoji: "\u2716\ufe0f",
+    })
+    await server.sends.next()
+    await server.reactions.next()
+    await server.reactions.next()
+    await requestsSettled(clock)
+    await server.react({ name: "\u2764" }, "30")
+    expect(await pending.outcome).toMatchObject({ value: { confirmed: true, userId: "30" } })
+    // Fails on the old code: The bot added and removed the spellings without U+FE0F
+    expect(reactionRequests(driver, "905")).toEqual([
+        "PUT \u2764\ufe0f @me",
+        "PUT \u2716\ufe0f @me",
+        "DELETE \u2764\ufe0f @me",
+        "DELETE \u2716\ufe0f @me",
+    ])
+})
+
 test.each(modes)(
     "%s confirm cleans up on cancellation, addReaction failure, removal failure and filter failure",
     async (mode) => {
@@ -439,6 +463,11 @@ test.each(modes)(
             ["invalid cancelEmoji", { users: everyone, cancelEmoji: "" }, "cancelEmoji"],
             ["null cancelEmoji", { users: everyone, cancelEmoji: null }, "cancelEmoji"],
             ["identical Unicode emojis", { users: everyone, approveEmoji: "👍", cancelEmoji: " 👍 " }, "cancelEmoji"],
+            [
+                "one emoji in two spellings",
+                { users: everyone, approveEmoji: "\u2764\ufe0f", cancelEmoji: "\u2764" },
+                "cancelEmoji",
+            ],
             [
                 "identical custom emoji IDs with different names",
                 { users: everyone, approveEmoji: "<:a:555>", cancelEmoji: { name: "b", id: "555" } },

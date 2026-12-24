@@ -467,6 +467,76 @@ describe("preflight subpath", () => {
         expect(report.guildId).toBe(guildId)
     })
 
+    // Fails on the old code: A feature without channels was checked in whatever channels other features made the SDK fetch
+    test.each(["default", "effect"] as const)(
+        "%s live preflight checks a feature without channels only when every channel was requested",
+        async (api) => {
+            const all = ["500", "501", "502"].map((id) => makeTextChannel(id))
+            const roles = [
+                makeRole(guildId, 0, Permissions.ViewChannel, "@everyone"),
+                makeRole(botRoleId, 5, Permissions.SendMessages, "Bot"),
+            ]
+            const run = async (channelIds: readonly string[], fetchAllChannels: boolean) => {
+                const manifest = defineCapabilities({
+                    features: {
+                        purge: { permissions: [], channelPermissions: ["ManageMessages"] },
+                        lockdown: { permissions: [], locksChannels: true },
+                        welcome: { permissions: [], channelPermissions: ["SendMessages"], channelIds },
+                    },
+                })
+                const options = { fetchAllChannels }
+                const report =
+                    api === "default"
+                        ? (
+                              await preflightGuild(
+                                  {
+                                      guilds: { fetch: () => okAsync(makeGuild()) },
+                                      roles: { fetchAll: () => okAsync(roles) },
+                                      members: { fetchSelf: () => okAsync(makeBotMember()) },
+                                      channels: {
+                                          fetch: (id) => okAsync(all.find((channel) => channel.id === id)!),
+                                          fetchAll: () => okAsync(all),
+                                      },
+                                  },
+                                  guildId,
+                                  manifest,
+                                  options,
+                              )
+                          )._unsafeUnwrap()
+                        : await Effect.runPromise(
+                              preflightGuildEffect(
+                                  {
+                                      guilds: { fetch: () => Effect.succeed(makeGuild()) },
+                                      roles: { fetchAll: () => Effect.succeed(roles) },
+                                      members: { fetchSelf: () => Effect.succeed(makeBotMember()) },
+                                      channels: {
+                                          fetch: (id) => Effect.succeed(all.find((channel) => channel.id === id)!),
+                                          fetchAll: () => Effect.succeed(all),
+                                      },
+                                  },
+                                  guildId,
+                                  manifest,
+                                  options,
+                              ),
+                          )
+                return report.problems.map((problem) => [
+                    "feature" in problem ? problem.feature : null,
+                    problem.kind,
+                    "channelId" in problem ? problem.channelId : undefined,
+                ])
+            }
+            for (const named of [[], ["500"], ["500", "501"]])
+                expect(await run(named, false), named.join()).toEqual([["lockdown", "selfLockoutRisk", undefined]])
+            const everywhere = await run(["500"], true)
+            for (const feature of ["purge", "lockdown"])
+                expect(everywhere.filter(([name]) => name === feature).map(([, , id]) => id)).toEqual([
+                    "500",
+                    "501",
+                    "502",
+                ])
+        },
+    )
+
     test("defineCapabilities rejects prototype-polluting feature names and capabilitiesInviteUrl strictly validates https webapp origins", () => {
         for (const reserved of ["__proto__", "constructor", "prototype"]) {
             const features: Record<string, { readonly permissions: readonly [] }> = {}

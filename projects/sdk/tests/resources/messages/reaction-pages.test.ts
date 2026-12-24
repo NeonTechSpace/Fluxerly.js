@@ -202,6 +202,8 @@ const requestsSettled = (clock: SdkClock) =>
 async function edited(clock: SdkClock, edits: { next(): Promise<TestRequest> }) {
     const request = await edits.next()
     await requestsSettled(clock)
+    // Pages support no mentions, and an edit without the setting would store the ones in its text
+    expect(request.body).toMatchObject({ allowed_mentions: { parse: [], users: [], roles: [], replied_user: false } })
     return (request.body as { content: string }).content
 }
 
@@ -223,7 +225,7 @@ test.each(modes)(
         await server.reactions.next()
         await server.reactions.next()
         await requestsSettled(clock)
-        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀ @me", "PUT ▶ @me"])
+        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀️ @me", "PUT ▶️ @me"])
 
         // Another user's click and the bot's own reaction come first, so counting either would show Page 3 first
         await server.reaction("MESSAGE_REACTION_ADD", "▶️", driver.fixtures.nextId())
@@ -251,7 +253,12 @@ test.each(modes)(
             value: { reason: "idle", page: 2, message: expect.objectContaining({ id: server.id, content: "Page 3" }) },
         })
         // Only the bot's own arrows are removed, and the last page stays
-        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀ @me", "PUT ▶ @me", "DELETE ◀ @me", "DELETE ▶ @me"])
+        expect(reactionRequests(driver, server.id)).toEqual([
+            "PUT ◀️ @me",
+            "PUT ▶️ @me",
+            "DELETE ◀️ @me",
+            "DELETE ▶️ @me",
+        ])
     },
 )
 
@@ -280,7 +287,8 @@ test.each(modes)(
         await server.reaction("MESSAGE_REACTION_REMOVE", "▶️")
         await clock.advance(99)
         expect(outcome.settled()).toBeUndefined()
-        await server.reaction("MESSAGE_REACTION_ADD", "◀️")
+        // A click in the plain spelling is a separate reaction on Fluxer, so its removal must name that spelling
+        await server.reaction("MESSAGE_REACTION_ADD", "◀")
         expect(await edited(clock, server.edits)).toBe("Page 1")
         await server.reactions.next()
         await requestsSettled(clock)
@@ -289,12 +297,12 @@ test.each(modes)(
         await clock.advance(52)
         expect(await outcome.promise).toEqual({ value: expect.objectContaining({ reason: "timeout", page: 0 }) })
         expect(reactionRequests(driver, server.id)).toEqual([
-            "PUT ◀ @me",
-            "PUT ▶ @me",
-            `DELETE ▶ ${driver.fixtures.ids.user}`,
+            "PUT ◀️ @me",
+            "PUT ▶️ @me",
+            `DELETE ▶️ ${driver.fixtures.ids.user}`,
             `DELETE ◀ ${driver.fixtures.ids.user}`,
-            "DELETE ◀ @me",
-            "DELETE ▶ @me",
+            "DELETE ◀️ @me",
+            "DELETE ▶️ @me",
         ])
     },
 )
@@ -328,7 +336,7 @@ test.each(modes)(
         expect(await pages.outcome).toEqual(
             mode === "default" ? { error: expect.objectContaining({ _tag: "CancelledError" }) } : "interrupted",
         )
-        expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀ @me", "DELETE ▶ @me"])
+        expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀️ @me", "DELETE ▶️ @me"])
     },
 )
 
@@ -351,7 +359,7 @@ test.each(modes)("%s a failed page change ends with its error and still removes 
     expect(await outcome.promise).toEqual({
         error: expect.objectContaining({ _tag: "MessageOperationError", operation: "edit" }),
     })
-    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀️ @me", "DELETE ▶️ @me"])
 })
 
 test.each(modes)("%s sendHelp pages long help with reactions and sends short help as one message", async (mode) => {
@@ -379,7 +387,7 @@ test.each(modes)("%s sendHelp pages long help with reactions and sends short hel
     expect(await edited(clock, server.edits)).toContain("Second command")
     await clock.advance(60_000)
     expect(await long.promise).toEqual({ value: expect.objectContaining({ reason: "idle", page: 1 }) })
-    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀️ @me", "DELETE ▶️ @me"])
 
     state.help = { maxLength: 0 }
     const invalid = nextOutcome(state)
@@ -480,7 +488,7 @@ test.each(modes)("%s a rejected arrow ends the pages with its error and still re
         .outcome
     expect(outcome).toEqual({ error: expect.objectContaining({ _tag: "MessageOperationError", status: 403 }) })
     // The second arrow is never added, yet both are removed, so a partly added pair does not stay on the message
-    expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀ @me", "DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀️ @me", "DELETE ◀️ @me", "DELETE ▶️ @me"])
     await requestsSettled(clock)
 })
 
@@ -500,7 +508,7 @@ test.each(modes)("%s returns an arrow removal failure after an otherwise normal 
         error: expect.objectContaining({ _tag: "MessageOperationError", status: 403 }),
     })
     // The first failed removal does not stop the second arrow from being removed
-    expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀ @me", "PUT ▶ @me", "DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀️ @me", "PUT ▶️ @me", "DELETE ◀️ @me", "DELETE ▶️ @me"])
 })
 
 test.each(modes)("%s a failed page change wins over a failed arrow removal", async (mode) => {
@@ -520,7 +528,7 @@ test.each(modes)("%s a failed page change wins over a failed arrow removal", asy
     expect(await pages.outcome).toEqual({
         error: expect.objectContaining({ _tag: "MessageOperationError", operation: "edit" }),
     })
-    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀️ @me", "DELETE ▶️ @me"])
 })
 
 test.each(modes)("%s a click that cannot be removed ends the pages and still removes the arrows", async (mode) => {
@@ -544,11 +552,11 @@ test.each(modes)("%s a click that cannot be removed ends the pages and still rem
     // The page had already changed before the click could not be removed
     expect((await server.edits.next()).body).toMatchObject({ content: "Page 2" })
     expect(reactionRequests(driver, server.id)).toEqual([
-        "PUT ◀ @me",
-        "PUT ▶ @me",
-        `DELETE ▶ ${driver.fixtures.ids.user}`,
-        "DELETE ◀ @me",
-        "DELETE ▶ @me",
+        "PUT ◀️ @me",
+        "PUT ▶️ @me",
+        `DELETE ▶️ ${driver.fixtures.ids.user}`,
+        "DELETE ◀️ @me",
+        "DELETE ▶️ @me",
     ])
 })
 
@@ -568,7 +576,7 @@ test.each(modes)("%s a users check that throws ends the pages with a filter fail
     expect(await pages.outcome).toEqual({
         error: expect.objectContaining({ _tag: "CollectorError", reason: "filter" }),
     })
-    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀ @me", "DELETE ▶ @me"])
+    expect(reactionRequests(driver, server.id).slice(-2)).toEqual(["DELETE ◀️ @me", "DELETE ▶️ @me"])
     // The application's own fault is reported to the client, which a test run raises at shutdown unless it is seen
     expect(driver.failures()).toHaveLength(1)
 })
@@ -736,6 +744,6 @@ test.each(modes)(
                 message: expect.objectContaining({ id: server.id }),
             }),
         })
-        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀ @me", "DELETE ◀ @me", "DELETE ▶ @me"])
+        expect(reactionRequests(driver, server.id)).toEqual(["PUT ◀️ @me", "DELETE ◀️ @me", "DELETE ▶️ @me"])
     },
 )

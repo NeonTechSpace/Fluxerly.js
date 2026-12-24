@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { CollectorError } from "#sdk/collectors"
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
-import type { EditMessageInput, MessageCore, MessageInput } from "#sdk/messages"
+import { AllowedMentions, type EditMessageInput, type MessageCore, type MessageInput } from "#sdk/messages"
 import type { MessageReaction } from "#sdk/reactions"
 import type { PageInput, PageTurners, PaginateFailure, PaginateOptions, PaginateResult } from "#sdk/reaction-pages"
 import type { ClientOwner } from "./client.js"
@@ -125,11 +125,15 @@ export const milliseconds = (value: unknown): value is number =>
 
 const sendInput = (page: Page) => page as MessageInput | string
 
-/** A page change replaces both text and embeds, so nothing from the previous page stays */
+/** A page change replaces both text and embeds, so nothing from the previous page stays. Pages support no mentions, and an
+ * edit without the setting would store the ones in its text, unlike the first page, which is sent without any
+ */
 const editInput = (page: Page) =>
-    (typeof page === "string"
-        ? { content: page, embeds: [] }
-        : { content: page.content ?? "", embeds: page.embeds ?? [] }) as EditMessageInput
+    ({
+        content: typeof page === "string" ? page : (page.content ?? ""),
+        embeds: typeof page === "string" ? [] : (page.embeds ?? []),
+        allowedMentions: AllowedMentions.none,
+    }) as EditMessageInput
 
 /**
  * Send the first page to a channel, add the arrows and turn pages on clicks until idle, timeout, failure or

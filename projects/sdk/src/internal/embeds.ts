@@ -10,7 +10,7 @@ import {
     unsupportedKeyFailure,
     type InputValidationConstraint,
 } from "#sdk/input-validation"
-import { timestamp as isoTimestamp } from "./decode/timestamp.js"
+import { embedTimestamp, embedTimestampExplanation, timestamp as isoTimestamp } from "./decode/timestamp.js"
 import { embedColorExplanation, keptEmbed, parseEmbedColor } from "./embed-input.js"
 import { fluxerHttpUrl, normalizeText, normalizedText } from "./field-text.js"
 import { count, record as object } from "./decode/primitives.js"
@@ -106,6 +106,7 @@ const attachmentUrl = (value: unknown, uploadedFilenames: EmbedAttachmentFiles):
         : undefined
 }
 const timestamp: Reader = (value) => (isoTimestamp(value) ? value : undefined)
+const inputTimestamp: Reader = (value) => (embedTimestamp(value) ? value : undefined)
 
 // The tables own only response projection, which ignores unknown wire properties
 function project(value: unknown, shape: Shape, construct = true): Record<string, unknown> | true | undefined {
@@ -382,12 +383,7 @@ const inputEmbed = (uploadedFilenames: EmbedAttachmentFiles, emptyIsAbsent: bool
         ],
     ],
     color: ["color", parseEmbedColor, false, ["range", embedColorExplanation]],
-    timestamp: [
-        "timestamp",
-        timestamp,
-        false,
-        ["format", "Embed timestamp must be an ISO 8601 timestamp with timezone"],
-    ],
+    timestamp: ["timestamp", inputTimestamp, false, ["format", embedTimestampExplanation]],
     author: [
         "author",
         (value) =>

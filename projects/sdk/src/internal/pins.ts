@@ -9,7 +9,7 @@ import type { MessageDecoder } from "./message-fields.js"
 import { inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import { decodeMessage } from "./message.js"
 import { identifier, inputId, record } from "./decode/primitives.js"
-import { timestamp } from "./decode/timestamp.js"
+import { namesInstant, timestamp } from "./decode/timestamp.js"
 
 /** Compare validated pin timestamps by instant, retaining every fractional digit and normalizing timezone offsets */
 export function comparePinTimestamps(left: string, right: string): number {
@@ -42,11 +42,13 @@ export function encodePinsQuery(rawChannel: unknown, query: unknown) {
     const limit = limitInput === undefined ? 50 : limitInput
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)
         return inputValidationFailure("query.limit", "range", "Pin limit must be an integer from 1 through 50")
-    if (before !== undefined && !timestamp(before))
+    // Fluxer reads the cursor with Date (fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:485-495
+    // at dceea4e2), so any text that names a time is accepted and sent as given
+    if (before !== undefined && (typeof before !== "string" || !Number.isFinite(Date.parse(before))))
         return inputValidationFailure(
             "query.before",
             "format",
-            "Pin cursor must be an ISO 8601 timestamp with timezone",
+            "Pin cursor must be a time such as the ISO 8601 timestamp 2026-01-01T00:00:00Z",
         )
     const params = new URLSearchParams({ limit: String(limit) })
     if (before !== undefined) params.set("before", before)
@@ -81,7 +83,7 @@ export function decodePinsPage(
     const items: MessagePin<MessageCore>[] = []
     const ids = new Set<string>()
     const before = query.params.get("before")
-    let previous = before
+    let previous = before === null || !namesInstant(before) ? null : before
     for (const item of value.items) {
         if (!record(item) || !timestamp(item.pinned_at)) return undefined
         const message = decode(item.message)

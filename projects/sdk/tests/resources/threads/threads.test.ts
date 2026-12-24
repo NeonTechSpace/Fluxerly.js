@@ -345,7 +345,7 @@ test.each(modes)("%s names the permissions a rejected thread creation needs", as
         api.client.threads.create(api.fixtures.ids.channel, { name: "Planning" }),
     )) as FluxerlyError
     expect(error).toMatchObject({ operation: "threads.create", reason: "rejected" })
-    expect(error.details).toMatchObject({ requiredPermissions: ["ViewChannel", "CreatePublicThreads"] })
+    expect(error.details).toMatchObject({ requiredPermissions: ["CreatePublicThreads"] })
 })
 
 // ThreadDenials, ThreadRepository and ThreadCreationService answer these with a code, and the SDK names the category and

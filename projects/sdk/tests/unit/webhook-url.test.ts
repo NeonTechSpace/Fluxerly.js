@@ -9,6 +9,7 @@ import {
     WebhookType,
 } from "../../src/index.js"
 import { createWebhookClient as createNativeWebhook } from "../../src/effect.js"
+import { createEdgeWebhookClient } from "../../src/edge.js"
 import { parseWebhookUrl } from "../../src/webhooks.js"
 import { webhookFetch, webhookFetchCredentials } from "../../src/internal/webhooks.js"
 import { InputValidationFailure } from "../../src/input-validation.js"
@@ -50,6 +51,46 @@ describe("parseWebhookUrl", () => {
 
         // URL objects parse identically
         expect(parseWebhookUrl(new URL(raw))).toEqual(parsed)
+    })
+
+    // Fluxer's app copies the instance's API address, which an operator can set to any base, followed by the webhook path
+    // (fluxer_app/src/features/messaging/utils/MessagingUrlUtils.ts:43 at dceea4e2)
+    // Fails on the old code: Only a base of /api was accepted
+    test.each([
+        ["https://api.example.com/webhooks/100/tok_abc", "https://api.example.com/v1"],
+        ["https://api.example.com/v1/webhooks/100/tok_abc", "https://api.example.com/v1"],
+        ["https://example.com:8443/chat/api/webhooks/100/tok_abc", "https://example.com:8443/chat/api/v1"],
+        ["https://example.com/chat/v2/webhooks/100/tok_abc", "https://example.com/chat/v1"],
+        ["https://example.com/webhooks/webhooks/100/tok_abc", "https://example.com/webhooks/v1"],
+    ])("keeps the API base of self-hosted URL %s", async (raw, apiBaseUrl) => {
+        const { origin } = new URL(raw)
+        expect(parseWebhookUrl(raw)).toEqual({ id: "100", token: "tok_abc", instance: { url: origin }, apiBaseUrl })
+        const urls: string[] = []
+        const edge = createEdgeWebhookClient.fromUrl(raw, {
+            fetch: async (url) => {
+                urls.push(String(url))
+                return new Response(null, { status: 204 })
+            },
+        })
+        expect((await edge.send("x", { wait: false })).ok).toBe(true)
+        expect(urls).toEqual([`${apiBaseUrl}/webhooks/100/tok_abc?wait=false`])
+    })
+
+    test("hosted hosts still need the /api path, and a self-hosted URL still ends at the token", () => {
+        for (const host of ["fluxer.com", "api.fluxer.com", "fluxer.app", "api.fluxer.app"])
+            for (const path of ["", "/v1", "/chat/api", "/api/v0"])
+                expect(() => parseWebhookUrl(`https://${host}${path}/webhooks/100/${secretToken}`)).toThrow(
+                    ConfigurationError,
+                )
+        for (const path of [
+            `/webhooks/100/${secretToken}/messages`,
+            `/webhooks/100`,
+            `//webhooks/100/${secretToken}`,
+            `/chat/../webhooks/100/${secretToken}`,
+            `/chat%2Fapi/webhooks/100/${secretToken}`,
+            `/hooks/100/${secretToken}`,
+        ])
+            expect(() => parseWebhookUrl(`https://api.example.com${path}`), path).toThrow(ConfigurationError)
     })
 
     test("rejects malformed, insecure, secret-leaking or non-matching URLs without echoing the secret", () => {
@@ -221,6 +262,25 @@ describe.each(modes)("%s WebhookClient transport, observe and fromUrl", (mode) =
             await Effect.runPromise(Scope.close(scope, Exit.void))
         })
         await settle(webhook.send({ content: "self-hosted" }))
+        expect(urls[0]).toBe("https://chat.example.org/.well-known/fluxer")
+        expect(urls[1]).toContain(`https://chat.example.org/api/v1/webhooks/100/${secretToken}`)
+
+        // A URL without /api discovers the same way, and the instance's own document names the API address
+        urls.length = 0
+        const bare = `https://chat.example.org/webhooks/100/${secretToken}`
+        const bareWebhook =
+            mode === "default"
+                ? createWebhookClient.fromUrl(bare, { transport: { fetch: customFetch } })
+                : await Effect.runPromise(
+                      createNativeWebhook
+                          .fromUrl(bare, { transport: { fetch: customFetch } })
+                          .pipe(Effect.provideService(Scope.Scope, scope)),
+                  )
+        onTestFinished(async () => {
+            const closing = bareWebhook.shutdown()
+            await (Effect.isEffect(closing) ? Effect.runPromise(closing) : closing)
+        })
+        await settle(bareWebhook.send({ content: "self-hosted" }))
         expect(urls[0]).toBe("https://chat.example.org/.well-known/fluxer")
         expect(urls[1]).toContain(`https://chat.example.org/api/v1/webhooks/100/${secretToken}`)
 

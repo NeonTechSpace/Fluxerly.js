@@ -316,6 +316,8 @@ export interface Voice {
      * request.
      * Returns false when `cache.voiceStates` is disabled, the client is closed, or no synced voice-state list has been
      * received for that community since the latest session start or invalidation.
+     * A synced list can still miss people: When the bot gains access to a voice channel, Fluxer sends no voice states for
+     * those already in it. The cache lists each of them after their next voice change
      * An invalid community ID fails locally as an input error
      *
      * @remarks

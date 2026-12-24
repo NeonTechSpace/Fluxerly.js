@@ -777,7 +777,8 @@ export interface GuildMember extends MemberReference {
      */
     readonly mentionFlags?: MemberMentionPreference | null
     /** Whether Fluxer reports this member as community-muted, omitted when the returned member data excludes voice flags.
-     * Fluxer names it mute
+     * An active timeout also reports true, so check communicationDisabledUntil to tell the two apart. Fluxer sends no
+     * update when a timeout runs out, so a cached member can still report true afterwards. Fluxer names it mute
      */
     readonly isMuted?: boolean
     /** Whether Fluxer reports this member as community-deafened, omitted when the returned member data excludes voice flags.

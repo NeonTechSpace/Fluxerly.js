@@ -35,7 +35,7 @@ export default defineDemo({
             output,
             explanation: retry
                 ? "Fluxer refused the first reply. Sending the same request again cannot fix the missing permission"
-                : "Fluxer refused the reply. Check View channel and Send messages on the bot’s role and the channel",
+                : "Fluxer refused the reply. Check Send messages on the bot’s role and the channel",
         }
     },
 })

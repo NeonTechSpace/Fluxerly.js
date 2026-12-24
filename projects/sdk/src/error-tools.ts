@@ -652,9 +652,11 @@ export interface ErrorTools {
      */
     readonly apiCode: (error: unknown) => ApiErrorCode | undefined
     /** Whether the value is an SDK error for an HTTP 404, such as a deleted channel or a member who left.
-     * Fluxer answers UNKNOWN_CHANNEL for a missing channel and also for message and reaction requests in a thread from a bot
-     * that is no longer in the community. Other requests from such a bot get a 403 missingPermissions, so a 404 does not tell
-     * why a resource is missing.
+     * A 404 does not prove that the resource is gone. Fluxer also answers UNKNOWN_CHANNEL for a channel the bot cannot view,
+     * even for a short time, and UNKNOWN_MESSAGE for a message the bot cannot read without Read Message History, so do not
+     * delete stored settings because of one 404.
+     * UNKNOWN_CHANNEL also answers message and reaction requests in a thread from a bot that is no longer in the community,
+     * while other requests from such a bot get a 403 missingPermissions.
      * The check reads the error's HTTP status, so it also holds for a 404 that an operation reports with reason
      * rejected, such as messages.send to a missing channel.
      * Pass a resource, such as `"member"` or `"ban"`, to also require that Fluxer named that resource as the missing one,

@@ -1937,6 +1937,55 @@ test.each(modes)("%s sends and collects the Unicode emoji Fluxer keeps after nor
     expect(await padded.wait()).toMatchObject({ reason: "limit", reactions: [observed("30", "👍")] })
 })
 
+// Fluxer stores each spelling as its own reaction
+// (fluxer_api/src/api/channel/tests/ReactionEmojiMatching.test.ts:239 at dceea4e2)
+// Fails on the old code: Every request named the spelling without U+FE0F
+test.each(modes)("%s names the given U+FE0F spelling in every request and matches both in collectors", async (mode) => {
+    await gateway()
+    const calls: string[] = []
+    mockRest(async (url, init) => {
+        const { pathname } = new URL(url)
+        calls.push(`${init.method} ${decodeURIComponent(pathname.split("/reactions/")[1]!)}`)
+        return init.method === "GET"
+            ? Response.json({ items: [], has_more: false, next_after: null })
+            : new Response(null, { status: 204 })
+    })
+    const api = await setup(mode)
+    await api.connect()
+    const client = (api.defaultApi ?? api.native)!
+    const run = (value: unknown) => settle(value as Parameters<typeof settle>[0])
+    for (const heart of ["\u2764\ufe0f", "\u2764"]) {
+        calls.length = 0
+        await api.add(heart)
+        await api.remove(heart)
+        await api.moderate("removeUserReaction", heart)
+        await api.moderate("clearReaction", heart)
+        await run(client.messages.fetchReactionUsers(target, heart))
+        await run(client.messages.fetchHasReaction(target, heart, "31"))
+        const query = { maxItems: 1 }
+        if (api.defaultApi)
+            for await (const user of api.defaultApi.messages.iterateReactionUsers(target, heart, query))
+                throw new Error(`Unexpected user ${JSON.stringify(user)}`)
+        else await run(Stream.runCollect(api.native!.messages.iterateReactionUsers(target, heart, query)))
+        expect(calls).toEqual([
+            `PUT ${heart}/@me`,
+            `DELETE ${heart}/@me`,
+            `DELETE ${heart}/31`,
+            `DELETE ${heart}`,
+            `GET ${heart}/users`,
+            `GET ${heart}/users`,
+            `GET ${heart}/users`,
+        ])
+        const collector = await api.collect({ emoji: heart, maxReactions: 2 })
+        deliverReaction(addition("30", "\u2764")).deliver()
+        deliverReaction(addition("31", "\u2764\ufe0f")).deliver()
+        expect(await collector.wait()).toMatchObject({
+            reason: "limit",
+            reactions: [observed("30", "\u2764"), observed("31", "\u2764\ufe0f")],
+        })
+    }
+})
+
 test.each(modes)("%s reports rejection and uncertain outcomes without unsafe replay", async (mode) => {
     let status = 403,
         calls = 0

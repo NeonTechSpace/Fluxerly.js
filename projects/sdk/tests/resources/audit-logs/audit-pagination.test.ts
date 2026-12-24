@@ -1,9 +1,10 @@
 import { Effect, Exit, Scope, Stream } from "effect"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
-import { createClient, type AuditLogIterationQuery } from "../../../src/index.js"
+import { AuditLogActions, createClient, type AuditLogEntry, type AuditLogIterationQuery } from "../../../src/index.js"
 import { createClient as createNative } from "../../../src/effect.js"
 import { modes, type Mode } from "../../support/both-apis.js"
 import { stubFetchWithHostedDiscovery } from "../../support/hosted-discovery.js"
+import { settle } from "../../support/settle.js"
 
 const response = (ids: string[]) =>
     Response.json({
@@ -131,7 +132,7 @@ test.each(modes)("%s honors inherited and non-enumerable audit page caps", async
     expect(api.requests).toHaveLength(1)
 })
 
-test.each(modes)("%s rejects unfiltered and invalid audit traversals before dispatch", async (mode) => {
+test.each(modes)("%s rejects invalid audit traversals before dispatch", async (mode) => {
     const api = await fixture(mode)
     class InvalidPageCapQuery {
         readonly userId = "40"
@@ -141,7 +142,7 @@ test.each(modes)("%s rejects unfiltered and invalid audit traversals before disp
         }
     }
     for (const query of [
-        { maxItems: 2 },
+        { maxItems: 0 },
         { userId: "40", maxItems: 0 },
         { actionType: 1, maxItems: 2, pageSize: 101 },
         { userId: "40", maxItems: 2, after: "30" },
@@ -156,4 +157,174 @@ test.each(modes)("%s rejects unfiltered and invalid audit traversals before disp
             reason: "input",
         })
     expect(api.requests).toHaveLength(0)
+})
+
+interface StoredLog {
+    readonly id: bigint
+    readonly action: number
+    readonly channel?: string
+    readonly count?: number
+    /** Fluxer leaves records without a visible change out of a page */
+    readonly hidden?: boolean
+}
+
+/** Fluxer's audit log reads, which merge neighboring message deletions when no filter is set
+ * (fluxer_api/src/api/guild/services/GuildService.ts:334-385, GuildAuditLogService.ts:153-181 at dceea4e2)
+ */
+function auditServer(initial: readonly StoredLog[]) {
+    let stored = [...initial]
+    let nextId = 1_000_000n
+    const list = (limit: number, before?: bigint, after?: bigint, action?: number) =>
+        stored
+            .filter(
+                (log) =>
+                    (before === undefined ? after === undefined || log.id > after : log.id < before) &&
+                    (action === undefined || log.action === action),
+            )
+            .sort((a, b) => (a.id < b.id ? 1 : -1))
+            .slice(0, limit)
+    const merge = (logs: readonly StoredLog[]) => {
+        const groups: StoredLog[][] = []
+        for (const log of logs) {
+            const last = groups.at(-1)
+            const deletion = log.action === AuditLogActions.MessageDelete
+            if (deletion && last?.[0]!.action === log.action && last[0]!.channel === log.channel) last.push(log)
+            else groups.push([log])
+        }
+        return groups.map((group) => {
+            if (group.length < 2) return group[0]!
+            const merged: StoredLog = {
+                id: nextId++,
+                action: AuditLogActions.MessageBulkDelete,
+                channel: group[0]!.channel!,
+                count: group.length,
+            }
+            stored = [...stored.filter((log) => !group.includes(log)), merged]
+            return merged
+        })
+    }
+    return (url: URL) => {
+        const number = (key: string) => {
+            const value = url.searchParams.get(key)
+            return value === null ? undefined : BigInt(value)
+        }
+        const limit = Number(url.searchParams.get("limit"))
+        const after = number("after")
+        const action = number("action_type")
+        let before = number("before")
+        let from = after
+        const chunk = Math.min(limit * 2, 200)
+        const size = after === undefined ? 200 : chunk
+        const page: StoredLog[] = []
+        let pending: StoredLog[] = []
+        let exhausted = false
+        while (page.length < limit) {
+            if (pending.length < chunk && !exhausted) {
+                const read = list(size, before, from, action === undefined ? undefined : Number(action))
+                exhausted = read.length < size
+                const last = read.at(-1)
+                if (last && after !== undefined) from = last.id
+                else if (last) before = last.id
+                pending = pending.concat(read)
+            }
+            const logs = pending.splice(0, chunk)
+            if (logs.length === 0) break
+            for (const log of action === undefined ? merge(logs) : logs)
+                if (page.length < limit && !log.hidden) page.push(log)
+            if (logs.length < chunk) break
+        }
+        return Response.json({
+            audit_log_entries: page.map((log) => ({
+                id: log.id.toString(),
+                action_type: log.action,
+                user_id: "40",
+                target_id: null,
+                ...(log.channel === undefined
+                    ? {}
+                    : {
+                          options: {
+                              channel_id: log.channel,
+                              ...(log.count === undefined ? {} : { count: log.count }),
+                          },
+                      }),
+            })),
+            users: [],
+            webhooks: [],
+        })
+    }
+}
+
+/** A small deterministic generator, so a failing history can be run again from its seed */
+function random(seed: number) {
+    let state = seed
+    return (below: number) => {
+        state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0
+        return Math.floor((state / 2 ** 32) * below)
+    }
+}
+
+const history = (seed: number): StoredLog[] => {
+    const next = random(seed)
+    return Array.from({ length: 1 + next(40) }, (_, index) => {
+        const id = BigInt(1_000 - index)
+        const kind = next(10)
+        if (kind < 7) return { id, action: AuditLogActions.MessageDelete, channel: String(60 + next(2)) }
+        return { id, action: AuditLogActions.GuildUpdate, ...(kind === 7 ? { hidden: true } : {}) }
+    })
+}
+
+// Fails on the old code: A read without a filter was refused before any request
+test.each(modes)("%s reads unfiltered pages in which Fluxer merged deletions", async (mode) => {
+    const api = await fixture(mode)
+    const client = (api.defaultApi ?? api.native)!
+    const other = (logs: readonly StoredLog[]) =>
+        logs.filter((log) => log.action === AuditLogActions.GuildUpdate && !log.hidden).map((log) => String(log.id))
+    let merged = 0
+    for (let seed = 1; seed <= 60; seed += 1) {
+        const logs = history(seed)
+        const next = random(seed + 1_000)
+        const pageSize = 1 + next(6)
+
+        api.control.respond = async (url) => auditServer(logs)(url)
+        const cursor = String(1_000 - next(logs.length))
+        for (const query of [
+            undefined,
+            { limit: pageSize },
+            { limit: pageSize, before: cursor },
+            { limit: pageSize, after: cursor },
+        ]) {
+            const page = (await settle(client.auditLogs.fetchPage("20", query) as never)) as {
+                readonly entries: readonly AuditLogEntry[]
+            }
+            const ids = page.entries.map((entry) => entry.id)
+            expect(new Set(ids).size, `seed ${seed}`).toBe(ids.length)
+        }
+
+        const respond = auditServer(logs)
+        api.control.respond = async (url) => respond(url)
+        const scanned = (await collect(api.iterate({ maxItems: 1_000, pageSize }))) as AuditLogEntry[]
+        const ids = scanned.map((entry) => entry.id)
+        expect(new Set(ids).size, `seed ${seed}`).toBe(ids.length)
+        // Every record that Fluxer does not merge arrives once, newest first
+        expect(
+            scanned.filter((entry) => entry.actionType === AuditLogActions.GuildUpdate).map((entry) => entry.id),
+            `seed ${seed}`,
+        ).toEqual(other(logs))
+        merged += scanned.filter((entry) => entry.actionType === AuditLogActions.MessageBulkDelete).length
+
+        const filtered = auditServer(logs)
+        api.control.respond = async (url) => filtered(url)
+        const deletions = await collect(
+            api.iterate({ maxItems: 1_000, pageSize, actionType: AuditLogActions.MessageDelete }),
+        )
+        expect(deletions).toHaveLength(logs.filter((log) => log.action === AuditLogActions.MessageDelete).length)
+    }
+    expect(merged).toBeGreaterThan(50)
+})
+
+test.each(modes)("%s still refuses unmerged records out of order without a filter", async (mode) => {
+    const api = await fixture(mode)
+    const client = (api.defaultApi ?? api.native)!
+    api.control.respond = async () => response(["12", "13"])
+    await expect(settle(client.auditLogs.fetchPage("20") as never)).rejects.toMatchObject({ reason: "response" })
 })

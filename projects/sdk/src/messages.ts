@@ -473,28 +473,27 @@ export interface MessageBulkDeletion {
     readonly ids: readonly string[]
 }
 
-/** Choose which existing mentions may notify users when sending, replying or editing.
+/** Choose which existing mentions may notify users when sending or replying, and which mentions an edit stores.
  * All notification categories are disabled unless explicitly enabled. ID arrays are copied by index when the operation starts.
- * These settings allow notifications but do not add mention text or bypass Fluxer's permissions
+ * These settings allow notifications but do not add mention text or bypass Fluxer's permissions.
+ * Whole categories combine freely, such as `{ users: "all", roles: "all" }`. Listed IDs combine only with other listed
+ * IDs: Where Fluxer reads mentions, it refuses a nonempty list together with `everyone: true` or `"all"`, so that
+ * combination fails with reason `input`, constraint `relationship` and path `allowedMentions`, before any request.
+ * Fluxer reads the mention settings of channel and webhook edits, and of a send, reply or webhook send that has content or
+ * replies to a message. Elsewhere, such as a send with only embeds or files, Fluxer ignores the combination, so it is sent
  *
  * @category Messages
  */
 export interface AllowedMentions {
-    /** Permit notifications for textual mentions of these account IDs, at most 100. Omit to permit none.
-     * Where Fluxer reads mentions, it refuses a nonempty list together with `everyone: true`, as `everyone` describes
+    /** Permit notifications for textual mentions of these account IDs, at most 100, or `"all"` for every user mentioned in
+     * the text. Omit to permit none. Use a list when the text can contain mentions written by someone else
      */
-    readonly users?: readonly string[]
-    /** Permit notifications for textual mentions of these role IDs, at most 100. Fluxer's community permissions still apply.
-     * Where Fluxer reads mentions, it refuses a nonempty list together with `everyone: true`, as `everyone` describes
+    readonly users?: readonly string[] | "all"
+    /** Permit notifications for textual mentions of these role IDs, at most 100, or `"all"` for every role mentioned in the
+     * text. Omit to permit none. Fluxer's community permissions still apply
      */
-    readonly roles?: readonly string[]
-    /** Permit @everyone and @here notifications, default false.
-     * Fluxer reads the mention settings of channel and webhook edits, and of a send, reply or webhook send that has content
-     * or replies to a message. There it accepts this only without listed users or roles, so `everyone: true` with a
-     * nonempty `users` or `roles` list fails with reason `input`, constraint `relationship` and path `allowedMentions`,
-     * before any request. Elsewhere, such as a send with only embeds or files, Fluxer ignores
-     * the combination, so it is sent. Empty lists are fine
-     */
+    readonly roles?: readonly string[] | "all"
+    /** Permit @everyone and @here notifications, default false. Combine it with `"all"` or empty lists, not with listed IDs */
     readonly everyone?: boolean
     /** Permit notification of the reply target's author, default false */
     readonly repliedUser?: boolean
@@ -903,7 +902,13 @@ export interface ForwardMessageInput {
  * @category Messages
  */
 export type EditMessageOptions = {
-    /** Mentions permitted to notify during this edit, defaulting to none, including the reply author */
+    /** Which mentions Fluxer stores and highlights in the edited message. Edits never notify anyone.
+     * Omission leaves the setting out of the request. Without new content or embeds, the stored mentions then stay as they
+     * are. With new content or embeds, Fluxer stores every mention in the resulting text that the bot may
+     * use, so a mention that the edit adds is highlighted without a notification. A reply keeps its author mention if it had one.
+     * AllowedMentions.none removes stored mentions and prevents new ones, for example when the text comes from users.
+     * A supplied setting replaces the stored mentions, even on a flags-only edit
+     */
     readonly allowedMentions?: AllowedMentions
     /** Replacement writable flags containing only MessageFlags.SuppressEmbeds and MessageFlags.SuppressNotifications.
      * When editing a message authored by the bot, supplied flags replace Fluxer's sendable flag set and clear
@@ -927,7 +932,7 @@ export type EditMessageOptions = {
  * `content: ""` with the message's current flags. Fluxer may regenerate link previews when text
  * changes. A flags-only edit is accepted. An empty edit and unknown properties are rejected.
  * Each field is read at most once, so the value validated is the value sent.
- * Mention notifications default off for this edit, including notification of the reply author
+ * Edits never notify anyone. Fluxer stores and highlights the mentions in edited text unless allowedMentions limits them
  *
  * @category Messages
  */

@@ -342,10 +342,8 @@ test("projects every published option and change-value shape from a GuildUpdate 
     expect(result.entries[0]!.options).not.toHaveProperty("futureOption")
 })
 
-test("rejects unfiltered, malformed, ambiguous, and non-descending audit-log pages before dispatch or projection", () => {
+test("rejects malformed, ambiguous, and non-descending audit-log pages before dispatch or projection", () => {
     for (const query of [
-        undefined,
-        {},
         { limit: 0, userId: "30" },
         { before: "100", after: "99", userId: "30" },
         { userId: "invalid" },

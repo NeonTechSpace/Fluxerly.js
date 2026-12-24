@@ -807,6 +807,7 @@ export type {
 export type {
     ApiErrorCode,
     ApiErrorDetail,
+    ApiRefusedRecipient,
     ApiProviderCode,
     ApiValidationCode,
     ApiValidationErrorDetail,

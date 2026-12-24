@@ -1526,7 +1526,7 @@ export const bot = defineBot({
         expect(out).toContain("[failure] commands.failed")
         expect(out).toContain("Error: MessageError (message.send.rejected):")
         expect(out).toContain("Hint:")
-        expect(out).toContain("View channel")
+        expect(out).toContain("Send messages")
     })
 
     test("advances simulated clock with :clock +30s and :clock +5m for cooldowns and schedules in both default and effect modes", async () => {

@@ -74,7 +74,9 @@ The `client.on` method returns a subscription. Keep it and call its `close()` me
 <summary>Grouped reactions and emoji matching</summary>
 
 This example handles one added reaction at a time, which is how reactions in a community always arrive. Fluxer groups additions into a `messageReactionAddMany` event only in direct messages, and only when `gateway.flags.debounceMessageReactions` is set. For a time or item limit that handles both forms, use a [reaction collector](/docs/events-and-collectors/#accept-a-confirmation-reaction).
-Collectors match custom emoji by ID, even after a rename. Unicode emoji match the exact text, including skin tone and variation selectors
+Collectors match custom emoji by ID, even after a rename. Unicode emoji match by text, including skin tone, and ignore the invisible variation selector U+FE0F, so `"❤"` and `"❤️"` match the same reactions
+
+Requests do not ignore it. Fluxer stores the two spellings as separate reactions, and its app adds `❤️` with the selector. Adding, removing, clearing and listing reactions name exactly the emoji given, so pass `reaction.emoji` from an event or an entry of `message.reactions` to act on a reaction that already exists
 
 </details>
 

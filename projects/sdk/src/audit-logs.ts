@@ -282,14 +282,17 @@ export interface AuditLogWebhook {
     readonly avatarHash?: string | null
 }
 
-/** One filtered page of administrative records, with public user, token-free webhook and thread details used by that page.
+/** One page of administrative records, with public user, token-free webhook and thread details used by that page.
  * Match an entry's userId against users when Fluxer supplied that account. The related resources describe this page only.
  * They do not update the cache or list every community user, webhook and thread
  *
  * @category Guilds and members
  */
 export interface AuditLogPage {
-    /** Entries in descending entry-ID order for filtered requests. Fluxer names it audit_log_entries */
+    /** Entries from newest to oldest, in descending entry-ID order. Without a filter, a MessageBulkDelete entry that Fluxer
+     * merged from single deletions during this read keeps their place but has a new, higher ID. Fluxer names it
+     * audit_log_entries
+     */
     readonly entries: readonly AuditLogEntry[]
     /** Public user snapshots referenced by this page, without a user-cache write */
     readonly users: readonly User[]
@@ -302,7 +305,7 @@ export interface AuditLogPage {
 }
 
 /**
- * Common settings for one filtered remote audit-log page request
+ * Common settings for one remote audit-log page request
  *
  * @category Guilds and members
  */
@@ -313,34 +316,30 @@ export interface AuditLogQueryBase {
     readonly before?: string
     /** Audit-entry ID for reading newer entries, excluding the entry itself. Cannot be combined with before */
     readonly after?: string
-    /** Acting-user filter. Omit only with actionType: Fluxer rewrites unfiltered message-delete records */
+    /** Acting-user filter. Omit to include every actor */
     readonly userId?: string
-    /** Action filter. Omit only with userId: Fluxer rewrites unfiltered message-delete records */
+    /** Action filter. Omit to include every action category */
     readonly actionType?: AuditLogActionType
 }
 
 /**
- * Choose an actor filter, action filter or both to read the audit log without changing it
+ * Optional actor and action filters for reading the audit log.
+ * Without either filter, Fluxer replaces neighboring MessageDelete records of one actor in one channel with a single
+ * MessageBulkDelete record that carries their count, has a new ID and no longer names a message. Fluxer makes the same
+ * change itself about a minute after a deletion, so an unfiltered read only makes it happen sooner. With a filter, the read
+ * leaves the log unchanged
  *
  * @category Guilds and members
  */
-export type AuditLogFilter =
-    | {
-          /** Only actions recorded for this acting account, identified by decimal user ID */
-          readonly userId: string
-          /** Narrow the actor's records to this AuditLogActions category. Omit to include all their action categories */
-          readonly actionType?: AuditLogActionType
-      }
-    | {
-          /** Narrow this action category to records for one acting account, identified by decimal user ID */
-          readonly userId?: string
-          /** Only records in this AuditLogActions category. Required when no acting-user filter is supplied */
-          readonly actionType: AuditLogActionType
-      }
+export interface AuditLogFilter {
+    /** Only actions recorded for this acting account, identified by decimal user ID. Omit to include every actor */
+    readonly userId?: string
+    /** Only records in this AuditLogActions category. Omit to include every action category */
+    readonly actionType?: AuditLogActionType
+}
 
-/** Read one page of community audit records for an actor, action category or both.
- * At least one filter is required because an unfiltered Fluxer read can change the log.
- * Without either filter, Fluxer can replace individual message-deletion records with a combined record
+/** Read one page of community audit records, optionally for one actor, one action category or both.
+ * Omit the query for the newest 50 records
  * @example
  * ```ts
  * import { AuditLogActions, type Client } from "@neontechspace/fluxerly"
@@ -357,7 +356,7 @@ export type AuditLogFilter =
 export type AuditLogQuery = AuditLogQueryBase & AuditLogFilter
 
 /**
- * Settings for reading filtered audit entries from newest to oldest, with explicit limits
+ * Settings for reading audit entries from newest to oldest, with explicit limits
  *
  * @category Guilds and members
  */
@@ -366,9 +365,11 @@ export interface AuditLogIterationQueryBase extends PaginationQuery {
     readonly before?: string
 }
 
-/** Read filtered audit entries from newest to oldest, bounded by the requested page and item limits.
+/** Read audit entries from newest to oldest, bounded by the requested page and item limits.
  * PaginationQuery requires maxItems. This iterator yields entries, not the related users and webhooks in each page.
- * Filters prevent Fluxer from combining message-deletion records during this read. Other activity can still change the log between pages
+ * Without a filter, Fluxer merges neighboring message deletions while it reads, as AuditLogFilter describes. A merged record
+ * gets a new ID, so a scan can miss one that Fluxer merged beyond the current page. Filter by action to read every deletion.
+ * Other activity can still change the log between pages
  *
  * @category Guilds and members
  */

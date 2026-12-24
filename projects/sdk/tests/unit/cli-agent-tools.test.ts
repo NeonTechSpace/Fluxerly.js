@@ -268,7 +268,8 @@ test("invite --from adds SendPolls only for poll payloads on sends and replies",
         // reply({ poll })
     `,
     )
-    expect(inspectBotPermissions(file)).toMatchObject({ bits: guarded })
+    // Ending a poll reads the message, which Fluxer hides from a bot without Read Message History
+    expect(inspectBotPermissions(file)).toMatchObject({ bits: guarded | Permissions.ReadMessageHistory })
 })
 
 test("fluxerly invite --from ignores strings, templates and regexes while handling control-flow regexes and regexes inside defineCapabilities", () => {

@@ -16,18 +16,18 @@ import type { RequestOptions } from "#sdk/client"
  */
 export interface AuditLogs {
     /**
-     * Fetch one filtered audit page with referenced users and webhook metadata that excludes tokens.
-     * Supply cursors and filters in AuditLogQuery.
+     * Fetch one audit page with referenced users and webhook metadata that excludes tokens.
+     * Supply optional cursors and filters in AuditLogQuery. Without a filter, Fluxer can merge neighboring message deletions into one record.
      * A deletion duration that cannot be represented as safe integer milliseconds fails with reason response, without returning a partial page.
      * The returned page is frozen and remains in memory while the caller retains it
      */
     fetchPage(
         guildId: string,
-        query: AuditLogQuery,
+        query?: AuditLogQuery,
         options?: RequestOptions,
     ): Effect.Effect<AuditLogPage, GuildOperationFailure>
     /**
-     * Read filtered audit entries newest first, buffering one page and never prefetching.
+     * Read audit entries newest first, buffering one page and never prefetching.
      * The maxItems option is required.
      * The pageSize option defaults to 50 and accepts 1–100, maxPages defaults to the pages maxItems needs at pageSize plus 100, and timeoutMs applies to each page.
      * An empty page or maxItems ends the scan, not a short page.

@@ -52,8 +52,11 @@ describe("timestamp boundaries share the grammar and preserve accepted values", 
             expect(query, value).not.toBeInstanceOf(InputValidationFailure)
             expect((query as Exclude<typeof query, InputValidationFailure>).params.get("before")).toBe(value)
         }
+        // Fluxer reads this cursor with Date, so it takes more forms than the shared grammar
         for (const value of rejected)
-            expect(encodePinsQuery("30", { before: value }), value).toBeInstanceOf(InputValidationFailure)
+            expect(encodePinsQuery("30", { before: value }) instanceof InputValidationFailure, value).toBe(
+                Number.isNaN(new Date(value).getTime()),
+            )
     })
 
     test("guild history cutoffs", () => {

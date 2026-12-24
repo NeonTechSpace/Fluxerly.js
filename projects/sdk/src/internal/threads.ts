@@ -36,7 +36,7 @@ import { decodeThread, decodeThreadList, decodeThreadMember } from "./channel-de
 import { decodeMember } from "./guilds.js"
 import { count, fieldsOnce, inputId, inputIds, integerInRange, record, snapshotArray } from "./decode/primitives.js"
 import { rejectCheck } from "./decode/trace.js"
-import { timestamp } from "./decode/timestamp.js"
+import { looseTimestamp } from "./decode/timestamp.js"
 import { suspendInput } from "./defects.js"
 import { validateRequestOptions } from "./request-options.js"
 import { normalizedText } from "./field-text.js"
@@ -401,13 +401,16 @@ export function threadArchived(
     const suppliedBefore = field("before")
     // A joinedPrivate cursor is a thread ID, so it is trimmed. A timestamp cursor is sent as given
     const before = scope === "joinedPrivate" && suppliedBefore !== undefined ? inputId(suppliedBefore) : suppliedBefore
-    if (suppliedBefore !== undefined && (scope === "joinedPrivate" ? before === undefined : !timestamp(suppliedBefore)))
+    if (
+        suppliedBefore !== undefined &&
+        (scope === "joinedPrivate" ? before === undefined : !looseTimestamp(suppliedBefore))
+    )
         return inputValidationFailure(
             "query.before",
             "format",
             scope === "joinedPrivate"
                 ? 'Archived thread cursor must be a decimal thread ID for scope "joinedPrivate"'
-                : "Archived thread cursor must be an ISO 8601 timestamp with a timezone",
+                : "Archived thread cursor must be an ISO 8601 timestamp with seconds, such as 2026-01-01T00:00:00Z",
         )
     const params = new URLSearchParams({ limit: String(limit) })
     if (before !== undefined) params.set("before", before as string)

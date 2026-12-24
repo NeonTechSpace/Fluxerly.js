@@ -7,10 +7,11 @@ import {
 } from "./errors.js"
 import type { InputValidationDetail } from "./input-validation.js"
 import type { PermissionName } from "./helpers.js"
-import { record } from "#sdk/internal/decode/primitives"
+import { identifier, record } from "#sdk/internal/decode/primitives"
 import { permissionLabel as label } from "#sdk/internal/permission-labels"
 import {
     permissionRequirement,
+    refusablePermissions,
     requiredPermissionsHint,
     threadSend,
     type PermissionRequirement,
@@ -238,6 +239,20 @@ export const apiErrorMappings = {
     RESOURCE_LOCKED: {
         code: "resourceLocked",
         explanation: "Fluxer has temporarily locked the requested resource",
+    },
+    // Fluxer checks the caller's address before every route except discovery, bots included
+    // (fluxer_api/src/api/middleware/IpBanMiddleware.ts:401-418 at dceea4e2)
+    GLOBAL_IP_BANNED: {
+        code: "networkBlocked",
+        explanation: "This Fluxer instance has banned the IP address the request came from",
+    },
+    GLOBAL_IP_TEMPORARILY_BANNED: {
+        code: "networkBlocked",
+        explanation: "This Fluxer instance has temporarily banned the IP address the request came from",
+    },
+    GLOBAL_NETWORK_NOT_ALLOWED: {
+        code: "networkBlocked",
+        explanation: "This Fluxer instance does not accept requests from the network the request came from",
     },
     ACCESS_DENIED: { code: "accessDenied", explanation: "Fluxer denied this request" },
     BAD_REQUEST: {
@@ -696,6 +711,7 @@ export type ApiErrorCode =
     | "botIsPrivate"
     | "notBotApplication"
     | "resourceLocked"
+    | "networkBlocked"
     | "accessDenied"
     | "badRequest"
     | "conflict"
@@ -852,6 +868,9 @@ export type ApiProviderCode =
     | "BOT_IS_PRIVATE"
     | "NOT_A_BOT_APPLICATION"
     | "RESOURCE_LOCKED"
+    | "GLOBAL_IP_BANNED"
+    | "GLOBAL_IP_TEMPORARILY_BANNED"
+    | "GLOBAL_NETWORK_NOT_ALLOWED"
     | "ACCESS_DENIED"
     | "BAD_REQUEST"
     | "CONFLICT"
@@ -1069,11 +1088,15 @@ export interface ApiValidationErrorDetail {
  * If the SDK does not recognize the server code, apiError is null rather than containing unreviewed text, and the
  * error's details.providerCode names the unrecognized code when it is an uppercase code of at most 64 characters.
  * For form errors, validationErrors contains at most 32 validation codes with their field paths, without messages or rejected values.
- * These details never contain the response body, localized message, rejected value or private caller data.
+ * For a reached limit, limit carries Fluxer's number, and for a refused group conversation, refusedRecipients names each
+ * refused account with the reason.
+ * These details never contain the response body, localized message, rejected form value or private caller data.
  * Responses from presigned upload destinations do not receive this classification
  *
- * For code missingPermissions, the operation error's details.requiredPermissions lists the permissions that Fluxer
- * checks for the failed operation, as keys of Permissions such as ViewChannel, and the error's hint names them.
+ * For code missingPermissions, the operation error's details.requiredPermissions lists the permissions whose absence
+ * Fluxer answers this way for the failed operation, as keys of Permissions such as SendMessages, and the error's hint
+ * names them. A bot without View channel gets UNKNOWN_CHANNEL (HTTP 404) instead, and one without Read message history
+ * gets UNKNOWN_MESSAGE (HTTP 404), so those two are usually not listed.
  * Fluxer does not report which one is missing, so the bot may already have some of them. The list covers the
  * operation's usual path, and the hint adds other checks behind the same rejection, such as role hierarchy or a
  * permission that only some inputs need. Other rejections, rest.request and operations whose checks depend on data the
@@ -1105,6 +1128,31 @@ export interface ApiErrorDetail {
      * messages or rejected values
      */
     readonly validationErrors?: readonly ApiValidationErrorDetail[]
+    /**
+     * The limit that Fluxer applied, such as 250 roles for MAX_GUILD_ROLES. Present only when Fluxer sends the number,
+     * which it does for roles, invites, webhooks, badges, forum tags, active and pinned threads, thread members,
+     * self-assigned roles and group conversations
+     */
+    readonly limit?: number
+    /**
+     * The accounts Fluxer refused for a group conversation and why, at most 100. Present only for
+     * GROUP_DM_RECIPIENTS_NOT_ADDABLE. Open the conversation again without them to include everyone else
+     */
+    readonly refusedRecipients?: readonly ApiRefusedRecipient[]
+}
+
+/** One account that Fluxer refused as a member of a group conversation
+ *
+ * @category Errors
+ */
+export interface ApiRefusedRecipient {
+    /** Decimal account ID from the request */
+    readonly userId: string
+    /**
+     * Why Fluxer refused it: The account does not exist, a block stands between the two accounts, they are not friends,
+     * or the account does not allow being added. Absent for a reason this SDK version does not know
+     */
+    readonly reason?: "unknownUser" | "blocked" | "notFriends" | "groupDmAddDisabled"
 }
 
 /** Shape of a Fluxer error code that is safe to keep even when this SDK version does not describe it */
@@ -1146,11 +1194,56 @@ function validationDetails(value: unknown): readonly ApiValidationErrorDetail[] 
     return Object.freeze(details)
 }
 
+/** The response field that carries the applied limit, by error code
+ * (fluxer_common/js/fluxer-errors/src/domains at dceea4e2, the Max*Error classes with a data object)
+ */
+const limitFields: Readonly<Record<string, string>> = {
+    MAX_ACTIVE_THREADS: "max_active_threads",
+    MAX_BADGES: "max_badges",
+    MAX_FORUM_TAGS: "max_forum_tags",
+    MAX_GROUP_DMS: "max_group_dms",
+    MAX_GROUP_DM_RECIPIENTS: "max_recipients",
+    MAX_GUILD_ROLES: "max_guild_roles",
+    MAX_INVITES: "max_guild_invites",
+    MAX_PINNED_THREADS_IN_FORUM: "max_pinned_threads",
+    MAX_SELF_ASSIGNED_ROLES: "max_roles",
+    MAX_THREAD_MEMBERS: "max_thread_members",
+    MAX_WEBHOOKS_PER_CHANNEL: "max_webhooks_per_channel",
+    MAX_WEBHOOKS_PER_GUILD: "max_webhooks_per_guild",
+}
+
+function appliedLimit(body: Record<string, unknown>, code: string): number | undefined {
+    const value = Object.hasOwn(limitFields, code) ? body[limitFields[code]!] : undefined
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/** Fluxer's reasons (fluxer_common/js/fluxer-errors/src/domains/channel/GroupDmRecipientsNotAddableError.ts:6 at dceea4e2) */
+const recipientReasons = new Map<unknown, NonNullable<ApiRefusedRecipient["reason"]>>([
+    ["unknown_user", "unknownUser"],
+    ["blocked", "blocked"],
+    ["not_friends", "notFriends"],
+    ["group_dm_add_disabled", "groupDmAddDisabled"],
+])
+
+function refusedRecipients(value: unknown): readonly ApiRefusedRecipient[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    const refused: ApiRefusedRecipient[] = []
+    for (const item of value.slice(0, 100)) {
+        if (!record(item) || !identifier(item.user_id)) continue
+        const reason = recipientReasons.get(item.reason)
+        refused.push(Object.freeze({ userId: item.user_id, ...(reason === undefined ? {} : { reason }) }))
+    }
+    return Object.freeze(refused)
+}
+
 /** Return frozen, SDK-written details only for recognized Fluxer response codes. Return null for unknown codes */
 export function apiErrorDetail(body: unknown): ApiErrorDetail | null {
     if (!record(body) || typeof body.code !== "string") return null
     if (!Object.hasOwn(apiErrorMappings, body.code)) return null
     const mapped = apiErrorMappings[body.code as keyof typeof apiErrorMappings]
+    const limit = appliedLimit(body, body.code)
+    const recipients =
+        body.code === "GROUP_DM_RECIPIENTS_NOT_ADDABLE" ? refusedRecipients(body.unaddable_recipients) : undefined
     const detail = {
         code: mapped.code,
         providerCode: body.code,
@@ -1158,6 +1251,8 @@ export function apiErrorDetail(body: unknown): ApiErrorDetail | null {
         ...(body.code === "INVALID_FORM_BODY" || body.code === "VALIDATION_ERROR"
             ? { validationErrors: validationDetails(body.errors) }
             : {}),
+        ...(limit === undefined ? {} : { limit }),
+        ...(recipients === undefined ? {} : { refusedRecipients: recipients }),
     }
     return Object.freeze(detail) as ApiErrorDetail
 }
@@ -1244,7 +1339,8 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     cannotEditOtherUserMessage: "Only messages that the bot sent can be edited",
     twoFactorRequired: "The application owner's account needs two-factor authentication enabled for this operation",
     slowmodeRateLimited: "Wait for the channel's slowmode interval before sending again",
-    resourceLimit: "Remove unused items before creating more. Fluxer sets this limit",
+    resourceLimit:
+        "Remove unused items before creating more. Fluxer sets this limit, and apiError.limit holds the number when Fluxer sent it",
     missingOAuthScope: "Request the missing scope when the user authorizes the application",
     fileSizeTooLarge:
         "Send a smaller file, compress it or split it into separate uploads. Fluxer rejected the file before applying the request",
@@ -1309,6 +1405,8 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     conflict: "Fetch the resource's current state and reconcile it before repeating the change",
     gone: "This resource is permanently gone, so retrying does not help",
     notImplemented: "This Fluxer server does not implement this operation, so retrying does not help",
+    networkBlocked:
+        "The host's public IP address is blocked, not the bot, so its permissions and token are not the cause. Run it from another network, or ask the instance's administrator to lift the block. A temporary ban ends by itself",
     accessDenied: "Check the bot's permissions, role position and access to this resource",
     forbidden: "Check the bot's permissions, role position and account eligibility for this resource",
     rateLimited: "The request was rate-limited. Wait before retrying",
@@ -1321,7 +1419,8 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     generalError: "Check the request parameters and resource state before retrying",
     groupDmMatureContentIneligible:
         "Remove nsfw or check whether this group direct message qualifies for age-restricted content",
-    groupDmRecipientsNotAddable: "Check that each recipient ID belongs to an eligible account that can join the group",
+    groupDmRecipientsNotAddable:
+        "Open the group again without the refused accounts. The error's apiError.refusedRecipients lists each one with the reason",
     guildTemplateInvalid: "Check the community template data before trying again",
     invalidChannelTypeForCall: "Use a voice or private conversation channel that supports calls",
     invalidPermissionsInteger: "Supply a valid integer permission bitfield",
@@ -1395,6 +1494,12 @@ export type RequestCredential = "bot" | "webhook" | "oauthClient" | "oauthUser"
 /** The fix when Fluxer refuses a token-authenticated webhook request for a missing permission */
 const webhookMessageHint = "Use a message this webhook sent. A webhook can only read, edit or delete its own messages"
 
+/** Fluxer hides messages from a bot without Read Message History behind the same answer as a deleted message
+ * (fluxer_api/src/api/channel/services/interaction/MessageInteractionGuards.ts:17-28 at dceea4e2)
+ */
+const unknownMessageHint = /* @__PURE__ */ (() =>
+    `Check the message and channel IDs, and that the bot's role has ${label("ReadMessageHistory")} in this channel. Without it, Fluxer answers replies, reactions and message reads like this, even for a message that exists. The message may also be deleted`)()
+
 /** Suggested fixes for a rejected credential other than the bot token */
 const credentialHints: Readonly<Record<Exclude<RequestCredential, "bot">, string>> = {
     webhook: "Check the webhook ID and token, or recreate the webhook and use its new token",
@@ -1414,7 +1519,7 @@ export type RequestAction =
 
 /** Missing-permission fixes for actions whose needs are known */
 const missingPermissionHints: Readonly<Record<Exclude<RequestAction, "other">, string>> = /* @__PURE__ */ (() => ({
-    message: `Grant the bot's role ${label("ViewChannel")} and ${label("SendMessages")} in this channel, plus ${label("EmbedLinks")} or ${label("AttachFiles")} when the message has them, in the community settings or the channel's permission overrides. ${threadSend}`,
+    message: `Grant the bot's role ${label("SendMessages")} in this channel, plus ${label("EmbedLinks")} or ${label("AttachFiles")} when the message has them, in the community settings or the channel's permission overrides. ${threadSend}`,
     moderation:
         "Grant the bot's role the permission this operation needs in the community settings, and move the bot's highest role above the highest role of the member it acts on",
     // Fluxer compares the bot's highest role with the role granted or removed, not with the member's roles
@@ -1501,6 +1606,7 @@ export function apiErrorHint(
     // while Fluxer at 303b2e973f returns 404 UNKNOWN_MESSAGE instead
     if (credential === "webhook" && apiError?.code === "missingPermissions") return webhookMessageHint
     if (apiError?.code === "missingPermissions" && action !== "other") return missingPermissionHints[action]
+    if (credential === "bot" && apiError?.providerCode === "UNKNOWN_MESSAGE") return unknownMessageHint
     if (apiError?.code === "invalidFormBody" && (apiError.validationErrors?.length ?? 0) === 0)
         return "Check the request fields against Fluxer's constraints, because Fluxer rejected the form body without naming individual fields"
     const waited = retryAfterHint(apiError, status, retryAfterMs)
@@ -1822,7 +1928,9 @@ export function operationErrorSettings(
             read: fields.read || undefined,
             streamUsed: fields.streamUsed || undefined,
             uploadSlotsBusy: fields.uploadSlotsBusy || undefined,
-            requiredPermissions: local?.requiredPermissions ?? requirement?.permissions,
+            requiredPermissions:
+                local?.requiredPermissions ??
+                (requirement === undefined ? undefined : refusablePermissions(requirement)),
         }),
     }
 }

@@ -1204,9 +1204,13 @@ export interface EventMap<out M extends MessageCore = Message> extends GuildLife
     readonly directMessageRecipientRemove: import("./users.js").DirectMessageRecipientChange
     /** A visible community channel's webhook collection changed, without webhook details, tokens, cache writes or automatic requests */
     readonly webhooksUpdate: WebhooksUpdate
-    /** Invite metadata supplied when an invite was created. Its code and URL grant access, so keep them out of diagnostics and public logs */
+    /** Invite metadata supplied when an invite was created. Fluxer sends it only to a bot with Manage Channels in the invite's
+     * channel. Its code and URL grant access, so keep them out of diagnostics and public logs
+     */
     readonly inviteCreate: InviteMetadata
-    /** A deleted invite's code and any destination IDs Fluxer still supplied, without reconstructing its old settings */
+    /** A deleted invite's code and any destination IDs Fluxer still supplied, without reconstructing its old settings.
+     * Fluxer sends it only to a bot with Manage Channels in the invite's channel
+     */
     readonly inviteDelete: InviteDeleteEvent
     /** A newly recorded community audit entry, requiring VIEW_AUDIT_LOG. Its reason, options and changes are not safe diagnostic text */
     readonly guildAuditLogEntryCreate: GuildAuditLogEntryCreate
@@ -1219,10 +1223,12 @@ export interface EventMap<out M extends MessageCore = Message> extends GuildLife
      */
     readonly guildStickersUpdate: GuildStickersUpdate
     /** A ban was recorded for these community and account IDs, without full ban details or proof that member removal finished.
+     * Fluxer sends it only to a bot with Ban Members.
      * Evicts the enabled member cache entry
      */
     readonly guildBanAdd: MemberReference
     /** An explicit ban removal, not proof of rejoining. A ban expiring automatically may not emit this event.
+     * Fluxer sends it only to a bot with Ban Members.
      * Evicts the enabled member cache entry
      */
     readonly guildBanRemove: MemberReference

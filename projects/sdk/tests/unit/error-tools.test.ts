@@ -227,7 +227,7 @@ test("requiredPermissions reads frozen permission names from SDK errors and Effe
     const guildPerms = errors.requiredPermissions(guildError)
     expect(guildPerms).toEqual(["ManageRoles"])
     expect(Object.isFrozen(guildPerms)).toBe(true)
-    expect(errors.requiredPermissions(channelError)).toEqual(["ViewChannel", "ManageChannels"])
+    expect(errors.requiredPermissions(channelError)).toEqual(["ManageChannels"])
 
     const fail = (error: unknown) => Cause.makeFailReason(error)
     expect(errors.requiredPermissions(Cause.fail(guildError))).toEqual(["ManageRoles"])
@@ -235,7 +235,7 @@ test("requiredPermissions reads frozen permission names from SDK errors and Effe
         errors.requiredPermissions(
             Cause.fromReasons([fail(new Error("application")), fail(channelError), Cause.makeDieReason(guildError)]),
         ),
-    ).toEqual(["ViewChannel", "ManageChannels"])
+    ).toEqual(["ManageChannels"])
     expect(errors.requiredPermissions(Cause.die(guildError))).toBeUndefined()
     expect(errors.requiredPermissions(Cause.fromReasons([]))).toBeUndefined()
 

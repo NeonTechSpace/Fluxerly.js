@@ -575,14 +575,12 @@ test.each(modes)(
                 method: "PATCH",
                 json: {
                     attachments: [{ id: attachment.id, title: "Edited title", description: null }],
-                    allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
                 },
             },
             {
                 method: "PATCH",
                 json: {
                     attachments: [{ id: attachment.id, title: null, description: "Edited description" }],
-                    allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
                 },
             },
         ])

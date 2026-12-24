@@ -477,6 +477,7 @@ describe("1008.1.0 P1-Edge: OAuth token lengths, case-insensitive bearer, option
         ]) {
             const oauth = createEdgeOAuthClient({
                 clientId: "100",
+                clientSecret: "sec",
                 fetch: async () => Response.json(payload),
             })
             const res = await oauth.refreshToken("ref_tok")
@@ -497,6 +498,7 @@ describe("1008.1.0 P1-Edge: OAuth token lengths, case-insensitive bearer, option
         ]) {
             const oauth = createEdgeOAuthClient({
                 clientId: "100",
+                clientSecret: "sec",
                 fetch: async () => Response.json(badPayload),
             })
             expect(await oauth.refreshToken("ref_tok")).toMatchObject({ ok: false, code: "invalid_response" })

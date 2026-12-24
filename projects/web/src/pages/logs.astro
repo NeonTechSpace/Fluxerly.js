@@ -41,8 +41,8 @@ const accent = "violet"
     <Scene id="permissions" step={3} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Rejections in the Docs">
         <Fragment slot="title">Check Channel Permissions</Fragment>
         <Fragment slot="text">
-            <p>A reply failed with HTTP 403. Fluxer reports a missing permission without naming which one, so <code class="inline-code">requiredPermissions</code> lists the permissions the operation needs</p>
-            <p>For a plain reply in a regular channel, check View channel and Send messages on the bot’s role and in the channel overrides</p>
+            <p>A reply failed with HTTP 403. Fluxer reports a missing permission without naming which one, so <code class="inline-code">requiredPermissions</code> lists the permissions that can cause the refusal</p>
+            <p>For a plain reply in a regular channel, check Send messages on the bot’s role and in the channel overrides</p>
         </Fragment>
         <LogPanel log={failedReply} label="The log record of a reply without permission" />
     </Scene>

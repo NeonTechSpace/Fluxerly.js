@@ -80,7 +80,9 @@ export interface EmbedInput {
      * For hexadecimal text, use `colors.parse` or `EmbedBuilder.color`
      */
     readonly color?: number | string
-    /** Time shown with the embed, an ISO 8601 string with a timezone such as `new Date().toISOString()`.
+    /** Time shown with the embed, an ISO 8601 string with seconds such as `new Date().toISOString()`.
+     * The offset is Z, ±hh:mm or ±hhmm. Fluxer reads a string without one in the server's own timezone, so include it. For
+     * a Date or Unix epoch milliseconds, use `EmbedBuilder.timestamp`.
      * Invalid calendar dates are rejected locally. In a webhook message edit, an empty string counts as absent
      */
     readonly timestamp?: string

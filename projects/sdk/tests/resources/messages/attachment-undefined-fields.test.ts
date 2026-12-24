@@ -263,7 +263,6 @@ test.each(modes)("%s messages.edit accepts retained attachment with explicit und
     expect(edited.requests().map((request) => request.body)).toEqual([
         {
             content: "updated",
-            allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
             attachments: [{ id: "40", title: "Kept" }],
         },
     ])

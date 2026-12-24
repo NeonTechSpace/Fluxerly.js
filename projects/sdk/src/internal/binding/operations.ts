@@ -652,7 +652,7 @@ function defineOperations<M extends MessageCore>() {
             ),
         },
         auditLogs: {
-            fetchPage: op(2, (owner: Owner, guildId: string, query: AuditLogQuery, options?: RequestOptions) =>
+            fetchPage: op(2, (owner: Owner, guildId: string, query?: AuditLogQuery, options?: RequestOptions) =>
                 owner.guild("auditLogs.fetchPage", () => auditLogPage(guildId, query), options),
             ),
             iterate: page(2, (owner: Owner, guildId: string, query: AuditLogIterationQuery, options?: RequestOptions) =>

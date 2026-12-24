@@ -63,7 +63,7 @@ const accent = "violet"
         <Fragment slot="title">Read a Rejected Reply</Fragment>
         <Fragment slot="text">
             <p>The log shows which message triggered the handler and why Fluxer refused the reply. Here the permission hint points to the bot’s role and the channel overrides</p>
-            <p>Check both View channel and Send messages. Fluxer does not say which permission was missing</p>
+            <p>Check Send messages. A channel the bot cannot view fails differently, as an unknown channel</p>
         </Fragment>
         <LogPanel log={failedReply} label="The log record of a reply without permission" />
     </Scene>

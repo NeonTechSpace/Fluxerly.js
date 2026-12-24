@@ -470,7 +470,8 @@ try {
         assert.equal(clearedReadback.content ?? "", "")
         assert.equal(clearedReadback.embeds?.[0]?.title, keptTitle)
         report(stage)
-        // Only the sandbox bot is eligible for a mention. A flags-only SDK edit explicitly selects none
+        // Only the sandbox bot is eligible for a mention. An edit that does not set allowedMentions keeps it, and an empty
+        // selection removes it (MessageSendService.ts:1400-1433 at dceea4e2)
         stage = "webhook_message_edit_mentions"
         const mentioned = await value(
             hook.editMessage(sent.id, { content: `<@${botId}>`, allowedMentions: { users: [botId] } }),
@@ -479,7 +480,12 @@ try {
             mentioned.mentions.map((user) => user.id),
             [botId],
         )
-        const unmentioned = await value(hook.editMessage(sent.id, { flags: 0 }))
+        const kept = await value(hook.editMessage(sent.id, { flags: 0 }))
+        assert.deepEqual(
+            kept.mentions.map((user) => user.id),
+            [botId],
+        )
+        const unmentioned = await value(hook.editMessage(sent.id, { flags: 0, allowedMentions: {} }))
         assert.deepEqual(unmentioned.mentions, [])
         report(stage)
         // Fluxer accepts null content on webhook sends and edits, a padded nonce it trims and a null attachment title,

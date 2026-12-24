@@ -353,6 +353,40 @@ describe("createEdgeOAuthClient", () => {
         expect(requests[3]!.auth).toBe("Bearer acc_123")
     })
 
+    // Fluxer refuses a token request without the secret with a bare invalid_client
+    // (fluxer_api/src/api/oauth/OAuth2Service.ts:273-279 at dceea4e2)
+    // Fails on the old code: The three requests were sent and failed on the server
+    test("token requests without a client secret fail before any request, while other methods still work", async () => {
+        const calls: string[] = []
+        const client = createEdgeOAuthClient({
+            clientId: "100",
+            fetch: async (url) => {
+                calls.push(String(url))
+                return Response.json([])
+            },
+        })
+        const exchange = { code: "c", redirectUri: "https://example.com/cb", codeVerifier: "a".repeat(43) }
+        for (const result of [
+            await client.exchangeCode(exchange),
+            await client.refreshToken("refresh"),
+            await client.revokeToken({ token: "refresh" }),
+        ]) {
+            expect(result).toMatchObject({ ok: false, code: "invalid_input", status: 0 })
+            expect(result.ok ? "" : result.message).toContain("clientSecret")
+        }
+        expect(calls).toEqual([])
+        const { challenge } = client.createPkce()
+        const url = client.authorizeUrl({
+            redirectUri: "https://example.com/cb",
+            scopes: ["identify"],
+            state: client.createState(),
+            codeChallenge: challenge,
+        })
+        expect(new URL(url).searchParams.get("client_id")).toBe("100")
+        expect(await client.fetchCurrentUserGuilds("access")).toMatchObject({ ok: true, data: [] })
+        expect(calls).toHaveLength(1)
+    })
+
     test("fetchCurrentUserGuilds decodes Fluxer owner_id without boolean owner and rejects malformed owner_id", async () => {
         const validClient = createEdgeOAuthClient({
             clientId: "100",
@@ -567,10 +601,7 @@ describe("createEdgeWebhookClient and fromUrl", () => {
             allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
             embeds: [{ title: "Status", footer: { text: "Footer" } }],
         })
-        expect(calls[3]!.body).toMatchObject({
-            flags: 0,
-            allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
-        })
+        expect(calls[3]!.body).toEqual({ content: "Updated", flags: 0 })
         expect(() => createEdgeWebhookClient.fromUrl("http://insecure.example/api/webhooks/1/tok")).toThrow(
             ConfigurationError,
         )

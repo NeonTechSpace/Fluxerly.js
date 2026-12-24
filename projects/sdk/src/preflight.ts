@@ -43,7 +43,10 @@ export interface FeatureCapability {
     readonly description?: string
     /** Community-wide permissions required whenever this feature is active */
     readonly permissions: readonly PermissionName[]
-    /** Channel-scoped permissions required in each channel targeted by this feature */
+    /** Channel-scoped permissions required in each channel targeted by this feature.
+     * A feature that targets no channels is checked against every channel of the snapshot in `evaluatePreflight`, and in
+     * `preflightGuild` and `preflightGuildEffect` only with `fetchAllChannels: true`
+     */
     readonly channelPermissions?: readonly PermissionName[]
     /** Optional decimal role IDs this feature manages, requiring ManageRoles and hierarchy rank above each role */
     readonly managedRoleIds?: readonly string[]
@@ -389,8 +392,9 @@ export interface PreflightGuildOptions extends EvaluatePreflightOptions, Request
     /** Optional explicit bot user ID to fetch via `members.fetch` instead of `members.fetchSelf` */
     readonly botUserId?: string
     /**
-     * Fetch all visible guild channels via `channels.fetchAll` when active features require channel checks without
-     * naming explicit channel IDs. Defaults to false
+     * Fetch all visible guild channels via `channels.fetchAll`, and check features that require channel permissions
+     * without targeting any channel in each of them. Defaults to false, which leaves the channel permissions of such a
+     * feature unchecked, whatever channels other features target
      */
     readonly fetchAllChannels?: boolean
     /** Optional cancellation signal for default-API fetches */
@@ -697,7 +701,8 @@ interface ChannelAuditContext {
     readonly validatedRoles: ReadonlyMap<string, ValidatedPermissionRole>
     readonly isOwnerOrAdmin: boolean
     readonly channelsById: ReadonlyMap<string, GuildChannel>
-    readonly allChannels: readonly GuildChannel[]
+    /** Channels that stand in for the targets of a feature that names none, empty when they were not asked for */
+    readonly everyChannel: readonly GuildChannel[]
     readonly problems: PreflightProblem[]
     readonly allMissing: Set<PermissionName>
 }
@@ -863,8 +868,8 @@ function evaluateActiveFeature(input: {
         }
         return
     }
-    if (channelCtx.allChannels.length > 0) {
-        for (const channel of channelCtx.allChannels) {
+    if (channelCtx.everyChannel.length > 0) {
+        for (const channel of channelCtx.everyChannel) {
             if (channel.guildId === guildId) evaluateFeatureChannel(channelCtx, featureName, feature, channel)
         }
         return
@@ -895,6 +900,16 @@ function evaluateActiveFeature(input: {
 export function evaluatePreflight<
     F extends Readonly<Record<string, FeatureCapability>> = Readonly<Record<string, FeatureCapability>>,
 >(snapshot: PreflightSnapshot, manifest: CapabilityManifest<F>, options?: EvaluatePreflightOptions): PreflightReport {
+    return evaluateSnapshot(snapshot, manifest, options, true)
+}
+
+/** Without checkEveryChannel, the snapshot holds only channels that features target, so a feature without targets skips them */
+function evaluateSnapshot<F extends Readonly<Record<string, FeatureCapability>>>(
+    snapshot: PreflightSnapshot,
+    manifest: CapabilityManifest<F>,
+    options: EvaluatePreflightOptions | undefined,
+    checkEveryChannel: boolean,
+): PreflightReport {
     const normalized = defineCapabilities(manifest)
     if (!record(snapshot)) throw new ConfigurationError("configuration", "Preflight snapshot must be an object")
     const { guild, botMember, roles } = snapshot
@@ -971,7 +986,7 @@ export function evaluatePreflight<
         validatedRoles,
         isOwnerOrAdmin,
         channelsById,
-        allChannels,
+        everyChannel: checkEveryChannel ? allChannels : [],
         problems,
         allMissing,
     }
@@ -1203,7 +1218,7 @@ export function preflightGuild<
             }
 
             try {
-                const report = evaluatePreflight(
+                const report = evaluateSnapshot(
                     {
                         guild: guildRes.value,
                         botMember: botMemberRes.value,
@@ -1216,6 +1231,7 @@ export function preflightGuild<
                         ...(managedRoleIds === undefined ? {} : { managedRoleIds }),
                         ...(options?.channelTargets === undefined ? {} : { channelTargets: options.channelTargets }),
                     },
+                    options?.fetchAllChannels === true && client.channels?.fetchAll !== undefined,
                 )
                 return ok(report)
             } catch (error) {
@@ -1279,7 +1295,7 @@ export function preflightGuildEffect<
                   })
 
         try {
-            return evaluatePreflight(
+            return evaluateSnapshot(
                 {
                     guild,
                     botMember,
@@ -1292,6 +1308,7 @@ export function preflightGuildEffect<
                     ...(managedRoleIds === undefined ? {} : { managedRoleIds }),
                     ...(options?.channelTargets === undefined ? {} : { channelTargets: options.channelTargets }),
                 },
+                options?.fetchAllChannels === true && client.channels?.fetchAll !== undefined,
             )
         } catch (error) {
             if (error instanceof ConfigurationError) return yield* Effect.fail(error)

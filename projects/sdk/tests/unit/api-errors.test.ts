@@ -510,7 +510,7 @@ test("a refused channel edit names the thread permission too", () => {
     })
     expect(error.hint).toContain("Manage threads")
     expect(error.hint).toContain("threads.edit")
-    expect(error.details.requiredPermissions).toEqual(["ViewChannel", "ManageChannels"])
+    expect(error.details.requiredPermissions).toEqual(["ManageChannels"])
 })
 
 test("a refused channel deletion names the thread permission too", () => {
@@ -523,5 +523,61 @@ test("a refused channel deletion names the thread permission too", () => {
     })
     expect(error.hint).toContain("Manage threads")
     // The listed permissions stay those of an ordinary channel
-    expect(error.details.requiredPermissions).toEqual(["ViewChannel", "ManageChannels"])
+    expect(error.details.requiredPermissions).toEqual(["ManageChannels"])
+})
+
+// Field names from the Max*Error classes with a data object in fluxer_common/js/fluxer-errors/src/domains at dceea4e2
+// Fails on the old code: Every number was dropped
+test("keeps the limit Fluxer applied, and nothing that is not a whole number", () => {
+    for (const [code, field] of [
+        ["MAX_GUILD_ROLES", "max_guild_roles"],
+        ["MAX_INVITES", "max_guild_invites"],
+        ["MAX_WEBHOOKS_PER_CHANNEL", "max_webhooks_per_channel"],
+        ["MAX_WEBHOOKS_PER_GUILD", "max_webhooks_per_guild"],
+        ["MAX_BADGES", "max_badges"],
+        ["MAX_FORUM_TAGS", "max_forum_tags"],
+        ["MAX_ACTIVE_THREADS", "max_active_threads"],
+        ["MAX_PINNED_THREADS_IN_FORUM", "max_pinned_threads"],
+        ["MAX_THREAD_MEMBERS", "max_thread_members"],
+        ["MAX_SELF_ASSIGNED_ROLES", "max_roles"],
+        ["MAX_GROUP_DMS", "max_group_dms"],
+        ["MAX_GROUP_DM_RECIPIENTS", "max_recipients"],
+    ] as const) {
+        expect(apiErrorDetail({ code, [field]: 250 }), code).toMatchObject({ providerCode: code, limit: 250 })
+        for (const value of [undefined, null, "250", -1, 1.5, Number.NaN, { count: 250 }])
+            expect(apiErrorDetail({ code, [field]: value }), code).not.toHaveProperty("limit")
+    }
+    // Fluxer sends no number with these, and a field that belongs to another code is ignored
+    expect(apiErrorDetail({ code: "MAX_EMOJIS", max_guild_roles: 250 })).not.toHaveProperty("limit")
+})
+
+// Fails on the old code: The refused accounts and reasons were dropped
+test("names each account refused for a group conversation, bounded and without unknown text", () => {
+    const refused = (value: unknown) =>
+        apiErrorDetail({
+            code: "GROUP_DM_RECIPIENTS_NOT_ADDABLE",
+            unaddable_recipients: value,
+            addable_recipients: ["9"],
+        })
+    const detail = refused([
+        { user_id: "1", reason: "unknown_user" },
+        { user_id: "2", reason: "blocked" },
+        { user_id: "3", reason: "not_friends" },
+        { user_id: "4", reason: "group_dm_add_disabled" },
+        { user_id: "5", reason: "private provider text" },
+        { user_id: "not an ID", reason: "blocked" },
+        null,
+    ])
+    expect(detail?.refusedRecipients).toEqual([
+        { userId: "1", reason: "unknownUser" },
+        { userId: "2", reason: "blocked" },
+        { userId: "3", reason: "notFriends" },
+        { userId: "4", reason: "groupDmAddDisabled" },
+        { userId: "5" },
+    ])
+    expect(Object.isFrozen(detail?.refusedRecipients) && detail?.refusedRecipients?.every(Object.isFrozen)).toBe(true)
+    const many = Array.from({ length: 150 }, (_, index) => ({ user_id: String(index + 1), reason: "blocked" }))
+    expect(refused(many)?.refusedRecipients).toHaveLength(100)
+    expect(refused("1")).not.toHaveProperty("refusedRecipients")
+    expect(apiErrorDetail({ code: "UNKNOWN_USER", unaddable_recipients: many })).not.toHaveProperty("refusedRecipients")
 })

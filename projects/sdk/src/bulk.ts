@@ -198,7 +198,9 @@ export interface FetchChannelsBatchOptions extends RequestOptions {
 export interface FetchChannelsBatchResult<E = unknown> {
     /** Resolved channels and threads from the requested community, keyed by decimal channel ID */
     readonly channels: ReadonlyMap<string, GuildChannel>
-    /** Requested channel IDs confirmed absent with HTTP 404 `UNKNOWN_CHANNEL` */
+    /** Requested channel IDs that Fluxer answered with HTTP 404 `UNKNOWN_CHANNEL`. That covers deleted channels and channels
+     * the bot cannot view, so an ID here can work again once someone grants View Channel
+     */
     readonly missingIds: readonly string[]
     /** Requested channel IDs whose per-ID fallback fetch failed with another error */
     readonly failed: ReadonlyMap<string, E>

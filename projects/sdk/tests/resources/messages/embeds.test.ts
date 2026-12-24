@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest"
 import { EmbedBuilder, type EmbedInput, type Message, type MessageInput } from "../../../src/index.js"
+import { validateMessageInput } from "../../../src/core.js"
 import { InputValidationFailure } from "../../../src/input-validation.js"
 import { encodeEmbeds } from "../../../src/internal/embeds.js"
 import { modes } from "../../support/both-apis.js"
@@ -298,6 +299,28 @@ test.each(modes)(
     },
 )
 
+// Fluxer reads embed times with DateTimeType (fluxer_common/js/fluxer-schema/src/primitives/QueryValidators.ts:36-44 at
+// dceea4e2). Fails on the old code: Only a string with a Z or ±hh:mm offset was accepted
+test.each(modes)("%s sends every embed time form Fluxer accepts as given", async (mode) => {
+    const server = await fixture()
+    const api = await driver(mode)
+    for (const timestamp of [
+        "2026-09-08T14:30:00",
+        "2026-09-08T14:30:00.25+0200",
+        "2026-09-08T14:30:00Z",
+        0,
+        1_788_877_800_000,
+    ]) {
+        const embeds = [{ title: "Timed", timestamp }] as unknown as EmbedInput[]
+        expect(validateMessageInput({ embeds })).toEqual([])
+        // The fixture echoes the embed, while Fluxer answers with a full timestamp, so only the requests are read here
+        await Promise.allSettled([api.send({ embeds }), api.edit({ embeds })])
+        const sent = server.requests.splice(0)
+        expect(sent).toHaveLength(2)
+        for (const request of sent) expect(request.body.embeds).toEqual(embeds)
+    }
+})
+
 test.each(modes)("%s rejects invalid input before dispatch without exposing private embed contents", async (mode) => {
     const server = await fixture()
     const api = await driver(mode)
@@ -313,6 +336,10 @@ test.each(modes)("%s rejects invalid input before dispatch without exposing priv
         { color: "1.5" },
         { timestamp: "yesterday" },
         { timestamp: "2025-02-29T00:00:00.000Z" },
+        { timestamp: "2026-09-08" },
+        { timestamp: -1 },
+        { timestamp: 1.5 },
+        { timestamp: 8_640_000_000_000_001 },
         { url: "javascript:alert(1)" },
         { image: { url: "attachment://file.png" } },
         // Timestamp does not use omitEmptyString, so empty timestamps stay invalid on sends, replies and channel edits

@@ -158,7 +158,7 @@ export interface ArchivedThreadQuery {
      * "private" needs Manage Threads
      */
     readonly scope?: ArchivedThreadScope
-    /** Start before this cursor, excluding it. For "public" and "private" it is an ISO 8601 timestamp with a timezone,
+    /** Start before this cursor, excluding it. For "public" and "private" it is an ISO 8601 timestamp, best with a timezone,
      * compared with the archive time. For "joinedPrivate" it is a decimal thread ID. Omit it for the first page
      */
     readonly before?: string

@@ -4,6 +4,7 @@ import { eachEntry, operationTable } from "../../src/internal/binding/operations
 import {
     permissionRequirement,
     permissionRequirements,
+    refusablePermissions,
     requiredPermissionsHint,
 } from "../../src/internal/permission-requirements.js"
 
@@ -28,8 +29,44 @@ test("missing-permission hints reflect current Fluxer rules for sends, reactions
     expect(reaction).toContain("Adding to an existing reaction needs no")
     expect(permissionRequirement("members.fetchBan")).toEqual({ scope: "guild", permissions: ["BanMembers"] })
     const messageGetOrFetch = permissionRequirement("messages.getOrFetch")!
-    expect(messageGetOrFetch).toEqual({ scope: "channel", permissions: ["ViewChannel"] })
-    expect(requiredPermissionsHint(messageGetOrFetch)).toContain("View channel")
+    expect(messageGetOrFetch).toMatchObject({ scope: "channel", permissions: ["ViewChannel", "ReadMessageHistory"] })
+    expect(requiredPermissionsHint(messageGetOrFetch)).toContain("Read message history")
+})
+
+// Fails on the old code: No message operation listed the history permission that Fluxer checks
+// (fluxer_api/src/api/channel/services/interaction/MessageInteractionGuards.ts:17-28 at dceea4e2)
+test("operations on existing messages need Read Message History", () => {
+    for (const operation of [
+        "fetch",
+        "messages.getOrFetch",
+        "fetchHistory",
+        "fetchPins",
+        "addReaction",
+        "removeReaction",
+        "removeUserReaction",
+        "clearReaction",
+        "clearReactions",
+        "fetchReactionUsers",
+        "fetchHasReaction",
+        "fetchPollVoters",
+        "endPoll",
+    ])
+        expect(permissionRequirement(operation)?.permissions, operation).toContain("ReadMessageHistory")
+})
+
+// Fails on the old code: A refused send suggested View channel, which Fluxer never answers with MISSING_PERMISSIONS there
+test("a refusal names a hidden permission only when the operation needs nothing else", () => {
+    for (const [operation, requirement] of Object.entries(permissionRequirements)) {
+        const named = refusablePermissions(requirement)
+        const hidden = requirement.hidden ?? []
+        expect(requirement.permissions, operation).toEqual(expect.arrayContaining([...hidden]))
+        if (hidden.length < requirement.permissions.length)
+            for (const name of hidden) expect(named, operation).not.toContain(name)
+        else expect(named, operation).toEqual(requirement.permissions)
+        if (requirement.permissions.includes("ViewChannel") && !hidden.includes("ViewChannel"))
+            // Only an operation on one webhook ID checks View Channel without looking the channel up first
+            expect(operation).toMatch(/^webhooks\.(?:fetch|fetchCredentials|edit|delete)$/)
+    }
 })
 
 test("voice and stage permission requirements match Fluxer rules and conditional notes", () => {

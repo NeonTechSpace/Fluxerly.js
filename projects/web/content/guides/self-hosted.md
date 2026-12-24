@@ -128,7 +128,7 @@ try {
 }
 ```
 
-When a webhook URL points at hosted Fluxer, `parseWebhookUrl` omits `instance`. When it points at any other host, both `parseWebhookUrl` and `createWebhookClient.fromUrl` populate `instance` with the URL's origin. Both `parseWebhookUrl` and `createWebhookClient.fromUrl` require `https://` URLs. For a plain HTTP local development server, pass `{ id, token, instance: { url: "http://127.0.0.1:8080", allowInsecure: true } }` to `createWebhookClient` instead
+When a webhook URL points at hosted Fluxer, `parseWebhookUrl` omits `instance`. When it points at any other host, both `parseWebhookUrl` and `createWebhookClient.fromUrl` populate `instance` with the URL's origin. The path before `/webhooks` can be anything, because an operator chooses the API address, and `parseWebhookUrl` returns it as `apiBaseUrl` when it is not `/api`. The [Edge webhook client](/docs/edge-and-dashboards/)'s `fromUrl` uses that address directly, while the other webhook clients read the API address from the instance's discovery document. Both `parseWebhookUrl` and `createWebhookClient.fromUrl` require `https://` URLs. For a plain HTTP local development server, pass `{ id, token, instance: { url: "http://127.0.0.1:8080", allowInsecure: true } }` to `createWebhookClient` instead
 
 Standalone OAuth clients and supervisors with automatic shard counting accept the same `instance` option:
 

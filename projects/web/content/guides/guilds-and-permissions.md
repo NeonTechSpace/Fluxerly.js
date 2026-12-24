@@ -463,7 +463,9 @@ To check a community in advance, read the [`mfaLevel`](/docs/api/js-ts/guilds-an
 
 ## Read audit records
 
-Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAuditLog` permission. Recorded message-deletion durations are exposed in `options.deleteMessagesMs`, rounded to whole milliseconds. A duration that would overflow the safe integer range fails the REST page rather than returning partial entries. The same invalid duration in a gateway audit event follows the configured malformed-dispatch policy. Pass `userId`, `actionType` or both. An unfiltered Fluxer read can merge message-deletion records, so the SDK requires a filter
+Use `auditLogs.fetchPage` or the bounded `auditLogs.iterate` scan with `ViewAuditLog` permission. Recorded message-deletion durations are exposed in `options.deleteMessagesMs`, rounded to whole milliseconds. A duration that would overflow the safe integer range fails the REST page rather than returning partial entries. The same invalid duration in a gateway audit event follows the configured malformed-dispatch policy. Pass `userId`, `actionType` or both to narrow the records
+
+Without a filter, Fluxer merges neighboring message deletions by one person in one channel into a single `MessageBulkDelete` record with a count. The merged record gets a new ID and no longer names the messages. Fluxer makes the same change itself about a minute after a deletion, so an unfiltered read only makes it happen sooner. Filter by `actionType` when a bot needs each deletion or a complete scan of them
 
 ## Manage stage channels
 

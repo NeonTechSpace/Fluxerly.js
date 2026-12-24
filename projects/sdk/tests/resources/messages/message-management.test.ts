@@ -72,10 +72,8 @@ test("default fetch, edit and delete use references without a gateway and return
     ])
     expect(server.requests[0]!.body).toBeUndefined()
     expect(server.requests[2]!.contentType).toBeUndefined()
-    expect(server.requests[1]!.body).toEqual({
-        content: "  changed  ",
-        allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
-    })
+    // Fluxer recomputes the stored mentions whenever the field is present, so an edit that does not set it leaves it out
+    expect(server.requests[1]!.body).toEqual({ content: "  changed  " })
     let targetReads = 0
     const changingTarget = {
         channelId: "20",

@@ -226,7 +226,7 @@ describe("1008.1.0 ReactionEmojiInput compatibility with MessageReactionEmoji", 
 
         expect(inputs.map((item) => reactions.parse(item))).toEqual([
             { kind: "unicode", name: "⭐" },
-            { kind: "unicode", name: "⭐" },
+            { kind: "unicode", name: "⭐\ufe0f" },
             { kind: "unicode", name: "⭐" },
             { kind: "custom", name: "party", id: "50", animated: false },
             { kind: "custom", name: "party", id: "50", animated: false },

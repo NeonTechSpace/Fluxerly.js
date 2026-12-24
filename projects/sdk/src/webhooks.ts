@@ -390,8 +390,10 @@ export interface WebhookMessageEdit {
     readonly content?: string | null
     /** New rich-message cards as plain objects or EmbedBuilder instances, or an empty array to remove the existing embeds */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
-    /** Which mentions to retain when Fluxer checks the edited message. Defaults to none, even on a flags-only edit.
-     * Edits do not notify anyone. Combining everyone with listed users or roles fails before dispatch
+    /** Which mentions Fluxer stores and highlights in the edited message. Edits never notify anyone.
+     * Omission leaves the setting out of the request: Without new content or embeds, the stored mentions stay, and otherwise
+     * Fluxer stores the user mentions in the resulting text, but no role or everyone mentions.
+     * AllowedMentions.none removes stored mentions. Combining listed IDs with everyone or `"all"` fails before dispatch
      */
     readonly allowedMentions?: AllowedMentions
 }
@@ -500,6 +502,11 @@ export interface ParsedWebhookUrl {
     readonly token: string
     /** Self-hosted instance origin, omitted when the URL targets hosted Fluxer */
     readonly instance?: InstanceOptions
+    /** API v1 base URL such as `https://api.example.com/v1`, present only when a self-hosted URL has something other than
+     * `/api` before `/webhooks`. Pass it as `apiBaseUrl` to `createEdgeWebhookClient`, which cannot derive it from
+     * `instance`. Clients that read the instance's discovery document do not need it
+     */
+    readonly apiBaseUrl?: string
 }
 
 const hostedWebhookHosts: ReadonlySet<string> = new Set([
@@ -508,7 +515,12 @@ const hostedWebhookHosts: ReadonlySet<string> = new Set([
     "fluxer.app",
     "api.fluxer.app",
 ])
-const webhookUrlPath = /^\/api(?:\/v[1-9][0-9]*)?\/webhooks\/([^/]+)\/([^/]+)$/
+const hostedWebhookUrlPath = /^(\/api)(?:\/v[1-9][0-9]*)?\/webhooks\/([^/]+)\/([^/]+)$/
+// Fluxer's app copies the instance's API address followed by /webhooks/{id}/{token}, and an operator can set that address
+// to any base (fluxer_app/src/features/messaging/utils/MessagingUrlUtils.ts:43 at dceea4e2)
+const selfHostedWebhookUrlPath = /^((?:\/[^/]+)*?)(?:\/v[1-9][0-9]*)?\/webhooks\/([^/]+)\/([^/]+)$/
+const webhookUrlPathExplanation =
+    "Webhook URL path must match /api/webhooks/{id}/{token} or /api/v{n}/webhooks/{id}/{token}, where a self-hosted instance can use another API path"
 const webhookUrlId = /^[1-9][0-9]*$/
 const webhookUrlToken = /^[A-Za-z0-9_-]{1,256}$/
 const largestWebhookId = "9223372036854775807"
@@ -547,7 +559,8 @@ function parseValidatedHttpsWebhookUrl(url: string | URL): { readonly raw: strin
 
 /**
  * Strictly parse a Fluxer incoming webhook URL (`https://{host}/api(/v{n})?/webhooks/{id}/{token}`) into its decimal
- * ID, token and optional self-hosted `instance` origin.
+ * ID, token and optional self-hosted `instance` origin. On a self-hosted instance, any base path or none can stand in
+ * place of `/api`, because operators choose the API address.
  * Rejects non-HTTPS URLs, userinfo, query parameters, fragments, percent-encoded or traversal path segments, invalid
  * IDs and invalid tokens with ConfigurationError without quoting the input URL or token
  *
@@ -567,18 +580,13 @@ export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
         parsed.search !== "" ||
         parsed.hash !== ""
     )
-        throw new ConfigurationError(
-            "configuration",
-            "Webhook URL path must match /api/webhooks/{id}/{token} or /api/v{n}/webhooks/{id}/{token}",
-        )
-    const match = webhookUrlPath.exec(parsed.pathname)
-    if (match === null)
-        throw new ConfigurationError(
-            "configuration",
-            "Webhook URL path must match /api/webhooks/{id}/{token} or /api/v{n}/webhooks/{id}/{token}",
-        )
-    const id = match[1]!
-    const token = match[2]!
+        throw new ConfigurationError("configuration", webhookUrlPathExplanation)
+    const hosted = hostedWebhookHosts.has(parsed.hostname.toLowerCase()) && parsed.port === ""
+    const match = (hosted ? hostedWebhookUrlPath : selfHostedWebhookUrlPath).exec(parsed.pathname)
+    if (match === null) throw new ConfigurationError("configuration", webhookUrlPathExplanation)
+    const base = match[1]!
+    const id = match[2]!
+    const token = match[3]!
     if (!webhookUrlId.test(id) || id.length > 19 || (id.length === 19 && id > largestWebhookId))
         throw new ConfigurationError("configuration", "Webhook URL must contain a positive decimal webhook ID")
     if (!webhookUrlToken.test(token))
@@ -586,11 +594,11 @@ export function parseWebhookUrl(url: string | URL): ParsedWebhookUrl {
             "token",
             "Webhook URL token must contain 1 through 256 letters, digits, underscores or hyphens",
         )
-    const hosted = hostedWebhookHosts.has(parsed.hostname.toLowerCase()) && parsed.port === ""
     return Object.freeze({
         id,
         token,
         ...(hosted ? {} : { instance: Object.freeze({ url: parsed.origin }) }),
+        ...(base === "/api" ? {} : { apiBaseUrl: `${parsed.origin}${base}/v1` }),
     })
 }
 

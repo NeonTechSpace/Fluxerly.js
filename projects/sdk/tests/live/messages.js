@@ -1106,6 +1106,37 @@ async function verifyReactions(ops, channelId, botId, interrupt) {
         assert.deepEqual(await reactors(encodeURIComponent("👍")), [])
         assert.deepEqual(await reactors(customPath), [botId])
         report(stage, true)
+        // Fluxer's app adds a heart with U+FE0F, and Fluxer stores the spelling without it as a separate reaction
+        // (channel/tests/ReactionEmojiMatching.test.ts:239 at dceea4e2). Only the bot reacts on this message
+        stage = "unicode_reaction_spellings"
+        const plainHeart = "\u2764"
+        const heart = `${plainHeart}\ufe0f`
+        const storedHearts = async () => {
+            const raw = await api("GET", `/channels/${channelId}/messages/${message.id}`)
+            assert.equal(raw.status, 200)
+            return (raw.data.reactions ?? [])
+                .map((reaction) => reaction.emoji.name)
+                .filter((name) => name.startsWith(plainHeart))
+                .sort()
+        }
+        await ops.add(message, heart)
+        const heartAdded = await wait("messageReactionAdd", (value) => value.emoji.name.startsWith(plainHeart))
+        assert.equal(heartAdded.emoji.name, heart)
+        assert.deepEqual(await storedHearts(), [heart])
+        await assertReactionUsers(heart, encodeURIComponent(heart))
+        assert.equal(await ops.hasReaction(message, plainHeart, botId), false)
+        await ops.add(message, plainHeart)
+        await wait("messageReactionAdd", (value) => value.emoji.name === plainHeart)
+        assert.deepEqual(await storedHearts(), [plainHeart, heart])
+        await ops.remove(message, heart)
+        await wait("messageReactionRemove", (value) => value.emoji.name === heart)
+        assert.deepEqual(await reactors(encodeURIComponent(heart)), [])
+        assert.deepEqual(await reactors(encodeURIComponent(plainHeart)), [botId])
+        assert.deepEqual(await storedHearts(), [plainHeart])
+        await ops.remove(message, plainHeart)
+        await wait("messageReactionRemove", (value) => value.emoji.name === plainHeart)
+        assert.deepEqual(await storedHearts(), [])
+        report(stage, true)
         stage = "reaction_progress_edit_readback"
         // Each of the two rounds reads back until the progress edit shows, within its own paced poll window
         const progressPollMs = pacedDeadlineMs(10_000, 7)
@@ -1717,6 +1748,28 @@ async function verifyEmbeds(ops, channelId) {
         allowedMentions: { everyone: true, users: [withoutValues.author.id] },
     })
     assert.equal((await api("GET", `/channels/${channelId}/messages/${mixed.id}`)).status, 200)
+    report(stage, true)
+
+    // Fluxer recomputes the stored mentions when an edit carries allowed_mentions, content or embeds, and never notifies
+    // for an edit (MessageEditService.ts:198-214 at dceea4e2). Only the sandbox bot is mentioned, by itself
+    stage = "edits_keep_stored_mentions"
+    const botId = withoutValues.author.id
+    const mentionIds = async (id) => {
+        const raw = await api("GET", `/channels/${channelId}/messages/${id}`)
+        assert.equal(raw.status, 200)
+        return (raw.data.mentions ?? []).map((user) => user.id)
+    }
+    const mentioning = await ops.send({
+        content: `<@${botId}> mention-${randomUUID()}`,
+        allowedMentions: { users: "all" },
+    })
+    assert.deepEqual(await mentionIds(mentioning.id), [botId])
+    await ops.edit(mentioning, { flags: 0 })
+    assert.deepEqual(await mentionIds(mentioning.id), [botId])
+    await ops.edit(mentioning, { content: `<@${botId}> mention-edited-${randomUUID()}` })
+    assert.deepEqual(await mentionIds(mentioning.id), [botId])
+    await ops.edit(mentioning, { flags: 0, allowedMentions: { users: [], roles: [], everyone: false } })
+    assert.deepEqual(await mentionIds(mentioning.id), [])
     report(stage, true)
 
     // An edit without attachments may name a file the message already has. Fluxer resolves it against the message's

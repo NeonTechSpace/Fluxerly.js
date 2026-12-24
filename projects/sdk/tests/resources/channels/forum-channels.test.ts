@@ -456,7 +456,7 @@ test.each(modes)("%s names the permissions a tag change needs when Fluxer refuse
     api.rest.respond("/channels/:id/tags/:tag", { status: 403, body: { code: "MISSING_PERMISSIONS" } })
 
     const refused = {
-        details: { apiError: "MISSING_PERMISSIONS", requiredPermissions: ["ViewChannel", "ManageChannels"] },
+        details: { apiError: "MISSING_PERMISSIONS", requiredPermissions: ["ManageChannels"] },
     }
     await expect(api.createTag("10", { name: "a" })).rejects.toMatchObject(refused)
     await expect(api.editTag("10", "70", { name: "a" })).rejects.toMatchObject(refused)

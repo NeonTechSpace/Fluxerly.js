@@ -85,10 +85,15 @@ function automaticPlanFailure(
     if (error.status === 401) return new AuthenticationError()
     if (error.reason === "rateLimit") return new RateLimitError("http", error.retryAfterMs)
     if (error.reason === "timeout") return new ConnectionTimeoutError(startupTimeoutMs)
+    // Every request from a blocked address is refused, so neither the token nor a fixed shard count is the fix
+    const blocked = error.apiError?.code === "networkBlocked" ? error.apiError.explanation : undefined
     return new ConnectionError("discovery", error.reason === "response" ? "protocol" : "network", error.status, {
         cause: error,
-        details: { detail: "the community count for automatic sharding could not be read" },
-        hint: "Check that the bot token can list the bot's communities, or set sharding.totalShards to a number",
+        details: { detail: blocked ?? "the community count for automatic sharding could not be read" },
+        hint:
+            blocked === undefined || error.hint === undefined
+                ? "Check that the bot token can list the bot's communities, or set sharding.totalShards to a number"
+                : error.hint,
     })
 }
 

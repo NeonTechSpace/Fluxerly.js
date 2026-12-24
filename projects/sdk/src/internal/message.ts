@@ -1065,8 +1065,8 @@ function encodeNonce(value: unknown, defaultNonce: string): string | InputValida
     return inputValidationFailure("nonce", "type", "Message nonces must be strings or nonnegative safe integers")
 }
 
-/** Encode the mention settings. Mixed is whether Fluxer reads them on this request, where it refuses everyone together
- * with users or roles
+/** Encode the mention settings. Mixed is whether Fluxer reads them on this request, where it refuses a whole category
+ * (all users, all roles or everyone) together with listed IDs
  */
 function encodeAllowedMentions(value: unknown, mixedChecked: boolean) {
     const mentions = value === undefined ? {} : value
@@ -1080,12 +1080,21 @@ function encodeAllowedMentions(value: unknown, mixedChecked: boolean) {
     )
     if (unsupported) return unsupported
     const field = fieldsOnce(mentions)
-    const selections: Record<"users" | "roles", readonly string[] | undefined> = { users: undefined, roles: undefined }
+    const parse: ("users" | "roles" | "everyone")[] = []
+    const selections: Record<"users" | "roles", readonly string[]> = { users: [], roles: [] }
     for (const key of ["users", "roles"] as const) {
         const list = field(key)
-        if (list !== undefined && !Array.isArray(list))
-            return inputValidationFailure(`allowedMentions.${key}`, "type", "Mention selections must be arrays")
         if (list === undefined) continue
+        if (list === "all") {
+            parse.push(key)
+            continue
+        }
+        if (!Array.isArray(list))
+            return inputValidationFailure(
+                `allowedMentions.${key}`,
+                "type",
+                'Mention selections must be arrays of IDs or "all"',
+            )
         const count = list.length
         if (count > 100)
             return inputValidationFailure(
@@ -1105,24 +1114,16 @@ function encodeAllowedMentions(value: unknown, mixedChecked: boolean) {
     for (const key of ["everyone", "repliedUser"])
         if (field(key) !== undefined && typeof field(key) !== "boolean")
             return inputValidationFailure(`allowedMentions.${key}`, "type", "Mention switches must be booleans")
+    if (field("everyone") === true) parse.push("everyone")
     // Where Fluxer reads them, it refuses parse together with users or roles, PARSE_AND_USERS_OR_ROLES_CANNOT_BE_USED_TOGETHER
-    // (fluxer_api/src/api/channel/services/message/MessageMentionService.ts:231-236 at 0098958f)
-    if (
-        mixedChecked &&
-        field("everyone") === true &&
-        ((selections.users?.length ?? 0) > 0 || (selections.roles?.length ?? 0) > 0)
-    )
+    // (fluxer_api/src/api/channel/services/message/MessageMentionService.ts:233-243 at dceea4e2)
+    if (mixedChecked && parse.length > 0 && (selections.users.length > 0 || selections.roles.length > 0))
         return inputValidationFailure(
             "allowedMentions",
             "relationship",
-            "Fluxer doesn't accept everyone together with users or roles. Allow everyone alone, or list IDs without everyone",
+            'Fluxer doesn\'t accept listed user or role IDs together with everyone or "all". Allow whole categories with everyone and "all", or only list IDs',
         )
-    return {
-        parse: field("everyone") === true ? ["everyone"] : [],
-        users: selections.users ?? [],
-        roles: selections.roles ?? [],
-        replied_user: field("repliedUser") ?? false,
-    }
+    return { parse, ...selections, replied_user: field("repliedUser") ?? false }
 }
 
 /** Copy already bounded indexed entries once, avoiding caller-defined iteration during validation or encoding */
@@ -1155,9 +1156,12 @@ export function encodeEdit(input: unknown, emptyIsAbsent = false): EncodedBody |
         emptyIsAbsent,
     )
     if (body instanceof InputValidationFailure) return body
-    // Both edit routes read the explicit allowed_mentions the SDK sends, including on flags-only edits
-    // (fluxer_api/src/api/channel/services/message/MessageSendService.ts:1412-1433 at 02543e3f)
-    const mentions = encodeAllowedMentions(field("allowedMentions"), true)
+    // Both edit routes recompute the stored mentions whenever allowed_mentions is present, even on a flags-only edit, so an
+    // omitted setting stays out of the request. No edit notifies anyone: Fluxer queues mention notifications only when it
+    // creates a message (fluxer_api/src/api/channel/services/message/MessageEditService.ts:198-214 and
+    // MessageSendService.ts:1400-1433 at dceea4e2)
+    const mentionsInput = field("allowedMentions")
+    const mentions = mentionsInput === undefined ? undefined : encodeAllowedMentions(mentionsInput, true)
     if (mentions instanceof InputValidationFailure) return mentions
     const hasBodyInput =
         field("content") !== undefined || field("embeds") !== undefined || field("attachments") !== undefined
@@ -1189,7 +1193,7 @@ export function encodeEdit(input: unknown, emptyIsAbsent = false): EncodedBody |
         files: attachments.files,
         json: JSON.stringify({
             ...body,
-            allowed_mentions: mentions,
+            ...(mentions === undefined ? {} : { allowed_mentions: mentions }),
             ...(flags === undefined ? {} : { flags }),
             ...(attachments.metadata === undefined ? {} : { attachments: attachments.metadata }),
         }),

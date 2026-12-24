@@ -79,6 +79,10 @@ export async function notifyParticipant(client: Client, channelId: string, userI
 }
 ```
 
+To allow every user or role mentioned in the text, pass `users: "all"` or `roles: "all"`. These combine with each other and with `everyone: true`, but not with lists of IDs. Prefer a list when the text can contain mentions that someone else wrote
+
+Edits never notify anyone. Without `allowedMentions`, an edit that changes only flags or files keeps the message's stored mentions, and an edit with new text or embeds stores and highlights the mentions in the resulting text. Pass `allowedMentions: AllowedMentions.none` to an edit whose text comes from users, so nothing in it is highlighted as a mention
+
 Methods that take a user, role or channel ID expect the decimal ID as a string and trim surrounding whitespace first, as Fluxer does. To read a mention typed by a user, use `format.tryParseMention`, which returns a Result instead of throwing on invalid text. [Command arguments](/docs/commands/) can also accept either an ID or a mention
 
 <details>

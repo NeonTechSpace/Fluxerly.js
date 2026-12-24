@@ -9,10 +9,10 @@ import type { Message, MessageCore } from "./messages.js"
 export interface MessagePinsQuery {
     /** Maximum pins requested in this page, an integer from 1 through 50, default 50 */
     readonly limit?: number
-    /** Pin-time cursor as an ISO 8601 timestamp with seconds and a Z or ±hh:mm offset, such as "2026-01-01T00:00:00Z".
-     * Any fraction length is accepted and the value is sent unchanged. Page ordering and cursor progress retain every fractional digit
-     * and compare timestamps by instant across timezone offsets. Select older pin times. Omit to start
-     * with the newest visible pins. Other forms and impossible calendar dates are rejected before dispatch
+    /** Pin-time cursor that selects older pin times, such as the ISO 8601 timestamp "2026-01-01T00:00:00Z". Omit to start
+     * with the newest visible pins. Any text that `Date.parse` reads is accepted and sent unchanged, and other text is
+     * rejected before dispatch. Include a timezone, because Fluxer reads a time without one in the server's own timezone.
+     * Page ordering and cursor progress retain every fractional digit and compare timestamps by instant across offsets
      */
     readonly before?: string
 }

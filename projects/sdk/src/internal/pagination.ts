@@ -19,6 +19,7 @@ import { validateRequestOptions } from "./request-options.js"
 import { memberPage } from "./guilds.js"
 import { guildList } from "./guild-lifecycle.js"
 import { auditLogPage } from "./audit-logs.js"
+import { namesInstant } from "./decode/timestamp.js"
 import { comparePinTimestamps, encodePinsQuery } from "./pins.js"
 import { encodeReactionUsersQuery, resolveReactionEmoji } from "./reactions.js"
 import { readThreadMembers, threadArchived, threadMemberPage } from "./threads.js"
@@ -153,7 +154,7 @@ export class Pagination<A, E> {
                     const advances = this.source.advances
                         ? this.source.advances(this.#cursor, page.next)
                         : this.operation === "iteratePins"
-                          ? comparePinTimestamps(page.next, this.#cursor) < 0
+                          ? !namesInstant(this.#cursor) || comparePinTimestamps(page.next, this.#cursor) < 0
                           : this.operation === "iterateHistory" || this.operation === "auditLogs.iterate"
                             ? BigInt(page.next) < BigInt(this.#cursor)
                             : BigInt(page.next) > BigInt(this.#cursor)
@@ -384,14 +385,16 @@ export const archivedThreadPagination = <M extends MessageCore = Message>(
                 if (byId) return last.id
                 const archivedAt = Date.parse(last.archiveTimestamp)
                 return new Date(
-                    cursor !== undefined && Date.parse(cursor) === archivedAt + 1 ? archivedAt : archivedAt + 1,
+                    cursor !== undefined && namesInstant(cursor) && Date.parse(cursor) === archivedAt + 1
+                        ? archivedAt
+                        : archivedAt + 1,
                 ).toISOString()
             }
             return {
                 identity: (thread: GuildThreadChannel) => thread.id,
                 advances: byId
                     ? (previous, following) => BigInt(following) < BigInt(previous)
-                    : (previous, following) => Date.parse(following) < Date.parse(previous),
+                    : (previous, following) => !namesInstant(previous) || Date.parse(following) < Date.parse(previous),
                 // A later archive-time page repeats the threads of the previous page's last millisecond, so it asks
                 // for a full page even when fewer items remain. A shorter one could fill with those repeats and move the
                 // cursor past a tie that fits a page. The traversal still stops at maxItems
@@ -500,6 +503,10 @@ export const pinPagination = <M extends MessageCore = Message>(
         }
     })
 
+const lowestId = (cursor: string | undefined, entries: readonly { readonly id: string }[]) =>
+    entries.reduce((lowest, { id }) => (lowest === undefined || BigInt(id) < BigInt(lowest) ? id : lowest), cursor) ??
+    null
+
 export const auditLogPagination = <M extends MessageCore = Message>(
     owner: ClientOwner<M>,
     guildId: string,
@@ -536,18 +543,6 @@ export const auditLogPagination = <M extends MessageCore = Message>(
         const field = fieldsOnce(query)
         const userId = field("userId")
         const actionType = field("actionType")
-        if (userId === undefined && actionType === undefined)
-            return Effect.fail(
-                new PaginationError({
-                    operation: "auditLogs.iterate",
-                    reason: "input",
-                    inputValidation: inputValidationFailure(
-                        "query",
-                        "required",
-                        "Audit log iteration query must select userId or actionType",
-                    ).detail,
-                }),
-            )
         const bounds: Record<string, unknown> = {}
         for (const key of ["maxItems", "maxPages", "pageSize", "before"]) {
             const value = field(key)
@@ -565,6 +560,10 @@ export const auditLogPagination = <M extends MessageCore = Message>(
             const validated = auditLogPage(guildId, pageQuery(settings.cursor, settings.pageSize))
             if (validated instanceof InputValidationFailure) return validated
             return {
+                // An unfiltered page can hold merged deletions, whose new IDs are higher than the cursor, so the lowest ID
+                // seen is the cursor. A page of only merged deletions keeps it, and still advances because Fluxer has
+                // removed the records it merged
+                advances: (previous, next) => BigInt(next) <= BigInt(previous),
                 load: (cursor, limit) =>
                     owner
                         .guild(
@@ -572,7 +571,12 @@ export const auditLogPagination = <M extends MessageCore = Message>(
                             () => auditLogPage(guildId, pageQuery(cursor, limit)),
                             settings.options,
                         )
-                        .pipe(Effect.map((page) => ({ items: page.entries, next: page.entries.at(-1)?.id ?? null }))),
+                        .pipe(
+                            Effect.map((page) => ({
+                                items: page.entries,
+                                next: page.entries.length === 0 ? null : lowestId(cursor, page.entries),
+                            })),
+                        ),
             }
         })
     })

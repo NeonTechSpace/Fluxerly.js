@@ -32,8 +32,8 @@ export default defineDemo({
                 : {
                       tone: "info",
                       heading: "Check Both Permissions",
-                      output: 'requiredPermissions=\n["ViewChannel","SendMessages"]',
-                      explanation: "Check the bot’s role and channel overrides for View channel and Send messages before retrying",
+                      output: 'requiredPermissions=\n["SendMessages"]',
+                      explanation: "Check the bot’s role and channel overrides for Send messages before retrying",
                   }
         }
         return view === "Log Entry"
