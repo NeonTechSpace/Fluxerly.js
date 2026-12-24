@@ -659,6 +659,13 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
     text-wrap: pretty;
 }
 
+/* Its sentences take one or two lines on a phone. Two are kept, so nothing below moves when the model tells the next one */
+@media (max-width: 599px) {
+    .told {
+        min-height: 2lh;
+    }
+}
+
 .act-button[aria-pressed="true"] {
     color: var(--color-ink);
     background: color-mix(in srgb, var(--accent) 34%, transparent);
