@@ -69,7 +69,7 @@ test("FooterSeaFloor uses a single beams canvas without masked body or DOM beam 
     assert.ok(fadeFrom > 80 && fadeFrom < 95, `expected --fade-from near 88.7%, got ${fadeFrom}`)
     assert.ok(fadeTo > fadeFrom && fadeTo <= 100, `expected --fade-to clamped <= 100%, got ${fadeTo}`)
 
-    // On <= 899px, clearance below #install is 190px (.ending) + 96px (.night padding-bottom) = 286px
+    // On <= 899px, clearance below #install is at least 250px (.ending) + 96px (.night padding-bottom), less than this bound
     const stackedBlock = css.match(/@media\s*\(max-width:\s*899px\)\s*\{([\s\S]*?)\n\s*\}/)
     assert.ok(stackedBlock, "FooterSeaFloor must tighten --reach at @media (max-width: 899px)")
     const reachLine = stackedBlock[1]!.match(/--reach:\s*([^;]+);/)
@@ -79,7 +79,9 @@ test("FooterSeaFloor uses a single beams canvas without masked body or DOM beam 
     assert.ok(Math.max(...pxBounds) <= 286, `stacked --reach (${reachLine[1]}) exceeds 286px clearance below #install`)
 
     const installCss = styleOf(read("src/components/sections/Install.astro"))
-    assert.match(installCss, /\.install\s+\.page-grid\s*\{[^}]*position:\s*relative[^}]*z-index:\s*2/)
+    assert.match(installCss, /\.install\s+\.finale\s*\{[^}]*position:\s*relative[^}]*z-index:\s*2/)
+    // A layer of its own on the section would put the light that ends the sea over the beams, which showed as an edge across the page
+    assert.match(installCss, /\.install\.install\s*\{[^}]*z-index:\s*auto/)
 })
 
 // Runs Header.astro's watchHeader script in a lightweight DOM harness to test fold/unfold scroll clamping

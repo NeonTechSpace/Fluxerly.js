@@ -65,20 +65,21 @@ export function auditLayout(touch) {
         }
     }
 
-    // A turning ring reaches its whole circle in time, whatever one moment shows
-    const ring = document.querySelector("#neonflux .orbit")
-    if (ring && shown(ring)) {
-        const icon = ring.querySelector("img")?.offsetWidth ?? 0
-        const center = { x: box(ring).left + box(ring).width / 2, y: box(ring).top + box(ring).height / 2 }
-        const reach = ring.offsetWidth / 2 + icon / 2
-        for (const element of document.querySelectorAll("#neonflux .head *, #neonflux .tabs, #neonflux .deck")) {
-            const rect = box(element)
-            if (rect.width === 0 || rect.height === 0) continue
-            const nearX = Math.max(rect.left, Math.min(center.x, rect.right))
-            const nearY = Math.max(rect.top, Math.min(center.y, rect.bottom))
-            if (Math.hypot(nearX - center.x, nearY - center.y) < reach - 1)
-                problems.push(`the NeonFlux ring reaches over ${name(element)}`)
+    // What circles NeonFlux stays whole on the screen, off the words beside the robot, and no name covers another
+    const moons = [...document.querySelectorAll("#neonflux [data-moon]")].filter(shown)
+    if (moons.length) {
+        const words = [...document.querySelectorAll("#neonflux .about :is(p, a), #neonflux [data-panel][data-active] :is(h3, p)")]
+            .filter(shown)
+            .map(box)
+        const names = moons.map((moon) => moon.querySelector(".moon-name")).filter(shown).map(box)
+        for (const moon of moons) {
+            const rect = box(moon.querySelector("img"))
+            if (rect.left < 0 || rect.right > width) problems.push(`NeonFlux's orbit runs off the screen: ${moon.textContent.trim()}`)
+            if (words.some((word) => touching(rect, word))) problems.push(`NeonFlux's orbit crosses the words: ${moon.textContent.trim()}`)
         }
+        if (names.some((rect) => rect.left < 0 || rect.right > width)) problems.push("a name in NeonFlux's orbit is cut off")
+        if (names.some((rect, index) => names.slice(index + 1).some((other) => touching(rect, other))))
+            problems.push("two names in NeonFlux's orbit cover each other")
     }
 
     // The signal line never passes through a far body

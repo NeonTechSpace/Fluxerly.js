@@ -402,6 +402,17 @@ export function registerChromeParts(ctx) {
         // Whether each moving thing on the page is running, once the header's switch knows the state
         const reading = async (page) => {
             await page.waitForSelector(".motion[data-ready]", { timeout: 30000 })
+            // The homepage's scenes are moved by acts, which start once the page has settled. One that never starts is reported below
+            await page
+                .waitForFunction(
+                    () =>
+                        document.documentElement.hasAttribute("data-still") ||
+                        !document.querySelector(".night [data-act]") ||
+                        document.querySelector(".night [data-act-live]"),
+                    null,
+                    { timeout: 15000 },
+                )
+                .catch(() => {})
             return page.evaluate(() => {
                 const running = (element, subtree = false) =>
                     element.getAnimations({ subtree }).filter((animation) => animation.playState === "running").length >
@@ -413,7 +424,8 @@ export function registerChromeParts(ctx) {
                     checked: document.querySelector(".motion").getAttribute("aria-checked") === "true",
                     logo: running(document.querySelector(".home-waves")),
                     wave: running(document.querySelector(".motion-strip")),
-                    world: running(world, true),
+                    // Its own animations, or an act that has brought a scene to life
+                    world: running(world, true) || world.querySelector("[data-act-live]") !== null,
                     seen: window.seenStill,
                 }
             })
