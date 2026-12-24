@@ -863,35 +863,35 @@ function maskAt(
     // payload: A credential key hides its whole value, objects included, and an invite-shaped object hides its code
     masked = maskJsonKeys(masked)
     if (escaped) masked = maskEscapes(masked, secrets, depth)
-    if (level !== null) masked = maskPercent(masked, secrets, depth, level)
     masked = masked.replace(schemeToken, `$1 ${redacted}`)
     for (const rule of credentialHeaders) masked = masked.replace(rule.pattern, rule.hide)
-    return (
-        masked
-            .replace(labelledAssignment, hiddenValue)
-            .replace(labelledQuoted, hiddenValue)
-            .replace(labelledColon, `$1${redacted}`)
-            // A bare Fluxer bot token is <application_id>.<secret>, whose secret is 32 random bytes in base64url.
-            // The application ID stays readable, and snowflake pairs such as 123.456 never match
-            .replace(/\b(\d{15,21})\.[A-Za-z0-9_-]{40,}/g, `$1.${redacted}`)
-            // OAuth authorization codes travel in query strings, while ordinary code fields and short numeric codes such
-            // as ?code=404 stay readable
-            .replace(/([?&]code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+/g, `$1${redacted}`)
-            .replace(oauthFormCode, `$1${redacted}`)
-            // The signature of a signed link, also when no upload_url label names it
-            .replace(signingQuery, `$1${redacted}`)
-            .replace(signedToken, redacted)
-            .replace(/(\/webhooks\/\d+\/)[^\s/?#"']+/g, `$1${redacted}`)
-            // A URL's user information, such as user:password in https://user:password@host/path, is hidden whole because
-            // a user name alone can be a credential. The scheme, host and path stay readable. The match cannot leave the
-            // authority, so an @ in a path, query or fragment is kept, and the last @ in the authority ends the user information
-            .replace(/(:\/\/)[^\s/?#"'<>\\]+@/g, `$1${redacted}@`)
-            .replace(/((?:fluxer\.gg|\/invites?|\/invite)\/)[A-Za-z0-9-]+/gi, `$1${redacted}`)
-            .replace(
-                /(\/(?:gifts|streams)\/)(?!(?::[a-z_]+|\{[a-z_]+\}|\[redacted\])(?:[/\s?#"'`<>,)}\]\\]|$))[^\s/?#"'`<>,)}\]\\]+/gi,
-                `$1${redacted}`,
-            )
-    )
+    masked = masked
+        .replace(labelledAssignment, hiddenValue)
+        .replace(labelledQuoted, hiddenValue)
+        .replace(labelledColon, `$1${redacted}`)
+        // A bare Fluxer bot token is <application_id>.<secret>, whose secret is 32 random bytes in base64url.
+        // The application ID stays readable, and snowflake pairs such as 123.456 never match
+        .replace(/\b(\d{15,21})\.[A-Za-z0-9_-]{40,}/g, `$1.${redacted}`)
+        // OAuth authorization codes travel in query strings, while ordinary code fields and short numeric codes such
+        // as ?code=404 stay readable
+        .replace(/([?&]code=)(?!\d{1,5}(?:[&\s"'#]|$))[^&\s"'#]+/g, `$1${redacted}`)
+        .replace(oauthFormCode, `$1${redacted}`)
+        // The signature of a signed link, also when no upload_url label names it
+        .replace(signingQuery, `$1${redacted}`)
+        .replace(signedToken, redacted)
+        .replace(/(\/webhooks\/\d+\/)[^\s/?#"']+/g, `$1${redacted}`)
+        // A URL's user information, such as user:password in https://user:password@host/path, is hidden whole because
+        // a user name alone can be a credential. The scheme, host and path stay readable. The match cannot leave the
+        // authority, so an @ in a path, query or fragment is kept, and the last @ in the authority ends the user information
+        .replace(/(:\/\/)[^\s/?#"'<>\\]+@/g, `$1${redacted}@`)
+        .replace(/((?:fluxer\.gg|\/invites?|\/invite)\/)[A-Za-z0-9-]+/gi, `$1${redacted}`)
+        .replace(
+            /(\/(?:gifts|streams)\/)(?!(?::[a-z_]+|\{[a-z_]+\}|\[redacted\])(?:[/\s?#"'`<>,)}\]\\]|$))[^\s/?#"'`<>,)}\]\\]+/gi,
+            `$1${redacted}`,
+        )
+    // Last, because a value whose encoded part is hidden first would read as already hidden to the rules above, and its
+    // other part would stay readable
+    return level === null ? masked : maskPercent(masked, secrets, depth, level)
 }
 /** Audit log action types for invite creation, update and deletion, whose target ID and code changes are invite codes */
 const inviteAuditActions = /* @__PURE__ */ new Set([40, 41, 42])

@@ -6,7 +6,7 @@
 
 Status updates are now 4,200 milliseconds apart instead of 4,000. Fluxer drops a status that arrives too early without an error, so a bot that changed its status constantly could keep showing an old one
 
-The voice state cache now receives the event that hides or deletes a channel when `gateway.ignoredEvents` is `"auto"`. Previously people could stay listed in a channel the bot no longer sees. An explicit `ignoredEvents` list that names `CHANNEL_DELETE` is now refused while `cache.voiceStates` is on, as it already is for the channel cache
+The voice state cache now receives the event that hides or deletes a channel when `gateway.ignoredEvents` is `"auto"`. Previously people could stay listed in a channel the bot no longer sees.
 
 Attachment downloads work on self-hosted instances that proxy attachments through the API and use a separate client API address. The bot token goes to that address too, because the instance's own discovery document names it. Every other address is still refused
 

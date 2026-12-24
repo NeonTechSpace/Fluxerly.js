@@ -2954,15 +2954,15 @@ export function observeDeliveredEvent(world: TestWorld, type: string, payload: u
             learnMessage(payload)
     } else if (type === "MESSAGE_REACTION_ADD") {
         // The reaction shows that its message exists. Its text and author stay unknown
-        const { message_id: id, channel_id: channelId, guild_id: guildId } = payload
-        if (requestId(id) !== undefined && requestId(channelId) !== undefined && !state.messages.has(String(id)))
-            learnMessage({ id, channel_id: channelId, guild_id: guildId, content: "" })
+        const id = requestId(payload.message_id)
+        const channelId = requestId(payload.channel_id)
+        if (id !== undefined && channelId !== undefined && !state.messages.has(id))
+            learnMessage({ id, channel_id: channelId, guild_id: payload.guild_id, content: "" })
     } else if (type === "GUILD_MEMBER_ADD") {
-        const { user, guild_id: guildId } = payload
-        if (!isPlainObject(user) || requestId(user.id) === undefined) return
+        if (!isPlainObject(payload.user) || requestId(payload.user.id) === undefined) return
         const member = state.fixtures.member(payload)
         if (!state.users.has(member.user.id)) state.users.set(member.user.id, member.user)
-        const members = state.guildStates.get(String(guildId))?.members
+        const members = state.guildStates.get(member.guild_id ?? "")?.members
         if (members && !members.has(member.user.id)) members.set(member.user.id, member)
     }
 }

@@ -1149,6 +1149,20 @@ test("oauthFormCode and maskJsonKeys mask accurately and stay linear on long non
     expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
+test("a percent-encoded character inside a credential never leaves the rest of it readable", () => {
+    const separators = Array.from({ length: 95 }, (_, index) => encodeURIComponent(String.fromCharCode(32 + index)))
+    const encoded = separators.map((text) => (text.startsWith("%") ? text : `%${text.charCodeAt(0).toString(16)}`))
+    for (const label of ["password=", "client_secret=", "token=", "api_key=", "cookies=", "/gifts/", "/streams/"])
+        for (const separator of encoded)
+            for (const text of [
+                `${label}abc${separator}canary2`,
+                `${label}${separator}canary2`,
+                `${label}abc%26d${separator}canary2`,
+                `failed for ${label}abc${separator}canary2 after 3 tries`,
+            ])
+                expect(masking.maskText(text), text).not.toContain("canary")
+})
+
 test("percent-encoded credentials are hidden at every depth and the text around them stays as written", () => {
     const canary = "pCt-canary_0123456789abcdefghijklmnopqrstuvwx"
     const encoders = [encodeURIComponent, encodeURI, (text: string) => new URL(`https://a.example/?q=${text}`).href]

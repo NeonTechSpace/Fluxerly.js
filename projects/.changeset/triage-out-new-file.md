@@ -1,5 +1,5 @@
 ---
-"@neontechspace/fluxerly": patch
+"@neontechspace/fluxerly": major
 ---
 
 ### Keep existing files with `triage --out`
