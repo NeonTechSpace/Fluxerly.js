@@ -937,6 +937,9 @@ class DefaultPrefixCommandRouterOwner<in out M extends MessageCore> {
         const report =
             (services: ClientServices) => (message: M, name: string | undefined, cause: Cause.Cause<unknown>) =>
                 Effect.withFiber((fiber) => {
+                    // The dispatch runs as a promise, which carries the refusal itself to the subscription that ends quietly
+                    if (services.failures.endedByShutdown(cause))
+                        return Effect.failCause(cause) as unknown as Effect.Effect<void>
                     recordCommandFailure(name, cause, fiber.context)
                     try {
                         const internal = makeReport(

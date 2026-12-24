@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type { MessageBuilder } from "#sdk/builders"
 import { CollectorError } from "#sdk/collectors"
-import { ClientClosedError, ConfigurationError } from "#sdk/errors"
+import { ConfigurationError } from "#sdk/errors"
 import type { AskFailure, AskResult, ChannelAskOptions } from "#sdk/message-prompt"
 import type { MessageCore, MessageInput } from "#sdk/messages"
 import type { ClientOwner } from "./client.js"
@@ -90,7 +90,7 @@ export function ask<M extends MessageCore, A>(
                 let sendCause: Cause.Cause<AskFailure> | undefined
                 const send = Effect.gen(function* () {
                     // A draining client can still send, but no new reply can reach its collector
-                    if (!owner.events.accepting) return yield* Effect.fail(new ClientClosedError())
+                    if (!owner.events.accepting) return yield* Effect.fail(owner.events.refusal())
                     const sent = yield* withInstanceUrlRule(owner.send(channelId, input), owner.instance.hosted)
                     prompt = sent
                     earlyReply = early.find(({ target, message }) => target === sent.id && claim(message))?.message

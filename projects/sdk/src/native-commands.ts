@@ -1276,6 +1276,7 @@ class NativePrefixCommandRouterOwner<out R = never, M extends MessageCore = Mess
                 services &&
                 ((message: M, name: string | undefined, cause: Cause.Cause<unknown>): Effect.Effect<void> =>
                     Effect.withFiber((fiber) => {
+                        if (services.failures.endedByShutdown(cause)) return Effect.interrupt
                         recordCommandFailure(name, cause, fiber.context)
                         try {
                             const internal = makeReport(

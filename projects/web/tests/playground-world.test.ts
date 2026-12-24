@@ -157,3 +157,20 @@ export const configureSimulate = ({ world }) => ({
     assert.equal(accepted.replies.length, 1)
     assert.equal(accepted.replies[0]?.channelId, accepted.world.channelId)
 })
+
+test("Code that starts a process supervisor learns that the browser sandbox has none", async (t) => {
+    const vm = await startSandboxVm(true)
+    t.after(vm.close)
+    for (const [mode, code] of [
+        ["default", 'import { supervisor } from "@neontechspace/fluxerly"\nsupervisor.create({ entry: "./worker.js", totalShards: 1 })'],
+        [
+            "effect",
+            'import { supervisor } from "@neontechspace/fluxerly/effect"\nimport { Effect } from "effect"\nawait Effect.runPromise(Effect.scoped(supervisor.create({ entry: "./worker.js", totalShards: 1 })))',
+        ],
+    ] as const) {
+        vm.send({ type: "run", mode, code, runId: 1 })
+        const result = structuredClone(await vm.nextMessage("runResult")) as unknown as Result
+        assert.equal(result.ok, false)
+        assert.match(result.error?.message ?? "", /supervisor is unavailable/)
+    }
+})

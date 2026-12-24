@@ -1397,11 +1397,12 @@ async function main() {
         assert.ok(stagedBuffers instanceof Map, "Expected in-memory staged file buffers from stageReleaseAsync")
         // A ceiling tightly above the current size (~10% headroom) catches accidental duplication, such as embedded map
         // sources. Raise it deliberately when the SDK itself grows. In 1008.0.0 it grew to ~21.5 MB with the seven
-        // subpath entry points (core, edge, preflight, panels, bulk, health and otel), agents/SKILL.md and CLI tools
+        // subpath entry points (core, edge, preflight, panels, bulk, health and otel), agents/SKILL.md and CLI tools, and
+        // in 1015.0.0 to ~23.7 MB with the test world's Fluxer rules for messages, mentions, threads and permissions
         const unpackedBytes = stagedFiles.reduce((total, file) => total + file.size, 0)
         assert.ok(
-            unpackedBytes <= 23_600_000,
-            `The npm package unpacks to ${unpackedBytes} bytes, above the 23.6 MB ceiling`,
+            unpackedBytes <= 25_000_000,
+            `The npm package unpacks to ${unpackedBytes} bytes, above the 25 MB ceiling`,
         )
         for (const entry of [
             "index",

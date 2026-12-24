@@ -194,6 +194,10 @@ export class EventBus<M extends MessageCore = Message> {
     get accepting() {
         return !this.#sealed && !this.#closed
     }
+    /** The error for new work once the bus stops accepting events. Handlers it ends are not reported as failed */
+    refusal(): ClientClosedError {
+        return this.failures?.().refusal() ?? new ClientClosedError()
+    }
     /** Add middleware around later on handler invocations, returning its idempotent removal */
     addMiddleware(middleware: InternalMiddleware): () => void {
         // A wrapper gives each registration its own identity, even for a middleware function registered twice
@@ -331,7 +335,7 @@ export class EventBus<M extends MessageCore = Message> {
             // A draining client receives no new events, so a new registration is as closed as after shutdown
             if (!this.accepting)
                 return whenClosed === "fail"
-                    ? Effect.fail(new ClientClosedError())
+                    ? Effect.fail(this.refusal())
                     : Effect.succeed(this.#closedSource(event, settings, managed))
             const sources = this.#sources[event]
             const source = new EventSource<EventMap<M>[K]>(

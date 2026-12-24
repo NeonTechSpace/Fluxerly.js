@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import * as Queue from "effect/Queue"
-import { expectedSdkError } from "#sdk/errors"
+import { ClientClosedError, expectedSdkError } from "#sdk/errors"
 import type { EventName } from "#sdk/events"
 import type { FailureKind, FailureMessageReference, FailureReport } from "#sdk/failures"
 import type { LogCategory } from "#sdk/logging"
@@ -481,6 +481,7 @@ const subscriptionHookCapacity = 64
 export class FailureReporter {
     readonly #client: HookQueue | undefined
     readonly #active = new Set<HookQueue>()
+    readonly #refusals = new WeakSet<object>()
     #closed = false
     readonly #tracker = {
         add: (queue: HookQueue) => void this.#active.add(queue),
@@ -499,6 +500,31 @@ export class FailureReporter {
 
     get hasHook() {
         return this.#client !== undefined
+    }
+
+    /**
+     * The error for work that this client refuses because it is draining, such as a question that no reply can answer
+     * anymore. A handler that fails with it was ended by the shutdown, see endedByShutdown
+     */
+    refusal(): ClientClosedError {
+        const error = new ClientClosedError()
+        this.#refusals.add(error)
+        return error
+    }
+
+    /**
+     * Whether a handler failed only because this client refused its work during a drain. Such a handler counts as
+     * interrupted, like one that is still waiting when the drain ends. A ClientClosedError from another client, or one
+     * that the application raised, remains the handler's own failure
+     */
+    endedByShutdown(cause: Cause.Cause<unknown>): boolean {
+        return (
+            cause.reasons.length > 0 &&
+            cause.reasons.every((reason) => {
+                const error = reason._tag === "Fail" ? reason.error : reason._tag === "Die" ? reason.defect : undefined
+                return typeof error === "object" && error !== null && this.#refusals.has(error)
+            })
+        )
     }
 
     /** Whether the fiber delivers reports to any client or subscription hook */

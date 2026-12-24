@@ -57,11 +57,18 @@ function createShimPlugin(targetSdkRoot = sdkRoot) {
         name: "fluxerly-browser-shims",
         setup(pluginBuild) {
             if (resolve(targetSdkRoot) !== resolve(sdkRoot)) {
-                pluginBuild.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/sdk\/dist\/.+\.js$/ }, (args) => {
-                    const file = args.path.slice("../../../sdk/dist/".length)
+                pluginBuild.onResolve({ filter: /^(?:\.\.\/)+sdk\/dist\/.+\.js$/ }, (args) => {
+                    const file = args.path.slice(args.path.indexOf("sdk/dist/") + "sdk/dist/".length)
                     return { path: join(targetSdkRoot, "dist", file) }
                 })
             }
+            // The supervisor needs child processes, so its code is never useful in a browser
+            const supervisor = join(resolve(targetSdkRoot), "dist/internal/supervisor.js")
+            pluginBuild.onLoad({ filter: /[\\/]internal[\\/]supervisor\.js$/ }, async (args) =>
+                resolve(args.path) === supervisor
+                    ? { contents: `export * from ${JSON.stringify(join(shimsRoot, "supervisor.ts"))}`, resolveDir: webRoot }
+                    : undefined,
+            )
             pluginBuild.onResolve(
                 { filter: /^(?:node:|events$|crypto$|timers$|util$|fs$|path$|child_process$|url$|os$|http$|zlib$|ws$)/ },
                 (args) => {

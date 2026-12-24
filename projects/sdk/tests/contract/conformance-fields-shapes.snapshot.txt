@@ -1686,7 +1686,7 @@ field|shared|EmbedInput.image|EmbedMediaInput | undefined|optional=true|nullable
 field|shared|EmbedInput.nsfw|undefined|optional=true|nullable=false
 field|shared|EmbedInput.provider|undefined|optional=true|nullable=false
 field|shared|EmbedInput.thumbnail|EmbedMediaInput | undefined|optional=true|nullable=false
-field|shared|EmbedInput.timestamp|string | undefined|optional=true|nullable=false
+field|shared|EmbedInput.timestamp|number | string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.title|string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.type|undefined|optional=true|nullable=false
 field|shared|EmbedInput.url|string | undefined|optional=true|nullable=false

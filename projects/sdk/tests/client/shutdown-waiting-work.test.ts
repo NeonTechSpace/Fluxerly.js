@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Scope } from "effect"
 import { describe, expect, onTestFinished, test } from "vitest"
-import { ClientClosedError } from "../../src/index.js"
+import { ClientClosedError, commands } from "../../src/index.js"
+import { commands as nativeCommands } from "../../src/effect.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
 import { createTestClient } from "../../src/testing.js"
 import { waitUntil } from "../support/clock.js"
@@ -96,6 +97,98 @@ describe.each(waits)("native client shutdown while application code waits for %s
 
         await Effect.runPromise(api.client.shutdown(drainMs > 0 ? { drainMs } : undefined))
         expect(ended !== undefined && Exit.isFailure(ended)).toBe(true)
+        expect(reported).toEqual([])
+        expect(api.failures()).toEqual([])
+    })
+})
+
+/** Hold a handler until its client drains, so the handler starts to wait for something that can no longer happen */
+function drainGate() {
+    let open = () => {}
+    const opened = new Promise<void>((resolve) => void (open = resolve))
+    return { opened, open }
+}
+
+describe.each(["a handler", "a command"])("%s that starts to wait after a drain began", (owner) => {
+    test.each(["ask", "an event"])("ends quietly for %s in the Effect API", async (wait) => {
+        const { api, scope, channelId, userId, guildId, reported } = await connectNative()
+        const gate = drainGate()
+        let ended: Exit.Exit<unknown, unknown> | undefined
+        let started = false
+        const work = Effect.promise(() => ((started = true), gate.opened)).pipe(
+            Effect.andThen(
+                Effect.suspend((): Effect.Effect<unknown, unknown> =>
+                    wait === "ask"
+                        ? api.client.messages.ask(channelId, "Name?", { userId, timeoutMs })
+                        : api.client.waitFor("guildMemberAdd", { timeoutMs }),
+                ),
+            ),
+            Effect.onExit((exit) => Effect.sync(() => void (ended = exit))),
+        )
+        const register: Effect.Effect<unknown, unknown, Scope.Scope> =
+            owner === "a handler"
+                ? api.client.on("messageCreate", () => work)
+                : nativeCommands
+                      .create({ prefix: "!" })
+                      .register({ name: "start", execute: () => work })
+                      .attach(api.client)
+        await Effect.runPromise(register.pipe(Scope.provide(scope)))
+        await Effect.runPromise(
+            api.emit(
+                "MESSAGE_CREATE",
+                api.fixtures.message({ content: "!start", channel_id: channelId, guild_id: guildId }),
+            ),
+        )
+        await waitUntil(() => started)
+        const closed = Effect.runPromise(api.client.shutdown({ drainMs: 30_000 }))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        gate.open()
+        await closed
+        expect(ended !== undefined && Exit.isFailure(ended) && Cause.squash(ended.cause)).toBeInstanceOf(
+            ClientClosedError,
+        )
+        expect(reported).toEqual([])
+        expect(api.failures()).toEqual([])
+    })
+
+    test.each(["ask", "an event"])("ends quietly for %s in the default API", async (wait) => {
+        const reported: unknown[] = []
+        const api = createTestClient({
+            world: { syncGateway: true, botPermissions: 8n },
+            onError: (report) => void reported.push(report.error),
+        })
+        await api.ready()
+        const world = api.world!
+        const channelId = world.channel.id
+        const gate = drainGate()
+        let ended: unknown
+        let started = false
+        const work = async () => {
+            started = true
+            await gate.opened
+            const result =
+                wait === "ask"
+                    ? await api.client.messages.ask(channelId, "Name?", {
+                          userId: world.personas.member.user.id,
+                          timeoutMs,
+                      })
+                    : await api.client.waitFor("guildMemberAdd", { timeoutMs })
+            if (result.isOk()) return
+            ended = result.error
+            throw result.error
+        }
+        if (owner === "a handler") api.client.on("messageCreate", work)
+        else commands.create({ prefix: "!" }).register({ name: "start", execute: work }).attach(api.client)
+        await api.emit(
+            "MESSAGE_CREATE",
+            api.fixtures.message({ content: "!start", channel_id: channelId, guild_id: world.guild.id }),
+        )
+        await waitUntil(() => started)
+        const closed = api.client.shutdown({ drainMs: 30_000 })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        gate.open()
+        await closed
+        expect(ended).toBeInstanceOf(ClientClosedError)
         expect(reported).toEqual([])
         expect(api.failures()).toEqual([])
     })

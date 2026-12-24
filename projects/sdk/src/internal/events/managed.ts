@@ -221,7 +221,9 @@ export function runManagedSubscription<K extends EventName, M extends MessageCor
             cause: Cause.Cause<unknown>,
             deliveryEvent: EventName,
             message: EventMap<M>[K],
-        ) => {
+        ): Effect.Effect<void> => {
+            // The handler stopped because its own client is shutting down, as if the shutdown had interrupted it
+            if (host.failures?.().endedByShutdown(cause)) return Effect.interrupt
             outcome.failure ??= cause
             return report("handler", cause, deliveryEvent, message)
         }
