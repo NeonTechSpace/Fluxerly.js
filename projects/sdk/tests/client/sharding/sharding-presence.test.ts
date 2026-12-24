@@ -59,7 +59,7 @@ test("presence shards keep independent status timers and route member selections
     expect(membersOne).toEqual([{ subscriptions: { "50": { members: ["31"] } } }])
 
     expect(owner.set({ status: "idle" })).toBeUndefined()
-    clock.advance(3_999)
+    clock.advance(4_199)
     expect(statusZero).toHaveLength(1)
     expect(statusOne).toHaveLength(1)
     owner.detach(0)

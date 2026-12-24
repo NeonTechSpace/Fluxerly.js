@@ -68,6 +68,8 @@ export interface InstanceConfiguration {
 export interface InstanceEndpointContext {
     /** Public HTTP API base from discovery, without an SDK-added `/v1` suffix */
     readonly apiPublic: string
+    /** Client HTTP API base from discovery, which API-proxied attachment URLs start with, when advertised */
+    readonly apiClient?: string
     /** Gateway WebSocket base from discovery */
     readonly gateway: string
     /** Public media base from discovery */
@@ -378,8 +380,11 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
     const proxyAttachmentsThroughApi = advertisedProxyAttachments ?? false
     const limits = parseLimits(value.limits)
     if (limits === undefined) return undefined
+    const optionalEndpoint = (raw: unknown) => endpoint(raw, "http", allowInsecure)
+    const apiClient = optionalEndpoint(value.endpoints.api_client)
     const context: InstanceEndpointContext = Object.freeze({
         apiPublic,
+        ...(apiClient === undefined ? {} : { apiClient }),
         gateway,
         media,
         staticCdn,
@@ -389,9 +394,7 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
         proxyAttachmentsThroughApi,
         allowInsecure,
     })
-    const optionalEndpoint = (raw: unknown) => endpoint(raw, "http", allowInsecure)
     const api = optionalEndpoint(value.endpoints.api)
-    const apiClient = optionalEndpoint(value.endpoints.api_client)
     const apiTransport = optionalEndpoint(value.endpoints.api_transport)
     const uploadRelay = optionalEndpoint(value.endpoints.upload_relay)
     const marketing = optionalEndpoint(value.endpoints.marketing)

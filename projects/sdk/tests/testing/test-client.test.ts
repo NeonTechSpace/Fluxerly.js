@@ -192,6 +192,35 @@ describe.each(modes)("%s test client", (mode) => {
         },
     )
 
+    // Fluxer sends only CHANNEL_DELETE to a session that can no longer view a channel, without voice updates for the
+    // people in it (guild/dispatch/visibility.gleam in fluxer_gateway at dceea4e2)
+    test("the voice cache keeps receiving the event that hides a channel", async () => {
+        const cache = { voiceStates: true }
+        const driver = await open(mode, { gateway: { ignoredEvents: "auto" }, cache })
+        await driver.ready()
+        const { client, fixtures } = driver.test
+        const guild = fixtures.ids.guild
+        const states = async () => {
+            const read = client.voice.getGuildStates(guild)
+            return (Effect.isEffect(read) ? await Effect.runPromise(read) : read)?.map((state) => state.connectionId)
+        }
+        const voice = (channelId: string, connectionId: string) =>
+            fixtures.voiceState({ guild_id: guild, channel_id: channelId, connection_id: connectionId })
+        await driver.emit(
+            "GUILD_CREATE",
+            fixtures.guildCreate({ voice_states: [voice("555", "hidden"), voice("556", "visible")] }),
+        )
+        await turn()
+        expect(await states()).toEqual(["hidden", "visible"])
+        await driver.emit("CHANNEL_DELETE", { id: "555", guild_id: guild })
+        await turn()
+        expect(await states()).toEqual(["visible"])
+
+        await expect(open(mode, { gateway: { ignoredEvents: ["CHANNEL_DELETE"] }, cache })).rejects.toMatchObject({
+            _tag: "ConfigurationError",
+        })
+    })
+
     test("explicit suppression rejects registered and unknown event types", async () => {
         const driver = await open(mode, { gateway: { ignoredEvents: ["typing_start", "FIXTURE_ONLY_UNKNOWN"] } })
         await driver.on("raw", () => {})

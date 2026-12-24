@@ -2,7 +2,7 @@
  * Seeded stateful model tests for RateLimits and RestAdmission.
  * Drives randomized sequences of begin, out-of-order observe, pause, reserve, acquire, cancellation,
  * pauseGlobal, pauseClient, responded, capacity overflow (> 2048), clock jumps and close, checking
- * universal state-machine invariants after every single step
+ * universal state-machine invariants after every single step. Also runs RateLimits against a copy of Fluxer's bucket
  */
 import { createHash } from "node:crypto"
 import { Cause, Effect, Exit, Fiber } from "effect"
@@ -13,6 +13,7 @@ import {
     RateLimits,
     rateRoute,
     type RateAttempt,
+    type RateReservation,
     type RateRoute,
     type RateTarget,
 } from "../../src/internal/rate-limits.js"
@@ -540,5 +541,126 @@ test("RestAdmission preserves slot, byte, probe-exclusivity and close invariants
             release()
         }
         expect(admission.diagnostics().activeRequests).toBe(0)
+    }
+})
+
+/** Fluxer's leaky bucket at dceea4e2: kvs_leaky_bucket_v1 in fluxer_api/pkgs/kv_client/src/PostgresKVSchema.ts */
+function fluxerBucket(limit: number, windowMs: number) {
+    let level = 0
+    let updated = 0
+    return (now: number) => {
+        level = Math.max(0, level - ((now - updated) / windowMs) * limit)
+        updated = now
+        const allowed = level + 1 <= limit + 1e-9
+        if (allowed) level += 1
+        const resetMs = Math.max(1, Math.ceil((level * windowMs) / limit))
+        return { allowed, remaining: allowed ? Math.max(0, Math.floor(limit - level + 1e-9)) : 0, resetMs }
+    }
+}
+
+type SentRequest = {
+    readonly attempt: RateAttempt
+    readonly reservation: RateReservation
+    readonly answer: { readonly remaining: number; readonly resetMs: number } | undefined
+}
+
+/**
+ * One client against one Fluxer bucket. Requests reach Fluxer, and answers reach the client, in any order. Returns how
+ * many requests Fluxer refused and how many ended without an answer
+ */
+function drive(seed: number, losses: boolean) {
+    const rng = prng(seed)
+    const limit = rng.pick([2, 5, 10, 20])
+    const windowMs = rng.pick([2_000, 10_000])
+    const template = "channel:message:create::channel_id"
+    const routes = [
+        rateRoute("POST", "/channels/10/messages", "10"),
+        rateRoute("PATCH", "/channels/10/messages/1", "10"),
+    ]
+    const limits = new RateLimits()
+    const take = fluxerBucket(limit, windowMs)
+    const travelling: { attempt: RateAttempt; reservation: RateReservation }[] = []
+    const answering: SentRequest[] = []
+    const concurrency = Math.min(limit, 8)
+    let now = 0
+    let refused = 0
+    let lost = 0
+
+    const send = (route: RateRoute) => {
+        const reservation: RateReservation = {}
+        limits.reserve(route.key, now, reservation)
+        limits.depart(route.key, reservation)
+        travelling.push({ attempt: limits.begin(route, undefined, reservation), reservation })
+    }
+    const end = (reservation: RateReservation) => {
+        reservation.finish?.(now)
+        limits.land(reservation)
+    }
+    const arrive = (index: number) => {
+        const [request] = travelling.splice(index, 1)
+        const result = take(now)
+        if (!result.allowed) refused++
+        answering.push({ ...request!, answer: result })
+    }
+    const answer = (index: number) => {
+        const [request] = answering.splice(index, 1)
+        const { remaining, resetMs } = request!.answer!
+        limits.observe(
+            request!.attempt,
+            headerResponse({ template, limit, remaining, resetAfter: resetMs / 1_000 }),
+            now,
+        )
+        end(request!.reservation)
+    }
+
+    // Both routes learn that they share the bucket before the run
+    for (const route of routes) {
+        send(route)
+        arrive(0)
+        answer(0)
+    }
+    for (let step = 0; step < 400; step++) {
+        const action = rng.below(100)
+        if (action < 45) {
+            const route = rng.pick(routes)
+            if (travelling.length + answering.length < concurrency && limits.wait(route.key, now) === 0) send(route)
+        } else if (action < 65) {
+            if (travelling.length > 0) arrive(rng.below(travelling.length))
+        } else if (action < 85) {
+            if (answering.length > 0) answer(rng.below(answering.length))
+        } else if (losses && action < 88) {
+            // A lost request may or may not have reached Fluxer
+            const requests = rng.chance(0.5) ? travelling : answering
+            if (requests.length > 0) {
+                const [request] = requests.splice(rng.below(requests.length), 1)
+                lost++
+                if (requests === travelling && rng.chance(0.5) && !take(now).allowed) refused++
+                end(request!.reservation)
+            }
+        } else now += rng.below(Math.ceil((windowMs / limit) * 1.5))
+
+        if (!losses && travelling.length + answering.length === 0) {
+            // With every answer in, a wait never lasts longer than the longest time one refill can take
+            const wait = limits.wait(routes[0]!.key, now)
+            expect(wait === 0 ? 0 : wait - now, `seed=${seed} step=${step}: idle wait`).toBeLessThanOrEqual(
+                Math.ceil(windowMs / (limit - 1)),
+            )
+        }
+    }
+    return { refused, lost }
+}
+
+test("RateLimits follows Fluxer's refills without one refused request, whatever order answers arrive in", () => {
+    for (let trial = 0; trial < rateLimitTrials * 5; trial++) {
+        const seed = (baseSeed + 9_000 + trial * 17) >>> 0
+        expect(drive(seed, false).refused, `seed=${seed}`).toBe(0)
+    }
+})
+
+test("RateLimits lets a request without an answer cost at most one refusal", () => {
+    for (let trial = 0; trial < rateLimitTrials * 5; trial++) {
+        const seed = (baseSeed + 90_000 + trial * 17) >>> 0
+        const { refused, lost } = drive(seed, true)
+        expect(refused, `seed=${seed} lost=${lost}`).toBeLessThanOrEqual(lost)
     }
 })

@@ -1149,6 +1149,65 @@ test("oauthFormCode and maskJsonKeys mask accurately and stay linear on long non
     expect(threadCpuMs() - start).toBeLessThan(500)
 })
 
+test("percent-encoded credentials are hidden at every depth and the text around them stays as written", () => {
+    const canary = "pCt-canary_0123456789abcdefghijklmnopqrstuvwx"
+    const encoders = [encodeURIComponent, encodeURI, (text: string) => new URL(`https://a.example/?q=${text}`).href]
+    const credentials = [
+        `https://fluxer.example/api/webhooks/123/${canary}`,
+        `https://fluxer.example/api/webhooks/123/${canary}?wait=true`,
+        `Authorization: Bot 1234567890123456789.${canary}`,
+        `Authorization: Bearer ${canary}`,
+        `grant_type=refresh_token&refresh_token=${canary}&kept=1`,
+        `https://app.example/cb?code=${canary}&state=1`,
+        `https://user:${canary}@host.example/path`,
+        `https://cdn.example/a.png?ex=1&hm=${canary}`,
+        JSON.stringify({ token: canary, kept: "yes" }),
+        JSON.stringify({ body: JSON.stringify({ client_secret: canary }) }),
+        `configured ${canary}`,
+    ]
+    for (const credential of credentials)
+        for (const encode of encoders)
+            for (
+                let depth = 1, encoded = encode(credential);
+                depth <= 6;
+                depth++, encoded = encodeURIComponent(encoded)
+            )
+                for (const text of [
+                    encoded,
+                    `GET https://proxy.example/?url=${encoded}&next=1 failed`,
+                    JSON.stringify({ url: encoded }),
+                    JSON.stringify(JSON.stringify({ url: encoded })),
+                    inspect({ url: encoded }),
+                ])
+                    expect(masking.maskText(text, [canary]), text).not.toContain("canary")
+
+    const link = `https://proxy.example/?url=${encodeURIComponent(credentials[0]!)}#top and 100%25 of a%2Fb%zz %C3%A9`
+    expect(masking.maskText(link)).toBe(link.replace(canary, "[redacted]"))
+    for (const plain of [
+        "100% of 5%",
+        "%",
+        "%2",
+        "a%20b%2Fc %E2%9C%85 %ZZ",
+        "https://example.com/files/my%20report%20(1).png?name=a%26b%3Dc",
+        "/channels/1/messages/2/reactions/name%3A123/@me",
+    ])
+        expect(masking.maskText(plain)).toBe(plain)
+
+    const start = threadCpuMs()
+    for (const hostile of [
+        `${"a".repeat(80_000)} %`,
+        "%20".repeat(30_000),
+        "%22".repeat(30_000),
+        "%5C".repeat(30_000),
+        "%2525252525".repeat(8_000),
+        "%2Fwebhooks%2F1%2Fx".repeat(4_000),
+        "token%3Dabc ".repeat(7_000),
+        encodeURIComponent(encodeURIComponent('\\"token=a&'.repeat(4_000))),
+    ])
+        masking.maskText(hostile)
+    expect(threadCpuMs() - start).toBeLessThan(3_000)
+})
+
 test("maskPayload, maskDetails and FluxerlyError.toJSON strip own enumerable toJSON and keep __proto__ as an own property", () => {
     const secret = "tojson-proto-canary-98765"
     let calls = 0

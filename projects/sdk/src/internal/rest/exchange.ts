@@ -19,7 +19,7 @@ import { emitObservation, observing } from "#sdk/internal/observer"
 import { callerRouteTemplate, coordinatorRouteParameters, rateRoute, routeTemplate } from "#sdk/internal/rate-limits"
 import type { ProactiveRateLimitWait } from "./admission.js"
 import { retriesAsRead, runAttempt, type AttemptResult, type Request } from "./attempt.js"
-import { RestFailure, type Outcome } from "./classify.js"
+import { RestFailure, type OperationProgress } from "./classify.js"
 import { parseRateLimitGrant } from "./http-coordinator.js"
 import { busyWarnIntervalMs, type RestRuntime } from "./runtime.js"
 
@@ -37,7 +37,7 @@ const longRateLimitWaitMs = 1_000
 /** How one operation is scheduled through repeated attempts */
 export interface ExchangeOptions<A> {
     readonly request: Request<A>
-    readonly progress: { outcome: Outcome }
+    readonly progress: OperationProgress
     readonly generation: number
     /** Logical deadline for the whole operation */
     readonly deadline: number
@@ -53,9 +53,17 @@ function rateLimitCode(response: RetryAttempt) {
     return code === undefined ? {} : { apiError: code }
 }
 
-/** How a 429 record names the limit: Global only when Fluxer declared it, or unidentified when nothing named it */
-function limitText(response: RetryAttempt) {
-    return response.global ? " globally" : response.pause === "client" ? " by a limit that did not identify itself" : ""
+/** How a 429 record names the limit: A locked item, global only when Fluxer declared it, or unidentified when nothing named it */
+function refusedText(response: RetryAttempt) {
+    if (response.pause === "request") return "was refused because another change holds the same item"
+    return `was rate-limited${
+        response.global ? " globally" : response.pause === "client" ? " by a limit that did not identify itself" : ""
+    }`
+}
+
+/** The public pause kind, which counts a request that waits alone for a locked item as the narrower of its two values */
+function reportedPause(response: RetryAttempt) {
+    return response.pause === "client" ? "client" : "bucket"
 }
 
 /** The client-wide pause an unidentified limit applies, which a global limit's text already implies */
@@ -273,7 +281,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: response.retry >= longRateLimitWaitMs ? "warn" : "debug",
                     category: "ratelimit",
                     code: "ratelimit.deadline",
-                    message: `${request.method} ${template} was rate-limited${limitText(response)} for ${response.retry} ms, which is past its timeout, so it fails without waiting${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, which is past its timeout, so it fails without waiting${pauseText(response)}`,
                     requestId,
                     route: template,
                     status: 429,
@@ -282,7 +290,7 @@ export function runExchange<M extends MessageCore, A>(
                     fields: {
                         method: request.method,
                         global: response.global,
-                        pause: response.pause,
+                        pause: reportedPause(response),
                         ...response.details,
                         ...rateLimitCode(response),
                     },
@@ -296,7 +304,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: "warn",
                     category: "ratelimit",
                     code: "ratelimit.notResent",
-                    message: `${request.method} ${template} was rate-limited${limitText(response)} for ${response.retry} ms, and its upload body cannot be sent twice, so it fails without waiting${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, and its upload body cannot be sent twice, so it fails without waiting${pauseText(response)}`,
                     requestId,
                     route: template,
                     status: 429,
@@ -305,7 +313,7 @@ export function runExchange<M extends MessageCore, A>(
                     fields: {
                         method: request.method,
                         global: response.global,
-                        pause: response.pause,
+                        pause: reportedPause(response),
                         ...response.details,
                         ...rateLimitCode(response),
                     },
@@ -321,7 +329,7 @@ export function runExchange<M extends MessageCore, A>(
                 route: template,
                 waitMs: response.retry,
                 global: response.global,
-                pause: response.pause,
+                pause: reportedPause(response),
                 ...response.details,
                 // Log fields are masked by the logger, while observations go straight to the application
                 ...(response.details.scope === undefined
@@ -337,7 +345,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: response.retry >= longRateLimitWaitMs ? "warn" : "debug",
                     category: "ratelimit",
                     code: "ratelimit.wait",
-                    message: `${request.method} ${template} was rate-limited${limitText(response)}, so it waits ${response.retry} ms before retrying${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)}, so it waits ${response.retry} ms before retrying${pauseText(response)}`,
                     requestId,
                     route: template,
                     status: 429,
@@ -346,7 +354,7 @@ export function runExchange<M extends MessageCore, A>(
                     fields: {
                         method: request.method,
                         global: response.global,
-                        pause: response.pause,
+                        pause: reportedPause(response),
                         ...response.details,
                         ...rateLimitCode(response),
                     },

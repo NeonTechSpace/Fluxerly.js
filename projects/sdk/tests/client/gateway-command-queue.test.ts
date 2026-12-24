@@ -322,8 +322,8 @@ describeBothApis("public gateway command queue", (mode) => {
             custom_status: { text: "intent-6" },
         })
         await settle((client as Client).presence.set({ status: "online", customStatus: { text: "after send" } }))
-        await clock.waiting(4_000)
-        await clock.advance(3_999)
+        await clock.waiting(4_200)
+        await clock.advance(4_199)
         expect(server.commandsWithOp(Opcode.presenceUpdate)).toHaveLength(1)
         await clock.advance(1)
         await vi.waitFor(() => expect(server.commandsWithOp(Opcode.presenceUpdate)).toHaveLength(2), { interval: 5 })

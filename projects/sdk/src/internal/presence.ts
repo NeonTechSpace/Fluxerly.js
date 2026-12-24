@@ -25,7 +25,12 @@ type MemberSubscriptionSend = (
 ) => InternalSubmission
 
 const statuses = new Set<PresenceStatus>(["online", "idle", "dnd", "invisible"])
-const presenceIntervalMs = 4_000
+/**
+ * Fluxer handles 5 status updates in any 20 seconds and drops the rest without an answer (check_opcode in
+ * fluxer_gateway/src/fluxer_gateway/gateway/rate_limit.gleam at dceea4e2). It counts arrivals, which network delay can
+ * move closer together than they were sent, so the spacing leaves one second in each window for that
+ */
+const presenceIntervalMs = 4_200
 const memberSelectionIntervalMs = 125
 const maxSelectedGuilds = 100
 const maxClearedGuilds = maxSelectedGuilds

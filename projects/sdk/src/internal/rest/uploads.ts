@@ -17,7 +17,7 @@ import { readResponseJson } from "#sdk/internal/response-json"
 import type { AttachmentTransferSource } from "#sdk/internal/transfer-source"
 import { decodeUploadPlans, type UploadPlan } from "#sdk/internal/uploads"
 import { directMessageOpen } from "#sdk/internal/users"
-import { inputFailure, restFailures, RestFailure, type Outcome } from "./classify.js"
+import { inputFailure, restFailures, RestFailure, type OperationProgress } from "./classify.js"
 import { runExchange } from "./exchange.js"
 import type { RestRuntime } from "./runtime.js"
 
@@ -171,7 +171,7 @@ export interface PrepareUploadsOptions<M extends MessageCore> {
     readonly sources: readonly AttachmentTransferSource[]
     readonly channel: string
     readonly instance: InstanceEndpointContext
-    readonly progress: { outcome: Outcome }
+    readonly progress: OperationProgress
     readonly generation: number
     readonly deadline: number
     /** Wire serializer owned by rest/owner.ts for rewritten JSON payloads */

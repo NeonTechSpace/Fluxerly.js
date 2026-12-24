@@ -4,7 +4,7 @@ import type * as Effect from "effect/Effect"
 
 /** Set the bot's status or select community members whose presence updates the bot should receive.
  * The client retains these requests in memory, not across process restarts.
- * Outgoing status updates send to every live locally owned shard and are spaced by at least four seconds per shard. Member selections are separate bounded gateway presence requests.
+ * Outgoing status updates send to every live locally owned shard and are spaced by at least 4,200 milliseconds per shard. Member selections are separate bounded gateway presence requests.
  * No provider acknowledgement or recipient-delivery guarantee is available. The SDK performs no remote membership lookup or self filtering. Fluxer owns access and filtering
  *
  * @category Client and lifecycle

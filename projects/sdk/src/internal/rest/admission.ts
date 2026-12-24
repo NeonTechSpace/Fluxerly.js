@@ -357,6 +357,7 @@ export class RestAdmission {
         if (this.#probe.kind !== "none" && (this.#probe.kind !== "inFlight" || this.#probe.attempt !== attempt))
             return false
         this.rates.reserve(route, now, attempt)
+        this.rates.depart(route, attempt)
         return true
     }
 
@@ -392,6 +393,7 @@ export class RestAdmission {
             if (item.media) this.#activeMedia--
             else this.#active--
             release.finish?.(this.logical.now())
+            this.rates.land(release)
             // A probe that ended without a response, such as after a network failure, passes the probe on. A probe
             // that already answered, or whose recovery a newer pause replaced, no longer owns it
             if (this.#probe.kind === "inFlight" && this.#probe.attempt === release) {
@@ -399,9 +401,10 @@ export class RestAdmission {
             }
             this.#pump()
         }
-        const exhausted =
-            item.rateLimited &&
-            this.rates.reserve(item.route, now, release, item.probe && this.settings.rateLimitCoordinator !== undefined)
+        const coordinated = item.probe && this.settings.rateLimitCoordinator !== undefined
+        const exhausted = item.rateLimited && this.rates.reserve(item.route, now, release, coordinated)
+        // A signed storage PUT spends nothing at Fluxer, and a coordinated request departs once its grant is confirmed
+        if (item.rateLimited && item.probe && !coordinated) this.rates.depart(item.route, release)
         if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
             this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
         }

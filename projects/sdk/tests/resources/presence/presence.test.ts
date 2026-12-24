@@ -325,7 +325,7 @@ test("presence owner coalesces one latest intent, spaces writes and cancels deta
     expect(sent).toEqual([{ status: "online", afk: false, mobile: false, custom_status: { text: "retained" } }])
 
     expect(owner.set({ status: "idle" })).toBeUndefined()
-    clock.advance(3_999)
+    clock.advance(4_199)
     expect(sent).toHaveLength(1)
     clock.advance(1)
     expect(sent).toEqual([
@@ -335,12 +335,12 @@ test("presence owner coalesces one latest intent, spaces writes and cancels deta
 
     expect(owner.set({ status: "dnd", customStatus: { text: "first" } })).toBeUndefined()
     expect(owner.set({ status: "invisible", customStatus: null })).toBeUndefined()
-    clock.advance(4_000)
+    clock.advance(4_200)
     expect(sent.at(-1)).toEqual({ status: "invisible", afk: false, mobile: false, custom_status: null })
 
     expect(owner.set({ status: "online" })).toBeUndefined()
     owner.detach()
-    clock.advance(4_000)
+    clock.advance(4_200)
     expect(sent).toHaveLength(3)
     owner.attach((update) => void sent.push(update))
     clock.advance(0)
@@ -348,10 +348,32 @@ test("presence owner coalesces one latest intent, spaces writes and cancels deta
 
     expect(owner.set({ status: "dnd" })).toBeUndefined()
     owner.close()
-    clock.advance(4_000)
+    clock.advance(4_200)
     expect(sent).toHaveLength(4)
     expect(owner.set({ status: "online" })).toBe(false)
     expect(clock.count).toBe(0)
+})
+
+test("steady status updates stay within Fluxer's window when the network moves their arrivals closer together", () => {
+    const clock = timers()
+    const sentAt: number[] = []
+    const owner = new PresenceOwner(clock.timer)
+    owner.attach(() => void sentAt.push(clock.timer.now()))
+    for (let index = 0; sentAt.length < 60; index++) {
+        owner.set({ status: index % 2 === 0 ? "online" : "idle" })
+        clock.advance(100)
+    }
+    owner.close()
+    // Fluxer drops a status update when 5 others arrived within the last 20,000 ms. The first of every six is delayed
+    let handled: number[] = []
+    let dropped = 0
+    for (const [index, at] of sentAt.entries()) {
+        const arrival = at + (index % 6 === 0 ? 900 : 0)
+        handled = handled.filter((earlier) => arrival - earlier < 20_000)
+        if (handled.length >= 5) dropped++
+        else handled.push(arrival)
+    }
+    expect(dropped).toBe(0)
 })
 
 test("member presence selections are frozen, replayed on resume and released on fresh identify", () => {

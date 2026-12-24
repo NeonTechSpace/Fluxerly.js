@@ -264,7 +264,7 @@ describe("manual test clock", () => {
         expect(test.client.presence.set({ status: "dnd" }).isOk()).toBe(true)
         await test.idle()
         expect(presences()).toHaveLength(1)
-        await test.advance(3_999)
+        await test.advance(4_199)
         expect(presences()).toHaveLength(1)
         await test.advance(1)
         expect(presences().map((command) => (command.d as { status?: unknown }).status)).toEqual(["idle", "dnd"])

@@ -3,8 +3,9 @@
  * Invariant: The owner bounds how many aliases and windows it keeps. Unknown hashes group conservatively within their bucket, and
  * unbound denials or exhausted tracking keep conservative client-wide waits. Known active pauses survive remapping or
  * eviction, an older response never overwrites a newer alias, alias keys never keep credential-bearing URLs or query strings, and
- * no learning crosses REST owners, credentials or instance selections. History and single-message fetches use separate
- * provisional groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
+ * no learning crosses REST owners, credentials or instance selections. A live bucket's free requests rise only to what an
+ * answer and every other answer that arrived while it was in flight allow, less the requests whose answers are still
+ * missing. History and single-message fetches use separate provisional groups while sharing global admission. Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { randomUUID } from "node:crypto"
 import { rateLimitParameters } from "./rate-limit-templates.js"
@@ -31,6 +32,15 @@ export type RateTarget = RateBucketKey | RateOverflowTarget
 /** Release a tentative hold or unfinished refill probe for one local admission */
 export interface RateReservation {
     finish?: (now: number) => void
+}
+
+/** One admitted request without an answer yet, whose spending may be missing from the answers of others */
+type Flight = {
+    readonly route: string
+    /** Fewest free requests that any answer for a bucket it may share reported since it was admitted */
+    lowest: number
+    /** Requests of such a bucket that ended during this flight without saying what is left */
+    unreported: number
 }
 
 /** State of the single refill probe allowed once integer remaining reaches zero */
@@ -77,7 +87,12 @@ export interface RateRoute {
     readonly provisional: RateBucketKey
     readonly parameters: Readonly<Record<string, string>>
 }
-export type RateAttempt = { readonly route: RateRoute; readonly sequence: number }
+export type RateAttempt = {
+    readonly route: RateRoute
+    readonly sequence: number
+    /** The admission given to depart. An answer without one can only tighten a live bucket */
+    readonly reservation?: RateReservation | undefined
+}
 
 const maxCanonicalKeyLength = 240
 const routeParameterNames: ReadonlyMap<string, string> = new Map([
@@ -243,6 +258,10 @@ type BucketObservation = {
     readonly limit: number | undefined
     readonly next: number | undefined
     readonly refillMs?: number
+    /** Free requests this answer proves after every request still unaccounted for, or 0 when it proves none */
+    readonly proven: number
+    /** Free requests a bucket with no live entry starts with, less its requests still in flight */
+    readonly initial: number
 }
 
 /** A zero integer remaining means the hidden bucket level is in (limit - 1, limit]. A limit-th of
@@ -266,17 +285,29 @@ function predatesProbe(probe: BucketProbe, attempt: RateAttempt): boolean {
 }
 
 /** How an observation relates to the live bucket it updates */
-function compareObservation(active: Bucket | undefined, observation: BucketObservation) {
-    const { remaining, sequence, limit } = observation
+function compareObservation(active: Bucket | undefined, observation: BucketObservation, now: number) {
+    const { remaining, sequence, limit, proven } = observation
     const newest = !active || sequence >= active.sequence
     const changedLimit = active?.limit !== undefined && limit !== undefined && active.limit !== limit
     const probe = active?.probe ?? noProbe
     const refreshedProbe = probe.kind === "inFlight" && sequence === probe.sequence
     const observedProbeRemaining = probe.kind === "none" ? undefined : Math.min(probe.remaining ?? remaining, remaining)
     const conservativeProbe = probe.kind !== "none" && (probe.incomplete || changedLimit)
-    // A positive response cannot reopen a depleted bucket. Keep the same known refill time, too
+    const sameLimit = active !== undefined && limit !== undefined && active.limit === limit && probe.kind === "none"
+    // Fluxer refills a bucket all the time, so add back what the answer proves. A depleted bucket still waits for its
+    // known refill time, and for the probe that tests it
+    const refilled =
+        sameLimit &&
+        proven > Math.min(active.remaining, remaining) &&
+        (active.remaining > 0 || active.next === undefined || active.next <= now)
+    // An older answer can report an empty bucket that has no refill time yet. One refill then ends the wait
+    const startsSchedule = sameLimit && remaining === 0 && active.next === undefined
+    // Any other positive response cannot reopen a depleted bucket. Keep the same known refill time, too
     const keepRefill = active?.remaining === 0 && remaining > 0 && !changedLimit && limit !== undefined
-    const refreshesSchedule = (newest && !keepRefill) || refreshedProbe
+    const refreshesSchedule = (newest && !keepRefill) || refreshedProbe || refilled || startsSchedule
+    // Another answer reported an empty bucket while the probe was in flight. The probe's own answer has no refill time,
+    // so wait one more conservative refill
+    const deniedProbe = refreshedProbe && !conservativeProbe && remaining > 0 && observedProbeRemaining === 0
     const retainedLimit = newest
         ? changedLimit
             ? Math.min(active!.limit!, limit!)
@@ -284,6 +315,8 @@ function compareObservation(active: Bucket | undefined, observation: BucketObser
         : active?.limit
     return {
         changedLimit,
+        refilled,
+        deniedProbe,
         refreshedProbe,
         observedProbeRemaining,
         conservativeProbe,
@@ -309,24 +342,33 @@ function nextProbe(
     }
 }
 
-/** The bucket after one observation, which can only tighten a live bucket's remaining requests and pause */
-function mergedBucket(active: Bucket | undefined, observation: BucketObservation): Bucket {
-    const { remaining, until, sequence } = observation
+/** The bucket after one observation, which only adds requests that it proves free and never shortens the full reset */
+function mergedBucket(active: Bucket | undefined, observation: BucketObservation, now: number): Bucket {
+    const { remaining, until, sequence, proven, initial } = observation
     const {
         changedLimit,
+        refilled,
+        deniedProbe,
         refreshedProbe,
         observedProbeRemaining,
         conservativeProbe,
         refreshesSchedule,
         retainedLimit,
-    } = compareObservation(active, observation)
-    const schedule = !refreshesSchedule ? active : !changedLimit && !conservativeProbe ? observation : undefined
+    } = compareObservation(active, observation, now)
+    const oneRefill =
+        deniedProbe && active?.refillMs ? { next: now + active.refillMs, refillMs: active.refillMs } : undefined
+    const schedule =
+        oneRefill ?? (!refreshesSchedule ? active : !changedLimit && !conservativeProbe ? observation : undefined)
     return {
         remaining: refreshedProbe
             ? conservativeProbe
                 ? 0
                 : (observedProbeRemaining ?? remaining)
-            : Math.min(active?.remaining ?? remaining, remaining),
+            : refilled
+              ? proven
+              : active
+                ? Math.min(active.remaining, remaining)
+                : initial,
         until: Math.max(active?.until ?? 0, until),
         pending: active?.pending,
         coordinatorUntil: active?.coordinatorUntil ?? 0,
@@ -342,6 +384,8 @@ function mergedBucket(active: Bucket | undefined, observation: BucketObservation
 export class RateLimits {
     #aliases = new Map<string, Alias>()
     #buckets = new Map<RateBucketKey, Bucket>()
+    /** Requests without an answer, at most one per admission slot */
+    #flights = new Map<RateReservation, Flight>()
     #sequence = 0
     #overflowUntil = 0
 
@@ -360,7 +404,53 @@ export class RateLimits {
         return requestId
     }
 
-    begin(route: RateRoute, requestId?: string): RateAttempt {
+    /** Track an admitted request until observe receives its answer or land ends it without one */
+    depart(route: string, reservation: RateReservation) {
+        this.#flights.set(reservation, { route, lowest: Infinity, unreported: 0 })
+    }
+
+    /**
+     * End a request that got no answer about its bucket, such as a lost one. Fluxer may have counted it, so answers to
+     * requests that were in flight with it leave it out of what they prove. Does nothing once observe has the answer
+     */
+    land(reservation: RateReservation) {
+        const flight = this.#flights.get(reservation)
+        if (!flight) return
+        this.#flights.delete(reservation)
+        const key = this.#aliases.get(flight.route)?.key
+        for (const other of this.#flights.values()) if (this.#mayShare(other, key)) other.unreported++
+    }
+
+    /** Whether a request can spend from this bucket. A route or bucket that is not learned yet can turn out to be any */
+    #mayShare(flight: Flight, key: RateBucketKey | undefined): boolean {
+        const own = this.#aliases.get(flight.route)?.key
+        return own === undefined || key === undefined || own === key
+    }
+
+    /**
+     * Take an answer that left this many requests in the bucket, and return how many are still free for new requests.
+     * Fluxer may have counted any other request after this one. One that was answered meanwhile reported its own, lower
+     * number, and one without an answer spends one more. So answers that arrive out of order cannot add spent requests
+     */
+    #settle(reservation: RateReservation | undefined, key: RateBucketKey, remaining: number) {
+        const flight = reservation && this.#flights.get(reservation)
+        if (flight) this.#flights.delete(reservation)
+        let missing = 0
+        let sharing = 0
+        for (const other of this.#flights.values()) {
+            if (!this.#mayShare(other, key)) continue
+            missing++
+            if (this.#aliases.get(other.route)?.key === key) sharing++
+            other.lowest = Math.min(other.lowest, remaining)
+        }
+        if (!flight) return { proven: 0, initial: remaining }
+        return {
+            proven: Math.max(0, Math.min(remaining, flight.lowest) - flight.unreported - missing),
+            initial: Math.max(0, remaining - sharing),
+        }
+    }
+
+    begin(route: RateRoute, requestId?: string, reservation?: RateReservation): RateAttempt {
         const sequence = ++this.#sequence
         const bucket = this.#bucket(route)
         if (
@@ -376,7 +466,7 @@ export class RateLimits {
                 remaining: bucket.probe.remaining,
                 incomplete: bucket.probe.incomplete,
             }
-        return { route, sequence }
+        return { route, sequence, reservation }
     }
 
     #alias(route: string, now: number) {
@@ -484,7 +574,7 @@ export class RateLimits {
         const previous = this.#buckets.get(key)
         if ((!previous || previous.until <= now) && !this.#roomFor(key, observation.until, now)) return
         const active = previous && previous.until > now ? previous : undefined
-        const updated = mergedBucket(active, observation)
+        const updated = mergedBucket(active, observation, now)
         if (!active && previous) updated.coordinatorUntil = previous.coordinatorUntil
         this.#buckets.set(key, updated)
     }
@@ -532,7 +622,8 @@ export class RateLimits {
     /** Map a route to the bucket a valid header names, returning the key and whether conservative overflow must apply */
     #learnBucket(attempt: RateAttempt, header: string, previous: Alias | undefined, now: number) {
         const { route, sequence } = attempt
-        const parameters = rateLimitParameters.get(header) ?? []
+        const known = rateLimitParameters.get(header)
+        const parameters = known ?? []
         let missingParameters = false
         let encodedParams = ""
         for (let index = 0; index < parameters.length; index++) {
@@ -562,7 +653,7 @@ export class RateLimits {
                 })
             } else missingParameters = true
         }
-        return { key, missingParameters }
+        return { key, missingParameters, exact: known !== undefined && !missingParameters }
     }
 
     #incompleteObservation(key: RateBucketKey, sequence: number) {
@@ -587,8 +678,10 @@ export class RateLimits {
         const header = response.headers.get("x-ratelimit-bucket")
         let key: RateBucketKey = previous?.key ?? route.provisional
         let missingParameters = false
+        // Only a known bucket is surely one of Fluxer's. Others can join several, whose numbers say nothing about each other
+        let exact = false
         if (header !== null && /^[a-zA-Z0-9_-]{1,128}$/.test(header))
-            ({ key, missingParameters } = this.#learnBucket(attempt, header, previous, now))
+            ({ key, missingParameters, exact } = this.#learnBucket(attempt, header, previous, now))
         const remainingText = response.headers.get("x-ratelimit-remaining")
         const resetText = response.headers.get("x-ratelimit-reset-after")
         const limitText = response.headers.get("x-ratelimit-limit")
@@ -598,6 +691,7 @@ export class RateLimits {
         if (Number.isSafeInteger(remaining) && remaining >= 0 && Number.isFinite(delay) && delay > 0) {
             const until = now + delay
             const active = this.#buckets.get(key)
+            const settled = this.#settle(attempt.reservation, key, remaining)
             // Older successes can extend the reset but cannot spend a later refill.
             // Denials and observations from other routes still constrain it
             if (
@@ -613,10 +707,13 @@ export class RateLimits {
                 active.until = Math.max(active.until, until)
                 return key
             }
-            this.#store(key, { remaining, until, sequence, ...refillSchedule(remaining, limit, delay, now) }, now)
+            const schedule = refillSchedule(remaining, limit, delay, now)
+            const free = exact ? settled : { proven: 0, initial: remaining }
+            this.#store(key, { remaining, until, sequence, ...schedule, ...free }, now)
             if (missingParameters && (remaining === 0 || response.status === 429))
                 this.#overflowUntil = Math.max(this.#overflowUntil, until)
         } else {
+            if (attempt.reservation) this.land(attempt.reservation)
             this.#incompleteObservation(key, sequence)
         }
         // Missing resource bindings or pinned-capacity pressure must not let the
@@ -626,6 +723,9 @@ export class RateLimits {
 
     pause(target: RateTarget | RateRouteKey, until: number, now: number, sequence?: number) {
         const parsed = parseTarget(target)
+        // Requests already in flight say nothing about the time after this pause
+        for (const flight of this.#flights.values())
+            if (this.#mayShare(flight, parsed.kind === "overflow" ? undefined : parsed.key)) flight.lowest = 0
         if (parsed.kind === "overflow") {
             this.#overflowUntil = Math.max(this.#overflowUntil, until)
             return
@@ -658,7 +758,15 @@ export class RateLimits {
         }
         this.#store(
             key,
-            { remaining: 0, until, sequence: sequence ?? ++this.#sequence, limit: undefined, next: undefined },
+            {
+                remaining: 0,
+                until,
+                sequence: sequence ?? ++this.#sequence,
+                limit: undefined,
+                next: undefined,
+                proven: 0,
+                initial: 0,
+            },
             now,
         )
     }
@@ -720,6 +828,7 @@ export class RateLimits {
     clear() {
         this.#aliases.clear()
         this.#buckets.clear()
+        this.#flights.clear()
         this.#overflowUntil = 0
     }
 }

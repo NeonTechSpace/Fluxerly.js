@@ -30,6 +30,7 @@ import {
     localInputFailure,
     restFailures,
     RestFailure,
+    type OperationProgress,
     type Outcome,
 } from "./classify.js"
 import { closedBeforeSend } from "./closed.js"
@@ -196,7 +197,7 @@ export function executeRestRequest<M extends MessageCore, A>(
         const { timeout, bytes, uploadBytes } = prepared
         const deadline = runtime.logical.now() + timeout
         const generation = runtime.cache?.generation ?? 0
-        const progress: { outcome: Outcome } = { outcome: "notDispatched" }
+        const progress: OperationProgress = { outcome: "notDispatched" }
         const deletionGuard = request.deleteIds && runtime.cache?.begin(request.channel, undefined, true, generation)
         // Register before discovery and queue/rate waits so events, writes and gaps invalidate the whole operation
         const resourceGuard = request.resourceCache && runtime.resources?.begin(request.resourceCache)

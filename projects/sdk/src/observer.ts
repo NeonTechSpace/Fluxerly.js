@@ -82,8 +82,9 @@ export interface RateLimitObservation {
     /**
      * What the SDK paused for the wait. client pauses every API request of this client, for a global limit or for a
      * 429 that did not identify its limiter, such as one from a proxy in front of the API: No X-RateLimit-Bucket
-     * header, no X-RateLimit-Scope header and no JSON body with a boolean global member. bucket pauses only the
-     * request's rate-limit bucket, for a limit Fluxer identified as a route limit
+     * header, no X-RateLimit-Scope header and no JSON body with a boolean global member. bucket pauses at most the
+     * request's rate-limit bucket: The whole bucket for a limit Fluxer identified as a route limit, or only the request
+     * itself when Fluxer answered RESOURCE_LOCKED because another change holds the same item, such as one message
      */
     readonly pause: "client" | "bucket"
     /** The X-RateLimit-Scope header, such as user, shared or global */

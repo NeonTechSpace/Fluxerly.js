@@ -1,3 +1,4 @@
+import { inspect } from "node:util"
 import { afterEach, expect, test, vi } from "vitest"
 import { apiErrorDetail, apiErrorHint, apiErrorMappings, operationFailureHint } from "../../src/api-errors.js"
 import { AssetUrlError } from "../../src/assets.js"
@@ -94,8 +95,8 @@ test("statusHints cover common HTTP errors, empty INVALID_FORM_BODY differs from
     expect(emptyFormHint).not.toBe(populatedFormHint)
 
     expect(apiErrorHint(null, 423, "bot", { retryAfterMs: 2000 })).toContain("2000 ms")
-    expect(apiErrorHint(apiErrorDetail({ code: "RESOURCE_LOCKED" }), 423, "bot", { retryAfterMs: 2000 })).toContain(
-        "2000 ms",
+    expect(apiErrorHint(apiErrorDetail({ code: "RESOURCE_LOCKED" }), 429, "bot", { retryAfterMs: 1000 })).toContain(
+        "1000 ms",
     )
     expect(apiErrorHint(apiErrorDetail({ code: "THREAD_LOCKED" }), 400)).toContain("Manage threads")
     expect(apiErrorHint(apiErrorDetail({ code: "THREAD_LOCKED" }), 400)).not.toContain("Manage Threads")
@@ -262,6 +263,27 @@ test("describeError shows Retry guidance, apiCode, inputConstraint, and Validati
     expect(retryLine(describeError(authErr))).toBeDefined()
     expect(retryLine(describeError(authErr))).not.toBe(retryLine(describeError(conn)))
     expect(describeError(new ConfigurationError("token", "Bad token"), { stack: false })).not.toContain("  Retry:")
+})
+
+test("a printed connection failure gives the same retry advice as errors.isRetryable", () => {
+    const failures = [
+        ...(["discovery", "gateway"] as const).flatMap((phase) =>
+            (["network", "protocol", "closed"] as const).flatMap((reason) =>
+                [null, 400, 404, 429, 500, 503, 1006, 4000, 4004, 4010, 4012].map(
+                    (status) => new ConnectionError(phase, reason, status),
+                ),
+            ),
+        ),
+        new AuthenticationError(),
+        new RateLimitError("http", 1_500),
+    ]
+    for (const failure of failures.flatMap((error) => [error, new ShardConnectionError(0, error)])) {
+        const line = inspect(failure)
+            .split("\n")
+            .find((text) => text.trimStart().startsWith("Retry:"))
+        expect(line, inspect(failure)).toBeDefined()
+        expect(/Retry: Safe to retry/.test(line!), inspect(failure)).toBe(errors.isRetryable(failure))
+    }
 })
 
 test("HelperError, AssetUrlError, ConnectionError and MessageCleanupError always carry actionable hints", () => {

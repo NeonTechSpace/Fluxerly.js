@@ -44,7 +44,9 @@ export interface InstanceEndpoints {
     readonly invite: string
     /** Base URL for authenticated API requests when advertised by discovery */
     readonly api?: string
-    /** Base URL for client API requests when advertised by discovery */
+    /** Base URL for client API requests when advertised by discovery. Instances that proxy attachments through the API build
+     * attachment URLs from it, so attachment downloads trust it with the bot token as they trust apiPublic
+     */
     readonly apiClient?: string
     /** Base URL that desktop clients use for API requests when advertised by discovery */
     readonly apiTransport?: string

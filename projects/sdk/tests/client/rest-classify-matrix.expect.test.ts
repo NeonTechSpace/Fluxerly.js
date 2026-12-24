@@ -9,7 +9,7 @@ import {
     parseRetryAfterHeader,
     RestFailure,
     type ClassifyContext,
-    type Outcome,
+    type OperationProgress,
 } from "../../src/internal/rest/classify.js"
 
 afterEach(() => {
@@ -18,13 +18,14 @@ afterEach(() => {
 
 interface ClassifyCase {
     readonly name: string
-    readonly method: "GET" | "POST" | "DELETE" | "PUT"
+    readonly method: "GET" | "POST" | "PATCH" | "DELETE" | "PUT"
     readonly status: number
     readonly retriesAsRead?: boolean
     readonly upload?: boolean
     readonly multipart?: boolean
     readonly preparation?: boolean
     readonly hasFeatureFallback?: boolean
+    readonly locksAfterChange?: boolean
     readonly headers?: Readonly<Record<string, string>>
     readonly body?: string | null
 }
@@ -165,6 +166,21 @@ const cases: readonly ClassifyCase[] = [
         body: "429 - Ratelimited",
     },
     {
+        name: "429-locked-item",
+        method: "PATCH",
+        status: 429,
+        headers: { "retry-after": "1", "content-type": "application/json" },
+        body: JSON.stringify({ code: "RESOURCE_LOCKED", retry_after: 1 }),
+    },
+    {
+        name: "429-locked-item-after-change",
+        method: "DELETE",
+        locksAfterChange: true,
+        status: 429,
+        headers: { "retry-after": "1", "content-type": "application/json" },
+        body: JSON.stringify({ code: "RESOURCE_LOCKED", retry_after: 1 }),
+    },
+    {
         name: "429-no-retry-delay",
         method: "POST",
         status: 429,
@@ -207,7 +223,7 @@ function pad(value: string, width: number): string {
 
 async function runCase(entry: ClassifyCase): Promise<string[]> {
     const effects: string[] = []
-    const progress: { outcome: Outcome } = { outcome: "unknown" }
+    const progress: OperationProgress = { outcome: "unknown" }
     const controller = new AbortController()
     const context: ClassifyContext = {
         method: entry.method,
@@ -216,6 +232,7 @@ async function runCase(entry: ClassifyCase): Promise<string[]> {
         multipart: entry.multipart ?? false,
         preparation: entry.preparation ?? false,
         hasFeatureFallback: entry.hasFeatureFallback ?? false,
+        locksAfterChange: entry.locksAfterChange ?? false,
         progress,
         signal: controller.signal,
         cleanupDefects: [],
@@ -357,6 +374,7 @@ test("classifyResponse applies strict Retry-After parsing across 429, signed upl
                 multipart: false,
                 preparation: false,
                 hasFeatureFallback: false,
+                locksAfterChange: false,
                 progress: { outcome: "unknown" },
                 signal: new AbortController().signal,
                 cleanupDefects: [],

@@ -114,6 +114,7 @@ import { type DirectMessages } from "./direct-messages.js"
  * A global header with a valid Retry-After starts the pause before body inspection, including when
  * the body is missing, malformed, oversized or too slow. Body inspection stays bounded to 8 KiB and 100 ms before awaited cleanup.
  * Without global metadata, an identified route limit pauses only its rate-limit group. A 429 that identifies no limiter pauses all API routes on this client, and repeated unidentified limits can lengthen the pause.
+ * A 429 with the code RESOURCE_LOCKED means that another change holds the same item, such as one message or channel, so only that request waits and is sent again.
  * Without a usable delay, the rejection fails instead of guessing how long to wait.
  * Waits remain within each call's original deadline. Cancelling a queued call removes only that call, not the shared pause.
  * A call whose known pause outlasts its deadline fails at once with reason rateLimit and the remaining wait as retryAfterMs instead of waiting.

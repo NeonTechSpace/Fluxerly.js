@@ -2384,12 +2384,15 @@ test.each(modes)(
     "%s sends bot authorization only to trusted API-proxied attachment URLs and never to media or redirects",
     async (mode) => {
         const seen: { url: string; authorization: string | null; redirect: RequestRedirect | undefined }[] = []
+        // Fluxer builds these URLs from api_client, which an operator can host at another address than api_public
+        let clientApi: string | undefined = "https://chat.community.example/api"
         vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
             if (url === "https://community.example/.well-known/fluxer")
                 return Response.json({
                     api_code_version: 1,
                     endpoints: {
                         api_public: "https://api.community.example/root",
+                        api_client: clientApi,
                         gateway: "wss://gateway.community.example",
                         media: "https://media.community.example",
                         static_cdn: "https://static.community.example",
@@ -2452,8 +2455,28 @@ test.each(modes)(
         await expect(
             api.download(make("https://api.community.example/root/v1/channels/20/attachments/40/redirect.bin"), 10),
         ).rejects.toMatchObject({ _tag: "AttachmentDownloadError", reason: "network" })
+        const clientUrl = "https://chat.community.example/api/channels/20/attachments/40/fixture.bin?mid=10"
+        for (const url of [clientUrl, clientUrl.replace("/channels", "/v1/channels")]) {
+            expect(await api.download(make(url), 10)).toEqual(new Uint8Array([7, 8, 9]))
+            expect(seen.at(-1)).toEqual({ url, authorization: "Bot fixture-only-not-a-credential", redirect: "error" })
+        }
+        await expect(
+            api.download(make(clientUrl.replace("fixture.bin", "redirect.bin").split("?")[0]!), 10),
+        ).rejects.toMatchObject({ _tag: "AttachmentDownloadError", reason: "network" })
         const beforeUntrusted = seen.length
         for (const badUrl of [
+            "https://chat.community.example/channels/20/attachments/40/fixture.bin",
+            "https://chat.community.example/api/channels/20/messages",
+            "https://chat.community.example/api/channels/20/attachments/40/a/../b",
+            "https://chat.community.example/api/channels/20/attachments/40/a%2fb",
+            "https://chat.community.example/api/channels/bad/attachments/40/fixture.bin",
+            "https://chat.community.example/attachments/20/40/fixture.bin",
+            "http://chat.community.example/api/channels/20/attachments/40/fixture.bin",
+            "https://chat.community.example:8443/api/channels/20/attachments/40/fixture.bin",
+            "https://user@chat.community.example/api/channels/20/attachments/40/fixture.bin",
+            "https://sub.chat.community.example/api/channels/20/attachments/40/fixture.bin",
+            "https://chat.community.example/root/channels/20/attachments/40/fixture.bin",
+            "https://api.community.example/api/channels/20/attachments/40/fixture.bin",
             "https://api.community.example/root/v1/channels/20/messages",
             "https://api.community.example/v1/channels/20/attachments/40/fixture.bin",
             "https://api.community.example/root/v1/channels/20/attachments/40/a/../b",
@@ -2469,6 +2492,18 @@ test.each(modes)(
                 reason: "untrustedUrl",
             })
         expect(seen).toHaveLength(beforeUntrusted)
+
+        // An instance that lists no usable client address trusts only its public one
+        for (const missing of [
+            undefined,
+            "http://chat.community.example/api",
+            "https://user@chat.community.example/api",
+        ]) {
+            clientApi = missing
+            const other = await driver(mode, { instance: { url: "https://community.example" } })
+            await expect(other.download(make(clientUrl), 10)).rejects.toMatchObject({ reason: "untrustedUrl" })
+            expect(await other.download(apiVersioned, 10)).toEqual(new Uint8Array([7, 8, 9]))
+        }
     },
 )
 

@@ -583,7 +583,7 @@ export const logCodes = {
     "ratelimit.wait": {
         levels: ["debug", "warn"],
         meaning:
-            "A request was rate-limited and waits delayMs before retrying, at Warn for a second or more. The fields repeat what the 429 response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one. fields.pause says what the SDK paused. It is client for a global limit or for a 429 that did not identify its limit, such as one from a proxy, and bucket for a route limit. fields.global is true only when Fluxer declared the limit global",
+            "A request was rate-limited and waits delayMs before retrying, at Warn for a second or more. The fields repeat what the 429 response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one. fields.pause says what the SDK paused. It is client for a global limit or for a 429 that did not identify its limit, such as one from a proxy, and bucket for a route limit. It is also bucket when fields.apiError is RESOURCE_LOCKED, where another change holds the same item and only this request waits. fields.global is true only when Fluxer declared the limit global",
         action: "Send fewer requests on that route if long waits repeat",
     },
     "ratelimit.queueHeld": {

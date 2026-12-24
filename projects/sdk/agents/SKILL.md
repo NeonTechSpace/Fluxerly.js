@@ -232,7 +232,7 @@ First codes to search for in logs:
 | `rest.rejected`             | Fluxer rejected a token or permission (HTTP 401/403 or invalid webhook token 404) | `requestId`, `route`, `status`, `hint`, `fields.apiError`        |
 | `rest.responseRejected`     | A 2xx Fluxer response did not match the expected shape                            | `requestId`, `route`, `status`, `fields.field`                   |
 | `rest.busy`                 | Local REST queue or upload byte budget is full                                    | `fields.budget`, `fields.queuedRequests`, `hint`                 |
-| `ratelimit.wait`            | A 429 response paused a route or the whole client                                 | `requestId`, `route`, `delayMs`, `fields.pause`, `fields.global` |
+| `ratelimit.wait`            | A 429 response paused one request, its route or the whole client                  | `requestId`, `route`, `delayMs`, `fields.pause`, `fields.global` |
 | `gateway.dispatchRejected`  | A gateway dispatch failed validation and was skipped                              | `shardId`, `fields.field`, `fields.dispatch`                     |
 | `events.handlerFailed`      | An event handler failed without `onError`                                         | `event`, `subscriptionId`, `error.code`, `error.hint`            |
 | `events.dropped`            | A full subscription queue dropped an event                                        | `event`, `subscriptionId`, `hint`                                |

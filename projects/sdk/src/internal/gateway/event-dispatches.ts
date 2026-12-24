@@ -206,7 +206,16 @@ const cacheDispatchTypes: Readonly<Record<FilterCacheKind, readonly string[]>> =
     ],
     emojis: ["GUILD_EMOJIS_UPDATE"],
     stickers: ["GUILD_STICKERS_UPDATE"],
-    voiceStates: ["VOICE_STATE_UPDATE", "STAGE_VOICE_STATES_SYNC", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE"],
+    // A session that can no longer view a channel gets only CHANNEL_DELETE for it, without the voice updates that say who
+    // left (fluxer_gateway/src/fluxer_gateway/guild/dispatch/visibility.gleam at dceea4e2)
+    voiceStates: [
+        "VOICE_STATE_UPDATE",
+        "STAGE_VOICE_STATES_SYNC",
+        "CHANNEL_DELETE",
+        "CALL_CREATE",
+        "CALL_UPDATE",
+        "CALL_DELETE",
+    ],
 })
 
 /**

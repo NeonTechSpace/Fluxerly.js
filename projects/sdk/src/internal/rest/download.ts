@@ -2,8 +2,8 @@
  * Attachment downloads: Buffered downloads and one-shot streamed readers over the selected instance's media and
  * API-proxied attachment URLs.
  * Invariant: Downloads accept only the selected instance's media attachment URLs or its API attachment URLs under
- * apiPublic, enforce the caller's output limit and deadline, attach the bot Authorization header only to verified
- * apiPublic attachment URLs (never to media URLs, external URLs or redirects), reject redirects, and hold one media
+ * apiPublic or apiClient, enforce the caller's output limit and deadline, attach the bot Authorization header only to
+ * verified API attachment URLs (never to media URLs, external URLs or redirects), reject redirects, and hold one media
  * slot until end of stream, cancellation or release.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
@@ -597,7 +597,7 @@ const encodedSeparator = /%(?:2e|2f|5c)/iu
 
 interface TrustedDownloadTarget {
     readonly url: string
-    /** True only when the URL matches apiPublic's attachment route and should receive the bot token */
+    /** True only when the URL matches the attachment route of apiPublic or apiClient and should receive the bot token */
     readonly authenticated: boolean
 }
 
@@ -644,6 +644,25 @@ function rawPathHasUnsafeSegment(rawUrl: string): boolean {
     return rawPath.includes("\\") || rawPath.split("/").some((segment) => segment === "." || segment === "..")
 }
 
+/** Whether a URL is the attachment route under one of the instance's API bases */
+function matchesApiAttachment(raw: string, url: URL, base: string, allowInsecure: boolean): boolean {
+    const apiBase = new URL(base)
+    const apiBasePath = apiBase.pathname === "/" ? "" : apiBase.pathname.replace(/\/$/, "")
+    if (
+        rawPathHasUnsafeSegment(raw) ||
+        !sameTrustedBase(url, apiBase, allowInsecure) ||
+        !url.pathname.startsWith(`${apiBasePath}/`)
+    )
+        return false
+    const match = apiAttachmentPath.exec(url.pathname.slice(apiBasePath.length).replace(apiVersionPrefix, ""))
+    return match !== null && safeApiAttachmentFilename(match[3]!)
+}
+
+/**
+ * The verified target of an attachment URL. Fluxer builds API-proxied attachment URLs from its client API base
+ * (apiAttachmentBase in fluxer_api/src/api/attachment/AttachmentPublicUrl.ts at dceea4e2), which an operator can host at
+ * another address than the public one. Both come from the discovery document that already names where the bot token goes
+ */
 function attachmentDownloadTarget(
     value: unknown,
     instance: InstanceEndpointContext,
@@ -656,19 +675,9 @@ function attachmentDownloadTarget(
         if (sameTrustedBase(url, mediaBase, instance.allowInsecure) && url.pathname.startsWith(mediaPrefix)) {
             return { url: url.toString(), authenticated: false }
         }
-        const apiBase = new URL(instance.apiPublic)
-        const apiBasePath = apiBase.pathname === "/" ? "" : apiBase.pathname.replace(/\/$/, "")
-        if (
-            !rawPathHasUnsafeSegment(value) &&
-            sameTrustedBase(url, apiBase, instance.allowInsecure) &&
-            url.pathname.startsWith(`${apiBasePath}/`)
-        ) {
-            const remainder = url.pathname.slice(apiBasePath.length).replace(apiVersionPrefix, "")
-            const match = apiAttachmentPath.exec(remainder)
-            if (match && safeApiAttachmentFilename(match[3]!)) {
+        for (const base of [instance.apiPublic, instance.apiClient])
+            if (base !== undefined && matchesApiAttachment(value, url, base, instance.allowInsecure))
                 return { url: url.toString(), authenticated: true }
-            }
-        }
         return undefined
     } catch {
         // allow-silent: An unparsable URL is not an instance attachment URL

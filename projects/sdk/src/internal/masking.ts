@@ -7,7 +7,8 @@
  * such as X-Amz-Signature, the sig of an Azure SAS link, the Signature of a Google V2 link and the hm of a Fluxer
  * attachment link, also after the link is split into an object, Map or entry list, signed JSON tokens such as a JWT or an
  * upload relay token anywhere, webhook URL tokens, invite links and URL user information, also inside JSON string
- * literals that hold escaped quotes and in inspected text, whose keys have no quotes.
+ * literals that hold escaped quotes, in inspected text, whose keys have no quotes, and in percent-encoded text, such as a
+ * webhook URL inside the query of a proxy link.
  * A value that is not text is copied with values under credential keys, header pair values and invite codes masked before it
  * becomes text, and payloads use the same copy. One key policy applies to text and structure: Case, - and _ are ignored.
  * A credential key whose value is undefined, null, empty or a boolean keeps it, so a missing header reads as missing.
@@ -786,10 +787,58 @@ function maskEscaped(segment: string, secrets: readonly string[], depth: number)
     // Only a lone backslash at the end, which decodes to nothing shorter
     if (decoded.length >= segment.length) return segment
     if (depth >= escapeDepth) return redacted
-    const masked = maskAt(decoded, secrets, depth + 1)
+    const masked = maskAt(decoded, secrets, depth + 1, true, null)
     if (masked === decoded) return segment
     const encoded = JSON.stringify(masked).slice(1, -1)
     return segment.includes("\\'") ? encoded.replaceAll("'", "\\'") : encoded
+}
+
+/** How many times over percent-encoded text is decoded. A piece encoded more often than this is hidden whole */
+const percentDepth = 3
+/** Text without spaces, quotes, angle brackets or backslashes, such as a link */
+const percentPiece = /[^\s"'`<>\\]+/g
+/** One encoded ASCII character. Others are never part of a credential rule, and leaving them never fails to decode */
+const percentAscii = /%([0-7][0-9a-f])/gi
+
+/**
+ * Mask percent-encoded text, such as a webhook URL inside the query of another link. The text rules read plain
+ * separators, so without this a credential after an encoded one stays readable. Each piece is decoded and masked with
+ * every rule. When masking changed it, only the part from the first to the last change is replaced, with its other
+ * characters encoded again, so the rest is kept exactly as written. Each level is one linear scan
+ */
+function maskPercent(text: string, secrets: readonly string[], depth: number, level: number): string {
+    if (!text.includes("%")) return text
+    return text.replace(percentPiece, (piece) => {
+        if (!piece.includes("%")) return piece
+        const decoded = piece.replace(percentAscii, (_match, hex: string) =>
+            String.fromCharCode(Number.parseInt(hex, 16)),
+        )
+        if (decoded.length === piece.length) return piece
+        if (level >= percentDepth) return redacted
+        const masked = maskAt(decoded, secrets, depth, true, level + 1)
+        if (masked === decoded) return piece
+        const shorter = Math.min(decoded.length, masked.length)
+        let start = 0
+        while (start < shorter && decoded[start] === masked[start]) start++
+        let end = 0
+        while (end < shorter - start && decoded[decoded.length - 1 - end] === masked[masked.length - 1 - end]) end++
+        const changed = masked
+            .slice(start, masked.length - end)
+            .split(redacted)
+            .map((kept) => kept.replace(/[^\w.~!*()\u0080-\uffff-]/g, percentEncoded))
+            .join(redacted)
+        return `${piece.slice(0, percentOffset(piece, start))}${changed}${piece.slice(percentOffset(piece, decoded.length - end))}`
+    })
+}
+
+const percentEncoded = (character: string) => `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`
+
+/** Where a character of the decoded piece starts in the piece as written */
+function percentOffset(piece: string, decodedOffset: number): number {
+    let offset = 0
+    for (let index = 0; index < decodedOffset; index++)
+        offset += piece[offset] === "%" && /^%[0-7][0-9a-f]/i.test(piece.slice(offset, offset + 3)) ? 3 : 1
+    return offset
 }
 
 /** Replace credentials and invite codes in text: SDK-written text and the text of thrown values alike */
@@ -798,15 +847,23 @@ export function maskText(text: string, secrets: readonly string[] = []): string 
 }
 
 /** The text rules. Without escapes, the escaped text pass is skipped, for inspection output whose strings were each
- * masked before inspection quoted them
+ * masked before inspection quoted them. The level counts percent decodings, and null skips that pass, because the text
+ * around an escaped piece already reads its percent-encoded text
  */
-function maskAt(text: string, secrets: readonly string[], depth: number, escaped = true): string {
+function maskAt(
+    text: string,
+    secrets: readonly string[],
+    depth: number,
+    escaped = true,
+    level: number | null = 0,
+): string {
     let masked = text
     for (const secret of secrets) if (secret.length >= 6) masked = masked.split(secret).join(redacted)
     // JSON written into text, such as an error message that holds a response body, follows the same key policy as a
     // payload: A credential key hides its whole value, objects included, and an invite-shaped object hides its code
     masked = maskJsonKeys(masked)
     if (escaped) masked = maskEscapes(masked, secrets, depth)
+    if (level !== null) masked = maskPercent(masked, secrets, depth, level)
     masked = masked.replace(schemeToken, `$1 ${redacted}`)
     for (const rule of credentialHeaders) masked = masked.replace(rule.pattern, rule.hide)
     return (

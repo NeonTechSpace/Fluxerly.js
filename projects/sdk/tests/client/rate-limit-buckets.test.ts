@@ -57,7 +57,7 @@ for (const mode of modes) {
         })
         stubFetchWithHostedDiscovery(async () => {
             calls++
-            return limited("channel:messages:read::channel_id", 3, { limit: 5, resetAfter: 10 })
+            return limited("channel:messages:read::channel_id", 4 - calls, { limit: 5, resetAfter: 10 })
         })
         const read = () =>
             outcome(client.rest.request({ method: "GET", path: "/channels/20/messages", timeoutMs: 500 }))
@@ -71,6 +71,35 @@ for (const mode of modes) {
         expect(await read()).toHaveProperty("value")
         expect(await read()).toMatchObject({ error: { reason: "rateLimit", outcome: "notDispatched" } })
         expect(calls).toBe(4)
+    })
+
+    test(`${mode}: bursts within Fluxer's refills never wait and never meet a 429`, async () => {
+        const client = await setup(mode)
+        // channel:message:create allows 20 per 10 seconds and refills all the time
+        let level = 0
+        let updated = performance.now()
+        let refused = 0
+        stubFetchWithHostedDiscovery(async () => {
+            level = Math.max(0, level - (performance.now() - updated) / 500)
+            updated = performance.now()
+            if (level + 1 > 20) refused++
+            else level++
+            return limited("channel:message:create::channel_id", Math.floor(20 - level), {
+                limit: 20,
+                resetAfter: level / 2,
+            })
+        })
+        for (const size of [10, 8, 6, 6, 6, 6, 6, 6]) {
+            const started = performance.now()
+            const burst = Array.from({ length: size }, () =>
+                outcome(client.rest.request({ method: "POST", path: "/channels/20/messages", body: { content: "x" } })),
+            )
+            for (const result of await Promise.all(burst)) expect(result).toHaveProperty("value")
+            // The clock only moves below, so a held request would never settle
+            expect(performance.now()).toBe(started)
+            await vi.advanceTimersByTimeAsync(3_000)
+        }
+        expect(refused).toBe(0)
     })
 
     test(`${mode}: refusing a short deadline preserves a coordinator pause and returns the last local slot`, async () => {
@@ -645,7 +674,8 @@ test("a later unmapped route cannot unlock or overrule an outstanding refill pro
     expect(state.wait(route.key, 1003)).toBe(5001)
 
     state.observe(probe, limited("channel:message:read::channel_id", 2, { limit: 4, resetAfter: 2 }), 1004)
-    expect(state.wait(route.key, 1005)).toBe(5001)
+    // The other route's empty bucket still holds, for the longest time one refill can take instead of the full reset
+    expect(state.wait(route.key, 1005)).toBe(1004 + Math.ceil(4000 / 3))
 })
 
 test("a later unmapped denial closes capacity restored by the exact refill probe", () => {
@@ -894,6 +924,98 @@ test("stream_key templates partition rate limits per stream without triggering c
         expect(state.wait(second.key, 1)).toBe(0)
         expect(state.wait(unrelated.key, 1)).toBe(0)
     }
+})
+
+/** Admit and send one request as admission does, so its answer can add capacity */
+function sent(state: RateLimits, route: ReturnType<typeof channelRoute>, now: number) {
+    const reservation = {}
+    state.reserve(route.key, now)
+    state.depart(route.key, reservation)
+    return { attempt: state.begin(route, undefined, reservation), reservation }
+}
+/** How many requests the route may send before it waits */
+function spendable(state: RateLimits, route: ReturnType<typeof channelRoute>, now: number) {
+    let count = 0
+    while (count < 50 && state.wait(route.key, now) === 0) {
+        state.reserve(route.key, now)
+        count++
+    }
+    return count
+}
+
+test("an answer adds capacity less every request that Fluxer may have counted after it", () => {
+    const route = channelRoute("20")
+    const answer = (remaining: number, limit = 10) =>
+        limited("channel:message:read::channel_id", remaining, { limit, resetAfter: 10 })
+    const learned = (remaining: number) => {
+        const state = new RateLimits()
+        state.observe(sent(state, route, 0).attempt, answer(remaining), 0)
+        return state
+    }
+
+    const later = learned(1)
+    const first = sent(later, route, 0)
+    // The later request is not in the first answer yet
+    sent(later, channelRoute("20", "POST"), 0)
+    later.observe(first.attempt, answer(6), 1)
+    expect(spendable(later, route, 2)).toBe(5)
+
+    // Fluxer counted the second request first, and the answers arrived in the opposite order
+    const crossed = learned(2)
+    const older = sent(crossed, route, 0)
+    const newer = sent(crossed, route, 0)
+    crossed.observe(older.attempt, answer(4), 1)
+    crossed.observe(newer.attempt, answer(5), 2)
+    expect(spendable(crossed, route, 3)).toBe(4)
+
+    // A request that ended without an answer may have been counted
+    const lost = learned(2)
+    const answered = sent(lost, route, 0)
+    lost.land(sent(lost, route, 0).reservation)
+    lost.observe(answered.attempt, answer(5), 1)
+    expect(spendable(lost, route, 2)).toBe(4)
+    // One sent after that loss reports what is left including it
+    const afterLoss = learned(2)
+    afterLoss.land(sent(afterLoss, route, 0).reservation)
+    afterLoss.observe(sent(afterLoss, route, 0).attempt, answer(5), 1)
+    expect(spendable(afterLoss, route, 2)).toBe(5)
+
+    // Another limit, an answer without a limit and a bucket this SDK version does not know never add capacity
+    for (const response of [answer(8, 20), limited("channel:message:read::channel_id", 8, { resetAfter: 10 })]) {
+        const state = learned(2)
+        state.observe(sent(state, route, 0).attempt, response, 1)
+        expect(spendable(state, route, 2)).toBe(1)
+    }
+    const unknown = new RateLimits()
+    const future = (remaining: number) => limited("future-template", remaining, { limit: 10, resetAfter: 10 })
+    unknown.observe(sent(unknown, route, 0).attempt, future(2), 0)
+    unknown.observe(sent(unknown, route, 0).attempt, future(8), 1)
+    expect(spendable(unknown, route, 2)).toBe(1)
+})
+
+test("a depleted bucket reopens only after its known refill time and never during a refill probe", () => {
+    const route = channelRoute("20")
+    const answer = (remaining: number) =>
+        limited("channel:message:read::channel_id", remaining, { limit: 4, resetAfter: 4 })
+    const depleted = () => {
+        const state = new RateLimits()
+        const spent = sent(state, route, 0)
+        const slow = [sent(state, route, 0), sent(state, route, 0)]
+        state.observe(spent.attempt, answer(0), 0)
+        return { state, slow }
+    }
+    // Requests in flight when the bucket was empty say nothing about later capacity
+    const early = depleted()
+    early.state.observe(early.slow[0]!.attempt, answer(3), 500)
+    expect(early.state.wait(route.key, 500)).toBe(1000)
+
+    const probing = depleted()
+    probing.state.reserve(route.key, 1000)
+    const probe = probing.state.begin(route)
+    probing.state.observe(sent(probing.state, channelRoute("20", "POST"), 1000).attempt, answer(3), 1001)
+    expect(probing.state.wait(route.key, 1002)).toBeGreaterThan(1002)
+    probing.state.observe(probe, answer(2), 1003)
+    expect(probing.state.wait(route.key, 1004)).toBe(0)
 })
 
 test("delayed positive capacity cannot discard a known refill time or override its response", () => {

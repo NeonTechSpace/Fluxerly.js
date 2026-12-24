@@ -2,6 +2,7 @@ import type { ApiErrorDetail } from "./api-errors.js"
 import type { InputValidationDetail } from "./input-validation.js"
 import { CloseCode, closeCodeInfo } from "#sdk/internal/protocol/gateway"
 import { maskDetails, maskedSummary, maskText, maskValue } from "#sdk/internal/masking"
+import { retryableConnection } from "#sdk/internal/retryable-connection"
 
 /**
  * Settings shared by SDK error constructors
@@ -145,7 +146,7 @@ const inspectLocalMisuseTags = /* @__PURE__ */ new Set([
 
 function inspectConnectionRetryLine(
     tag: string,
-    fields: { readonly phase?: unknown; readonly closeCode?: unknown; readonly status?: unknown },
+    fields: { readonly reason?: unknown; readonly status?: unknown },
     wait: number | undefined,
 ): string | undefined {
     if (tag === "RateLimitError")
@@ -153,13 +154,9 @@ function inspectConnectionRetryLine(
     if (tag === "ConnectionTimeoutError") return "Safe to retry (create a new client if run ended)"
     if (tag === "AuthenticationError") return "Do not retry unchanged"
     if (tag !== "ConnectionError") return undefined
-    const retryable =
-        fields.phase === "gateway" && typeof fields.closeCode === "number"
-            ? closeCodeInfo(fields.closeCode).action !== "fatal"
-            : fields.phase === "rest" && typeof fields.status === "number"
-              ? fields.status === 429 || fields.status >= 500
-              : true
-    return retryable ? "Safe to retry (create a new client if run ended)" : "Do not retry unchanged"
+    return retryableConnection(fields as Pick<ConnectionError, "reason" | "status">)
+        ? "Safe to retry (create a new client if run ended)"
+        : "Do not retry unchanged"
 }
 
 function inspectOperationRetryLine(
@@ -195,7 +192,6 @@ function inspectRetryLine(error: FluxerlyError, seen = new Set<object>(), depth 
         readonly reason?: unknown
         readonly phase?: unknown
         readonly retryAfterMs?: unknown
-        readonly closeCode?: unknown
         readonly status?: unknown
         readonly failure?: unknown
     }

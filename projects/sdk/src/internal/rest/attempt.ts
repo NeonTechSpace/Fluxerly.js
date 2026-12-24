@@ -39,7 +39,14 @@ import {
 } from "../transfer-source.js"
 import type { UserCacheGuard } from "../user-cache.js"
 import type { AdmissionRelease } from "./admission.js"
-import { classifyResponse, RestFailure, type Outcome, type RateLimitDetails, type RateLimitPause } from "./classify.js"
+import {
+    classifyResponse,
+    locksAfterChange,
+    RestFailure,
+    type OperationProgress,
+    type RateLimitDetails,
+    type RateLimitPause,
+} from "./classify.js"
 import type { RestRuntime } from "./owner.js"
 
 /** Whether the request only reads remote state, which makes its failures retryable and its closure a read */
@@ -151,7 +158,7 @@ export interface AttemptContext<A, M extends MessageCore = MessageCore> {
     readonly request: Request<A>
     readonly route: RateRoute
     /** The operation's outcome, shared across its attempts and preparation steps */
-    readonly progress: { outcome: Outcome }
+    readonly progress: OperationProgress
     /** Message-cache generation at operation start, so a later gap stops this operation's cache writes */
     readonly generation: number
     /** Fiber whose context carries the caller's logger, tracing and metrics services */
@@ -339,7 +346,7 @@ export function runAttempt<A, M extends MessageCore>(
     context: AttemptContext<A, M>,
 ): Effect.Effect<AttemptResult<A>, RestFailure | ClientClosedError> {
     const { runtime, request, route, progress, generation, fiber, retryCount, requestId, queuedMs } = context
-    const rateAttempt = runtime.admission.rates.begin(route)
+    const rateAttempt = runtime.admission.rates.begin(route, undefined, context.admission)
     const template =
         request.template ?? routeTemplate(request.put ? "/attachments/upload" : request.path, request.webhookId)
     const failure = (error: unknown, state?: { cleanupDefects: unknown[] }): RestFailure | ClientClosedError => {
@@ -604,6 +611,7 @@ export function runAttempt<A, M extends MessageCore>(
                                     hasFeatureFallback: request.featureDisabled !== undefined,
                                     allowNotModified: request.allowNotModified === true,
                                     progress,
+                                    locksAfterChange: locksAfterChange(request.method, request.path),
                                     signal: state.controller.signal,
                                     cleanupDefects: state.cleanupDefects,
                                     now: () => runtime.logical.now(),
@@ -636,7 +644,8 @@ export function runAttempt<A, M extends MessageCore>(
                                     context,
                                     template,
                                     response,
-                                    classified.kind === "retry"
+                                    // A locked item says nothing about the bucket that other hosts share
+                                    classified.kind === "retry" && classified.pause !== "request"
                                         ? { retryAfterMs: classified.retry, global: classified.global }
                                         : undefined,
                                 )

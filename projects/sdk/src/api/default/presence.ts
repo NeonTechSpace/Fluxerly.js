@@ -4,7 +4,7 @@ import type { Result } from "neverthrow"
 
 /**
  * Set the bot's displayed status or request updates for selected community members.
- * Outgoing status is sent to live shards assigned to this client, at least four seconds apart per shard.
+ * Outgoing status is sent to live shards assigned to this client, at least 4,200 milliseconds apart per shard.
  * Member selections use separate bounded gateway requests.
  * Neither operation has a provider acknowledgement or recipient-delivery guarantee.
  * The SDK does not fetch membership or filter out self.

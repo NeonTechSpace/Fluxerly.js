@@ -79,6 +79,8 @@ export interface Threads<M extends MessageCore = Message> {
      * Fluxer posts a ThreadCreated notice in the parent channel unless the message is among its five newest messages.
      * Fluxer requires Create Public Threads and Read Message History.
      * A lost response can leave the thread created, and the SDK never resends it.
+     * Fluxer can also answer RESOURCE_LOCKED after it created the thread. The SDK then asks again after the wait, and
+     * a refusal such as threadAlreadyCreated has the outcome unknown, because the first request may have created it.
      * After an unknown outcome, channels.fetch(message.id) shows whether the thread exists
      */
     createFromMessage(

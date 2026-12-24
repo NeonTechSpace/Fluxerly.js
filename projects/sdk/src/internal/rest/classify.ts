@@ -385,7 +385,9 @@ export interface ClassifyContext {
     /** The request accepts HTTP 304 Not Modified as a successful conditional read */
     readonly allowNotModified?: boolean
     /** The operation's shared outcome, updated when Fluxer confirms a rejection */
-    readonly progress: { outcome: Outcome }
+    readonly progress: OperationProgress
+    /** Fluxer can answer RESOURCE_LOCKED here after it applied the change (see locksAfterChange below) */
+    readonly locksAfterChange: boolean
     readonly signal: AbortSignal
     /** Cleanup failures collected for the attempt's release step */
     readonly cleanupDefects: unknown[]
@@ -405,11 +407,34 @@ export interface ClassifyContext {
     readonly notFound: () => void
 }
 
+/** What one operation knows about its effect, shared across its attempts and preparation steps */
+export interface OperationProgress {
+    outcome: Outcome
+    /** An attempt may have applied the change although Fluxer refused it, so no later refusal makes the outcome rejected */
+    mayHaveApplied?: boolean
+}
+
 /**
  * What a 429 pauses. A global limit Fluxer declared, and a 429 that names no limiter, such as one from a proxy in front
- * of the API, pause every API request of the client. A limit Fluxer identifies as a route limit pauses its bucket
+ * of the API, pause every API request of the client. A limit Fluxer identifies as a route limit pauses its bucket. A
+ * locked item pauses only the request that met it
  */
-export type RateLimitPause = "client" | "bucket"
+export type RateLimitPause = "client" | "bucket" | "request"
+
+/**
+ * Routes that take their lock after the change is stored, so a RESOURCE_LOCKED answer can follow a thread that was
+ * created or deleted. Fluxer creates a thread and then locks its source message to flag it (createFromMessage in
+ * channel/services/thread/ThreadCreationService.ts), and purges a deleted thread before the same lock (deleteThread in
+ * channel/services/thread/ThreadModifyService.ts), both in fluxer_api/src/api at dceea4e2. Sending again is safe,
+ * because a message has at most one thread and a deleted thread stays deleted, but the second answer is a refusal such
+ * as THREAD_ALREADY_CREATED_FOR_MESSAGE that says nothing about the first. Every other route locks before it changes
+ * anything
+ */
+export function locksAfterChange(method: string, path: string): boolean {
+    return method === "POST"
+        ? /^\/channels\/\d+\/messages\/\d+\/threads(?:\?|$)/.test(path)
+        : method === "DELETE" && /^\/channels\/\d+(?:\?|$)/.test(path)
+}
 
 /**
  * Whether a 429 identifies itself as one of Fluxer's route limits: It sends an X-RateLimit-Bucket or a non-global
@@ -424,12 +449,14 @@ function identifiedRouteLimit(response: Response, apiRead: ApiErrorRead): boolea
 }
 
 /**
- * Pause what a 429 with a usable wait holds: Every route for a global limit, the client for an unidentified limit, or
- * the bucket. Returns the wait the retry observes, which repeated unidentified limits make longer than asked
+ * Pause what a 429 with a usable wait holds: Every route for a global limit, nothing but the request itself for a
+ * locked item, the client for an unidentified limit, or the bucket. Returns the wait the retry observes, which repeated
+ * unidentified limits make longer than asked
  */
 function applyRateLimitPause(
     asked: number,
     global: boolean,
+    locked: boolean,
     identified: boolean,
     context: ClassifyContext,
 ): { readonly retry: number; readonly pause: RateLimitPause } {
@@ -439,6 +466,10 @@ function applyRateLimitPause(
         context.pauseGlobal(until)
         context.responded()
         return { retry: asked, pause: "client" }
+    }
+    if (locked) {
+        context.responded()
+        return { retry: asked, pause: "request" }
     }
     if (!identified) return { retry: Math.ceil(context.pauseClient(until) - now), pause: "client" }
     context.pauseBucket(until)
@@ -455,7 +486,7 @@ export type ResponseClass =
           readonly retry: number
           /** Whether Fluxer declared the limit global in its headers or body */
           readonly global: boolean
-          /** What the SDK paused: Every API request of this client, or only the request's rate-limit bucket */
+          /** What the SDK paused: Every API request of this client, the request's rate-limit bucket or only the request */
           readonly pause: RateLimitPause
           readonly apiError: ApiErrorDetail | null
           readonly providerCode: string | undefined
@@ -496,6 +527,11 @@ function uploadSlotsBusy(response: Response, apiRead: ApiErrorRead, context: Cla
     )
 }
 
+/** What a refusal says about the whole operation, which an earlier attempt may already have applied */
+function refusedOutcome(progress: OperationProgress): Outcome {
+    return progress.mayHaveApplied ? "unknown" : "rejected"
+}
+
 /** Classify a received response. Rejections throw a RestFailure with the outcome Fluxer established */
 export async function classifyResponse(response: Response, context: ClassifyContext): Promise<ResponseClass> {
     const { progress } = context
@@ -523,8 +559,12 @@ export async function classifyResponse(response: Response, context: ClassifyCont
         // the API may hold requests for longer than a body it passes on
         if (apiRead.retryAfterMs !== null)
             delay = delay !== null ? Math.max(delay, apiRead.retryAfterMs) : apiRead.retryAfterMs
+        // Another change holds the same item, such as one message or channel. Fluxer sends no rate-limit headers with it
+        // and only this request met it (channel/utils/RetryingLock.ts in fluxer_api/src/api at dceea4e2)
+        const locked = apiRead.detail?.providerCode === "RESOURCE_LOCKED"
+        if (locked && context.locksAfterChange) progress.mayHaveApplied = true
         // Mutation resends require a received rate-limit rejection
-        if (!context.preparation) progress.outcome = "rejected"
+        if (!context.preparation) progress.outcome = refusedOutcome(progress)
         if (delay === null || delay <= 0)
             throw new RestFailure({
                 reason: "rateLimit",
@@ -537,6 +577,7 @@ export async function classifyResponse(response: Response, context: ClassifyCont
         const { retry, pause } = applyRateLimitPause(
             Math.ceil(delay),
             global,
+            locked,
             identifiedRouteLimit(response, apiRead),
             context,
         )
@@ -560,7 +601,7 @@ export async function classifyResponse(response: Response, context: ClassifyCont
     }
     if (response.status === 404 && context.method === "GET") context.notFound()
     const rejected = response.status >= 400 && response.status < 500
-    if (rejected && !context.preparation) progress.outcome = "rejected"
+    if (rejected && !context.preparation) progress.outcome = refusedOutcome(progress)
     const retryableRead = context.retriesAsRead && [500, 502, 503, 504].includes(response.status)
     apiRead ??= await readApiError(response, context.signal, context.upload ? "upload" : "fluxer")
     collect(context, apiRead)

@@ -234,7 +234,9 @@ export interface Channels {
      * The SDK does not fetch the ID first.
      * Fluxer deletes the channel's invites, webhooks, attachments and messages, and detaches a category's children, before it deletes the channel itself.
      * A channel that still exists after a failure may already have lost any of these.
-     * A lost response or timeout after dispatch can leave it deleted
+     * A lost response or timeout after dispatch can leave it deleted.
+     * Fluxer can also delete a thread and then answer RESOURCE_LOCKED. The SDK then asks again after the wait, and a
+     * notFound failure has the outcome unknown, because the first request may have deleted it
      */
     delete(channelId: string, options?: ChannelDeleteOptions): Effect.Effect<void, ChannelOperationFailure>
     /**
