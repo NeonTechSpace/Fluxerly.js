@@ -1,8 +1,8 @@
 ---
-// The docs' start page as a map: search, three ways in, then the course as large places. The words are the overview guide's own.
+// The docs' start page as a map: search and every page of the course on the first screen, for a reader who comes back, then three ways
+// in and the course as large places, for one who is new. The words are the overview guide's own.
 // Its Markdown is cut at its headings, and each section becomes a place with a painted object. A list whose lines name a page and
-// say what it is about becomes the place's index, and the pages of the course the section doesn't mention follow it. So the page
-// follows the guide, whatever a version of it says
+// say what it is about becomes the place's index. So the page follows the guide, whatever a version of it says
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import type { IconName } from "../../lib/art"
 import { docsCourse, type CourseGroup, type NavItem } from "../../lib/docs-nav"
@@ -70,14 +70,6 @@ for (const group of groups) {
     const at = counts.indexOf(Math.max(...counts))
     if (counts[at] && !partOf.has(at)) partOf.set(at, group)
 }
-const restOf = (index: number) => {
-    const group = partOf.get(index)
-    if (!group) return undefined
-    const named = new Set(linksIn(pieces[index]!, group.items).map((item) => item.href))
-    const items = group.items.filter((item) => !named.has(item.href) && item.href !== "/docs/")
-    return items.length ? { title: group.title, items } : undefined
-}
-
 const places = sections.map((section, index) => {
     const [, id = "", heading = "", rest = ""] = /^<h2 id="([^"]*)"[^>]*>([\s\S]*?)<\/h2>([\s\S]*)$/.exec(section) ?? []
     const look = looks.find(([about]) => about.test(heading))
@@ -88,7 +80,8 @@ const places = sections.map((section, index) => {
         html,
         object: look?.[1] ?? ("star-drop" as IconName),
         light: look?.[2] ?? docsLight("guides", partOf.get(index + 1)?.title),
-        more: restOf(index + 1),
+        // Few enough lines to share a screen's width with the next place
+        short: (html.match(/<li class="stop"/g)?.length ?? 0) < 6,
         // A place with a list is an index beside its object, one with code shows the code at full size, and a place of a few
         // sentences is a short stop
         kind: html.includes('class="stops"') ? "index" : html.includes("code-frame") ? "code" : "note",
@@ -99,18 +92,42 @@ const places = sections.map((section, index) => {
 const all = new Map(groups.flatMap((group) => group.items).map((item) => [item.href, item]))
 const known = (href: string) => all.get(href)
 const lookups = ["/docs/api/tasks/", "/docs/where-do-i/", "/docs/codes/", "/docs/api/endpoints/", "/docs/changelog/"].flatMap((href) => known(href) ?? [])
-const firstMore = restOf(0)
+// Two short indexes in a row stand side by side
+const rows: (typeof places)[] = []
+for (const place of places) {
+    const last = rows.at(-1)
+    if (last?.length === 1 && last[0]!.kind === "index" && last[0]!.short && place.kind === "index" && place.short) last.push(place)
+    else rows.push([place])
+}
+
+// The whole course as columns. The reference's own front page is its column's title, and a part of a few pages shares a column with the next
+const directory = groups.map((group) => {
+    const front = group.id === "reference" ? group.items[0]?.href : undefined
+    return { title: group.title, front, light: group.id === "reference" ? "violet" : docsLight("guides", group.title), items: group.items.filter((item) => item.href !== "/docs/" && item.href !== front) }
+})
+const tallest = Math.max(...directory.map((part) => part.items.length))
+const columns: (typeof directory)[] = []
+for (const part of directory) {
+    const last = columns.at(-1)
+    if (last && last.reduce((sum, other) => sum + other.items.length + 2, part.items.length) <= tallest) last.push(part)
+    else columns.push([part])
+}
+
+// The version these pages are for, where the build knows it, on the button that opens the menu with all of them
+type Version = { label: string; version: string; base: string }
+const versions: Version[] = [process.env.DOCS_VERSIONS, process.env.DOCS_OLDER_VERSIONS].flatMap((list) => JSON.parse(list ?? "[]"))
+const version = versions.find(({ base }) => base === (import.meta.env.PUBLIC_DOCS_BASE ?? "/docs/"))
 const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 ---
 
 <div class="start" data-act="map" data-act-media="(min-width: 900px) and (hover: hover)">
-    <header class="start-sky">
+    <header class="start-sky" data-turns>
         <div class="start-words">
             <h1 class="start-title">{title}</h1>
             <p class="start-lead">{description}</p>
             <div class="start-search" data-pagefind-ignore>
                 <button class="start-field" type="button" aria-haspopup="dialog" data-search-open>
-                    <svg viewBox="0 0 256 256" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
+                    <svg viewBox="0 0 256 256" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
                     <span class="start-field-words">Search Guides and Reference</span>
                     <kbd aria-hidden="true">/</kbd>
                 </button>
@@ -120,27 +137,37 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
             </div>
         </div>
         <div class="start-objects" data-light="cyan" aria-hidden="true">
-            <PaintedObject class="start-book" name="api-book" first />
-            <PaintedObject class="start-plane" name="messages-plane" sizes="min(36vw, 280px)" first />
-            <PaintedObject class="start-key" name="commands-key" sizes="min(36vw, 280px)" first />
-            <PaintedObject class="start-drop" name="star-drop" sizes="min(20vw, 170px)" first />
+            <PaintedObject class="start-book" name="api-book" first turned />
+            <PaintedObject class="start-plane" name="messages-plane" sizes="min(24vw, 200px)" first />
+            <PaintedObject class="start-key" name="commands-key" sizes="min(24vw, 200px)" first />
         </div>
+        <nav class="directory" aria-label="All Pages" data-pagefind-ignore>
+            {
+                columns.map((column) => (
+                    <div class="directory-column">
+                        {column.map((part) => (
+                            <div class="directory-part" data-light={part.light}>
+                                <p class="directory-title">{part.front ? <a href={part.front}>{part.title}</a> : part.title}</p>
+                                <ul>
+                                    {part.items.map((item) => (
+                                        <li data-shows={docsObject(item.href)}>
+                                            <a href={item.href}>{item.title}</a>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        ))}
+                    </div>
+                ))
+            }
+        </nav>
+        {version && <button class="start-version" type="button" data-side-open data-pagefind-ignore>{version.label === version.version ? "Older Version" : version.label} {version.version}</button>}
     </header>
 
     <section class="start-way way-first" data-light="cyan">
         <PaintedObject class="way-object" name="first-reply-radio" />
-        <div class="way-words">
-            <h2 class="way-title" data-pagefind-ignore>Start a First Bot</h2>
-            <div class="way-steps" set:html={intro} />
-            {
-                firstMore && (
-                    <nav class="more" aria-label={firstMore.title} data-pagefind-ignore>
-                        <p class="more-title">More in {firstMore.title}</p>
-                        <ul>{firstMore.items.map((item) => <li><a href={item.href}>{item.title}</a></li>)}</ul>
-                    </nav>
-                )
-            }
-        </div>
+        <h2 class="way-title" data-pagefind-ignore>Start a First Bot</h2>
+        <div class="way-steps" set:html={intro} />
     </section>
 
     <div class="ways">
@@ -165,38 +192,34 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     </div>
 
     {
-        places.map((place, index) => (
-            <section class="place" data-kind={place.kind} data-light={place.light} data-side={index % 2 ? "left" : "right"}>
-                <h2 class="place-title" id={place.id} set:html={place.heading} />
-                <div class="place-object">
-                    <PaintedObject name={place.object} />
-                </div>
-                <div class="place-words" set:html={place.html} />
-                {place.more && (
-                    <nav class="more" aria-label={place.more.title} data-pagefind-ignore>
-                        <p class="more-title">More in {place.more.title}</p>
-                        <ul>{place.more.items.map((item) => <li data-shows={docsObject(item.href)}><a href={item.href}>{item.title}</a></li>)}</ul>
-                    </nav>
-                )}
-            </section>
+        rows.map((row, index) => (
+            <div class="places" data-pair={row.length > 1 ? "" : undefined}>
+                {row.map((place) => (
+                    <section class="place" data-kind={place.kind} data-light={place.light} data-side={index % 2 ? "left" : "right"} data-turns>
+                        <h2 class="place-title" id={place.id} set:html={place.heading} />
+                        <div class="place-object">
+                            <PaintedObject name={place.object} turned />
+                        </div>
+                        <div class="place-words" set:html={place.html} />
+                    </section>
+                ))}
+            </div>
         ))
     }
 </div>
 
 <style is:global>
     .start {
-        --place-gap: clamp(112px, 17svh / var(--page-zoom, 1), 220px);
-        --huge: clamp(38px, min(5.6vw, 10.4svh / var(--page-zoom, 1)), 96px);
+        --place-gap: clamp(76px, 10svh / var(--page-zoom, 1), 128px);
+        --huge: clamp(36px, min(4.9vw, 9.4svh / var(--page-zoom, 1)), 84px);
     }
 
-    /* The opening: the title across the water, search under it and what the docs hold standing beside them */
+    /* The first screen: the title across the water, search under it, and the whole course below both, so any page is one press away */
     .start-sky {
+        position: relative;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
-        align-items: center;
-        gap: 24px clamp(24px, 4vw, 72px);
-        min-height: calc(min(100svh, 1500px) / var(--page-zoom, 1));
-        padding: clamp(84px, 12svh, 132px) 0 96px;
+        padding: clamp(84px, 11svh / var(--page-zoom, 1), 128px) 0 0;
     }
 
     .start-words {
@@ -206,37 +229,37 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     .start-title {
         margin: 0;
-        font-size: clamp(52px, min(8.7vw, 16svh / var(--page-zoom, 1)), 150px);
+        font-size: clamp(44px, min(6.9vw, 11.4svh / var(--page-zoom, 1)), 120px);
         font-weight: var(--weight-poster);
-        line-height: 0.92;
+        line-height: 0.94;
         letter-spacing: -0.05em;
         color: var(--ink-high);
         text-wrap: balance;
     }
 
     .docs-prose .start-lead {
-        max-width: 31em;
-        margin: clamp(18px, 2vw, 30px) 0 0;
-        font-size: clamp(19px, 1.7vw, 25px);
-        line-height: 1.42;
+        max-width: 36em;
+        margin: clamp(12px, 1.8svh, 20px) 0 0;
+        font-size: clamp(18px, 1.5vw, 22px);
+        line-height: 1.4;
         letter-spacing: var(--tracking-snug);
         color: var(--ink-soft);
     }
 
     .start-search {
         max-width: 700px;
-        margin-top: clamp(26px, 3vw, 44px);
+        margin-top: clamp(16px, 2.6svh, 28px);
     }
 
     .start-field {
         display: flex;
         align-items: center;
-        gap: 16px;
+        gap: 14px;
         width: 100%;
-        height: 76px;
-        padding: 0 16px 0 24px;
+        height: 64px;
+        padding: 0 12px 0 22px;
         font: inherit;
-        font-size: var(--type-title);
+        font-size: var(--type-lead);
         letter-spacing: var(--tracking-snug);
         color: var(--ink-body);
         text-align: left;
@@ -271,8 +294,8 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         display: grid;
         flex: none;
         place-items: center;
-        width: 44px;
-        height: 44px;
+        width: 40px;
+        height: 40px;
         font-family: var(--font-mono);
         font-size: var(--type-lead);
         color: var(--ink-soft);
@@ -296,31 +319,34 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     .start-searches {
         display: flex;
         flex-wrap: wrap;
-        gap: 4px 26px;
-        margin-top: 14px;
-        padding-left: 24px;
+        gap: 0 24px;
+        margin-top: 4px;
+        padding-left: 22px;
     }
 
-    .start-searches button {
+    :is(.start-searches button, .start-version) {
         min-height: 44px;
         font: inherit;
-        font-size: var(--type-body);
+        font-size: var(--type-small);
         font-weight: var(--weight-medium);
         color: var(--ink-muted);
         cursor: pointer;
         transition: color var(--speed-fast) var(--ease-out);
     }
 
-    .start-searches button:hover {
+    :is(.start-searches button, .start-version):hover {
         color: var(--accent-bright);
+    }
+
+    .start-version {
+        justify-self: start;
+        font-family: var(--font-mono);
     }
 
     .start-objects {
         position: relative;
-        aspect-ratio: 1;
-        width: min(100%, 72svh / var(--page-zoom, 1), 680px);
-        justify-self: end;
-        margin-right: -4%;
+        aspect-ratio: 1.06;
+        width: 100%;
     }
 
     .start-objects .painted {
@@ -332,29 +358,97 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     }
 
     .start-book {
-        top: 16%;
-        left: 22%;
-        width: 66%;
+        top: 11%;
+        left: 24%;
+        width: 74%;
         rotate: 5deg;
     }
 
     .start-plane {
-        top: -4%;
-        right: -6%;
-        width: 44%;
+        top: -6%;
+        right: -9%;
+        width: 45%;
     }
 
     .start-key {
         bottom: 0;
-        left: -6%;
-        width: 44%;
+        left: -2%;
+        width: 45%;
         rotate: -8deg;
     }
 
-    .start-drop {
-        right: 4%;
-        bottom: 2%;
-        width: 25%;
+    /* The directory: each part of the course under its name, in lines close enough to take in at once */
+    .directory {
+        display: grid;
+        gap: 0 clamp(16px, 1.8vw, 32px);
+        min-width: 0;
+        margin-top: clamp(14px, 2.4svh, 30px);
+    }
+
+    .directory-part {
+        --part: var(--cyan-bright);
+    }
+
+    .directory-part[data-light="violet"] {
+        --part: var(--violet-bright);
+    }
+
+    .directory-part[data-light="gold"] {
+        --part: var(--gold-bright);
+    }
+
+    .directory-part + .directory-part {
+        margin-top: 16px;
+    }
+
+    .docs-prose .directory-title {
+        margin: 0 0 3px;
+        font-size: var(--type-body);
+        font-weight: var(--weight-display);
+        line-height: 1.5;
+        letter-spacing: var(--tracking-snug);
+        color: var(--part);
+    }
+
+    .docs-prose .directory ul {
+        margin: 0;
+        padding: 0;
+    }
+
+    .docs-prose .directory li {
+        margin: 0;
+    }
+
+    .docs-prose .directory li::before {
+        content: none;
+    }
+
+    .docs-prose .directory a {
+        display: block;
+        padding-block: 3px;
+        font-size: var(--type-small);
+        line-height: 1.5;
+        color: var(--ink-soft);
+        text-decoration-color: transparent;
+    }
+
+    .docs-prose .directory-title a {
+        display: inline;
+        font-size: inherit;
+        color: inherit;
+    }
+
+    .docs-prose .directory a:is(:hover, :focus-visible) {
+        color: var(--ink-high);
+        text-decoration-color: var(--part);
+    }
+
+    @media (any-pointer: coarse) {
+        .docs-prose .directory a {
+            display: flex;
+            align-items: center;
+            min-height: 44px;
+        }
     }
 
     /* The three ways in. The first is the longest, so it has the whole width and its steps are counted */
@@ -376,26 +470,27 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     .way-first {
         display: grid;
-        gap: 12px clamp(24px, 4vw, 72px);
+        margin-top: clamp(56px, 9svh / var(--page-zoom, 1), 112px);
     }
 
     .way-steps > p {
         max-width: 44em;
-        margin: 20px 0 0;
+        margin: 14px 0 0;
     }
 
     .docs-prose .way-steps ol {
-        --count: clamp(64px, 5.4vw, 84px);
+        --count: clamp(48px, 4.4vw, 72px);
 
         display: grid;
-        gap: 40px clamp(28px, 4vw, 64px);
-        margin: 36px 0 0;
+        gap: 26px clamp(22px, 2.6vw, 44px);
+        margin: 24px 0 0;
         padding: 0;
+        font-size: var(--type-body);
     }
 
     .docs-prose .way-steps ol > li {
         margin: 0;
-        padding-top: calc(var(--count) * 0.95);
+        padding-top: calc(var(--count) * 0.98);
         line-height: 1.55;
     }
 
@@ -412,21 +507,21 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     .ways {
         display: grid;
-        gap: clamp(72px, 9vw, 120px) clamp(32px, 7vw, 128px);
+        gap: 72px clamp(32px, 6vw, 112px);
         margin-top: var(--place-gap);
     }
 
-    .ways .way-title {
-        font-size: clamp(34px, min(4vw, 7.6svh / var(--page-zoom, 1)), 66px);
+    .docs-prose :is(.ways .way-title, .places[data-pair] .place-title) {
+        font-size: clamp(32px, min(3.5vw, 7svh / var(--page-zoom, 1)), 58px);
     }
 
     .ways .start-way > p {
         max-width: 30em;
-        margin: 18px 0 0;
+        margin: 14px 0 0;
     }
 
     .docs-prose .way-links {
-        margin: 20px 0 0;
+        margin: 12px 0 0;
         padding: 0;
     }
 
@@ -443,8 +538,8 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         align-items: center;
         justify-content: space-between;
         gap: 16px;
-        min-height: 58px;
-        font-size: var(--type-title);
+        min-height: 52px;
+        font-size: var(--type-lead);
         font-weight: var(--weight-semibold);
         letter-spacing: var(--tracking-snug);
         color: var(--ink-high);
@@ -470,16 +565,31 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     }
 
     /* The course as places: a title at poster size, an object that turns into the one of the page pointed at, and the pages */
+    .places {
+        display: grid;
+        gap: var(--place-gap) clamp(32px, 6vw, 112px);
+        margin-top: var(--place-gap);
+    }
+
     .place {
         position: relative;
         display: grid;
-        margin-top: var(--place-gap);
+        align-content: start;
+        min-width: 0;
+    }
+
+    .place-words {
+        min-width: 0;
     }
 
     .place-words > p {
         max-width: 44em;
-        margin: 0 0 28px;
+        margin: 0 0 18px;
         color: var(--ink-soft);
+    }
+
+    .place-words > :last-child {
+        margin-bottom: 0;
     }
 
     .docs-prose .stops {
@@ -489,8 +599,9 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     .docs-prose .stops > .stop {
         margin: 0;
-        padding: 18px 0 20px;
-        line-height: 1.55;
+        padding: 13px 0 15px;
+        font-size: var(--type-body);
+        line-height: 1.5;
         color: var(--ink-body);
         box-shadow: inset 0 1px 0 var(--hair);
     }
@@ -501,8 +612,8 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     .stop-name {
         display: block;
-        margin-bottom: 5px;
-        font-size: clamp(21px, 1.8vw, 27px);
+        margin-bottom: 3px;
+        font-size: clamp(19px, 1.6vw, 24px);
         font-weight: var(--weight-display);
         line-height: 1.2;
         letter-spacing: var(--tracking-tight);
@@ -537,55 +648,14 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         display: block;
     }
 
-    .more-title {
-        font-size: var(--type-small);
-        font-weight: var(--weight-semibold);
-        color: var(--ink-muted);
-    }
-
-    .docs-prose .more-title {
-        margin: 34px 0 6px;
-    }
-
-    .docs-prose .more ul {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0 26px;
-        margin: 0;
-        padding: 0;
-    }
-
-    .docs-prose .more li {
-        margin: 0;
-    }
-
-    .docs-prose .more li::before {
-        content: none;
-    }
-
-    .docs-prose .more a {
-        display: inline-flex;
-        align-items: center;
-        min-height: 44px;
-        font-weight: var(--weight-medium);
-        color: var(--ink-soft);
-        text-decoration-color: transparent;
-    }
-
-    .docs-prose .more a:hover,
-    .docs-prose .more a:focus-visible {
-        color: var(--accent-bright);
-        text-decoration-color: currentColor;
-    }
-
     /* Two pictures while one object turns into the next, see src/acts/map.ts */
-    .place-object .painted picture + picture {
+    [data-turned] picture + picture {
         position: absolute;
         inset: 0;
     }
 
-    .place[data-kind="note"] .place-title {
-        font-size: clamp(32px, min(3.6vw, 7svh / var(--page-zoom, 1)), 58px);
+    .docs-prose .place[data-kind="note"] .place-title {
+        font-size: clamp(30px, min(3.2vw, 6.6svh / var(--page-zoom, 1)), 50px);
     }
 
     @media (hover: hover) {
@@ -600,54 +670,72 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
     @media (min-width: 900px) {
         .start-sky {
-            grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+            grid-template-columns: minmax(0, 1fr) clamp(240px, min(27vw, 40svh / var(--page-zoom, 1)), 460px);
+            column-gap: 24px;
         }
 
-        .start-words {
-            margin-right: -6vw;
+        /* The title may reach under the objects' empty corner, which its letters never touch */
+        .start-title {
+            white-space: nowrap;
+        }
+
+        .start-objects {
+            align-self: end;
+        }
+
+        .directory {
+            grid-column: 1 / -1;
+            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
         }
 
         .way-first {
-            grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+            grid-template-columns: minmax(0, 3fr) minmax(0, 9fr);
+            grid-template-rows: auto 1fr;
+            column-gap: clamp(24px, 3vw, 56px);
         }
 
         .way-first .way-object {
-            position: sticky;
-            top: 16svh;
-            align-self: start;
-            width: min(118%, 62svh / var(--page-zoom, 1));
-            margin-left: -10%;
+            grid-row: 1 / -1;
+            align-self: center;
+            width: min(122%, 52svh / var(--page-zoom, 1), 380px);
+            margin-left: -14%;
         }
 
         .docs-prose .way-steps ol {
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
-        .ways {
-            grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+        .ways,
+        .places[data-pair] {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        /* The object stands beside the title, on the outer side of each half */
+        .ways .start-way {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) clamp(150px, 16vw, 260px);
+            grid-template-rows: auto auto 1fr;
+            column-gap: 20px;
+            align-content: start;
+        }
+
+        .ways .start-way > * {
+            grid-column: 1;
         }
 
         .ways .way-object {
-            width: clamp(200px, 21vw, 340px);
-            margin-bottom: -10px;
+            grid-row: 1 / span 2;
+            grid-column: 2;
+            align-self: center;
         }
 
-        /* The two never stand on one line: the second starts lower, and its object leans in from the other side */
-        .way-agent {
-            margin-top: clamp(80px, 11vw, 190px);
-        }
-
-        .way-look .way-object {
-            margin-left: 34%;
-        }
-
-        .way-agent .way-object {
-            margin-left: -8%;
+        .ways .way-links {
+            grid-column: 1 / -1;
         }
 
         .place {
             grid-template-columns: repeat(12, minmax(0, 1fr));
-            grid-template-rows: auto auto 1fr;
+            grid-template-rows: auto 1fr;
             column-gap: clamp(20px, 2.4vw, 44px);
         }
 
@@ -655,110 +743,150 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
             z-index: 1;
             grid-row: 1;
             grid-column: 1 / span 9;
-            padding-bottom: clamp(28px, 3vw, 52px);
+            padding-bottom: clamp(16px, 1.8vw, 30px);
         }
 
         .place-words {
             grid-row: 2;
-            grid-column: 1 / span 7;
-        }
-
-        .place .more {
-            grid-row: 3;
-            grid-column: 1 / span 7;
+            grid-column: 1 / span 8;
         }
 
         .place-object {
             grid-row: 1 / -1;
-            grid-column: 8 / -1;
+            grid-column: 9 / -1;
         }
 
         .place-object .painted {
             position: sticky;
-            top: calc(50svh / var(--page-zoom, 1) - min(34vw, 60svh / var(--page-zoom, 1), 560px) / 2);
-            width: min(34vw, 60svh / var(--page-zoom, 1), 560px);
-            margin-right: -4vw;
+            top: calc(50svh / var(--page-zoom, 1) - min(28vw, 46svh / var(--page-zoom, 1), 460px) / 2);
+            width: min(28vw, 46svh / var(--page-zoom, 1), 460px);
+            margin-right: -2vw;
             margin-left: auto;
         }
 
-        .place[data-side="left"] .place-title {
-            grid-column: 6 / -1;
-        }
-
-        .place[data-side="left"] :is(.place-words, .more) {
-            grid-column: 6 / -1;
+        .place[data-side="left"] .place-title,
+        .place[data-side="left"] .place-words {
+            grid-column: 5 / -1;
         }
 
         .place[data-side="left"] .place-object {
-            grid-column: 1 / span 5;
+            grid-column: 1 / span 4;
         }
 
         .place[data-side="left"] .place-object .painted {
             margin-right: auto;
-            margin-left: -6vw;
+            margin-left: -3vw;
         }
 
-        /* Code takes the wide side, and the object stands small enough to leave it there */
-        .place[data-kind="code"] .place-words {
-            grid-column: 5 / -1;
-        }
-
-        .place[data-kind="code"] .place-object .painted {
-            width: min(27vw, 44svh / var(--page-zoom, 1), 440px);
-        }
-
-        /* The reference has the most pages, so they stand in two columns under a title that has the whole width */
-        .place:has(.stop:nth-child(5)) .place-title {
-            grid-column-end: -1;
-        }
-
-        .place[data-kind="note"] .place-object .painted {
-            position: relative;
-            top: auto;
-            width: min(24vw, 340px);
-        }
-
-        .place[data-kind="note"] .place-words {
-            grid-column: 1 / span 8;
-        }
-
-        .place[data-kind="note"][data-side="left"] .place-words {
-            grid-column: 5 / -1;
-        }
-
-        .place[data-kind="note"][data-side="left"] .place-title {
-            grid-column: 5 / -1;
-        }
-    }
-
-    @media (min-width: 1280px) {
         .docs-prose .stops:has(> .stop:nth-child(5)) {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
             column-gap: clamp(24px, 2.6vw, 48px);
         }
+
+        /* Two places on one line: each has its object beside its title and its pages below both */
+        .places[data-pair] .place {
+            grid-template-columns: minmax(0, 1fr) clamp(170px, 18vw, 300px);
+            grid-template-rows: auto auto 1fr;
+            column-gap: 16px;
+        }
+
+        .places[data-pair] .place > :is(.place-title, .place-words) {
+            grid-column: 1;
+        }
+
+        .places[data-pair] .place > .place-title {
+            align-self: center;
+        }
+
+        .places[data-pair] .place > .place-object {
+            grid-row: 1;
+            grid-column: 2;
+        }
+
+        .places[data-pair] .place > .place-words {
+            grid-row: 2;
+            grid-column: 1 / -1;
+        }
+
+        .places[data-pair] .place-object .painted {
+            position: relative;
+            top: auto;
+            width: 100%;
+            margin: 0;
+        }
+
+        .places[data-pair] .stops:has(> .stop:nth-child(5)) {
+            display: block;
+        }
+
+        .place[data-kind="note"] .place-object .painted {
+            position: relative;
+            top: auto;
+            width: min(20vw, 280px);
+        }
+    }
+
+    @media (min-width: 1280px) {
+        .docs-prose .way-steps ol {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+
+        /* Code and what it says stand side by side, so the example is as tall as the words that explain it */
+        .place[data-kind="code"] .place-words {
+            display: grid;
+            grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+            column-gap: 32px;
+            align-items: start;
+        }
+
+        .place[data-kind="code"] .place-words > * {
+            grid-column: 1;
+        }
+
+        .place[data-kind="code"] .place-words > .code-frame {
+            grid-row: 1 / span 12;
+            grid-column: 2;
+            margin-top: 0;
+        }
+
+        .docs-prose .place[data-kind="code"] :is(.place-title, .place-words) {
+            grid-column: 1 / -1;
+        }
+
+        .place[data-kind="code"] .place-words {
+            margin-left: calc(100% / 12 * 2.4);
+        }
+
+        .docs-prose .place[data-kind="code"] .place-title {
+            margin-left: calc(100% / 12 * 2.4);
+        }
+
+        .docs-prose .place[data-kind="code"] .place-object {
+            grid-column: 1 / span 3;
+        }
+
+        .place[data-kind="code"] .place-object .painted {
+            width: min(20vw, 330px);
+            margin-left: -3vw;
+        }
     }
 
     @media (max-width: 899px) {
         .start-sky {
-            min-height: 0;
-            padding: 0 0 24px;
-        }
-
-        .start-words {
-            margin-top: -14px;
+            padding: 0;
         }
 
         .start-objects {
             order: -1;
-            width: min(82vw, 44svh, 420px);
-            margin: 52px -8% 0 0;
+            justify-self: end;
+            width: min(58vw, 34svh, 340px);
+            margin: 66px -4% 2px 0;
         }
 
         .start-field {
-            height: 64px;
-            padding: 0 10px 0 18px;
-            font-size: var(--type-lead);
+            height: 60px;
+            padding: 0 8px 0 18px;
         }
 
         .start-field kbd {
@@ -766,33 +894,52 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         }
 
         .start-searches {
+            gap: 0 20px;
             padding-left: 4px;
         }
 
-        .way-first,
-        .ways,
-        .place {
-            margin-top: var(--place-gap);
+        /* A phone has no width for the columns, so they stand side by side in a strip a thumb pushes along */
+        .directory {
+            grid-auto-columns: min(66vw, 260px);
+            grid-auto-flow: column;
+            margin-inline: calc(-1 * var(--site-margin));
+            padding: 0 var(--site-margin) 8px;
+            overflow-x: auto;
+            overscroll-behavior-x: contain;
+            scroll-padding-inline: var(--site-margin);
+            scroll-snap-type: x proximity;
+            scrollbar-width: thin;
+            scrollbar-color: var(--hair-strong) transparent;
         }
 
-        .way-first,
-        .way-look,
-        .way-agent {
+        .directory-column {
+            scroll-snap-align: start;
+        }
+
+        /* A number beside its step instead of over it */
+        .docs-prose .way-steps ol > li {
+            min-height: calc(var(--count) * 0.95);
+            padding-top: 0;
+            padding-left: 52px;
+        }
+
+        .ways .start-way {
             display: grid;
         }
 
         .way-object,
         .place-object {
             justify-self: end;
-            width: min(58vw, 34svh, 300px);
-            margin: 0 -24px -10px 0;
+            width: min(44vw, 30svh, 260px);
+            /* It reaches up into the gap, beside the end of the last list */
+            margin: -38px -20px 6px 0;
         }
 
         .way-agent .way-object,
         .place[data-side="left"] .place-object {
             justify-self: start;
             margin-right: 0;
-            margin-left: -28px;
+            margin-left: -18px;
         }
 
         .place-object {
@@ -801,7 +948,23 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 
         .place-title {
             z-index: 1;
-            padding-bottom: 22px;
+            padding-bottom: 14px;
+        }
+    }
+
+    /* A phone on its side has the height for the words alone */
+    @media (max-width: 1000px) and (max-height: 480px) {
+        .start-objects {
+            display: none;
+        }
+
+        .start-words {
+            padding-top: 72px;
+        }
+
+        .start-sky {
+            grid-template-columns: minmax(0, 1fr);
+            padding-top: 0;
         }
     }
 

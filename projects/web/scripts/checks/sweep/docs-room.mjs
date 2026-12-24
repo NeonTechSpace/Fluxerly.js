@@ -1,10 +1,14 @@
-import { frames, settle } from "./runtime.mjs"
+import { frames, paintCovers, paintedRows, settle, wordLines } from "./runtime.mjs"
+import { watchShifts } from "./scenes.mjs"
 
 // Returns parallel tasks for what a reader finds their way with in the docs: the dock on a phone, the outline's mark and filter, search
-// that opens before its script has run, the consoles of the codes and the endpoint map, copied signatures and the start page's map
-export function docsRoomTasks(ctx, { openDocs, openPage, rest }, wide) {
+// that opens before its script has run, the consoles of the codes and the endpoint map, copied signatures, the start page's map, the
+// openings with their painted objects, samples in both languages and the owners of members
+export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
     const { report } = ctx
     const phone = { width: 390, height: 844, touch: true, dpr: 2 }
+    let painted
+    const rows = () => (painted ??= paintedRows())
     const task = (size, mode, run) => ({
         priority: 120,
         run: async () => {
@@ -54,6 +58,15 @@ export function docsRoomTasks(ctx, { openDocs, openPage, rest }, wide) {
                 return { shown: links[0].checkVisibility(), above: rect.bottom <= dock.top + 1, onScreen: rect.top >= 0 }
             })
             if (!list.shown || !list.above || !list.onScreen) report(`the dock's list doesn't rise above it: ${JSON.stringify(list)}`, route)
+            const marked = await page.evaluate(() => {
+                const links = [...document.querySelectorAll("[data-fold-link]")]
+                const looks = (link) => [getComputedStyle(link).color, getComputedStyle(link).backgroundColor, getComputedStyle(link).backgroundImage].join()
+                const current = links.filter((link) => link.hasAttribute("aria-current"))
+                const rect = current[0]?.getBoundingClientRect()
+                const list = current[0]?.closest(".toc-list").getBoundingClientRect()
+                return { names: current.map((link) => link.textContent.trim()), inView: Boolean(rect) && rect.top >= list.top - 1 && rect.bottom <= list.bottom + 1, differs: Boolean(rect) && looks(current[0]) !== looks(links.find((link) => link !== current[0])) }
+            })
+            if (marked.names.join() !== second.text || !marked.inView || !marked.differs) report(`the dock's list doesn't mark ${JSON.stringify(second.text)} as the section on screen: ${JSON.stringify(marked)}`, route)
             await page.keyboard.press("Escape")
             if (await page.evaluate(() => document.querySelector(".toc-fold").open)) report("Escape doesn't close the dock's list", route)
             if (!(await summary.evaluate((element) => element === document.activeElement))) report("closing the dock's list with Escape loses the keyboard's place", route)
@@ -80,6 +93,107 @@ export function docsRoomTasks(ctx, { openDocs, openPage, rest }, wide) {
             await page.waitForSelector("[data-side][data-open]")
             if (!(await pull(30))) report("a short pull on the menu's hold already closes it", route)
             else if (await pull(200)) report("pulling the menu's sheet down doesn't close it", route)
+        }),
+
+        // The header's menu reaches down to the dock on a phone. The dock makes room while the menu is open and is back after it
+        task(phone, "still", async (page) => {
+            const route = "/docs/commands/"
+            await go(page, route)
+            // The dark that the words sink into before the dock comes and goes with it
+            const seen = () => page.evaluate(() => document.querySelector("[data-dock]").checkVisibility({ visibilityProperty: true, opacityProperty: true }) || getComputedStyle(document.querySelector(".docs-main"), "::after").visibility !== "hidden")
+            if (!(await seen())) report("a phone shows no dock", route)
+            await page.click("[data-discover-trigger]")
+            await page.waitForSelector('[data-discover-trigger][aria-expanded="true"]')
+            await frames(page)
+            if (await seen()) report("the dock covers the open Discover menu", route)
+            await page.keyboard.press("Escape")
+            await page.waitForSelector('[data-discover-trigger][aria-expanded="false"]')
+            await frames(page)
+            if (!(await seen())) report("the dock doesn't come back after the Discover menu", route)
+        }),
+
+        // Where the dock floats, the page ends above it, so its last links are never under the bar
+        ...[phone, { width: 820, height: 1180, touch: true }].map((size) =>
+            task(size, "still", async (page) => {
+                for (const route of ["/docs/", "/docs/commands/", "/docs/codes/"]) {
+                    await go(page, route)
+                    await scrollTo(page, 1e7)
+                    const under = await page.evaluate(() => {
+                        const dock = document.querySelector("[data-dock]").getBoundingClientRect()
+                        const links = [...document.querySelectorAll(".docs a[href], footer a[href]")].filter((link) => link.checkVisibility() && !link.closest("[data-dock], [data-side]"))
+                        return links.filter((link) => link.getBoundingClientRect().bottom > dock.top && link.getBoundingClientRect().top < innerHeight).map((link) => link.textContent.trim())
+                    })
+                    if (under.length) report(`the dock covers ${JSON.stringify(under[0])} at the end of the page at ${size.width}x${size.height}`, route)
+                }
+            }),
+        ),
+
+        // A sample's window is as tall as the version it shows, in both languages, and a saved choice is there before the first paint, so
+        // nothing jumps while the page loads
+        ...["js", "ts"].flatMap((lang) =>
+            [{ width: 1440, height: 900 }, phone].map((size) =>
+                task(size, "still", async (page) => {
+                    await page.addInitScript((lang) => localStorage.setItem("fluxerly.lang.v1", lang), lang)
+                    await page.addInitScript(watchShifts)
+                    for (const route of ["/docs/messages/", "/docs/webhooks-and-oauth/"]) {
+                        await go(page, route)
+                        const found = await page.evaluate((lang) => {
+                            const samples = [...document.querySelectorAll(".code-variants")].filter((sample) => sample.checkVisibility() && sample.querySelector("[data-lang-variant]"))
+                            const problems = samples.flatMap((sample) => {
+                                const shown = [...sample.querySelectorAll(":scope > [data-lang-variant]")].filter((variant) => variant.checkVisibility({ visibilityProperty: true }))
+                                if (shown.length !== 1 || shown[0].dataset.langVariant !== lang) return [`a sample shows ${shown.map((variant) => variant.dataset.langVariant).join(" and ") || "no language"} for ${lang}`]
+                                const last = [...shown[0].querySelectorAll(".line, .code-more")].filter((element) => element.checkVisibility()).at(-1)
+                                const empty = Math.round(sample.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom)
+                                return empty > 40 ? [`${empty} px stay empty under a sample in ${lang}`] : []
+                            })
+                            return { samples: samples.length, problems, shifts: window.shifts.map(({ value, by }) => `${by} by ${value.toFixed(3)}`) }
+                        }, lang)
+                        const at = `${size.width}x${size.height} ${route}`
+                        if (!found.samples) report("the check for samples finds none", at)
+                        if (found.problems.length) report(found.problems[0], at)
+                        if (found.shifts.length) report(`the page jumps while it loads with ${lang}: ${found.shifts.slice(0, 3).join(", ")}`, at)
+                    }
+                }),
+            ),
+        ),
+
+        // A flag in a sentence, such as --template, stays on one line
+        ...[{ width: 1440, height: 900 }, { width: 1024, height: 700 }, phone].map((size) =>
+            task(size, "still", async (page) => {
+                for (const route of ["/docs/quick-start/", "/docs/cli/"]) {
+                    await go(page, route)
+                    const flags = await page.evaluate(() => {
+                        const range = document.createRange()
+                        return [...document.querySelectorAll(".docs-prose code")]
+                            .filter((code) => !code.closest("pre") && code.checkVisibility())
+                            .flatMap((code) => {
+                                const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
+                                const found = []
+                                while (walker.nextNode())
+                                    for (const match of walker.currentNode.data.matchAll(/(?<![\w-])--[a-z][\w-]*/g)) {
+                                        range.setStart(walker.currentNode, match.index)
+                                        range.setEnd(walker.currentNode, match.index + match[0].length)
+                                        found.push({ name: match[0], lines: new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size })
+                                    }
+                                return found
+                            })
+                    })
+                    const broken = flags.find((flag) => flag.lines > 1)
+                    if (!flags.length) report("the check for flags finds none", route)
+                    if (broken) report(`${broken.name} breaks inside at ${size.width}x${size.height}`, route)
+                }
+            }),
+        ),
+
+        // A member's heading shows what it belongs to, and its text stays the member's name, which the outline and search read
+        task({ width: 1440, height: 900 }, "still", async (page) => {
+            const route = "/docs/api/js-ts/messages/"
+            await go(page, route)
+            const send = await page.evaluate(() => {
+                const name = [...document.querySelectorAll(".ref-heading > code")].find((code) => code.textContent.trim() === "send")
+                return name && { drawn: getComputedStyle(name, "::before").content, heading: name.closest(".ref-heading").id }
+            })
+            if (!send?.drawn.includes("messages.")) report(`the heading of messages.send doesn't show its owner: ${JSON.stringify(send ?? null)}`, route)
         }),
 
         // The outline's mark stands on the entry of the section on screen, in Still at once and in Motion once its glide has ended
@@ -212,6 +326,45 @@ export function docsRoomTasks(ctx, { openDocs, openPage, rest }, wide) {
             ),
         ]),
 
+        // A pasted line brings its answer right under the console, and so does Enter. The field keeps the focus and what was put in it, ready
+        // for the next one. In Motion the answer may be on screen already and glides to its new place while the page moves
+        ...[
+            { route: "/docs/codes/", field: "[data-codes-query]", text: "WARN [lifecycle.connectionLost] Shard 0 lost its connection", answer: '[data-code-template="lifecycle.connectionLost"]' },
+            { route: "/docs/api/endpoints/", field: "[data-ep-query]", text: "https://fluxer.com/api/v1/channels/123/messages", answer: '[data-ep-path="/channels/{channel_id}/messages"]:not([hidden])' },
+        ].flatMap(({ route, field, text, answer }) =>
+            [{ width: 1440, height: 900 }, { width: 1024, height: 700 }, phone].flatMap((size) =>
+                [
+                    { way: "paste", mode: "still" },
+                    { way: "Enter", mode: "still" },
+                    { way: "paste", mode: "immersive", near: true },
+                ].map(({ way, mode, near }) =>
+                    task(size, mode, async (page) => {
+                        await go(page, route)
+                        if (near) await scrollTo(page, await page.evaluate((answer) => document.querySelector(answer).getBoundingClientRect().top + scrollY - innerHeight * 0.8, answer))
+                        await page.locator(field).evaluate((input) => input.focus({ preventScroll: true }))
+                        // The clipboard belongs to the whole browser, which other checks use at the same time, so the paste is told apart by its event
+                        if (way === "paste") await page.evaluate((field) => document.querySelector(field).dispatchEvent(new ClipboardEvent("paste", { bubbles: true })), field)
+                        await page.keyboard.insertText(text)
+                        if (way === "Enter") await page.keyboard.press("Enter")
+                        await rest(page)
+                        await page.evaluate((answer) => Promise.allSettled(document.querySelector(answer).getAnimations().map((move) => move.finished)), answer)
+                        await frames(page)
+                        const at = await page.evaluate(
+                            ([field, answer]) => {
+                                const input = document.querySelector(field)
+                                const tool = input.closest(".tool").getBoundingClientRect()
+                                const row = document.querySelector(answer)
+                                return { shown: Boolean(row?.checkVisibility()), under: Math.round((row?.getBoundingClientRect().top ?? 0) - tool.bottom), tool: Math.round(tool.top), focused: document.activeElement === input, value: input.value }
+                            },
+                            [field, answer],
+                        )
+                        if (!at.shown || at.under < 0 || at.under > 60 || at.tool < 0) report(`${way} doesn't bring the answer under the console in ${mode} at ${size.width}x${size.height}: ${JSON.stringify(at)}`, route)
+                        if (!at.focused || at.value !== text) report(`${way} takes the field away from the reader in ${mode} at ${size.width}x${size.height}`, route)
+                    }),
+                ),
+            ),
+        ),
+
         // A signature is on the page at two widths. Its button copies the one that is drawn, once
         ...[{ width: 1440, height: 900 }, phone].map((size) =>
             task(size, "still", async (page, context) => {
@@ -262,33 +415,71 @@ export function docsRoomTasks(ctx, { openDocs, openPage, rest }, wide) {
             },
         },
 
-        // The painted objects stand clear of the words: Whatever part of an object lies behind the title or the lead, the letters over it
-        // keep their contrast because it is no more than the object's edge
-        ...[phone, { width: 320, height: 568, touch: true }, { width: 820, height: 1180, touch: true }, { width: 1024, height: 700 }, { width: 1280, height: 720 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }].map((size) => ({
+        // A reader who comes back reaches every page of the course from the first screen of the start page, without opening anything. No bar
+        // floats over that page on a wide screen, and it stays short enough to read through
+        ...[{ width: 1440, height: 900 }, { width: 1920, height: 1080 }].map((size) =>
+            task(size, "still", async (page) => {
+                const route = "/docs/"
+                await go(page, route)
+                const start = await page.evaluate(() => {
+                    const seen = new Set(
+                        [...document.querySelectorAll(".start a[href]")]
+                            .filter((link) => {
+                                const rect = link.getBoundingClientRect()
+                                return link.checkVisibility({ visibilityProperty: true }) && rect.top >= 0 && rect.bottom <= innerHeight && document.elementFromPoint(rect.left + 6, (rect.top + rect.bottom) / 2)?.closest("a") === link
+                            })
+                            .map((link) => link.pathname),
+                    )
+                    return {
+                        missing: [...document.querySelectorAll("#part-guides a[data-course-link]")].map((link) => link.pathname).filter((path) => path !== "/docs/" && !seen.has(path)),
+                        bar: document.querySelector("[data-dock]").checkVisibility({ visibilityProperty: true }),
+                        height: document.documentElement.scrollHeight,
+                    }
+                })
+                const at = `${size.width}x${size.height} ${route}`
+                if (start.missing.length) report(`the first screen leads to no ${start.missing.join(", ")}`, at)
+                if (start.bar) report("a bar floats over the start page", at)
+                if (start.height > 8000) report(`the start page is ${start.height} px long`, at)
+            }),
+        ),
+
+        // The openings on every shape of screen: No paint of an object lies over a word, the way back stands clear of the title, the dock
+        // leaves the field for codes free, and the guide itself starts on the first screen of a laptop
+        ...[phone, { width: 320, height: 568, touch: true }, { width: 375, height: 667, touch: true }, { width: 844, height: 390, touch: true }, { width: 720, height: 450 }, { width: 820, height: 1180, touch: true }, { width: 1024, height: 700 }, { width: 1280, height: 720 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }].map((size) => ({
             priority: 120,
             run: async () => {
-                const { context, page } = await openPage(size)
+                const { context, page } = await openDocs(size)
                 try {
-                    for (const route of ["/docs/commands/", "/docs/troubleshooting/", "/docs/codes/", "/docs/api/js-ts/"]) {
+                    await page.addInitScript({ content: `window.paintedRows = ${JSON.stringify(await rows())}; window.paintCovers = ${paintCovers.toString()}; window.wordLines = ${wordLines.toString()}` })
+                    for (const route of ["/docs/", "/docs/commands/", "/docs/troubleshooting/", "/docs/production-checklist/", "/docs/codes/", "/docs/api/endpoints/", "/docs/api/js-ts/"]) {
                         await go(page, route)
-                        const covered = await page.evaluate(() => {
-                            const object = document.querySelector(".docs-object").getBoundingClientRect()
-                            const range = document.createRange()
-                            return [".docs-title", ".docs-lead"].flatMap((selector) => {
-                                const words = document.querySelector(selector)
-                                if (!words) return []
-                                range.selectNodeContents(words)
-                                return [...range.getClientRects()]
-                                    .map((line) => {
-                                        const wide = Math.min(object.right, line.right) - Math.max(object.left, line.left)
-                                        const tall = Math.min(object.bottom, line.bottom) - Math.max(object.top, line.top)
-                                        return wide > 0 && tall > 0 ? Math.min(wide / object.width, tall / object.height) : 0
-                                    })
-                                    .filter((share) => share > 0.16)
-                                    .map((share) => `${selector} by ${Math.round(share * 100)} percent of it`)
+                        const found = await page.evaluate(() => {
+                            const iconOf = (picture) => picture.getAttribute("src").split("/").at(-1).replace(/-\d+\.\w+$/, "")
+                            const pictures = [...document.querySelectorAll(".docs-room img")].filter((picture) => picture.checkVisibility() && window.paintedRows[iconOf(picture)])
+                            const words = [...document.querySelectorAll(".docs-room :is(h1, h2, h3, p, li, .crumbs, button)")].filter((element) => element.checkVisibility() && !element.closest("[data-dock], [data-side], [data-outline]"))
+                            const covered = pictures.flatMap((picture) => {
+                                const box = picture.getBoundingClientRect()
+                                return words.filter((element) => window.wordLines(element).some((line) => line.width > 2 && window.paintCovers(window.paintedRows[iconOf(picture)], box, line, 3))).map((element) => `${iconOf(picture)} covers ${JSON.stringify(element.textContent.trim().slice(0, 40))}`)
                             })
+                            const title = document.querySelector(".docs-title")
+                            const way = [...document.querySelectorAll(".crumbs :is(a, span)")].filter((element) => element.checkVisibility()).flatMap(window.wordLines)
+                            const guide = document.querySelector(".docs-prose")
+                            const field = document.querySelector("[data-codes-query]")?.getBoundingClientRect()
+                            const dock = document.querySelector("[data-dock]")
+                            return {
+                                hidden: Boolean(field) && dock.checkVisibility() && field.bottom > dock.getBoundingClientRect().top,
+                                pictures: document.querySelectorAll(".docs-room img").length,
+                                covered,
+                                gap: title && way.length ? Math.round(Math.min(...window.wordLines(title).map((line) => line.top)) - Math.max(...way.map((line) => line.bottom))) : null,
+                                starts: title ? Math.round((guide.getBoundingClientRect().top / innerHeight) * 100) : 0,
+                            }
                         })
-                        if (covered.length) report(`the painted object lies behind ${covered[0]}`, `${size.width}x${size.height} ${route}`)
+                        const at = `${size.width}x${size.height} ${route}`
+                        if (!found.pictures) report("the check for painted objects finds none", at)
+                        if (found.covered.length) report(`the painted object ${found.covered[0]}`, at)
+                        if (found.gap !== null && found.gap < 10) report(`the way back stands ${found.gap} px over the title`, at)
+                        if (found.hidden) report("the dock covers the field for codes before the reader has moved", at)
+                        if (size.width === 1440 && found.starts > 45) report(`the opening takes ${found.starts} percent of the first screen`, at)
                     }
                 } finally {
                     await context.close()

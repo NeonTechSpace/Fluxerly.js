@@ -156,6 +156,8 @@ const icons = [
 const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
 // The icons that circle NeonFlux on the homepage, drawn at up to twice the size of the menu's
 const orbitIcons = new Set(["config-sliders", "data-database", "guard-shield", "logs-scroll", "permission-lock", "roles-tags", "support-lifebuoy"])
+// The icons no menu or card shows, only a section or a docs opening
+const largeIcons = new Set(["cooldown-hourglass", "roles-tags", "sdk-package"])
 
 // An icon's whole picture: a multi-part icon keeps it in a folder of its own, with its parts
 async function wholeIcon(slug) {
@@ -173,7 +175,7 @@ async function writeIcons(slugs = icons) {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
         const isSky = skyIcons.has(slug)
-        for (const longest of [160, ...(isSky || orbitIcons.has(slug) ? [320] : []), 640]) {
+        for (const longest of [...(largeIcons.has(slug) ? [] : [160]), ...(isSky || orbitIcons.has(slug) ? [320] : []), 640]) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)

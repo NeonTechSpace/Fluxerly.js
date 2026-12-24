@@ -238,7 +238,7 @@ const toc: TocItem[] = [
         type CodeEntryKind,
         type CodeEntryMeta,
     } from "../../lib/codes-matcher"
-    import { settle } from "../../lib/docs-settle"
+    import { bringOnAsk, settle } from "../../lib/docs-settle"
 
     const tools = document.querySelector<HTMLFormElement>("[data-codes-tools]")
     const query = document.querySelector<HTMLTextAreaElement>("[data-codes-query]")
@@ -269,6 +269,8 @@ const toc: TocItem[] = [
         })
 
         let activeKind: "" | CodeEntryKind = ""
+        // The entry that answers best: the first code found in a pasted log, or the first entry left
+        let best: HTMLElement | undefined
 
         const syncPills = () => {
             for (const pill of kindPills) {
@@ -324,6 +326,7 @@ const toc: TocItem[] = [
 
             hitsBox.replaceChildren()
             const visibleHits = plan.hits.filter((hit) => plan.visibleIds.has(hit.entryId))
+            best = entryNodes.find((element) => element.id === visibleHits[0]?.entryId) ?? entryNodes.find((element) => !element.hidden)
             if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
                 const label = document.createElement("span")
                 label.className = "codes-hits-label"
@@ -366,6 +369,7 @@ const toc: TocItem[] = [
         syncPills()
 
         query.addEventListener("input", () => apply())
+        bringOnAsk(query, () => best)
         for (const pill of kindPills) {
             pill.addEventListener("click", () => {
                 const next = pill.dataset.codesKindPick ?? ""

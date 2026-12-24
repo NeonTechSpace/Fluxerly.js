@@ -1,5 +1,5 @@
-// The docs' map answers a pointer: each place's object turns into the object of the page pointed at or reached with the keyboard,
-// and back once the reader leaves the list. The next picture is asked for when a row is first pointed at
+// The docs' map answers a pointer: the object of the directory and of each place turns into the object of the page pointed at or
+// reached with the keyboard, and back once the reader leaves the list. The next picture is asked for when a row is first pointed at
 import { animate } from "motion/mini"
 
 const settle = [0.22, 1.28, 0.36, 1] as const
@@ -9,8 +9,8 @@ export function mount(map: HTMLElement) {
     const { signal } = ended
     const undo: (() => void)[] = []
 
-    for (const place of map.querySelectorAll<HTMLElement>(".place")) {
-        const object = place.querySelector<HTMLElement>(".place-object .painted")
+    for (const place of map.querySelectorAll<HTMLElement>("[data-turns]")) {
+        const object = place.querySelector<HTMLElement>("[data-turned]")
         const own = object?.querySelector("picture")
         const rows = [...place.querySelectorAll<HTMLElement>("[data-shows]")]
         if (!object || !own || !rows.length) continue
@@ -21,6 +21,7 @@ export function mount(map: HTMLElement) {
 
         const pictureOf = (name: string) => {
             const picture = own.cloneNode(true) as HTMLElement
+            picture.querySelector("source")!.removeAttribute("sizes")
             picture.querySelector("source")!.srcset = `/art/icons/${name}-640.avif`
             const image = picture.querySelector("img")!
             image.src = `/art/icons/${name}-640.webp`

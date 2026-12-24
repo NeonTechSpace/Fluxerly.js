@@ -9,6 +9,7 @@
     // The page's root carries data-side-open too while the sheet is open, so the button is looked for as a button
     const root = document.documentElement
     let behindSheet = []
+    let openedBy
     const holdPageBehindSheet = (sheet, hold) => {
         for (const element of behindSheet) element.removeAttribute("inert")
         behindSheet = []
@@ -27,7 +28,7 @@
         opener.setAttribute("aria-expanded", String(open))
         holdPageBehindSheet(side, open)
         if (open) (document.querySelector("[data-part]:not([hidden]) a[aria-current='page']") ?? side.querySelector("input, button"))?.focus({ preventScroll: true })
-        else opener.focus()
+        else (openedBy?.isConnected ? openedBy : opener).focus()
     }
     // Search opens in the same frame it is asked for. Its dialog is part of the page's HTML, so before its script has run the plain
     // dialog opens and takes the typing, and DocsSearch.tsx picks both up. data-ready says that it has taken over
@@ -46,7 +47,11 @@
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return
         const asked = event.target.closest("[data-search-open], .search-open")
-        if (event.target.closest("button[data-side-open]")) setSide(true)
+        const menu = event.target.closest("button[data-side-open]")
+        if (menu) {
+            openedBy = menu
+            setSide(true)
+        }
         else if (event.target.closest("[data-side-close]")) setSide(false)
         else if (asked && (asked.matches("[data-search-open]") || !document.querySelector("dialog.search-dialog[data-ready]"))) openSearch(asked.getAttribute("data-search-open") ?? "")
     })

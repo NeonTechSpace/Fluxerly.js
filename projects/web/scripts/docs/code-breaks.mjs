@@ -108,6 +108,21 @@ const wholeCode = 20
 
 const wbr = () => ({ type: "element", tagName: "wbr", properties: {}, children: [] })
 
+// A browser may break a line after any hyphen, so --template would end one line with its dashes and small-bot would look like two
+// words. A flag and a short hyphenated word stay whole
+const hyphenated = /(?<!\S)(?:--?[A-Za-z][\w-]*|(?=\S{3,20}(?!\S))[\w@/.]+(?:-[\w/.]+)+)/g
+
+function wholeWords(text) {
+    const parts = []
+    let last = 0
+    for (const match of text.matchAll(hyphenated)) {
+        parts.push({ type: "text", value: text.slice(last, match.index) }, { type: "element", tagName: "span", properties: { className: ["code-word"] }, children: [{ type: "text", value: match[0] }] })
+        last = match.index + match[0].length
+    }
+    parts.push({ type: "text", value: text.slice(last) })
+    return parts.filter((part) => part.type !== "text" || part.value)
+}
+
 // A path written as plain prose, such as node_modules/@scope/name/file.md, is one word to the browser and runs past a
 // phone's edge. It gets the same seams as code, so it breaks after a slash and never inside a word part
 const prosePath = /[^\s/]*\/[^\s]*\/[^\s]*/g
@@ -133,8 +148,9 @@ function addSeams(node, insidePre) {
     const pre = insidePre || (node.type === "element" && node.tagName === "pre")
     if (isCode(node) && !pre) {
         node.children = node.children.flatMap((child) => {
-            if (child.type !== "text" || child.value.length <= wholeCode) return [child]
-            return segments(child.value).flatMap((part, index) => [...(index ? [wbr()] : []), { type: "text", value: part }])
+            if (child.type !== "text") return [child]
+            if (child.value.length <= wholeCode) return wholeWords(child.value)
+            return segments(child.value).flatMap((part, index) => [...(index ? [wbr()] : []), ...wholeWords(part)])
         })
         return
     }

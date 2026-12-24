@@ -107,10 +107,13 @@ function playgroundLink({ code, mode }) {
     return `<a class="code-playground" href="/playground/#s=${token}" data-playground-link data-playground-mode="${mode}" data-playground-channel="${sdkChannel}" data-pagefind-ignore>${playIcon}<span>Open in Playground</span></a>`
 }
 
+// A flag such as --template never breaks at its hyphens when a command turns on a phone
+const flags = /(?<=^|\s)--?[A-Za-z][\w-]*/g
+
 // Only the first form of a command chip is indexed, so search reads one command instead of three run together
 const chipCode = (text, attributes, indexed = true) => {
     const [tool, ...rest] = text.split(" ")
-    return `<code ${attributes}${indexed ? "" : " data-pagefind-ignore"} data-copy-text><span class="cmd-tool">${escape(tool)}</span> ${escape(rest.join(" "))}</code>`
+    return `<code ${attributes}${indexed ? "" : " data-pagefind-ignore"} data-copy-text><span class="cmd-tool">${escape(tool)}</span> ${escape(rest.join(" ")).replace(flags, '<span class="cmd-flag">$&</span>')}</code>`
 }
 
 function commandBlock(metadata) {

@@ -166,6 +166,13 @@ html[data-still] .ref a.go-link {
     background: none;
 }
 
+/* What a member belongs to, before its name: always on a method's heading, and on a property once a link has led to it */
+:is(.ref-heading > code, .ref-row:target > dt > .ref-name)[data-owner]::before {
+    content: attr(data-owner);
+    font-weight: var(--weight-regular);
+    color: var(--ink-muted);
+}
+
 .docs-prose h2.ref-heading {
     margin: 104px 0 26px;
 }
@@ -906,6 +913,11 @@ html[data-still] .ref a.go-link {
 
 html[data-still] :is(.tool, .tool-pill, .ref-sig, .ref-category a::after) {
     transition: none;
+}
+
+/* However few results a search leaves, the page stays long enough to bring one up to the console */
+.docs[data-shape="tool"] .docs-article {
+    min-height: calc(100svh / var(--page-zoom, 1) + 420px);
 }
 
 /* A linked result lands under the console */

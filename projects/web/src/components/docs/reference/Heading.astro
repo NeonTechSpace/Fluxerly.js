@@ -8,13 +8,16 @@ interface Props {
     id: string
     code?: boolean
     class?: string
+    /** What a member belongs to, such as messages. for send. The styles draw it before the name, so the heading's text, its address and the
+     * outline stay the name alone */
+    owner?: string
 }
 
-const { level, id, code = false, class: className } = Astro.props
+const { level, id, code = false, class: className, owner } = Astro.props
 const Tag = `h${level}` as "h2" | "h3" | "h4"
 const inner = code ? seamHtml(await Astro.slots.render("default")) : undefined
 ---
 
 <Tag id={id} class:list={["ref-heading", className]}>
-    {code ? <code set:html={inner} /> : <slot />}<a class="ref-mark" href={`#${id}`} aria-label="Link to this section" data-pagefind-ignore>#</a>
+    {code ? <code data-owner={owner} set:html={inner} /> : <slot />}<a class="ref-mark" href={`#${id}`} aria-label="Link to this section" data-pagefind-ignore>#</a>
 </Tag>

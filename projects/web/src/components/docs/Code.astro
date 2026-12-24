@@ -8,9 +8,11 @@ interface Props {
     text: string
     class?: string
     route?: boolean
+    /** What the name belongs to, drawn before it by the styles and never part of the text */
+    owner?: string
 }
 
-const { text, class: className, route = false } = Astro.props
+const { text, class: className, route = false, owner } = Astro.props
 ---
 
-<code class={className} set:html={route ? routeHtml(text) : breakableHtml(text)} />
+<code class={className} data-owner={owner} set:html={route ? routeHtml(text) : breakableHtml(text)} />
