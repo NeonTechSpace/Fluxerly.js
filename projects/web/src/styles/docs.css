@@ -2294,12 +2294,18 @@ pre:is([data-language="docker"], [data-language="dockerfile"]) {
         text-indent: 0;
     }
 
-    .code-frame:not(.has-bar) pre[data-language]::before {
-        content: none;
+    /* The copy button and the language have a line of their own over the code, which scrolls under nothing */
+    .docs .code-frame:not(.has-bar) pre.astro-code:has(.line + .line) {
+        padding-top: 52px;
     }
 
-    .code-frame:not(.has-bar) pre.astro-code {
-        padding-right: 56px;
+    /* A single line ends before the button instead */
+    .docs .code-frame:not(.has-bar) pre.astro-code:not(:has(.line + .line)) {
+        margin-right: 52px;
+
+        &::before {
+            content: none;
+        }
     }
 
     .docs-prose table {

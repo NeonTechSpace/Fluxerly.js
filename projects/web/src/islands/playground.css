@@ -1155,6 +1155,8 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
 
 /* The empty stage: the bot's own object, large, its name across the object's edge, then what to send first */
 .pg-gateway-stage {
+    --object: clamp(96px, min(42cqw, 38cqh), 320px);
+
     display: grid;
     gap: 6px;
     width: 100%;
@@ -1164,8 +1166,6 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
 }
 
 .pg-object {
-    --object: clamp(96px, min(42cqw, 38cqh), 320px);
-
     position: relative;
     justify-self: end;
     width: var(--object);
@@ -2700,19 +2700,22 @@ button.pg-stop:hover .pg-stop-text {
 
 /* A short channel keeps the commands in view and lets the object stand small behind the name */
 @container log (max-height: 430px) {
-    .pg-object {
+    .pg-gateway-stage {
         --object: clamp(84px, 40cqh, 150px);
+        --beside: calc(98% - var(--object));
+    }
 
+    .pg-object {
         margin-bottom: calc(var(--object) * -0.8);
     }
 
     .pg-stage-title {
-        max-width: calc(100% - 130px);
+        max-width: var(--beside);
         font-size: clamp(28px, 11cqh, 40px);
     }
 
     .pg-stage-prompt {
-        max-width: min(44ch, calc(100% - 120px));
+        max-width: min(44ch, var(--beside));
     }
 
     .pg-stage-copy {

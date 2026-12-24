@@ -612,11 +612,14 @@ const bubbles = columns.map((x, index) => ({
     /* The bottom of the ocean. It stands behind the ending and reaches up past the footer's top, over the end of the page.
        Nothing here takes a pointer. A fine grain drawn once keeps the long soft light from showing bands */
     .sea-floor {
+        --stands: clamp(190px, 20vw, 320px);
+
         position: relative;
     }
 
+    /* The coins fade out below the page's last words. Every page leaves this room under them */
     .abyss {
-        --reach: min(92vh, 860px);
+        --reach: calc(var(--stands) + 80px);
 
         position: absolute;
         right: 0;
@@ -716,8 +719,7 @@ const bubbles = columns.map((x, index) => ({
 
     /* On tablets and coarse pointers the sea floor keeps a shorter band, and the floor's own glow stays low */
     @media (any-pointer: coarse), (max-width: 1279px) {
-        .beams,
-        .abyss {
+        .beams {
             --reach: min(70vh, 560px);
         }
 
@@ -731,18 +733,22 @@ const bubbles = columns.map((x, index) => ({
         }
     }
 
-    /* A feature page ends in a row of links, so its bubbles fade out below them */
+    /* The homepage ends with its words on the left, so beside them the coins rise the whole way */
     @media (min-width: 900px) {
-        :global(main:has(.onward) ~ .site-footer) .abyss {
-            --reach: calc(clamp(190px, 20vw, 320px) + 70px);
+        :global(main:has(#install) ~ .site-footer) .abyss {
+            --reach: min(92vh, 860px);
         }
     }
 
-    /* Stacked layouts fill every column in #install, so the sea floor stays strictly within the clearance below it
-       and rising crystals flank both sides of the centered conductor */
+    @media (min-width: 900px) and (any-pointer: coarse), (min-width: 900px) and (max-width: 1279px) {
+        :global(main:has(#install) ~ .site-footer) .abyss {
+            --reach: min(70vh, 560px);
+        }
+    }
+
+    /* Stacked layouts fill every column, so rising crystals flank both sides of the centered conductor */
     @media (max-width: 899px) {
-        .beams,
-        .abyss {
+        .beams {
             --reach: clamp(220px, 36vh, 276px);
         }
 
@@ -761,13 +767,13 @@ const bubbles = columns.map((x, index) => ({
             opacity: var(--bubble-peak, 0.9);
         }
         50% {
-            transform: translate3d(var(--sway), calc(var(--reach) * -0.5), 0) rotate(calc(var(--turn) * 0.5)) scale(1);
+            transform: translate3d(var(--sway), calc((var(--reach) - 52px) * -0.5), 0) rotate(calc(var(--turn) * 0.5)) scale(1);
         }
         74% {
             opacity: var(--bubble-late, 0.55);
         }
         100% {
-            transform: translate3d(calc(var(--sway) * -0.4), calc(var(--reach) * -1), 0) rotate(var(--turn)) scale(1.08);
+            transform: translate3d(calc(var(--sway) * -0.4), calc((var(--reach) - 52px) * -1), 0) rotate(var(--turn)) scale(1.08);
             opacity: 0;
         }
     }
@@ -779,8 +785,6 @@ const bubbles = columns.map((x, index) => ({
     /* The last thing on the page: the conductor rises over a horizon like the first one, seeing the reader off. The docs
        stay calm, and end on the plain row */
     .ending {
-        --stands: clamp(190px, 20vw, 320px);
-
         position: relative;
         z-index: 1;
         height: var(--stands);

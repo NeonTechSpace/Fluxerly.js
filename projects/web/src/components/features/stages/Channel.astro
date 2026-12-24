@@ -127,38 +127,28 @@ import { iconSharpSet, iconSrc } from "../../../lib/art"
         opacity: 0;
     }
 
-    /* On a phone the message comes in over the radio and the answer leaves under it */
+    /* On a phone the radio is smaller and its empty margins reach under both sides, so what is said stands beside it whole */
     @media (max-width: 699px) {
         .channel {
-            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            --wide: min(calc(46 * var(--w)), 290px);
+
+            grid-template-columns: minmax(0, 1fr) calc(var(--wide) * 0.58) minmax(0, 1fr);
         }
 
         .radio {
-            grid-column: 1 / -1;
-            grid-row: 1 / span 3;
-            width: min(calc(58 * var(--w)), 290px);
-        }
-
-        .member {
-            z-index: 1;
-            grid-column: 1;
-            grid-row: 1;
-            justify-self: start;
-        }
-
-        .bot {
-            z-index: 1;
-            grid-column: 2;
-            grid-row: 3;
-            justify-self: end;
+            width: var(--wide);
         }
 
         .bubble {
-            font-size: clamp(26px, calc(8.4 * var(--w)), 36px);
+            font-size: clamp(20px, calc(6.6 * var(--w)), 36px);
+        }
+
+        .silent {
+            font-size: clamp(18px, calc(5 * var(--w)), 28px);
         }
 
         .listens {
-            font-size: clamp(50px, calc(17 * var(--w)), 78px);
+            font-size: calc(var(--wide) * 0.29);
         }
     }
 </style>

@@ -509,7 +509,7 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                 const { context, page } = await openDocs(size)
                 try {
                     await page.addInitScript({ content: `window.paintedRows = ${JSON.stringify(await rows())}; window.paintCovers = ${paintCovers.toString()}; window.wordLines = ${wordLines.toString()}` })
-                    for (const route of ["/docs/", "/docs/commands/", "/docs/troubleshooting/", "/docs/production-checklist/", "/docs/codes/", "/docs/api/endpoints/", "/docs/api/js-ts/"]) {
+                    for (const route of ["/docs/", "/docs/commands/", "/docs/troubleshooting/", "/docs/logging/", "/docs/production-checklist/", "/docs/codes/", "/docs/api/endpoints/", "/docs/api/js-ts/"]) {
                         await go(page, route)
                         const found = await page.evaluate(() => {
                             const iconOf = (picture) => picture.getAttribute("src").split("/").at(-1).replace(/-\d+\.\w+$/, "")
@@ -518,6 +518,14 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                             const covered = pictures.flatMap((picture) => {
                                 const box = picture.getBoundingClientRect()
                                 return words.filter((element) => window.wordLines(element).some((line) => line.width > 2 && window.paintCovers(window.paintedRows[iconOf(picture)], box, line, 3))).map((element) => `${iconOf(picture)} covers ${JSON.stringify(element.textContent.trim().slice(0, 40))}`)
+                            })
+                            // Code ends before its copy button or starts under it, wherever its window cuts it off
+                            const undercut = [...document.querySelectorAll(".code-frame")].filter((frame) => {
+                                const button = [...frame.querySelectorAll(".copy-button svg")].find((icon) => icon.checkVisibility())?.getBoundingClientRect()
+                                const code = [...frame.querySelectorAll("pre")].find((block) => block.checkVisibility())
+                                if (!button || !code) return false
+                                const pane = code.getBoundingClientRect()
+                                return window.wordLines(code).some((line) => Math.min(line.right, pane.right) > button.left && line.left < button.right && line.bottom > button.top && line.top < button.bottom)
                             })
                             const title = document.querySelector(".docs-title")
                             const way = [...document.querySelectorAll(".crumbs :is(a, span)")].filter((element) => element.checkVisibility()).flatMap(window.wordLines)
@@ -528,6 +536,7 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                                 hidden: Boolean(field) && dock.checkVisibility() && field.bottom > dock.getBoundingClientRect().top,
                                 pictures: document.querySelectorAll(".docs-room img").length,
                                 covered,
+                                undercut: undercut[0]?.textContent.trim().slice(0, 40),
                                 gap: title && way.length ? Math.round(Math.min(...window.wordLines(title).map((line) => line.top)) - Math.max(...way.map((line) => line.bottom))) : null,
                                 starts: title ? Math.round((guide.getBoundingClientRect().top / innerHeight) * 100) : 0,
                             }
@@ -535,6 +544,7 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                         const at = `${size.width}x${size.height} ${route}`
                         if (!found.pictures) report("the check for painted objects finds none", at)
                         if (found.covered.length) report(`the painted object ${found.covered[0]}`, at)
+                        if (found.undercut) report(`the copy button lies over the code ${JSON.stringify(found.undercut)}`, at)
                         if (found.gap !== null && found.gap < 10) report(`the way back stands ${found.gap} px over the title`, at)
                         if (found.hidden) report("the dock covers the field for codes before the reader has moved", at)
                         if (size.width === 1440 && found.starts > 45) report(`the opening takes ${found.starts} percent of the first screen`, at)

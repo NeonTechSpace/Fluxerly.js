@@ -9,9 +9,11 @@ export function mount(section: HTMLElement) {
         let trip: gsap.core.Timeline | undefined
         const play = later(() => {
             trip?.revert()
+            // The answer comes out of the radio, so the two cross on the way
+            radio.dataset.passing = ""
             const matched = ["0/0", "1/1"].includes(chosen(section))
             trip = gsap
-                .timeline({ defaults: { ease: "power2.out" } })
+                .timeline({ defaults: { ease: "power2.out" }, onComplete: () => delete radio.dataset.passing })
                 .from(current(section, "[data-said]"), { x: () => -radio.offsetWidth * 0.5, rotation: -8, opacity: 0, duration: 0.45 })
                 .to(radio, { rotation: 5, duration: 0.09, repeat: matched ? 5 : 1, yoyo: true, ease: "none" }, 0.42)
             if (!matched) {
@@ -22,6 +24,7 @@ export function mount(section: HTMLElement) {
                 .from(current(section, "[data-pong]"), { x: () => -radio.offsetWidth * 0.42, scale: 0.3, rotation: 14, opacity: 0, duration: 0.6, ease: "back.out(1.9)" }, 0.78)
         })
         whenSeen(radio, play, signal)
+        signal.addEventListener("abort", () => delete radio.dataset.passing)
         section.addEventListener("change", play, { signal })
     })
 }
