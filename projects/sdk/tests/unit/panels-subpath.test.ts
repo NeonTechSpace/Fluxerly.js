@@ -1050,7 +1050,7 @@ describe("panels subpath", () => {
     test("createReactionRadio subscribes to messageReactionRemove and prunes activeSelections on manual user un-reactions", async () => {
         const removed: ReactionEmojiInput[] = []
         const handlers = new Map<string, (payload: unknown) => unknown>()
-        let closedCount = 0
+        let openCount = 0
         let failRemove = false
 
         const client = {
@@ -1073,9 +1073,10 @@ describe("panels subpath", () => {
             },
             on(event: string, handler: (payload: unknown) => unknown) {
                 handlers.set(event, handler)
+                openCount++
                 return {
                     close() {
-                        closedCount++
+                        openCount--
                     },
                 }
             },
@@ -1123,8 +1124,10 @@ describe("panels subpath", () => {
         // The removal names the reaction as the event spelled it
         expect(removed).toEqual(["3️⃣"])
 
+        expect(openCount).toBeGreaterThan(0)
         handle.close()
-        expect(closedCount).toBe(3)
+        handle.close()
+        expect(openCount).toBe(0)
     })
 
     test("syncReactions and syncReactionsEffect support continueOnError while aborting on cancellation or client closure", async () => {

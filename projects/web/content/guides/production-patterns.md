@@ -29,7 +29,7 @@ Production Fluxer bots face recurring operational hazards: Drifting guild permis
 - `@neontechspace/fluxerly/health`: Liveness and readiness evaluation plus a zero-dependency HTTP health probe server
 - `@neontechspace/fluxerly/otel`: Zero-dependency metrics aggregation, Prometheus exposition and duck-typed OpenTelemetry Meter binding
 
-The `/preflight`, `/panels` and `/bulk` entry points also provide Effect-native functions (`preflightGuildEffect`, `syncPanelEffect`, `syncReactionsEffect`, `fetchMembersBatchEffect` and `fetchChannelsBatchEffect`), while `/health` and `/otel` accept both default and Effect clients
+The `/preflight`, `/panels` and `/bulk` entry points also provide Effect-native functions (`preflightGuildEffect`, `syncPanelEffect`, `syncReactionsEffect`, `createReactionActionBarEffect`, `createReactionRadioEffect`, `fetchMembersBatchEffect` and `fetchChannelsBatchEffect`), while `/health` and `/otel` accept both default and Effect clients
 
 ## Declare capabilities and audit guilds with preflight
 
@@ -94,7 +94,13 @@ When `locksChannels: true` is declared on a feature, preflight checks whether de
 
 Persistent reaction-role and ticket panels must never post duplicate messages when an edit or send times out with an uncertain write outcome (`errors.outcome(error) === "unknown"`). The `syncPanel` helper from `@neontechspace/fluxerly/panels` edits the stored message in place, posts a fresh copy only on confirmed HTTP 404 (`UNKNOWN_MESSAGE`), reconciles uncertain writes by scanning recent channel history with `matchUncertain` (and can adopt an existing panel when local storage is empty via `adoptExisting: true`), saves the winning message ID and synchronizes the panel's reactions via `syncReactions`
 
+Two syncs of one panel can overlap, for example when a command runs while the bot is still starting. Through one client, syncs of the same channel run in the order they were called, so the second loads the ID that the first saved and edits that message, and the content of the last call stays. This works when `loadMessageId` reads the storage each time it is called. Several processes that manage the same panel still need a shared lock, or a single process that owns the panel
+
 An edit replaces both the text and the embeds, so a panel that changes from an embed to plain text keeps nothing of the old one. Attached files stay, and so do the message's flags unless `desired.flags` sets them
+
+A reaction radio lets each user hold one option. Give a role in `onSelect` and take it back in `onDeselect`. The radio runs both for one user in order and follows the reactions on the message, so the role still fits after fast clicks, a restart or a slow request. For a user it does not know yet, it reads which options they have and removes only those
+
+A removal that is already on its way to Fluxer can take a reaction that the user adds again in that moment. No bot can prevent that, but the radio notices: The earlier choice stays, and `onDeselect` runs with the reason `lost`, for example to ask the user to pick again
 
 When a bot removes a user's reaction on an action bar or radio panel, Fluxer dispatches a `MESSAGE_REACTION_REMOVE` event back to the bot. Share one `createEchoSuppressor` between `createReactionActionBar` or `createReactionRadio` and `messageReactionRemove` handlers so bot-initiated removals are ignored while genuine user un-reactions still run. When an action or a `canSelect` check fails, the controller still takes the user's reaction back before the error reaches `onError`, so the user can try again:
 
@@ -113,7 +119,8 @@ export async function installTicketAndRolePanels(
     panelChannelId: string,
     store: { load(key: string): Promise<string | null>; save(key: string, id: string): Promise<void> },
     onOpenTicket: (userId: string) => Promise<void>,
-    onPickTier: (userId: string, tier: string) => Promise<void>,
+    setTier: (userId: string, tier: string) => Promise<void>,
+    clearTier: (userId: string, tier: string) => Promise<void>,
 ) {
     const echoSuppressor = createEchoSuppressor({ ttlMs: 10_000, maxEntries: 1_024 })
     const marker = "Support Desk"
@@ -161,7 +168,11 @@ export async function installTicketAndRolePanels(
             { emoji: "2️⃣", value: "pro" },
         ],
         onSelect: async (reaction, selection) => {
-            await onPickTier(reaction.userId, selection.value)
+            await setTier(reaction.userId, selection.value)
+        },
+        onDeselect: async (reaction, selection) => {
+            // Clear only this tier, because the user can already have another one
+            await clearTier(reaction.userId, selection.value)
         },
     })
 
@@ -176,7 +187,50 @@ export async function installTicketAndRolePanels(
 }
 ```
 
-Both `actionBar.attach(client)` and `radioHandle` subscribe to `messageReactionAdd` and `messageReactionAddMany` together and return an `AsyncDisposable` handle so cleanup stops both subscriptions at once
+Both `attach` calls subscribe to single and batched reaction additions together, and the radio also to removals. Each returns an `AsyncDisposable` handle, so cleanup stops all of its subscriptions at once
+
+In the Effect API, the callbacks return Effects. Their failures and services stay in the types, `attach` belongs to the scope that runs it, and a failed callback is reported like any other event handler:
+
+```ts
+import { Context, Effect } from "effect"
+import type { Client } from "@neontechspace/fluxerly/effect"
+import { createReactionActionBarEffect, createReactionRadioEffect } from "@neontechspace/fluxerly/panels"
+
+class Members extends Context.Service<
+    Members,
+    {
+        readonly setTier: (userId: string, tier: string) => Effect.Effect<void>
+        readonly clearTier: (userId: string, tier: string) => Effect.Effect<void>
+        readonly openTicket: (userId: string) => Effect.Effect<void>
+    }
+>()("Members") {}
+
+export const attachPanelControls = (client: Client, messageId: string) =>
+    Effect.all(
+        [
+            createReactionActionBarEffect({
+                client,
+                messageId,
+                actions: {
+                    "🎫": (reaction) => Members.use((members) => members.openTicket(reaction.userId)),
+                },
+            }).attach(client),
+            createReactionRadioEffect({
+                client,
+                messageId,
+                options: [
+                    { emoji: "1️⃣", value: "starter" },
+                    { emoji: "2️⃣", value: "pro" },
+                ],
+                onSelect: (reaction, { value }) =>
+                    Members.use((members) => members.setTier(reaction.userId, value)),
+                onDeselect: (reaction, { value }) =>
+                    Members.use((members) => members.clearTier(reaction.userId, value)),
+            }).attach(client),
+        ],
+        { discard: true },
+    )
+```
 
 ## Lock channels safely and bound batch reads
 
