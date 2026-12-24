@@ -1,0 +1,87 @@
+---
+// The steps of a page as the discs of its tower. The tower stands beside the steps, and the disc of the step that is being
+// read lights up, see src/acts/tower.ts
+import { iconSrc } from "../../../lib/art"
+
+const src = iconSrc("data-database", 640)
+const discs = [0, 1, 2, 3, 4]
+---
+
+<div class="tower" data-act="tower" data-act-media="(min-width: 900px)">
+    <div class="stand" aria-hidden="true">
+        <span class="discs" data-discs>
+            <img class="whole" {src} alt="" width="640" height="640" loading="lazy" decoding="async" />
+            {discs.map((disc) => <img class="disc" {src} alt="" width="640" height="640" loading="lazy" decoding="async" style={`--at: ${disc}`} data-disc />)}
+        </span>
+    </div>
+    <div class="floors"><slot /></div>
+</div>
+
+<style>
+    .tower {
+        position: relative;
+        z-index: 1;
+        margin-top: var(--scene-gap);
+    }
+
+    .stand {
+        display: none;
+    }
+
+    .discs {
+        position: relative;
+        display: block;
+    }
+
+    img {
+        width: 100%;
+        max-width: none;
+        height: auto;
+        aspect-ratio: 1;
+        object-fit: contain;
+    }
+
+    .disc {
+        --top: calc(var(--at) * 19.6%);
+
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        mask-image: linear-gradient(to bottom, transparent calc(var(--top) + 0.5%), #000 calc(var(--top) + 3%), #000 calc(var(--top) + 19%), transparent calc(var(--top) + 22%));
+        transition:
+            opacity var(--speed-slow) var(--ease-out),
+            transform var(--speed-slow) var(--ease-spring);
+    }
+
+    @media (min-width: 900px) {
+        .stand {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 0;
+            display: block;
+            width: 40%;
+            pointer-events: none;
+        }
+
+        /* Half of it stands outside the screen, so it reads as part of the room */
+        .discs {
+            --size: min(calc(62 * var(--w)), calc(104 * var(--h)), 1100px);
+
+            position: sticky;
+            top: calc((var(--screen) - var(--size)) / 2 + 24px);
+            width: var(--size);
+            margin-left: calc(var(--size) * -0.36);
+        }
+
+        .tower[data-act-live] .whole {
+            opacity: 0.34;
+            transition: opacity var(--speed-slow) var(--ease-out);
+        }
+
+        .tower[data-act-live] .disc[data-out] {
+            opacity: 1;
+            transform: translateX(3.4%);
+        }
+    }
+</style>

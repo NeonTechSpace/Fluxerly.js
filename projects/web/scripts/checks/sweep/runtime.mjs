@@ -23,6 +23,7 @@ export const groups = [
     "scroll",
     "install",
     "layout",
+    "models",
     "docs",
     "choice",
     "tour",
@@ -47,6 +48,7 @@ export const partPriority = {
     scenes: 122,
     docs: 120,
     layout: 110,
+    models: 105,
     parts: 100,
     tour: 95,
     install: 90,
@@ -165,6 +167,62 @@ function disableWebgl() {
     HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
         return typeof kind === "string" && kind.includes("webgl") ? null : getContext.call(this, kind, ...rest)
     }
+}
+
+/**
+ * What each painted icon covers of its square: For 64 rows from top to bottom, the share of the width where paint starts and
+ * ends, or null for an empty row. An opening shows its object so large that the empty corners of its square reach over the words
+ */
+export async function paintedRows() {
+    const { default: sharp } = await import("sharp")
+    const rows = 64
+    const icons = globSync("public/art/icons/*-640.webp")
+    return Object.fromEntries(
+        await Promise.all(
+            icons.map(async (file) => {
+                const { data } = await sharp(file).ensureAlpha().resize(rows, rows, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).extractChannel(3).raw().toBuffer({ resolveWithObject: true })
+                const spans = Array.from({ length: rows }, (_, row) => {
+                    const painted = [...data.subarray(row * rows, (row + 1) * rows)].flatMap((alpha, at) => (alpha > 24 ? [at] : []))
+                    return painted.length ? [painted[0] / rows, (painted.at(-1) + 1) / rows] : null
+                })
+                return [file.replaceAll("\\", "/").split("/").at(-1).replace("-640.webp", ""), spans]
+            }),
+        ),
+    )
+}
+
+/**
+ * In the page: the boxes of the words in an element, without the padded boxes of the elements around them. A line's box also has
+ * room over its capitals and under its last letters, which a poster's title doesn't paint: a fifth of the type's size above it,
+ * and a quarter below it when no letter reaches down there
+ */
+export function wordLines(element) {
+    const lines = []
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    while (walker.nextNode()) {
+        if (!walker.currentNode.textContent.trim()) continue
+        range.selectNodeContents(walker.currentNode)
+        const size = Number.parseFloat(getComputedStyle(walker.currentNode.parentElement).fontSize) * (Number.parseFloat(getComputedStyle(document.body).zoom) || 1)
+        for (const { left, right, top, bottom, width } of range.getClientRects()) lines.push({ left, right, width, top: top + size * 0.2, bottom: bottom - size * (/[gjpqy]/.test(walker.currentNode.data) ? 0.04 : 0.24) })
+    }
+    return lines
+}
+
+/** In the page: whether the paint of an icon's picture covers part of a line of text by more than reach px both ways */
+export function paintCovers(spans, image, line, reach) {
+    if (Math.min(image.right, line.right) - Math.max(image.left, line.left) <= reach) return false
+    const high = image.height / spans.length
+    let covered = 0
+    for (const [row, span] of spans.entries()) {
+        const top = image.top + row * high
+        const shared = Math.min(top + high, line.bottom) - Math.max(top, line.top)
+        if (!span || shared <= 0) continue
+        const left = image.left + span[0] * image.width
+        const right = image.left + span[1] * image.width
+        if (Math.min(right, line.right) - Math.max(left, line.left) > reach) covered += shared
+    }
+    return covered > reach
 }
 
 export const routes = [

@@ -1,0 +1,80 @@
+---
+// A route at the size of a title. A typed call knows its parts, a raw request only sends the path. Every choice is in the HTML
+---
+
+<div class="address" aria-hidden="true">
+    <p class="route" data-when="0/0">
+        <span class="verb">GET</span> <span class="seg">/channels</span><span class="slot">/<b>{"{channel_id}"}</b> <small>channel_id: string</small></span><span class="seg">/messages</span>
+    </p>
+    <p class="route" data-when="0/1">
+        <span class="verb">GET</span> <span class="seg plain">/channels/42/messages</span>
+    </p>
+    <p class="route" data-when="1/0">
+        <span class="verb">GET</span> <span class="seg missing">/reports/flows/message</span>
+    </p>
+    <p class="route" data-when="1/1">
+        <span class="verb">GET</span> <span class="seg plain">/reports/flows/message</span>
+    </p>
+</div>
+
+<style>
+    .address {
+        display: grid;
+        min-height: clamp(96px, calc(19 * var(--h)), 210px);
+        align-items: center;
+    }
+
+    .route {
+        grid-area: 1 / 1;
+        margin: 0;
+        font-family: var(--font-mono);
+        font-size: clamp(21px, min(calc(4.05 * var(--w)), calc(8.6 * var(--h))), 78px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.2;
+        letter-spacing: -0.045em;
+        color: var(--color-ink);
+        transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    .verb {
+        color: var(--color-cyan);
+    }
+
+    .seg,
+    .slot {
+        display: inline-block;
+    }
+
+    .slot {
+        position: relative;
+    }
+
+    .slot b {
+        font-weight: inherit;
+        color: var(--color-gold);
+        text-decoration: underline;
+        text-decoration-thickness: 0.06em;
+        text-underline-offset: 0.2em;
+    }
+
+    .slot small {
+        position: absolute;
+        top: 100%;
+        left: 0.6em;
+        margin-top: 0.7em;
+        font-size: clamp(15px, calc(1.5 * var(--w)), 24px);
+        letter-spacing: 0;
+        color: var(--color-gold);
+        white-space: nowrap;
+    }
+
+    .plain {
+        color: var(--color-ink-soft);
+    }
+
+    .missing {
+        color: var(--color-gold);
+        text-decoration: underline wavy 0.05em;
+        text-underline-offset: 0.24em;
+    }
+</style>

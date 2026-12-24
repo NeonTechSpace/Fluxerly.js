@@ -1,9 +1,12 @@
 ---
 import Code from "../components/docs/Code.astro"
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
 import LogPanel from "../components/features/LogPanel.astro"
-import Scene from "../components/features/Scene.astro"
+import Gate from "../components/features/stages/Gate.astro"
+import Step from "../components/features/Step.astro"
 import { guide } from "../lib/links"
 import twoShard from "../components/features/snippets/two-shard.log.txt?raw"
 import handlerFailed from "../components/features/snippets/handler-failed.log.txt?raw"
@@ -15,72 +18,81 @@ import healthSnapshot from "../components/features/snippets/health-snapshot.ts.t
 import observe from "../components/features/snippets/observe.ts.txt?raw"
 
 const accent = "violet"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos.logs.title,
+    default: "Follow a Shard Through a Reconnect",
+    handler: "Find the Line That Threw",
+    permissions: "Check Channel Permissions",
+    "rate-limit": "Flood a Rate Limit",
+    levels: "Debug One Part of the Bot",
+    sink: "Send Records to a Logger",
+    counters: "Count Repeated Failures",
+    observe: "Measure Request and Handler Time",
+}
 ---
 
-<FeaturePage slug="logs" companion="logs-scroll" companionAlt="A scroll of output lines unrolling from a spool">
-    <Fragment slot="title">Trace a Bot Failure with <span class="hi">Logs</span></Fragment>
+<FeaturePage slug="logs" companionAlt="A scroll of output lines unrolling from a spool" {stops} cue="try-it">
+    <Fragment slot="title"><span class="line">Trace a</span> <span class="line">Bot Failure</span> <span class="line">with <span class="hi">Logs</span></span></Fragment>
 
-    <Scene id="default" step={1} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Read the Default Output">
-        <Fragment slot="title">Follow a Shard Through a Reconnect</Fragment>
+    <FeatureDemo slug="logs" {accent} light="violet" layout="wide" />
+
+    <Step id="default" title={stops.default} layout="tape" light="violet" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Read the Default Output">
         <Fragment slot="text">
-            <p>Find the shard ID on the connection warning. A later <code class="inline-code">lifecycle.ready</code> record with the same ID and <code class="inline-code">mode=resume</code> confirms that the shard recovered its session</p>
-            <p>Terminal output groups each record by level, category and code. Piped output defaults to one JSON object per line. This example omits timestamps</p>
+            <p data-lines="13-18">Find the shard ID on the connection warning. A later <code class="inline-code">lifecycle.ready</code> record with the same ID and <code class="inline-code">mode=resume</code> confirms that the shard recovered its session</p>
+            <p data-lines="1,4,7,10,13,16,19,21,23">Terminal output groups each record by level, category and code. Piped output defaults to one JSON object per line. This example omits timestamps</p>
         </Fragment>
         <LogPanel log={twoShard} label="A two-shard bot that starts, loses one connection and stops" />
-    </Scene>
+    </Step>
 
-    <Scene id="handler" step={2} side="right" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Failed Handlers in the Docs">
-        <Fragment slot="title">Find the Line That Threw</Fragment>
+    <Step id="handler" title={stops.handler} layout="tape" light="gold" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Failed Handlers in the Docs">
         <Fragment slot="text">
-            <p>Without an <code class="inline-code">onError</code> hook, a handler exception appears in the log with its stack and causes. The SDK folds internal frames together so the first line in the bot’s code stands out</p>
-            <p>The logger masks the bot token and recognized credentials. Application errors can still contain private text, so review logs before sharing</p>
+            <p data-lines="4-6">Without an <code class="inline-code">onError</code> hook, a handler exception appears in the log with its stack and causes. The SDK folds internal frames together so the first line in the bot’s code stands out</p>
+            <p data-lines="2-3">The logger masks the bot token and recognized credentials. Application errors can still contain private text, so review logs before sharing</p>
         </Fragment>
         <LogPanel log={handlerFailed} label="The log record of a handler that threw" />
-    </Scene>
+    </Step>
 
-    <Scene id="permissions" step={3} side="left" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Rejections in the Docs">
-        <Fragment slot="title">Check Channel Permissions</Fragment>
+    <Step id="permissions" title={stops.permissions} layout="tape" light="cyan" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Rejections in the Docs">
         <Fragment slot="text">
-            <p>A reply failed with HTTP 403. Fluxer reports a missing permission without naming which one, so <code class="inline-code">requiredPermissions</code> lists the permissions that can cause the refusal</p>
-            <p>For a plain reply in a regular channel, check Send messages on the bot’s role and in the channel overrides</p>
+            <p data-lines="4,6">A reply failed with HTTP 403. Fluxer reports a missing permission without naming which one, so <code class="inline-code">requiredPermissions</code> lists the permissions that can cause the refusal</p>
+            <p data-lines="5">For a plain reply in a regular channel, check Send messages on the bot’s role and in the channel overrides</p>
         </Fragment>
         <LogPanel log={failedReply} label="The log record of a reply without permission" />
-    </Scene>
+    </Step>
 
-    <Scene id="levels" step={4} side="right" {accent} guide={guide("logging", "choose-levels-and-categories")} guideLabel="Levels and Categories">
-        <Fragment slot="title">Debug One Part of the Bot</Fragment>
+    <Gate id="rate-limit" title={stops["rate-limit"]} />
+
+    <Step id="levels" title={stops.levels} layout="tape" light="violet" {accent} guide={guide("logging", "choose-levels-and-categories")} guideLabel="Levels and Categories">
         <Fragment slot="text">
-            <p>To investigate a slow reply, enable Debug records for requests or rate limits. The <code class="inline-code">client.logging.configure</code> method changes levels while the bot runs</p>
-            <p>At startup, <code class="inline-code">FLUXERLY_DEBUG</code> takes a comma-separated list of categories. A value of <code class="inline-code">1</code> enables all of them</p>
+            <p data-lines="1:4">To investigate a slow reply, enable Debug records for requests or rate limits. The <code class="inline-code">client.logging.configure</code> method changes levels while the bot runs</p>
+            <p data-lines="2:1">At startup, <code class="inline-code">FLUXERLY_DEBUG</code> takes a comma-separated list of categories. A value of <code class="inline-code">1</code> enables all of them</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Change levels while the bot runs" code={loggingConfigure} />
         <CodePanel file="Terminal" label="Debug records for requests and rate limits" code={debugEnv} language="sh" />
-    </Scene>
+    </Step>
 
-    <Scene id="sink" step={5} side="left" {accent} guide={guide("logging", "send-records-to-an-existing-logger")} guideLabel="Send Records to a Logger">
-        <Fragment slot="title">Send Records to a Logger</Fragment>
+    <Step id="sink" title={stops.sink} layout="tape" light="teal" {accent} guide={guide("logging", "send-records-to-an-existing-logger")} guideLabel="Send Records to a Logger">
         <Fragment slot="text">
-            <p>A custom <code class="inline-code">sink</code> receives structured records in place of console output. Match alerts on the stable record code so a wording change leaves them intact</p>
-            <p>If the sink fails, the SDK increments <code class="inline-code">sinkFailures</code> and reports the first failure on standard error</p>
+            <p data-lines="3-6,12">A custom <code class="inline-code">sink</code> receives structured records in place of console output. Match alerts on the stable record code so a wording change leaves them intact</p>
+            <p data-lines="11-13">If the sink fails, the SDK increments <code class="inline-code">sinkFailures</code> and reports the first failure on standard error</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Pass every record to an existing logger" code={sinkEntry} />
-    </Scene>
+    </Step>
 
-    <Scene id="counters" step={6} side="right" {accent} guide={guide("logging", "count-what-happened")} guideLabel="Counters in the Logging Guide">
-        <Fragment slot="title">Count Repeated Failures</Fragment>
+    <Step id="counters" title={stops.counters} layout="tape" light="gold" {accent} guide={guide("logging", "count-what-happened")} guideLabel="Counters in the Logging Guide">
         <Fragment slot="text">
-            <p>By default, the logger groups identical warnings and errors within a minute. A single visible error can represent many failed attempts</p>
-            <p>The totals in <Code class="inline-code" text="client.diagnostics().counters" /> include repeats. A health check can track handler failures, dropped events and reconnects without parsing logs</p>
+            <p data-lines="8-9">By default, the logger groups identical warnings and errors within a minute. A single visible error can represent many failed attempts</p>
+            <p data-lines="4,7-9">The totals in <Code class="inline-code" text="client.diagnostics().counters" /> include repeats. A health check can track handler failures, dropped events and reconnects without parsing logs</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A health snapshot from the counters" code={healthSnapshot} />
-    </Scene>
+    </Step>
 
-    <Scene id="observe" step={7} side="left" {accent} guide={guide("logging", "export-metrics-and-traces-with-opentelemetry")} guideLabel="OpenTelemetry Export in the Logging Guide">
-        <Fragment slot="title">Measure Request and Handler Time</Fragment>
+    <Step id="observe" title={stops.observe} layout="tape" light="cyan" {accent} guide={guide("logging", "export-metrics-and-traces-with-opentelemetry")} guideLabel="OpenTelemetry Export in the Logging Guide">
         <Fragment slot="text">
-            <p>The <code class="inline-code">observe</code> hook reports request durations, rate-limit waits, reconnects and handler outcomes. Compare the time spent waiting for Fluxer with the time spent in the handler</p>
-            <p>This example records durations and counts reconnects with an OpenTelemetry meter</p>
+            <p data-lines="17-31">The <code class="inline-code">observe</code> hook reports request durations, rate-limit waits, reconnects and handler outcomes. Compare the time spent waiting for Fluxer with the time spent in the handler</p>
+            <p data-lines="14-16,35">This example records durations and counts reconnects with an OpenTelemetry meter</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Record durations and reconnects with a meter" code={observe} />
-    </Scene>
+    </Step>
 </FeaturePage>

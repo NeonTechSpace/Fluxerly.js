@@ -1,8 +1,11 @@
 ---
 import { ArrowRightIcon } from "../lib/icons-ssr"
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import CommandLine from "../components/features/stages/CommandLine.astro"
+import Step from "../components/features/Step.astro"
 import { guide, links } from "../lib/links"
 import registerCommands from "../components/features/snippets/register-commands.ts.txt?raw"
 import typedArguments from "../components/features/snippets/typed-arguments.ts.txt?raw"
@@ -11,10 +14,20 @@ import commandGroups from "../components/features/snippets/command-groups.ts.txt
 import helpPages from "../components/features/snippets/help-pages.ts.txt?raw"
 
 const accent = "cyan"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "type-a-command": "Type a Command",
+    register: "Register Two Commands",
+    arguments: "Read Names and Durations",
+    "try-it": demos.commands.title,
+    guards: "Guards and Cooldowns",
+    groups: "Group Related Commands",
+    help: "Generate Help and Flip Pages",
+}
 ---
 
-<FeaturePage slug="commands" companion="commands-key" companionAlt="A keycap with a slash cut into it">
-    <Fragment slot="title"><span class="hi">Prefix Commands</span> for Fluxer Bots</Fragment>
+<FeaturePage slug="commands" companionAlt="A keycap with a slash cut into it" {stops} cue="type-a-command">
+    <Fragment slot="title"><span class="line hi">Prefix Commands</span> <span class="line">for Fluxer Bots</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#guards`}>
             Try Guards in the Playground
@@ -22,48 +35,47 @@ const accent = "cyan"
         </a>
     </Fragment>
 
-    <Scene id="register" step={1} side="left" {accent} guide={guide("small-bot")} guideLabel="A Small Bot with Commands">
-        <Fragment slot="title">Register Two Commands</Fragment>
+    <CommandLine id="type-a-command" title={stops["type-a-command"]} />
+
+    <Step id="register" title={stops.register} layout="walk" light="cyan" {accent} guide={guide("small-bot")} guideLabel="A Small Bot with Commands">
         <Fragment slot="text">
-            <p>The prefix <code class="inline-code">!</code> turns the two keys in this example into <code class="inline-code">!ping</code> and <code class="inline-code">!about</code>. When a message matches, the router calls that command’s <code class="inline-code">execute</code> function</p>
-            <p>Returning the result of <code class="inline-code">reply</code> lets the router report a failed send under the command’s name</p>
+            <p data-lines="6,8,10,12,14">The prefix <code class="inline-code">!</code> turns the two keys in this example into <code class="inline-code">!ping</code> and <code class="inline-code">!about</code>. When a message matches, the router calls that command’s <code class="inline-code">execute</code> function</p>
+            <p data-lines="10,14">Returning the result of <code class="inline-code">reply</code> lets the router report a failed send under the command’s name</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Two commands" code={registerCommands} />
-    </Scene>
+    </Step>
 
-    <Scene id="arguments" step={2} side="right" {accent} guide={guide("commands", "convert-arguments-before-execution")} guideLabel="Convert Arguments in the Docs">
-        <Fragment slot="title">Read Names and Durations</Fragment>
+    <Step id="arguments" title={stops.arguments} layout="walk" light="violet" {accent} guide={guide("commands", "convert-arguments-before-execution")} guideLabel="Convert Arguments in the Docs">
         <Fragment slot="text">
-            <p>With <code class="inline-code">parseQuoted</code>, the command <code class="inline-code">!greet "Ada Lovelace"</code> gets one name. In <code class="inline-code">!remind 10m Check the oven</code>, the router converts the delay to milliseconds and keeps the rest as the note</p>
-            <p>A missing name or invalid delay stops the command before <code class="inline-code">execute</code>. By default, <code class="inline-code">runBot</code> replies with the reason and the command’s usage</p>
+            <p data-lines="7,9-13,17-18">With <code class="inline-code">parseQuoted</code>, the command <code class="inline-code">!greet "Ada Lovelace"</code> gets one name. In <code class="inline-code">!remind 10m Check the oven</code>, the router converts the delay to milliseconds and keeps the rest as the note</p>
+            <p data-lines="11-12,17,20">A missing name or invalid delay stops the command before <code class="inline-code">execute</code>. By default, <code class="inline-code">runBot</code> replies with the reason and the command’s usage</p>
         </Fragment>
         <CodePanel file="bot.ts" label="Commands with typed arguments" code={typedArguments} />
-    </Scene>
+    </Step>
 
-    <Scene id="guards" icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" step={3} side="left" {accent} guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands">
-        <Fragment slot="title">Guards and Cooldowns</Fragment>
+    <FeatureDemo slug="commands" {accent} light="gold" />
+
+    <Step id="guards" title={stops.guards} layout="walk" light="gold" {accent} icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands">
         <Fragment slot="text">
-            <p>The guards on <code class="inline-code">!purge</code> require a community channel and the Manage messages permission. The cooldown allows one run per channel every 30 seconds</p>
-            <p>This handler only previews the count. For a real deletion, Fluxer also checks the bot’s permissions</p>
+            <p data-lines="19-20">The guards on <code class="inline-code">!purge</code> require a community channel and the Manage messages permission. The cooldown allows one run per channel every 30 seconds</p>
+            <p data-lines="21-22">This handler only previews the count. For a real deletion, Fluxer also checks the bot’s permissions</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A guarded command with a cooldown" code={guardsCooldowns} />
-    </Scene>
+    </Step>
 
-    <Scene id="groups" step={4} side="right" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Help and Groups in the Docs">
-        <Fragment slot="title">Group Related Commands</Fragment>
+    <Step id="groups" title={stops.groups} layout="walk" light="cyan" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Help and Groups in the Docs">
         <Fragment slot="text">
-            <p>The alias <code class="inline-code">t</code> makes <code class="inline-code">!t ping</code> a shortcut for <code class="inline-code">!tools ping</code>. Both reach the same handler</p>
-            <p>A group can share guards and cooldowns across its commands. The router checks group guards first, then the command’s own guards</p>
+            <p data-lines="5-6">The alias <code class="inline-code">t</code> makes <code class="inline-code">!t ping</code> a shortcut for <code class="inline-code">!tools ping</code>. Both reach the same handler</p>
+            <p data-lines="5">A group can share guards and cooldowns across its commands. The router checks group guards first, then the command’s own guards</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A command inside a group" code={commandGroups} />
-    </Scene>
+    </Step>
 
-    <Scene id="help" step={5} side="left" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Generated Help in the Docs">
-        <Fragment slot="title">Generate Help and Flip Pages</Fragment>
+    <Step id="help" title={stops.help} layout="walk" light="violet" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Generated Help in the Docs">
         <Fragment slot="text">
-            <p>The <code class="inline-code">!help</code> handler calls <code class="inline-code">sendHelp</code> to list registered commands and their descriptions. The <code class="inline-code">!rules</code> handler uses <code class="inline-code">paginate</code> to show its own pages</p>
-            <p>By default, only the sender can turn pages with ◀ and ▶ reactions. The bot needs Add reactions and Read message history in that channel</p>
+            <p data-lines="8-15">The <code class="inline-code">!help</code> handler calls <code class="inline-code">sendHelp</code> to list registered commands and their descriptions. The <code class="inline-code">!rules</code> handler uses <code class="inline-code">paginate</code> to show its own pages</p>
+            <p data-lines="12-15">By default, only the sender can turn pages with ◀ and ▶ reactions. The bot needs Add reactions and Read message history in that channel</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A help command and reaction pages" code={helpPages} />
-    </Scene>
+    </Step>
 </FeaturePage>

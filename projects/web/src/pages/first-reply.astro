@@ -2,18 +2,30 @@
 import { ArrowRightIcon } from "../lib/icons-ssr"
 import CommandChip from "../components/sections/CommandChip.astro"
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import Channel from "../components/features/stages/Channel.astro"
+import Step from "../components/features/Step.astro"
 import { guide, initCommandsFor, installCommands, links } from "../lib/links"
 import starterBot from "../components/features/snippets/starter-bot.js.txt?raw"
 import initTest from "../components/features/snippets/init-bot-test.js.txt?raw"
 import lifetimeBot from "../components/features/snippets/lifetime-bot.js.txt?raw"
 
 const accent = "cyan"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos["first-reply"].title,
+    token: "Create the Bot and Save Its Token",
+    "one-file": "Write a Ping Command in JavaScript",
+    invite: "Invite the Bot and Try a Ping",
+    init: "Test the Reply Offline",
+    lifetime: "Stop the Bot Cleanly",
+}
 ---
 
-<FeaturePage slug="first-reply" companion="first-reply-radio" companionAlt="A handheld radio sending signal arcs from its antenna">
-    <Fragment slot="title">Build a Fluxer Bot in <span class="hi">One File</span></Fragment>
+<FeaturePage slug="first-reply" companionAlt="A handheld radio sending signal arcs from its antenna" {stops} cue="try-it">
+    <Fragment slot="title"><span class="line">Build a</span> <span class="line">Fluxer Bot in</span> <span class="line hi">One File</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#small-bot-js`}>
             Try a Bot Without a Token
@@ -25,13 +37,16 @@ const accent = "cyan"
         </a>
     </Fragment>
 
-    <Scene id="token" step={1} side="left" {accent} guide={guide("create-a-bot")} guideLabel="Create a Fluxer Application">
-        <Fragment slot="title">Create the Bot and Save Its Token</Fragment>
+    <FeatureDemo slug="first-reply" {accent} light="cyan" act="channel">
+        <Channel slot="stage" />
+    </FeatureDemo>
+
+    <Step id="token" title={stops.token} number={1} layout="walk" light="cyan" {accent} guide={guide("create-a-bot")} guideLabel="Create a Fluxer Application">
         <Fragment slot="text">
-            <p>In Fluxer, create an application and give it a name. Save the public application ID for the invite. Under <strong>Secrets &amp; tokens</strong>, copy the bot token while it is visible</p>
-            <p>In a new project folder, add <code class="inline-code">.env</code> to <code class="inline-code">.gitignore</code>. Replace the placeholder in <code class="inline-code">.env</code> with the token and keep it private</p>
+            <p data-lines="2:1">In Fluxer, create an application and give it a name. Save the public application ID for the invite. Under <strong>Secrets &amp; tokens</strong>, copy the bot token while it is visible</p>
+            <p data-lines="1:1,2:1">In a new project folder, add <code class="inline-code">.env</code> to <code class="inline-code">.gitignore</code>. Replace the placeholder in <code class="inline-code">.env</code> with the token and keep it private</p>
         </Fragment>
-        <ol class="path glass" aria-label="Where to create the bot in the Fluxer app">
+        <ol class="path" aria-label="Where to create the bot in the Fluxer app">
             <li>User settings</li>
             <li>Developer</li>
             <li>Applications</li>
@@ -41,51 +56,47 @@ const accent = "cyan"
             <CodePanel file=".gitignore" label="Files to keep out of Git" code={".env\nnode_modules"} language="gitignore" />
             <CodePanel file=".env" label="Set the private bot token" code="FLUXER_BOT_TOKEN=paste-the-token-here" language="dotenv" />
         </div>
-    </Scene>
+    </Step>
 
-    <Scene id="one-file" step={2} side="right" {accent} guide={guide("quick-start", "set-up-the-project-by-hand")} guideLabel="Manual Setup in the Quick Start">
-        <Fragment slot="title">Write a Ping Command in JavaScript</Fragment>
+    <Step id="one-file" title={stops["one-file"]} number={2} layout="walk" light="violet" {accent} guide={guide("quick-start", "set-up-the-project-by-hand")} guideLabel="Manual Setup in the Quick Start">
         <Fragment slot="text">
-            <p>Use a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>. Save <code class="inline-code">package.json</code> in the bot folder to enable JavaScript modules, install Fluxerly.js and save the command in <code class="inline-code">bot.js</code></p>
-            <p>The <code class="inline-code">!</code> prefix and the command name <code class="inline-code">ping</code> match a message of <code class="inline-code">!ping</code>. Returning <code class="inline-code">reply</code> lets the SDK log a failed send</p>
+            <p data-lines="1:1">Use a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>. Save <code class="inline-code">package.json</code> in the bot folder to enable JavaScript modules, install Fluxerly.js and save the command in <code class="inline-code">bot.js</code></p>
+            <p data-lines="2:5,2:7">The <code class="inline-code">!</code> prefix and the command name <code class="inline-code">ping</code> match a message of <code class="inline-code">!ping</code>. Returning <code class="inline-code">reply</code> lets the SDK log a failed send</p>
         </Fragment>
         <CodePanel file="package.json" label="Enable JavaScript modules" code={'{ "type": "module" }'} />
         <CommandChip commands={installCommands} />
         <CodePanel file="bot.js" label="A Fluxer bot that replies to the ping command" code={starterBot} />
-    </Scene>
+    </Step>
 
-    <Scene id="invite" step={3} side="left" {accent} guide={guide("create-a-bot", "3-invite-the-bot-to-a-community")} guideLabel="Open the Invite Builder">
-        <Fragment slot="title">Invite the Bot and Try a Ping</Fragment>
+    <Step id="invite" title={stops.invite} number={3} layout="walk" light="teal" {accent} guide={guide("create-a-bot", "3-invite-the-bot-to-a-community")} guideLabel="Open the Invite Builder">
         <Fragment slot="text">
             <p>Enter the application ID in the invite builder. Open the link, choose a community where the account has <code class="inline-code">ManageGuild</code> or <code class="inline-code">Administrator</code> and select <strong>Authorise</strong></p>
             <p>Start the bot from the project folder. Once it connects, leave the terminal running and send <code class="inline-code">!ping</code> in a channel the bot can see. It should answer <strong>Pong!</strong></p>
+            <p class="point">If the bot stays silent, check the terminal for errors and confirm the channel allows the permissions shown</p>
         </Fragment>
-        <Fragment slot="point">If the bot stays silent, check the terminal for errors and confirm the channel allows the permissions shown</Fragment>
-        <ol class="path glass" aria-label="Channel permissions for the starter bot">
+        <ol class="path" data-kind="set" aria-label="Channel permissions for the starter bot">
             <li>ViewChannel</li>
             <li>SendMessages</li>
             <li>ReadMessageHistory</li>
         </ol>
         <CommandChip command="node --env-file=.env bot.js" />
-    </Scene>
+    </Step>
 
-    <Scene id="init" step={4} side="right" {accent} guide={guide("testing")} guideLabel="Test a Bot in the Docs">
-        <Fragment slot="title">Test the Reply Offline</Fragment>
+    <Step id="init" title={stops.init} number={4} layout="walk" light="violet" {accent} guide={guide("testing")} guideLabel="Test a Bot in the Docs">
         <Fragment slot="text">
-            <p>Save this test beside <code class="inline-code">bot.js</code>. The bot file exports its settings and only connects when run directly. The test imports those settings and runs the command in memory without a token</p>
-            <p>To generate both files instead, run <code class="inline-code">fluxerly init</code> in an empty folder with the JavaScript template. The same test checks for errors, the reply to <code class="inline-code">!ping</code> and silence after <code class="inline-code">hello</code></p>
+            <p data-lines="4,8">Save this test beside <code class="inline-code">bot.js</code>. The bot file exports its settings and only connects when run directly. The test imports those settings and runs the command in memory without a token</p>
+            <p data-lines="13-16">To generate both files instead, run <code class="inline-code">fluxerly init</code> in an empty folder with the JavaScript template. The same test checks for errors, the reply to <code class="inline-code">!ping</code> and silence after <code class="inline-code">hello</code></p>
         </Fragment>
         <CodePanel file="bot.test.js" label="The test generated by the JavaScript starter" code={initTest} />
         <CommandChip command="node --test --test-timeout=30000 --test-force-exit bot.test.js" />
         <CommandChip commands={initCommandsFor("--template js")} />
-    </Scene>
+    </Step>
 
-    <Scene id="lifetime" icon="shutdown-switch" iconAlt="A power switch with a clean off position" step={5} side="left" {accent} guide={guide("starter-lifetime")} guideLabel="Bot Lifetime in the Docs">
-        <Fragment slot="title">Stop the Bot Cleanly</Fragment>
+    <Step id="lifetime" title={stops.lifetime} number={5} layout="walk" light="gold" {accent} icon="shutdown-switch" iconAlt="A power switch with a clean off position" guide={guide("starter-lifetime")} guideLabel="Bot Lifetime in the Docs">
         <Fragment slot="text">
-            <p>Press Ctrl+C to stop the bot. The SDK stops taking new commands and gives running handlers time to finish before it closes the connection</p>
-            <p>For a bot with background work, replace the final <code class="inline-code">runBot</code> call with this version. It allows up to ten seconds for handlers to finish and clears the timer when shutdown begins</p>
+            <p data-lines="2-10">Press Ctrl+C to stop the bot. The SDK stops taking new commands and gives running handlers time to finish before it closes the connection</p>
+            <p data-lines="5-8">For a bot with background work, replace the final <code class="inline-code">runBot</code> call with this version. It allows up to ten seconds for handlers to finish and clears the timer when shutdown begins</p>
         </Fragment>
         <CodePanel file="bot.js" label="A replacement for the last line of bot.js that clears its timer at shutdown" code={lifetimeBot} />
-    </Scene>
+    </Step>
 </FeaturePage>

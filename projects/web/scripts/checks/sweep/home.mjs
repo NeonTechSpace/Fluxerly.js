@@ -1,5 +1,5 @@
 import { skyIconsKey } from "../lib.mjs"
-import { chunkScreens, frames, screenPixelArea, watchLine } from "./runtime.mjs"
+import { chunkScreens, frames, screenPixelArea, watchLine, paintCovers, paintedRows, wordLines } from "./runtime.mjs"
 
 // Hides decorative backdrop layers and removes software blur passes so SwiftShader compositing never drags frame rate down.
 // Keeps layout, scroll-following, signal line, stations, beads and figure.companion animations completely intact
@@ -475,9 +475,11 @@ export function registerHomeParts(ctx) {
                 })),
             )
             .sort((a, b) => b.area - a.area)
+        const rows = await paintedRows()
         await inParallel(jobs, async ({ chunk, route }) => {
             const { context, page } = await openPage(chunk[0], "immersive", { webgl: false, blankImages: true })
             try {
+                await page.addInitScript({ content: `window.__paintedRows = ${JSON.stringify(rows)}; window.__paintCovers = ${paintCovers.toString()}; window.__wordLines = ${wordLines.toString()}` })
                 await page.addInitScript(watchLine)
                 await page.goto(ctx.site.url + route, { waitUntil: "load" })
                 // Wake Night.astro's deferred build immediately instead of idling for its fallback timer
@@ -507,15 +509,17 @@ export function registerHomeParts(ctx) {
                             for (const figure of figures) {
                                 const image = figure.querySelector("img").getBoundingClientRect()
                                 if (image.bottom < 0 || image.top > innerHeight || image.width === 0) continue
+                                const painted = figure.closest(".opening") && window.__paintedRows?.[figure.querySelector("img").getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
                                 for (const text of figure.closest("section").querySelectorAll("h1,h2,h3,p,li")) {
                                     if (figure.contains(text)) continue
                                     const range = document.createRange()
                                     range.selectNodeContents(text)
-                                    const hit = [...range.getClientRects()].some(
+                                    const hit = [...(painted ? window.__wordLines(text) : range.getClientRects())].some(
                                         (line) =>
                                             line.width > 2 &&
                                             Math.min(image.right, line.right) - Math.max(image.left, line.left) > 6 &&
-                                            Math.min(image.bottom, line.bottom) - Math.max(image.top, line.top) > 6,
+                                            Math.min(image.bottom, line.bottom) - Math.max(image.top, line.top) > 6 &&
+                                            (!painted || window.__paintCovers(painted, image, line, 6)),
                                     )
                                     if (hit) list.add(`icon over text while scrolling: ${figure.closest("section").id}`)
                                 }

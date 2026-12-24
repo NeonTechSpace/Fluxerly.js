@@ -1,7 +1,10 @@
 ---
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import Address from "../components/features/stages/Address.astro"
+import Step from "../components/features/Step.astro"
 import { guide } from "../lib/links"
 import restCall from "../components/features/snippets/rest-call.ts.txt?raw"
 import oauthCall from "../components/features/snippets/oauth-call.ts.txt?raw"
@@ -10,46 +13,54 @@ import rawEvent from "../components/features/snippets/raw-event.ts.txt?raw"
 import voiceStages from "../components/features/snippets/voice-stages.ts.txt?raw"
 
 const accent = "cyan"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos.raw.title,
+    "rest-call": "Call a Typed Route",
+    "rest-request": "Routes Newer Than the SDK",
+    "raw-events": "Inspect a Raw Gateway Event",
+    "voice-stages": "Wait for a Voice Grant",
+}
 ---
 
-<FeaturePage slug="raw" companion="api-book" companionAlt="A closed book with a code sign on its cover and a ribbon bookmark">
-    <Fragment slot="title">Call <span class="hi">Fluxer Routes</span> Directly</Fragment>
+<FeaturePage slug="raw" companionAlt="A closed book with a code sign on its cover and a ribbon bookmark" {stops} cue="try-it">
+    <Fragment slot="title"><span class="line">Call</span> <span class="line hi">Fluxer Routes</span> <span class="line">Directly</span></Fragment>
 
-    <Scene id="rest-call" step={1} side="left" {accent} guide={guide("raw-requests-and-events", "call-a-route-without-a-method")} guideLabel="Call a Route Without a Method">
-        <Fragment slot="title">Call a Typed Route</Fragment>
+    <FeatureDemo slug="raw" {accent} light="cyan">
+        <Address slot="stage" />
+    </FeatureDemo>
+
+    <Step id="rest-call" title={stops["rest-call"]} layout="strip" light="cyan" {accent} guide={guide("raw-requests-and-events", "call-a-route-without-a-method")} guideLabel="Call a Route Without a Method">
         <Fragment slot="text">
-            <p>When a route has no dedicated SDK method, use <code class="inline-code">client.rest.call</code> with the bot’s token or <code class="inline-code">OAuthClient.call</code> with a user’s access token</p>
-            <p>TypeScript checks the route and its fields against the API version this release covers. For example, the message list needs <code class="inline-code">channel_id</code> in <code class="inline-code">params</code> and accepts <code class="inline-code">limit</code> in <code class="inline-code">query</code></p>
+            <p data-lines="1:4,2:4">When a route has no dedicated SDK method, use <code class="inline-code">client.rest.call</code> with the bot’s token or <code class="inline-code">OAuthClient.call</code> with a user’s access token</p>
+            <p data-lines="1:4-7">TypeScript checks the route and its fields against the API version this release covers. For example, the message list needs <code class="inline-code">channel_id</code> in <code class="inline-code">params</code> and accepts <code class="inline-code">limit</code> in <code class="inline-code">query</code></p>
+            <p class="point" data-lines="1:8">The response type helps in the editor. Check the actual values at runtime</p>
         </Fragment>
-        <Fragment slot="point">The response type helps in the editor. Check the actual values at runtime</Fragment>
         <CodePanel file="rest-call.ts" label="Read a channel's latest messages through a typed route" code={restCall} />
         <CodePanel file="oauth-call.ts" label="List a user’s communities with OAuth" code={oauthCall} />
-    </Scene>
+    </Step>
 
-    <Scene id="rest-request" step={2} side="right" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
-        <Fragment slot="title">Routes Newer Than the SDK</Fragment>
+    <Step id="rest-request" title={stops["rest-request"]} layout="strip" light="violet" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
         <Fragment slot="text">
-            <p>For a new field or an unlisted route, pass the method and path after <code class="inline-code">/v1</code> to <code class="inline-code">client.rest.request</code>. The example checks that the report guidelines link is a string before returning it</p>
-            <p>Both methods share the bot’s queue, rate limits and deadlines. A failed HTTP status returns a <code class="inline-code">RestRequestError</code> with the status code. Neither method updates the message cache</p>
+            <p data-lines="5-6,9">For a new field or an unlisted route, pass the method and path after <code class="inline-code">/v1</code> to <code class="inline-code">client.rest.request</code>. The example checks that the report guidelines link is a string before returning it</p>
+            <p data-lines="4">Both methods share the bot’s queue, rate limits and deadlines. A failed HTTP status returns a <code class="inline-code">RestRequestError</code> with the status code. Neither method updates the message cache</p>
         </Fragment>
         <CodePanel file="raw-request.ts" label="Read the guidelines for reporting a message" code={restRequest} />
-    </Scene>
+    </Step>
 
-    <Scene id="raw-events" step={3} side="left" {accent} guide={guide("raw-requests-and-events", "read-an-event-without-a-type")} guideLabel="Read an Event Without a Type">
-        <Fragment slot="title">Inspect a Raw Gateway Event</Fragment>
+    <Step id="raw-events" title={stops["raw-events"]} layout="strip" light="teal" {accent} guide={guide("raw-requests-and-events", "read-an-event-without-a-type")} guideLabel="Read an Event Without a Type">
         <Fragment slot="text">
-            <p>Subscribe to <code class="inline-code">raw</code> to read dispatches with Fluxer’s field names. Check <code class="inline-code">documented</code> and the event name in <code class="inline-code">t</code> so TypeScript can infer the fields in <code class="inline-code">d</code></p>
-            <p>New event types still arrive with <code class="inline-code">documented: false</code> and an unknown body. Check raw fields before relying on them, even for documented events</p>
+            <p data-lines="4-6">Subscribe to <code class="inline-code">raw</code> to read dispatches with Fluxer’s field names. Check <code class="inline-code">documented</code> and the event name in <code class="inline-code">t</code> so TypeScript can infer the fields in <code class="inline-code">d</code></p>
+            <p data-lines="5">New event types still arrive with <code class="inline-code">documented: false</code> and an unknown body. Check raw fields before relying on them, even for documented events</p>
         </Fragment>
         <CodePanel file="raw-event.ts" label="Count posts in a FORUM_UNREADS dispatch" code={rawEvent} />
-    </Scene>
+    </Step>
 
-    <Scene id="voice-stages" step={4} side="right" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
-        <Fragment slot="title">Wait for a Voice Grant</Fragment>
+    <Step id="voice-stages" title={stops["voice-stages"]} layout="strip" light="violet" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
         <Fragment slot="text">
-            <p>After requesting a stage, <code class="inline-code">client.voice.joinAndWait</code> waits for a matching voice grant or refusal. The grant supplies connection details. Audio transport is separate</p>
-            <p>This client enables <code class="inline-code">zstd-stream</code> gateway compression and reads participants from the optional <code class="inline-code">voiceStates</code> cache</p>
+            <p data-lines="17">After requesting a stage, <code class="inline-code">client.voice.joinAndWait</code> waits for a matching voice grant or refusal. The grant supplies connection details. Audio transport is separate</p>
+            <p data-lines="6-7,18">This client enables <code class="inline-code">zstd-stream</code> gateway compression and reads participants from the optional <code class="inline-code">voiceStates</code> cache</p>
         </Fragment>
         <CodePanel file="voice-stages.ts" label="Request a stage and check cached voice states" code={voiceStages} />
-    </Scene>
+    </Step>
 </FeaturePage>

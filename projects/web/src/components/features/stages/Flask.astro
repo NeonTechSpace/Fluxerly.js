@@ -1,0 +1,121 @@
+---
+// The in-memory Fluxer as a flask. A message drops in, the bot's reply rises and meets the answer the test asked for. The
+// drawing under the sketch shows the same way without time
+---
+
+<div class="lab">
+    <div class="flask" data-host>
+        <svg viewBox="0 0 520 560" aria-hidden="true" focusable="false">
+            <path class="liquid" d="M112 372 C 180 350, 340 394, 408 372 L 456 470 Q 474 520 424 524 L 96 524 Q 46 520 64 470 Z" />
+            <path class="glass" d="M204 40 V 190 L 62 468 Q 40 524 100 526 H 420 Q 480 524 458 468 L 316 190 V 40" />
+            <path class="rise" d="M260 60 V 440" />
+            <circle class="bot" cx="260" cy="462" r="17" />
+            <g data-when="0/0 0/1">
+                <circle class="late" cx="260" cy="368" r="24" />
+                <circle class="there" cx="260" cy="120" r="24" />
+            </g>
+            <circle class="no" data-when="1/0 1/1" cx="260" cy="368" r="24" />
+        </svg>
+    </div>
+    <dl class="tally" aria-hidden="true">
+        <div>
+            <dt>Send Attempts</dt>
+            <dd data-attempts><span data-when="0/0 0/1">2</span> <span data-when="1/0 1/1">1</span></dd>
+        </div>
+        <div>
+            <dt>Delivered</dt>
+            <dd data-delivered><span data-when="0/0 0/1">1</span> <span data-when="1/0 1/1">0</span></dd>
+        </div>
+    </dl>
+</div>
+
+<style>
+    .lab {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 16px;
+        align-items: end;
+    }
+
+    .flask {
+        position: relative;
+        height: clamp(270px, calc(74 * var(--w)), 560px);
+    }
+
+    @media (min-width: 900px) {
+        .flask {
+            height: clamp(360px, calc(78 * var(--h)), 820px);
+        }
+    }
+
+    svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        fill: none;
+        stroke-linecap: round;
+    }
+
+    .flask[data-sketch="on"] svg {
+        display: none;
+    }
+
+    .glass {
+        stroke: rgb(142 241 247 / 0.7);
+        stroke-width: 6;
+    }
+
+    .liquid {
+        fill: rgb(60 110 240 / 0.34);
+    }
+
+    .rise {
+        stroke: rgb(165 124 255 / 0.4);
+        stroke-width: 3;
+        stroke-dasharray: 1 13;
+    }
+
+    .bot,
+    .there {
+        fill: var(--color-cyan);
+    }
+
+    .late {
+        fill: rgb(236 196 110 / 0.4);
+        stroke: var(--color-gold);
+        stroke-width: 3;
+    }
+
+    .no {
+        fill: #ff8f9c;
+    }
+
+    .tally {
+        display: grid;
+        gap: 22px;
+        margin: 0 0 calc(5 * var(--h));
+    }
+
+    dt {
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        color: var(--color-muted);
+    }
+
+    dd {
+        display: grid;
+        margin: 0;
+        font-size: clamp(54px, min(calc(7 * var(--w)), calc(13 * var(--h))), 128px);
+        font-weight: var(--weight-poster);
+        font-variant-numeric: tabular-nums;
+        line-height: 0.95;
+        letter-spacing: var(--tracking-poster);
+        color: var(--color-ink);
+    }
+
+    dd > :global(*) {
+        grid-area: 1 / 1;
+    }
+</style>

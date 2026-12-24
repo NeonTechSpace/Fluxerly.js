@@ -1,0 +1,164 @@
+---
+// The first reply as a channel: What the member sends, the radio that listens for one prefix and what comes back. Each choice
+// shows its own state without script, see the data-when rules in feature-pages.css
+import { iconSrc } from "../../../lib/art"
+---
+
+<div class="channel" aria-hidden="true">
+    <div class="side member">
+        <span class="who">Member</span>
+        <span class="bubble said" data-when="0/0 1/0" data-said>!ping</span>
+        <span class="bubble said" data-when="0/1 1/1" data-said>?ping</span>
+    </div>
+    <div class="radio" data-radio>
+        <i class="wave" data-wave></i>
+        <i class="wave" data-wave></i>
+        <img src={iconSrc("first-reply-radio", 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+        <span class="listens" data-when="0/0 0/1">!</span>
+        <span class="listens" data-when="1/0 1/1">?</span>
+    </div>
+    <div class="side bot">
+        <span class="who">Bot</span>
+        <span class="bubble pong" data-when="0/0 1/1" data-pong>Pong!</span>
+        <span class="bubble silent" data-when="0/1 1/0">(silent)</span>
+    </div>
+</div>
+
+<style>
+    .channel {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(118px, min(calc(32 * var(--w)), calc(46 * var(--h))), 480px) minmax(0, 1fr);
+        align-items: center;
+        justify-items: center;
+    }
+
+    .side {
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+        min-width: 0;
+    }
+
+    .member {
+        justify-self: end;
+    }
+
+    .bot {
+        justify-self: start;
+    }
+
+    .who {
+        font-size: var(--type-lead);
+        font-weight: var(--weight-medium);
+        color: var(--color-muted);
+    }
+
+    .bubble {
+        grid-column: 1;
+        grid-row: 2;
+        padding: 0.34em 0.7em 0.4em;
+        font-family: var(--font-mono);
+        font-size: clamp(20px, min(calc(4.6 * var(--w)), calc(9 * var(--h))), 76px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+        color: var(--color-ink);
+        white-space: nowrap;
+        background: linear-gradient(180deg, rgb(120 160 255 / 0.3), rgb(120 160 255 / 0.14));
+        border-radius: 0.5em 0.5em 0.12em 0.5em;
+    }
+
+    .pong {
+        font-family: var(--font-sans);
+        color: var(--color-night);
+        background: linear-gradient(180deg, var(--color-cyan-light), var(--color-cyan));
+        border-radius: 0.5em 0.5em 0.5em 0.12em;
+    }
+
+    .silent {
+        padding-inline: 0.2em;
+        font-family: var(--font-sans);
+        font-size: clamp(18px, min(calc(2.8 * var(--w)), calc(5.4 * var(--h))), 44px);
+        color: var(--color-faint);
+        background: none;
+    }
+
+    .radio {
+        position: relative;
+        width: 100%;
+    }
+
+    .radio img {
+        position: relative;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1;
+        object-fit: contain;
+    }
+
+    /* The prefix it listens for, on its screen */
+    .listens {
+        position: absolute;
+        top: 43%;
+        left: 50.4%;
+        display: grid;
+        place-items: center;
+        width: 31.5%;
+        aspect-ratio: 1.24;
+        font-family: var(--font-mono);
+        font-size: clamp(28px, min(calc(8.6 * var(--w)), calc(12.4 * var(--h))), 124px);
+        font-weight: var(--weight-display);
+        line-height: 1;
+        color: var(--color-cyan-light);
+        background: radial-gradient(circle at 50% 40%, #0d1131, #04051a 78%);
+        border-radius: 16%;
+        transform: translate(-50%, -50%) rotate(7.5deg);
+    }
+
+    .wave {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 62%;
+        aspect-ratio: 1;
+        margin: -31% 0 0 -31%;
+        border: 3px solid var(--color-cyan);
+        border-radius: 50%;
+        opacity: 0;
+    }
+
+    /* On a phone the message comes in over the radio and the answer leaves under it */
+    @media (max-width: 699px) {
+        .channel {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+
+        .radio {
+            grid-column: 1 / -1;
+            grid-row: 1 / span 3;
+            width: min(calc(58 * var(--w)), 290px);
+        }
+
+        .member {
+            z-index: 1;
+            grid-column: 1;
+            grid-row: 1;
+            justify-self: start;
+        }
+
+        .bot {
+            z-index: 1;
+            grid-column: 2;
+            grid-row: 3;
+            justify-self: end;
+        }
+
+        .bubble {
+            font-size: clamp(26px, calc(8.4 * var(--w)), 36px);
+        }
+
+        .listens {
+            font-size: clamp(50px, calc(17 * var(--w)), 78px);
+        }
+    }
+</style>

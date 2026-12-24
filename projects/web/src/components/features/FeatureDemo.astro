@@ -1,109 +1,121 @@
 ---
+// The model of a page: Two choices and what comes of them, at the size of a verdict. Every outcome is in the HTML and the
+// native controls pick one, so it works before any script and in the Still mode. A page may put a picture of what happens
+// into the stage, which its act then plays
 import type { FeatureSlug } from "../../lib/links"
-import { TerminalWindowIcon } from "../../lib/icons-ssr"
 import { demos } from "./demos"
+import type { Light } from "./chapters"
+import { createdLine, type Template } from "./models/init-output"
 import PanelCopy from "./PanelCopy.astro"
 
 interface Props {
     slug: FeatureSlug
+    accent: "cyan" | "violet"
+    light: Light
+    act?: string
+    // Where the choices and the verdict stand
+    layout?: "beside" | "under" | "wide"
 }
 
-const { slug } = Astro.props
+const { slug, accent, light, act, layout = "beside" } = Astro.props
 const demo = demos[slug]
+// The templates in the order the choice lists them
+const templates: Template[] = ["ts", "js", "effect"]
 ---
 
-<section class="feature-demo" aria-labelledby="demo-title" id="try-it">
-    <div class="page-grid">
-        <div class="example glass">
-            <div class="inputs">
-                <h2 id="demo-title">{demo.title}</h2>
-                <p>{demo.intro}</p>
-                {[demo.first, demo.second].map((group, index) => (
-                    <fieldset>
-                        <legend>{group.label}</legend>
-                        <div class="choices">
-                            {group.options.map((option, i) => (
-                                <label>
-                                    <input type="radio" name={index === 0 ? "first" : "second"} value={i} checked={i === 0} />
-                                    <span>{option}</span>
-                                </label>
-                            ))}
-                        </div>
-                    </fieldset>
-                ))}
+<section class="feature-demo" aria-labelledby="demo-title" id="try-it" data-page={slug} data-accent={accent} data-light={light} data-layout={layout} data-act={act}>
+    <header class="ask">
+        <h2 class="section-title scene-title" id="demo-title">{demo.title}</h2>
+        <p class="intro">{demo.intro}</p>
+    </header>
+    {Astro.slots.has("stage") && <div class="stage"><slot name="stage" /></div>}
+    <div class="choose">
+        {/* What moves the stage stands right under it, so a phone shows both at once */}
+        <slot name="hands" />
+        {[demo.first, demo.second].map((group, index) => (
+            <fieldset>
+                <legend>{group.label}</legend>
+                <div class="choices">
+                    {group.options.map((option, i) => (
+                        <label>
+                            <input type="radio" name={index === 0 ? "first" : "second"} value={i} checked={i === 0} />
+                            <span>{option}</span>
+                        </label>
+                    ))}
+                </div>
+            </fieldset>
+        ))}
+        <slot name="more" />
+    </div>
+    <div class="outcomes" role="status" aria-atomic="true">
+        {demo.outcomes.map((row, i) => row.map((result, j) => (
+            <div class="outcome" data-first={i} data-second={j} data-tone={result.tone}>
+                <span class="combination">{demo.first.options[i]} · {demo.second.options[j]}</span>
+                <h3>{result.heading}</h3>
+                <div class="output">
+                    <pre><code>{result.output.split(/(?<=\()|(?=\.)|(--\w+)/).map((part) =>
+                        part?.startsWith("--") ? <span class="flag">{part}</span> : part && <><wbr />{part}</>
+                    )}</code></pre>
+                    {slug === "cli" && <PanelCopy label="Copy Starter Command" text={result.output} />}
+                </div>
+                <p>{result.explanation}</p>
             </div>
-            <div class="outcomes" role="status" aria-atomic="true">
-                {demo.outcomes.map((row, i) => row.map((result, j) => (
-                    <div class="outcome" data-first={i} data-second={j} data-tone={result.tone}>
-                        <span class="combination">{demo.first.options[i]} · {demo.second.options[j]}</span>
-                        <div class="heading">
-                            <h3><TerminalWindowIcon size={22} aria-hidden="true" />{result.heading}</h3>
-                            {slug === "cli" && <PanelCopy label="Copy Starter Command" text={result.output} />}
-                        </div>
-                        <pre><code>{result.output.split(/(?<=\()|(?=\.)|(--\w+)/).map((part) =>
-                            part?.startsWith("--") ? <span class="flag">{part}</span> : part && <><wbr />{part}</>
-                        )}</code></pre>
-                        <p>{result.explanation}</p>
-                    </div>
-                )))}
-            </div>
-        </div>
+        )))}
+        {slug === "cli" && templates.map((template, i) => <p class="prints" data-when={demo.second.options.map((_, j) => `${i}/${j}`).join(" ")}>{createdLine(template)}</p>)}
     </div>
 </section>
 
 <style>
     .feature-demo {
-        margin-top: clamp(24px, 3vw, 52px);
-    }
-
-    .example {
-        grid-column: 1 / -1;
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        padding: clamp(20px, 2.4vw, 40px);
-        gap: clamp(24px, 4vw, 76px);
-        border-radius: var(--corner-large);
-        corner-shape: squircle;
+        gap: clamp(24px, calc(4 * var(--h)), 44px) clamp(28px, calc(5 * var(--w)), 96px);
+        grid-template-columns: minmax(0, 1fr);
+        padding-inline: var(--frame-inline);
     }
 
-    h2 {
-        font-size: var(--type-heading);
-        font-weight: var(--weight-display);
-        line-height: 1.16;
-        text-wrap: balance;
-    }
-
-    p {
-        font-size: var(--type-body);
-        line-height: 1.5;
-        color: var(--color-muted);
-    }
-
-    h2 + p {
-        margin-top: 8px;
-        max-width: 54ch;
+    .intro {
+        max-width: 34ch;
+        margin: clamp(14px, calc(2 * var(--h)), 26px) 0 0;
+        font-size: var(--type-statement);
+        font-weight: var(--weight-medium);
+        line-height: 1.26;
+        letter-spacing: var(--tracking-tight);
+        color: var(--color-ink-soft);
         text-wrap: pretty;
+    }
+
+    .stage {
+        position: relative;
+        min-width: 0;
+    }
+
+    .choose {
+        display: grid;
+        gap: 22px;
+        align-content: start;
+        min-width: 0;
     }
 
     fieldset {
         min-width: 0;
-        margin-top: 18px;
     }
 
     legend {
-        font-size: var(--type-small);
+        margin-bottom: 10px;
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
         color: var(--color-muted);
-        margin-bottom: 5px;
     }
 
     .choices {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 8px;
     }
 
     label {
         position: relative;
+        display: block;
     }
 
     input {
@@ -116,50 +128,50 @@ const demo = demos[slug]
     }
 
     label span {
-        min-width: 46px;
         display: flex;
         align-items: center;
         justify-content: center;
-        min-height: 44px;
-        padding: 6px 16px;
+        min-width: 56px;
+        min-height: 52px;
+        padding: 8px 22px;
+        font-size: var(--type-lead);
+        font-weight: var(--weight-semibold);
         color: var(--color-ink-soft);
-        font-size: var(--type-body);
-        font-weight: var(--weight-medium);
-        border: 1px solid var(--glass-border);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
+        background: rgb(160 190 255 / 0.1);
+        border-radius: var(--corner-round);
+        transition:
+            background-color var(--speed-fast) var(--ease-out),
+            color var(--speed-fast) var(--ease-out);
     }
 
     input:hover + span {
-        border-color: var(--accent);
+        background: rgb(160 190 255 / 0.18);
     }
 
     input:checked + span {
-        box-shadow: inset 0 0 0 1px var(--accent);
-        border-color: var(--accent);
-        background: color-mix(in srgb, var(--accent) 12%, transparent);
-        color: color-mix(in srgb, var(--accent) 60%, var(--color-ink));
+        color: var(--color-night);
+        background: var(--accent);
     }
 
     input:focus-visible + span {
         outline: 2px solid var(--color-ink);
-        outline-offset: 2px;
+        outline-offset: 3px;
+    }
+
+    :global(html[data-still]) label span {
+        transition: none;
     }
 
     .outcomes {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
-        background: var(--color-night);
-        border: 1px solid var(--glass-border);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
+        min-width: 0;
     }
 
     .outcome {
         --tone: var(--color-violet-pale);
-        padding: clamp(20px, 2.2vw, 36px);
+
         overflow-wrap: anywhere;
-        align-content: center;
     }
 
     .outcome[data-tone="success"] {
@@ -170,50 +182,141 @@ const demo = demos[slug]
         --tone: var(--color-gold);
     }
 
-    .heading {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
+    .outcome + .outcome {
+        margin-top: 32px;
     }
 
+    /* The verdict, read from across the room */
     h3 {
-        display: flex;
-        gap: 10px;
-        align-items: center;
+        margin: 0;
+        font-size: clamp(34px, min(calc(5 * var(--w)), calc(9 * var(--h))), 92px);
+        font-weight: var(--weight-poster);
+        line-height: 0.98;
+        letter-spacing: var(--tracking-poster);
         color: var(--tone);
-        font-size: var(--type-lead);
-        font-weight: var(--weight-semibold);
+        overflow-wrap: normal;
+        text-wrap: balance;
+    }
+
+    .output {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+        margin-top: clamp(16px, calc(2.6 * var(--h)), 28px);
     }
 
     pre {
-        margin-block: 18px;
+        min-width: 0;
+        font-size: clamp(15px, min(calc(1.4 * var(--w)), calc(2.6 * var(--h))), 22px);
+        line-height: 1.6;
+        color: var(--color-ink);
         white-space: pre-wrap;
-        font-size: var(--type-body);
-        line-height: 1.65;
     }
 
     .flag {
         white-space: nowrap;
     }
 
-    /* Stack all outcomes in one track to reserve the tallest case. Native controls work before scripts load.
-       Browsers without :has show the labelled examples in sequence instead. */
+    .outcome > p {
+        max-width: 56ch;
+        margin: clamp(12px, calc(2 * var(--h)), 22px) 0 0;
+        font-size: var(--type-lead);
+        line-height: 1.5;
+        color: var(--color-muted);
+        text-wrap: pretty;
+    }
+
+    /* The CLI's verdict is a terminal: a prompt, the command and what it prints */
+    .feature-demo[data-page="cli"] .outcomes {
+        background: linear-gradient(180deg, #0b0e2e, #04051a);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+        box-shadow:
+            inset 0 1px 0 rgb(190 215 255 / 0.22),
+            0 60px 120px -50px rgb(0 0 0 / 0.9);
+    }
+
+    .feature-demo[data-page="cli"] .outcome {
+        padding: clamp(20px, calc(3.4 * var(--w)), 56px);
+    }
+
+    .feature-demo[data-page="cli"] h3 {
+        font-size: var(--type-title);
+        letter-spacing: var(--tracking-snug);
+    }
+
+    .feature-demo[data-page="cli"] pre {
+        position: relative;
+        padding-left: 1.3em;
+        font-size: clamp(17px, min(calc(2.5 * var(--w)), calc(4.8 * var(--h))), 40px);
+        font-weight: var(--weight-medium);
+        line-height: 1.38;
+        letter-spacing: -0.02em;
+    }
+
+    .feature-demo[data-page="cli"] pre::before {
+        content: "›";
+        position: absolute;
+        left: 0;
+        color: var(--color-gold);
+    }
+
+    .feature-demo[data-page="cli"] pre :global(.typing) {
+        position: absolute;
+        inset: 0 0 0 1.3em;
+        border-right: 0;
+    }
+
+    .feature-demo[data-page="cli"] pre :global(.typing)::after {
+        content: "";
+        display: inline-block;
+        width: 0.55em;
+        height: 1.05em;
+        margin-left: 0.08em;
+        vertical-align: -0.16em;
+        background: var(--color-gold);
+    }
+
+    .prints {
+        grid-column: 1;
+        grid-row: 2;
+        margin: calc(-1 * clamp(4px, calc(1.4 * var(--w)), 24px)) 0 0;
+        padding: 0 clamp(20px, calc(3.4 * var(--w)), 56px) clamp(20px, calc(3.4 * var(--w)), 56px);
+        line-height: 1.6;
+        font-family: var(--font-mono);
+        font-size: clamp(15px, calc(1.25 * var(--w)), 19px);
+        color: var(--color-success);
+        transition: opacity var(--speed-slow) var(--ease-out);
+    }
+
+    .outcomes:has([data-typing]) > .prints {
+        opacity: 0;
+    }
+
+    .combination {
+        font-size: var(--type-body);
+        color: var(--color-muted);
+    }
+
+    /* Stack all outcomes in one place, which keeps the height of the tallest. Native controls work before scripts load.
+       Browsers without :has show the labelled examples in sequence instead */
     @supports selector(:has(input:checked)) {
         .combination {
             display: none;
         }
 
-        .outcome {
+        .outcome,
+        .outcome + .outcome {
             grid-area: 1 / 1;
+            margin-top: 0;
         }
 
-        .example:has([name="first"][value="0"]:checked) .outcome:not([data-first="0"]),
-        .example:has([name="first"][value="1"]:checked) .outcome:not([data-first="1"]),
-        .example:has([name="first"][value="2"]:checked) .outcome:not([data-first="2"]),
-        .example:has([name="second"][value="0"]:checked) .outcome:not([data-second="0"]),
-        .example:has([name="second"][value="1"]:checked) .outcome:not([data-second="1"]),
-        .example:has([name="second"][value="2"]:checked) .outcome:not([data-second="2"]) {
+        .feature-demo:has([name="first"][value="0"]:checked) .outcome:not([data-first="0"]),
+        .feature-demo:has([name="first"][value="1"]:checked) .outcome:not([data-first="1"]),
+        .feature-demo:has([name="first"][value="2"]:checked) .outcome:not([data-first="2"]),
+        .feature-demo:has([name="second"][value="0"]:checked) .outcome:not([data-second="0"]),
+        .feature-demo:has([name="second"][value="1"]:checked) .outcome:not([data-second="1"]),
+        .feature-demo:has([name="second"][value="2"]:checked) .outcome:not([data-second="2"]) {
             visibility: hidden;
         }
     }
@@ -224,32 +327,46 @@ const demo = demos[slug]
         }
     }
 
-    @media (max-width: 899px) {
-        .example {
-            grid-template-columns: minmax(0, 1fr);
+    @media (min-width: 900px) {
+        .feature-demo {
+            grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
         }
 
-        label span {
-            font-size: var(--type-small);
-            padding-inline: 12px;
+        .ask,
+        .stage {
+            grid-column: 1 / -1;
         }
 
-        pre {
-            font-size: var(--type-small);
+        /* Choices left, verdict right */
+        .feature-demo[data-layout="beside"] .choose {
+            grid-column: 1;
+        }
+
+        /* Everything on the left and the stage at its full height on the right */
+        .feature-demo[data-layout="under"] {
+            grid-template-columns: minmax(0, 6fr) minmax(0, 6fr);
+            grid-template-rows: auto auto minmax(0, 1fr);
+        }
+
+        .feature-demo[data-layout="under"] :is(.ask, .choose, .outcomes) {
+            grid-column: 1;
+        }
+
+        .feature-demo[data-layout="under"] .stage {
+            grid-column: 2;
+            grid-row: 1 / span 3;
+        }
+
+        .feature-demo[data-layout="wide"] {
+            grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
         }
     }
 
     @media (max-width: 479px) {
-        .example, .outcome {
-            padding: 16px;
-        }
-
-        h2 {
-            font-size: var(--type-title);
-        }
-
-        label {
-            flex: 1 0 auto;
+        label span {
+            min-height: 48px;
+            padding-inline: 16px;
+            font-size: var(--type-body);
         }
     }
 </style>

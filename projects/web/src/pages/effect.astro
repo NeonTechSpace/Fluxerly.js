@@ -1,8 +1,12 @@
 ---
 import { ArrowRightIcon, ArrowUpRightIcon } from "../lib/icons-ssr"
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import Fibers from "../components/features/stages/Fibers.astro"
+import Strand from "../components/features/stages/Strand.astro"
+import Step from "../components/features/Step.astro"
 import { effectWebsite, guide, links } from "../lib/links"
 import oneRequest from "../components/features/snippets/effect-one-request.ts.txt?raw"
 import botEffect from "../components/features/snippets/bot-effect.ts.txt?raw"
@@ -13,17 +17,20 @@ import effectServices from "../components/features/snippets/effect-services.ts.t
 import effectTestPing from "../components/features/snippets/effect-test-ping.ts.txt?raw"
 
 const accent = "violet"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos.effect.title,
+    "one-request": "Start with One Request",
+    bot: "Run the Complete Bot",
+    match: "Handle Success and Expected Failure",
+    collect: "Collect Replies and Clean Up",
+    together: "Run Independent Reads Together",
+    services: "Services That a Test Can Replace",
+}
 ---
 
-<FeaturePage
-    slug="effect"
-    companion="effect-plug"
-    companionAlt="A plug sliding into a socket, the Fluxer waves on the plug"
-    companionSize={380}
-    rich
-    nextLead={["results", "testing"]}
->
-    <Fragment slot="title">Run a Bot with <span class="hi">Effect</span></Fragment>
+<FeaturePage slug="effect" companionAlt="A plug sliding into a socket, the Fluxer waves on the plug" {stops} cue="try-it">
+    <Fragment slot="title"><span class="line">Run a Bot</span> <span class="line">with <span class="hi">Effect</span></span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#effect`}>
             Try Effect in the Playground
@@ -39,59 +46,68 @@ const accent = "violet"
         </a>
     </Fragment>
 
-    <Scene id="one-request" step={1} side="left" {accent} guide={guide("effect-first-bot", "start-with-one-request")} guideLabel="One Request in the First Effect Bot Guide">
-        <Fragment slot="title">Start with One Request</Fragment>
-        <Fragment slot="text">
-            <p>The optional Effect API describes work in TypeScript. Each Effect’s type says what it can return, how it can fail and which services it needs</p>
-            <p>To send one message, create a client inside <code class="inline-code">Effect.scoped</code>. The scope closes the client after the send, even on failure or interruption</p>
-        </Fragment>
-        <Fragment slot="point">The message is sent only when Effect.runPromise runs the program</Fragment>
-        <CodePanel file="TypeScript" label="Send one message with Effect" code={oneRequest} />
-    </Scene>
+    <FeatureDemo slug="effect" {accent} light="violet" act="fibers">
+        <Fibers slot="stage" />
+        <div class="moving-only" slot="hands">
+            <button class="act-button" type="button" data-main data-run>Run Both Reads</button>
+            <button class="act-button" type="button" data-interrupt>Interrupt</button>
+            <p class="told" role="status" data-told>The time line stops where the reads ended</p>
+        </div>
+    </FeatureDemo>
 
-    <Scene id="bot" step={2} side="right" {accent} guide={guide("effect-first-bot", "run-the-complete-bot")} guideLabel="The Complete Bot in the First Effect Bot Guide">
-        <Fragment slot="title">Run the Complete Bot</Fragment>
+    <Step id="one-request" title={stops["one-request"]} layout="fiber" light="violet" {accent} guide={guide("effect-first-bot", "start-with-one-request")} guideLabel="One Request in the First Effect Bot Guide">
+        <Strand slot="strand" shape="scope" />
         <Fragment slot="text">
-            <p>For a bot that stays connected, give <code class="inline-code">runBot</code> a handler that returns an Effect. This bot replies to <code class="inline-code">!ping</code> and logs a failed reply while continuing to listen</p>
-            <p>With <code class="inline-code">processSignals</code> enabled, Ctrl+C gives running handlers and scheduled tasks up to five seconds by default to finish. The bot then interrupts remaining work and waits for cleanup</p>
+            <p data-lines="5-10">The optional Effect API describes work in TypeScript. Each Effect’s type says what it can return, how it can fail and which services it needs</p>
+            <p data-lines="5-7">To send one message, create a client inside <code class="inline-code">Effect.scoped</code>. The scope closes the client after the send, even on failure or interruption</p>
+            <p class="point" data-lines="11">The message is sent only when Effect.runPromise runs the program</p>
+        </Fragment>
+        <CodePanel file="TypeScript" label="Send one message with Effect" code={oneRequest} />
+    </Step>
+
+    <Step id="bot" title={stops.bot} layout="fiber" light="cyan" {accent} guide={guide("effect-first-bot", "run-the-complete-bot")} guideLabel="The Complete Bot in the First Effect Bot Guide">
+        <Strand slot="strand" shape="running" />
+        <Fragment slot="text">
+            <p data-lines="8-12">For a bot that stays connected, give <code class="inline-code">runBot</code> a handler that returns an Effect. This bot replies to <code class="inline-code">!ping</code> and logs a failed reply while continuing to listen</p>
+            <p data-lines="6">With <code class="inline-code">processSignals</code> enabled, Ctrl+C gives running handlers and scheduled tasks up to five seconds by default to finish. The bot then interrupts remaining work and waits for cleanup</p>
         </Fragment>
         <CodePanel file="bot.ts" label="The complete Effect bot" code={botEffect} />
-    </Scene>
+    </Step>
 
-    <Scene id="match" step={3} side="left" {accent} guide={guide("effect-workflows", "handle-success-and-expected-failure")} guideLabel="Expected Failure in the Effect Workflows Guide">
-        <Fragment slot="title">Handle Success and Expected Failure</Fragment>
+    <Step id="match" title={stops.match} layout="fiber" light="gold" {accent} guide={guide("effect-workflows", "handle-success-and-expected-failure")} guideLabel="Expected Failure in the Effect Workflows Guide">
+        <Strand slot="strand" shape="outcomes" />
         <Fragment slot="text">
-            <p>A notice can reach its channel or fail because the bot lacks permission. Use <code class="inline-code">Effect.match</code> to return a status with the message ID on success or the error on failure</p>
-            <p>The failure branch handles expected errors. Unexpected bugs and interruption still reach the caller</p>
+            <p data-lines="6-9">A notice can reach its channel or fail because the bot lacks permission. Use <code class="inline-code">Effect.match</code> to return a status with the message ID on success or the error on failure</p>
+            <p data-lines="8">The failure branch handles expected errors. Unexpected bugs and interruption still reach the caller</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Turn success or failure into a value" code={effectMatch} />
-    </Scene>
+    </Step>
 
-    <Scene id="collect" step={4} side="right" {accent} guide={guide("effect-workflows", "collect-replies-and-clean-up")} guideLabel="Collectors in the Effect Workflows Guide">
-        <Fragment slot="title">Collect Replies and Clean Up</Fragment>
+    <Step id="collect" title={stops.collect} layout="fiber" light="violet" {accent} guide={guide("effect-workflows", "collect-replies-and-clean-up")} guideLabel="Collectors in the Effect Workflows Guide">
+        <Strand slot="strand" shape="inner" />
         <Fragment slot="text">
-            <p>With the bot connected, open a collector before asking for a name. The listener is ready for a fast reply. If time runs out first, this helper can return <code class="inline-code">undefined</code></p>
-            <p>The inner scope releases the listener when the conversation ends, even if sending the question fails. The bot can stay connected for the next conversation</p>
+            <p data-lines="7,10,12-14">With the bot connected, open a collector before asking for a name. The listener is ready for a fast reply. If time runs out first, this helper can return <code class="inline-code">undefined</code></p>
+            <p data-lines="5,16">The inner scope releases the listener when the conversation ends, even if sending the question fails. The bot can stay connected for the next conversation</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect the answer" code={effectCollect} />
-    </Scene>
+    </Step>
 
-    <Scene id="together" step={5} side="left" {accent} guide={guide("effect-workflows", "run-independent-reads-together")} guideLabel="Independent Reads in the Effect Workflows Guide">
-        <Fragment slot="title">Run Independent Reads Together</Fragment>
+    <Step id="together" title={stops.together} layout="fiber" light="teal" {accent} guide={guide("effect-workflows", "run-independent-reads-together")} guideLabel="Independent Reads in the Effect Workflows Guide">
+        <Strand slot="strand" shape="together" />
         <Fragment slot="text">
-            <p>Fetch a community and its channels together with <code class="inline-code">Effect.all</code>. Setting <code class="inline-code">concurrency: 2</code> lets both reads run at once within the client’s request limits</p>
-            <p>By default, a failure interrupts the other read if it is still running. To keep a partial result, add <code class="inline-code">mode: "result"</code> to the options and check each read separately</p>
+            <p data-lines="5-8">Fetch a community and its channels together with <code class="inline-code">Effect.all</code>. Setting <code class="inline-code">concurrency: 2</code> lets both reads run at once within the client’s request limits</p>
+            <p data-lines="8">By default, a failure interrupts the other read if it is still running. To keep a partial result, add <code class="inline-code">mode: "result"</code> to the options and check each read separately</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Fetch a community and its channels together" code={effectAll} />
-    </Scene>
+    </Step>
 
-    <Scene id="services" step={6} side="right" {accent} guide={guide("effect-application-testing", "define-application-services-and-handlers")} guideLabel="The Effect Application Testing Guide">
-        <Fragment slot="title">Services That a Test Can Replace</Fragment>
+    <Step id="services" title={stops.services} layout="fiber" light="cyan" {accent} guide={guide("effect-application-testing", "define-application-services-and-handlers")} guideLabel="The Effect Application Testing Guide">
+        <Strand slot="strand" shape="services" />
         <Fragment slot="text">
-            <p>This handler needs two services, one to look up a greeting and one to send the reply. A Layer supplies those services when the Effect runs</p>
-            <p>In the bot, the reply service uses <code class="inline-code">FluxerClient</code>. In the test, it records replies in an array. A test clock advances through the delay without waiting or connecting to Fluxer</p>
+            <p data-lines="1:22-23,1:31-43">This handler needs two services, one to look up a greeting and one to send the reply. A Layer supplies those services when the Effect runs</p>
+            <p data-lines="1:35-43,2:11-14,2:22">In the bot, the reply service uses <code class="inline-code">FluxerClient</code>. In the test, it records replies in an array. A test clock advances through the delay without waiting or connecting to Fluxer</p>
         </Fragment>
         <CodePanel file="services.ts" label="Application services and the client Layer" code={effectServices} />
         <CodePanel file="TypeScript" label="A test helper that runs the handler with fakes" code={effectTestPing} />
-    </Scene>
+    </Step>
 </FeaturePage>

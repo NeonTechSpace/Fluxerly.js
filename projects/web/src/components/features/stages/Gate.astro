@@ -1,0 +1,173 @@
+---
+// A route's rate limit as a gate that a visitor floods with sends. The words say what the sketch shows, and the record is the
+// one the SDK logs for a 429
+import { waitRecord } from "../models/gate"
+
+interface Props {
+    id: string
+    title: string
+}
+
+const { id, title } = Astro.props
+---
+
+<section class="limit" {id} aria-labelledby={`${id}-title`} data-accent="violet" data-light="violet" data-act="gate">
+    <h2 class="section-title scene-title" id={`${id}-title`}>{title}</h2>
+    <div class="gate" data-host>
+        <svg viewBox="0 0 1200 480" aria-hidden="true" focusable="false">
+            <path class="lane" d="M40 260H1160" />
+            {[0, 1, 2, 3, 4, 5, 6].map((place) => <rect class="held" x={470 - place * 66} y="238" width="54" height="44" rx="15" />)}
+            <path class="post" d="M600 90V430" />
+            {[0, 1, 2, 3, 4].map((place) => <circle class="free" cx="600" cy={120 + place * 28} r="8" />)}
+            {[0, 1, 2].map((place) => <rect class="sent" x={720 + place * 130} y="238" width="54" height="44" rx="15" />)}
+        </svg>
+    </div>
+    <div class="hands">
+        <div class="moving-only" role="group" aria-label="Send Messages">
+            <button class="act-button" type="button" data-main data-send="1">Send</button>
+            <button class="act-button" type="button" data-send="10">Send Ten</button>
+            <button class="act-button" type="button" data-arm aria-pressed="false">Refuse the Next Send</button>
+        </div>
+        <p class="moving-only counts" aria-live="polite"><span><b data-attempts>0</b> Attempts</span> <span><b data-delivered>0</b> Delivered</span> <span><b data-waiting>0</b> Waiting</span></p>
+        <p class="record" data-record><b>{waitRecord.level}</b> {waitRecord.category} <i>[{waitRecord.code}]</i> {waitRecord.message}</p>
+    </div>
+    <div class="say">
+        <p class="statement">In this model Fluxer allows five sends and frees one more each second</p>
+        <p>The SDK follows the limit that every answer reports. It lets through what is free and holds the rest, so a flood of replies waits instead of failing. After a 429 the route pauses for as long as Fluxer asks, and then the same message goes again</p>
+    </div>
+</section>
+
+<style>
+    .limit {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: clamp(24px, calc(4 * var(--h)), 44px) clamp(28px, calc(5 * var(--w)), 96px);
+        padding-inline: var(--frame-inline);
+    }
+
+    .gate {
+        position: relative;
+        height: clamp(260px, calc(48 * var(--h)), 540px);
+        margin-inline: calc(-1 * var(--page-margin));
+    }
+
+    svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        fill: none;
+    }
+
+    .gate[data-sketch="on"] svg {
+        display: none;
+    }
+
+    .lane {
+        stroke: rgb(165 124 255 / 0.3);
+        stroke-width: 3;
+    }
+
+    .held {
+        fill: var(--color-violet);
+    }
+
+    .post {
+        stroke: var(--color-ink);
+        stroke-width: 8;
+        stroke-linecap: round;
+    }
+
+    .free {
+        fill: var(--color-cyan);
+    }
+
+    .sent {
+        fill: var(--color-cyan);
+    }
+
+    .say p:not(.statement) {
+        max-width: 54ch;
+        margin: 18px 0 0;
+        font-size: var(--type-lead);
+        line-height: 1.55;
+        color: var(--color-muted);
+        text-wrap: pretty;
+    }
+
+    .hands {
+        display: grid;
+        gap: 24px;
+        align-content: start;
+        min-width: 0;
+    }
+
+    .counts {
+        margin: 0;
+        font-size: var(--type-lead);
+        font-weight: var(--weight-medium);
+        color: var(--color-muted);
+    }
+
+    .counts span {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 10px;
+        margin-right: clamp(14px, calc(2.4 * var(--w)), 40px);
+    }
+
+    .counts b {
+        min-width: 1.1ch;
+        font-size: clamp(38px, min(calc(4.2 * var(--w)), calc(8 * var(--h))), 76px);
+        font-weight: var(--weight-poster);
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
+        letter-spacing: var(--tracking-poster);
+        color: var(--color-ink);
+    }
+
+    .record {
+        margin: 0;
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        line-height: 1.6;
+        color: var(--color-ink-soft);
+        transition: opacity var(--speed-slow) var(--ease-out);
+    }
+
+    .record b {
+        color: var(--color-gold);
+    }
+
+    .record i {
+        font-style: normal;
+        color: var(--color-cyan);
+    }
+
+    /* In the Motion mode the record comes when it is logged */
+    .limit[data-act-live] .record:not([data-logged]) {
+        opacity: 0;
+    }
+
+    @media (min-width: 900px) {
+        .limit {
+            grid-template-columns: minmax(0, 6fr) minmax(0, 6fr);
+        }
+
+        .scene-title,
+        .gate {
+            grid-column: 1 / -1;
+        }
+
+        .say {
+            grid-column: 1;
+            grid-row: 3;
+        }
+
+        .hands {
+            grid-column: 2;
+            grid-row: 3;
+        }
+    }
+</style>

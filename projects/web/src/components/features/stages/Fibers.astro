@@ -1,0 +1,161 @@
+---
+// Two reads on one time line under the Effect.all that runs them. Every choice has its finished time line in the HTML, and
+// src/acts/fibers.ts lets the time pass and lets a visitor interrupt it
+const rows = [
+    { key: "guild", call: "client.guilds.fetch", fails: ["0/0", "0/1"], stops: ["1/0"], ends: ["1/1"] },
+    { key: "channels", call: "client.channels.fetchAll", fails: ["1/0", "1/1"], stops: ["0/0"], ends: ["0/1"] },
+]
+---
+
+<div class="time" aria-hidden="true" data-time>
+    <div class="row whole">
+        <span class="call">Effect.all</span>
+        <span class="lane">
+            <i class="bar" data-bar data-when="0/0 1/0" data-until="0.5" data-end="failure"></i>
+            <i class="bar" data-bar data-when="0/1 1/1" data-until="1" data-end="success"></i>
+        </span>
+        <span class="state" data-when="0/0 1/0" data-state>Failure</span>
+        <span class="state" data-when="0/1 1/1" data-state>Two Results</span>
+    </div>
+    {rows.map((row) => (
+        <div class="row" data-row={row.key}>
+            <span class="call"><b>{row.key}</b> {row.call}</span>
+            <span class="lane">
+                <i class="bar" data-bar data-when={row.fails.join(" ")} data-until="0.5" data-end="failure"></i>
+                <i class="bar" data-bar data-when={row.stops.join(" ")} data-until="0.5" data-end="interrupted"></i>
+                <i class="bar" data-bar data-when={row.ends.join(" ")} data-until="1" data-end="success"></i>
+            </span>
+            <span class="state" data-when={row.fails.join(" ")} data-state data-tone="failure">Failure</span>
+            <span class="state" data-when={row.stops.join(" ")} data-state data-tone="interrupted">Interrupted</span>
+            <span class="state" data-when={row.ends.join(" ")} data-state data-tone="success">Success</span>
+        </div>
+    ))}
+    <i class="now" data-now></i>
+</div>
+
+<style>
+    .time {
+        --name: clamp(120px, calc(23 * var(--w)), 340px);
+        --state: clamp(92px, calc(13 * var(--w)), 190px);
+
+        position: relative;
+        display: grid;
+        gap: clamp(14px, calc(2.6 * var(--h)), 28px);
+    }
+
+    .row {
+        display: grid;
+        grid-template-columns: var(--name) minmax(0, 1fr) var(--state);
+        align-items: center;
+        column-gap: clamp(12px, calc(1.6 * var(--w)), 28px);
+    }
+
+    .call {
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: clamp(15px, calc(1.2 * var(--w)), 18px);
+        line-height: 1.35;
+        color: var(--color-muted);
+    }
+
+    .call b {
+        display: block;
+        font-family: var(--font-sans);
+        font-size: clamp(22px, min(calc(2.6 * var(--w)), calc(5 * var(--h))), 44px);
+        font-weight: var(--weight-poster);
+        line-height: 1.05;
+        letter-spacing: var(--tracking-poster);
+        color: var(--color-ink);
+    }
+
+    .lane {
+        position: relative;
+        display: block;
+        height: clamp(40px, calc(8.4 * var(--h)), 84px);
+        background: repeating-linear-gradient(90deg, rgb(160 190 255 / 0.13) 0 2px, transparent 2px 12.5%);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+    }
+
+    .whole .lane {
+        height: clamp(16px, calc(2.4 * var(--h)), 22px);
+        background: rgb(160 190 255 / 0.08);
+    }
+
+    .bar {
+        --tone: var(--color-violet);
+
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 100%;
+        background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 34%, transparent), var(--tone));
+        border-radius: inherit;
+        corner-shape: squircle;
+        transform-origin: 0 50%;
+    }
+
+    .bar[data-until="0.5"] {
+        width: 50%;
+    }
+
+    .bar[data-end="success"] {
+        --tone: var(--color-cyan);
+    }
+
+    .bar[data-end="failure"] {
+        --tone: var(--color-gold);
+    }
+
+    .state {
+        grid-column: 3;
+        grid-row: 1;
+        font-size: clamp(16px, calc(1.7 * var(--w)), 26px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.15;
+        color: var(--color-muted);
+    }
+
+    .state[data-tone="success"] {
+        color: var(--color-cyan-light);
+    }
+
+    .state[data-tone="failure"] {
+        color: var(--color-gold);
+    }
+
+    .state[data-tone="interrupted"] {
+        color: var(--color-violet-pale);
+    }
+
+    /* The present moment, which only runs with the act */
+    .now {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: calc(var(--name) + clamp(12px, calc(1.6 * var(--w)), 28px));
+        width: 3px;
+        background: var(--color-ink);
+        border-radius: var(--corner-round);
+        opacity: 0;
+    }
+
+    @media (max-width: 599px) {
+        .row {
+            grid-template-columns: minmax(0, 1fr) auto;
+            row-gap: 8px;
+        }
+
+        .lane {
+            grid-column: 1 / -1;
+            grid-row: 2;
+        }
+
+        .state {
+            grid-column: 2;
+        }
+
+        .now {
+            left: 0;
+        }
+    }
+</style>

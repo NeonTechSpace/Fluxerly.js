@@ -1,0 +1,155 @@
+---
+// The way of one reply, from the bot through Fluxer into the channel, and where a failure stops it. Every choice has its end
+// state in the HTML, and src/acts/crossing.ts flies the plane there
+import { iconSrc } from "../../../lib/art"
+---
+
+<div class="crossing" aria-hidden="true">
+    <svg class="way" viewBox="0 0 1200 200" preserveAspectRatio="none">
+        <path d="M100 120 C 260 20, 440 20, 600 100 S 940 180, 1100 90" />
+    </svg>
+    <div class="stop bot">
+        <span class="name">Bot</span>
+        <span class="mark held" data-when="1/0">Pong! Still Queued</span>
+        <span class="mark unsure" data-when="0/0 0/1">No Response</span>
+        <span class="mark knows" data-when="1/1">Confirmed</span>
+        <span class="mark knows" data-when="2/0 2/1">Refused</span>
+    </div>
+    <div class="stop fluxer">
+        <span class="name">Fluxer</span>
+        <span class="mark lost" data-when="0/0 0/1" data-lost>Response Lost</span>
+        <span class="mark shut" data-when="2/0" data-shut>403</span>
+        <span class="mark shut" data-when="2/1" data-shut>403 Again</span>
+    </div>
+    <div class="stop channel">
+        <span class="name">Channel</span>
+        <span class="pongs">
+            <span class="pong" data-when="0/0 0/1 1/1" data-pong>Pong!</span>
+            <span class="pong twice" data-when="0/1" data-pong>Pong!</span>
+            <span class="none" data-when="1/0 2/0 2/1">Nothing Yet</span>
+        </span>
+    </div>
+    <img class="plane" src={iconSrc("messages-plane", 320)} alt="" width="320" height="320" loading="lazy" decoding="async" data-plane />
+</div>
+
+<style>
+    .crossing {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        align-items: start;
+        min-height: clamp(220px, calc(36 * var(--h)), 420px);
+        padding-top: clamp(110px, calc(20 * var(--h)), 230px);
+    }
+
+    .way {
+        position: absolute;
+        inset: 0 0 auto;
+        width: 100%;
+        height: clamp(130px, calc(24 * var(--h)), 270px);
+        overflow: visible;
+        fill: none;
+        stroke: rgb(165 124 255 / 0.5);
+        stroke-width: 3;
+        stroke-dasharray: 2 14;
+        stroke-linecap: round;
+    }
+
+    .way path {
+        vector-effect: non-scaling-stroke;
+    }
+
+    .stop {
+        display: grid;
+        gap: 10px;
+        justify-items: center;
+        min-width: 0;
+        text-align: center;
+    }
+
+    .stop > * {
+        grid-column: 1;
+    }
+
+    .bot {
+        justify-items: start;
+        text-align: left;
+    }
+
+    .channel {
+        justify-items: end;
+        text-align: right;
+    }
+
+    .name {
+        font-size: clamp(24px, min(calc(3.6 * var(--w)), calc(7 * var(--h))), 64px);
+        font-weight: var(--weight-poster);
+        line-height: 1;
+        letter-spacing: var(--tracking-poster);
+        color: var(--color-ink);
+    }
+
+    .mark,
+    .none {
+        grid-row: 2;
+        font-size: clamp(15px, calc(1.6 * var(--w)), 24px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.25;
+        color: var(--color-muted);
+    }
+
+    .held,
+    .unsure,
+    .lost {
+        color: var(--color-gold);
+    }
+
+    .shut {
+        color: #ff8f9c;
+    }
+
+    .knows {
+        color: var(--color-cyan-light);
+    }
+
+    .pongs {
+        display: grid;
+        gap: 8px;
+        justify-items: end;
+    }
+
+    .pong {
+        grid-column: 1;
+        grid-row: 1;
+        padding: 0.34em 0.8em 0.42em;
+        font-size: clamp(17px, calc(2 * var(--w)), 34px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.1;
+        color: var(--color-night);
+        background: linear-gradient(180deg, var(--color-cyan-light), var(--color-cyan));
+        border-radius: 0.6em 0.6em 0.6em 0.14em;
+    }
+
+    .twice {
+        grid-row: 2;
+        background: linear-gradient(180deg, #f8dfa0, var(--color-gold));
+    }
+
+    .none {
+        grid-column: 1;
+        grid-row: 1;
+        color: var(--color-faint);
+    }
+
+    /* Without the act the plane waits where the way begins */
+    .plane {
+        --size: clamp(84px, calc(12 * var(--w)), 190px);
+
+        position: absolute;
+        top: calc(clamp(130px, calc(24 * var(--h)), 270px) * 0.6 - var(--size) * 0.62);
+        left: calc(8.333% - var(--size) / 2);
+        width: var(--size);
+        height: var(--size);
+        object-fit: contain;
+    }
+</style>

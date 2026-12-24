@@ -25,9 +25,17 @@ export interface Sketch {
     readonly press?: (point: { readonly x: number; readonly y: number }) => void
 }
 
+/** A pause in which the page can draw, so reading p5 and starting a sketch are two short jobs and not one long one */
+const breath = () => new Promise<void>((done) => ("requestIdleCallback" in window ? requestIdleCallback(() => done(), { timeout: 400 }) : setTimeout(done, 50)))
+
 async function loadP5(): Promise<typeof P5> {
     const [{ default: Core }, ...parts] = await Promise.all([import("p5/core"), import("p5/shape"), import("p5/color"), import("p5/math")])
     for (const { default: add } of parts) add(Core)
+    // Every change of a canvas' size asks p5's accessibility part whether to describe the drawing again. That part is left
+    // out here, because the words beside a sketch describe it, so the answer is no
+    const asked = Core.prototype as unknown as { _addAccsOutput?: () => boolean }
+    asked._addAccsOutput ??= () => false
+    await breath()
     return Core
 }
 

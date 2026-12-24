@@ -20,7 +20,7 @@ const { code, file, label, language = "js", copyable = true, class: className } 
 const text = code.replace(/\n$/, "")
 ---
 
-<figure class:list={["code-panel", "glass", className]}>
+<figure class:list={["code-panel", "window", className]} data-panel>
     <figcaption class="bar">
         <span class="file">{file}</span>
         {copyable && <PanelCopy label={`Copy ${file}`} {text} />}
@@ -40,19 +40,18 @@ const text = code.replace(/\n$/, "")
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        min-height: 47px;
-        padding: 6px 8px 6px 22px;
-        border-bottom: 1px solid rgb(160 190 255 / 0.12);
+        min-height: 52px;
+        padding: 8px 10px 0 24px;
     }
 
     .file {
         font-family: var(--font-mono);
         font-size: var(--type-small);
-        color: var(--color-muted);
+        color: var(--color-faint);
     }
 
     .code-panel :global(.code) {
-        padding-block: 20px 22px;
+        padding-block: 10px 26px;
     }
 
     .code-panel :global(.code:focus-visible) {

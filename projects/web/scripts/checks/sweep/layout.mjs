@@ -1,5 +1,5 @@
 import { featurePages } from "../../../src/lib/links.ts"
-import { chunkScreens, routes, screenPixelArea, watchLine } from "./runtime.mjs"
+import { chunkScreens, paintCovers, paintedRows, routes, screenPixelArea, watchLine, wordLines } from "./runtime.mjs"
 
 // Runs in the page. Every rule here is one a reader would notice on that screen
 export function auditLayout(touch) {
@@ -104,27 +104,6 @@ export function auditLayout(touch) {
         }
     }
 
-    // A rich hero's orbits stay whole on the screen and off the words beside them
-    for (const scope of document.querySelectorAll(".feature-hero .scope")) {
-        if (!shown(scope)) continue
-        // The rings themselves, since the picture around them has empty corners
-        const rings = [...scope.querySelectorAll(".scope-ring")].map(box)
-        if (!rings.length) continue
-        const rect = {
-            left: Math.min(...rings.map((ring) => ring.left)),
-            right: Math.max(...rings.map((ring) => ring.right)),
-            top: Math.min(...rings.map((ring) => ring.top)),
-            bottom: Math.max(...rings.map((ring) => ring.bottom)),
-        }
-        if (rect.left < 0 || rect.right > width) problems.push("a feature page's orbits run off the screen")
-        for (const words of document.querySelectorAll(
-            ".feature-hero .hero-text a, .feature-hero .hero-line, .feature-hero .page-title",
-        )) {
-            if (shown(words) && touching(rect, box(words)))
-                problems.push(`a feature page's orbits cross ${name(words)}`)
-        }
-    }
-
     const scrollsItself = (element) => {
         for (let parent = element; parent && parent !== document.body; parent = parent.parentElement) {
             if (["auto", "scroll", "hidden", "clip"].includes(style(parent).overflowX)) return true
@@ -215,12 +194,24 @@ export function auditLayout(touch) {
         if (!shown(figure)) continue
         const image = box(figure.querySelector("img"))
         const section = figure.closest("section")
-        for (const text of section.querySelectorAll("h1,h2,h3,p,li")) {
+        // An opening's object is read by its paint, every other icon by its whole square
+        const painted = figure.closest(".opening") && window.__paintedRows?.[figure.querySelector("img").getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
+        const covers = painted ? (line) => window.__paintCovers(painted, image, line, 6) : (line) => touching(image, line, 6)
+        for (const text of section.querySelectorAll("h1,h2,h3,p,li,a")) {
             if (figure.contains(text) || !shown(text)) continue
             const range = document.createRange()
             range.selectNodeContents(text)
-            if ([...range.getClientRects()].some((line) => line.width > 2 && touching(image, line, 6)))
+            if ([...(painted ? window.__wordLines(text) : range.getClientRects())].some((line) => line.width > 2 && covers(line)))
                 problems.push(`icon over text: ${section.id || name(section)}`)
+        }
+    }
+
+    // The next page's object stands beside its title and over none of the ways onward
+    for (const object of document.querySelectorAll(".onward .next-object")) {
+        const painted = window.__paintedRows?.[object.getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
+        for (const text of object.closest("section").querySelectorAll("h2,.next-title,.next-summary")) {
+            if (painted && shown(text) && window.__wordLines(text).some((line) => line.width > 2 && window.__paintCovers(painted, box(object), line, 6)))
+                problems.push(`the next page's object over text: ${text.textContent.trim().slice(0, 24)}`)
         }
     }
 
@@ -545,14 +536,16 @@ export function registerLayoutPart(ctx) {
     const extraRoutes = demoRoutes.filter((route) => !routes.includes(route))
 
     part("layout", [...routes, ...extraRoutes], async () => {
-        // Reuse the full layout visits where possible. Other feature pages only need the two demo screens
+        // Every feature page has an opening, a model and a step layout of its own, so each one is read on every screen
         const jobs = [
             ...layoutJobs(routes.filter(covers), sizes),
-            ...layoutJobs(extraRoutes.filter(covers), sizes.filter(isDemoScreen)),
+            ...layoutJobs(extraRoutes.filter(covers), sizes),
         ].sort((a, b) => b.cost - a.cost)
+        const painted = await paintedRows()
         await inParallel(jobs, async ({ batch, screens }) => {
             const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
             try {
+                await page.addInitScript({ content: `window.__paintedRows = ${JSON.stringify(painted)}; window.__paintCovers = ${paintCovers.toString()}; window.__wordLines = ${wordLines.toString()}` })
                 await page.addInitScript(watchLine)
                 await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
                 for (let routeIndex = 0; routeIndex < batch.length; routeIndex++) {

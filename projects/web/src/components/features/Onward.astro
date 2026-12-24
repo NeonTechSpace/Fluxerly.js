@@ -1,0 +1,231 @@
+---
+// The way onward: The next page's opening, already lit and with its object, as one large link. The other related pages, the
+// Playground and the docs follow as plain lines
+import { ArrowRightIcon } from "../../lib/icons-ssr"
+import { iconSrc } from "../../lib/art"
+import { featurePages, links, type FeatureSlug } from "../../lib/links"
+import { cues, lights, objectOf, related } from "./chapters"
+
+interface Props {
+    current: FeatureSlug
+}
+
+const { current } = Astro.props
+const pageOf = (slug: FeatureSlug) => featurePages.find((entry) => entry.slug === slug)!
+const [first, ...rest] = related[current]
+const next = pageOf(first)
+const others = [
+    ...rest.map((slug) => ({ href: `/${slug}/`, title: pageOf(slug).title as string, cue: cues[slug] })),
+    { href: links.playground, title: "Try the Playground", cue: "Run starter bots in your browser" },
+    { href: links.docs, title: "Read the Docs", cue: "Task guides and API reference" },
+]
+---
+
+<section class="onward" id="next" aria-labelledby="next-title" data-accent={next.accent} data-light={lights[first]} data-tint={lights[first]}>
+    <h2 class="next-label section-title" id="next-title">Next</h2>
+    <a class="next-link chapter" href={`/${first}/`}>
+        <span class="next-title">{next.title}</span>
+        <span class="next-summary">{cues[first]}</span>
+        <span class="go"><ArrowRightIcon size={34} weight="bold" aria-hidden="true" /></span>
+        <img class="next-object" src={iconSrc(objectOf(first), 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+    </a>
+    <ul class="others">
+        {others.map((entry) => (
+            <li>
+                <a class="next-link other" href={entry.href}>
+                    <span class="next-title">{entry.title}</span>
+                    <span class="next-summary">{entry.cue}</span>
+                </a>
+            </li>
+        ))}
+    </ul>
+</section>
+
+<style>
+    .onward {
+        --tint: 70 170 239;
+
+        isolation: isolate;
+        padding-inline: var(--frame-inline);
+    }
+
+    .onward[data-tint="violet"] {
+        --tint: 128 92 246;
+    }
+
+    .onward[data-tint="teal"] {
+        --tint: 34 176 190;
+    }
+
+    .onward[data-tint="gold"] {
+        --tint: 222 160 74;
+    }
+
+    .onward::before {
+        content: "";
+        position: absolute;
+        inset: calc(-20 * var(--h)) 0 -160px;
+        z-index: -2;
+        pointer-events: none;
+        background: radial-gradient(56% 58% at 78% 46%, rgb(var(--tint) / 0.4), rgb(var(--tint) / 0.1) 48%, transparent 72%);
+        mask-image: linear-gradient(to bottom, transparent, #000 calc(26 * var(--h)), #000 calc(100% - 160px), transparent);
+    }
+
+    .next-label {
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        letter-spacing: var(--tracking-snug);
+        color: var(--accent);
+    }
+
+    .chapter {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        padding-block: 12px clamp(40px, calc(8 * var(--h)), 88px);
+        color: var(--color-ink);
+        text-decoration: none;
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+    }
+
+    .chapter .next-title {
+        max-width: 11em;
+        font-size: var(--type-poster);
+        font-weight: var(--weight-poster);
+        line-height: 0.94;
+        letter-spacing: var(--tracking-poster);
+        text-wrap: balance;
+    }
+
+    .chapter .next-summary {
+        margin-top: clamp(18px, calc(3 * var(--h)), 34px);
+        font-size: var(--type-statement);
+        font-weight: var(--weight-medium);
+        line-height: 1.24;
+        letter-spacing: var(--tracking-tight);
+        color: var(--color-ink-soft);
+    }
+
+    .go {
+        display: grid;
+        place-items: center;
+        width: 84px;
+        height: 84px;
+        margin-top: clamp(22px, calc(4 * var(--h)), 44px);
+        color: var(--color-night);
+        background: var(--accent);
+        border-radius: 50%;
+        transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    .next-object {
+        --object: min(calc(82 * var(--w)), 440px);
+
+        z-index: -1;
+        align-self: flex-end;
+        width: var(--object);
+        max-width: none;
+        /* The files are as wide or as tall as their paint, and the page counts with squares */
+        height: var(--object);
+        object-fit: contain;
+        margin: -40px calc(-9 * var(--w)) 0 0;
+        transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    @media (hover: hover) {
+        :global(html:not([data-still])) .chapter:hover .go {
+            transform: translateX(14px) scale(1.06);
+        }
+
+        :global(html:not([data-still])) .chapter:hover .next-object {
+            transform: translateY(-12px) rotate(-4deg) scale(1.03);
+        }
+    }
+
+    :global(html[data-still]) :is(.go, .next-object, .other) {
+        transition: none;
+    }
+
+    .others {
+        display: grid;
+        gap: 6px 40px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .other {
+        display: grid;
+        gap: 2px;
+        align-content: center;
+        min-height: 68px;
+        padding-block: 8px;
+        color: inherit;
+        text-decoration: none;
+        transition: color var(--speed-fast) var(--ease-out);
+    }
+
+    .other .next-title {
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        line-height: 1.25;
+        letter-spacing: var(--tracking-snug);
+        color: var(--color-ink);
+    }
+
+    .other .next-summary {
+        font-size: var(--type-body);
+        line-height: 1.4;
+        color: var(--color-faint);
+    }
+
+    .other:is(:hover, :focus-visible) .next-title {
+        color: var(--accent);
+    }
+
+    @media (min-width: 600px) {
+        .others {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @media (min-width: 900px) {
+        .onward {
+            display: flex;
+            flex-direction: column;
+            min-height: calc(var(--screen) - 60px);
+        }
+
+        .chapter {
+            flex: 1;
+            justify-content: center;
+        }
+
+        /* Clear of the object, whichever page it stands for */
+        .chapter .next-title {
+            max-width: 60%;
+        }
+
+        .next-object {
+            --object: min(calc(42 * var(--w)), calc(66 * var(--h)), 760px);
+
+            position: absolute;
+            top: 47%;
+            right: calc(-3 * var(--w));
+            margin: calc(var(--object) / -2) 0 0;
+        }
+
+        .others {
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 24px;
+        }
+    }
+
+    @media (min-width: 900px) and (max-width: 1199px) {
+        .others {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+    }
+</style>

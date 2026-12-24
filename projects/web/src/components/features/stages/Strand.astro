@@ -1,0 +1,76 @@
+---
+// The line of a running program between a step's code and its words, in the shape of what the step does: A scope that opens and
+// closes, a bot that keeps running, two outcomes, an inner scope, two reads at once, two services put in from outside
+interface Props {
+    shape: "scope" | "running" | "outcomes" | "inner" | "together" | "services"
+}
+
+const { shape } = Astro.props
+const lines: Record<Props["shape"], { d: string; tone?: "cyan" | "gold"; dashed?: true }[]> = {
+    scope: [{ d: "M50 0V100" }],
+    running: [{ d: "M50 0V100" }, { d: "M50 0V100", tone: "cyan", dashed: true }],
+    outcomes: [{ d: "M50 0V46" }, { d: "M50 46C50 58 18 54 18 70V100", tone: "cyan" }, { d: "M50 46C50 58 82 54 82 70V100", tone: "gold" }],
+    inner: [{ d: "M50 0V100" }, { d: "M50 16C50 26 86 20 86 34V66C86 80 50 74 50 84", tone: "cyan" }],
+    together: [{ d: "M50 0V14" }, { d: "M50 14C50 26 20 20 20 34V66C20 80 50 74 50 86", tone: "cyan" }, { d: "M50 14C50 26 80 20 80 34V66C80 80 50 74 50 86", tone: "cyan" }, { d: "M50 86V100" }],
+    services: [{ d: "M50 0V100" }, { d: "M50 34H96", tone: "cyan" }, { d: "M50 62H96", tone: "gold" }],
+}
+const knots: Record<Props["shape"], [number, number][]> = {
+    scope: [[50, 0], [50, 100]],
+    running: [[50, 0]],
+    outcomes: [[50, 46]],
+    inner: [[50, 16], [50, 84]],
+    together: [[50, 14], [50, 86]],
+    services: [[50, 34], [50, 62]],
+}
+---
+
+<span class="run">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">
+        {lines[shape].map((line) => <path d={line.d} data-tone={line.tone} data-dashed={line.dashed ? "" : undefined} />)}
+    </svg>
+    {knots[shape].map(([x, y]) => <i style={`left: ${x}%; top: ${y}%`} />)}
+</span>
+
+<style>
+    .run {
+        position: absolute;
+        inset: 0 18%;
+    }
+
+    svg {
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+        fill: none;
+    }
+
+    path {
+        stroke: var(--color-violet);
+        stroke-width: 4;
+        stroke-linecap: round;
+        vector-effect: non-scaling-stroke;
+    }
+
+    path[data-tone="cyan"] {
+        stroke: var(--color-cyan);
+    }
+
+    path[data-tone="gold"] {
+        stroke: var(--color-gold);
+    }
+
+    path[data-dashed] {
+        stroke-width: 9;
+        stroke-dasharray: 0.1 46;
+    }
+
+    i {
+        position: absolute;
+        width: 24px;
+        height: 24px;
+        margin: -12px 0 0 -12px;
+        background: var(--color-night);
+        border: 4px solid var(--color-violet);
+        border-radius: 50%;
+    }
+</style>

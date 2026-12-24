@@ -1,0 +1,53 @@
+---
+// One step of a feature page: What it does in a few passages, and the code or output it is about. A passage names its lines
+// with data-lines, such as "7-12", or "2:4-6" for the second panel, and while a visitor reads it, those lines light up, see
+// src/acts/reading.ts. The layouts differ in where the words stand to the code. In the HTML the code always follows its words
+import { ArrowRightIcon } from "../../lib/icons-ssr"
+import type { IconName } from "../../lib/art"
+import Companion from "../sections/Companion.astro"
+import type { Light } from "./chapters"
+
+interface Props {
+    id: string
+    title: string
+    accent: "cyan" | "violet"
+    light: Light
+    /**
+     * walk: Words left, code beside them. bench: The other way around. strip: Code across the screen, one passage over it and one
+     * under it. tape: A column of output with notes in both margins. prompt: The command first, at the size of a title.
+     * unit: A slab that stacks on the last one. layer: Words over code beside the page's object. fiber: A line of the
+     * program between code and words
+     */
+    layout: "walk" | "bench" | "strip" | "tape" | "prompt" | "unit" | "layer" | "fiber"
+    // The place in an order that matters, such as a setup
+    number?: number
+    guide: string
+    guideLabel: string
+    // A painted object of the step's own
+    icon?: IconName
+    iconAlt?: string
+}
+
+const { id, title, accent, light, layout, number, guide, guideLabel, icon, iconAlt = "" } = Astro.props
+---
+
+<section class="step" {id} aria-labelledby={`${id}-title`} data-accent={accent} data-light={light} data-layout={layout} data-act="reading" data-act-media="(min-width: 900px)">
+    <div class="plate">
+        <div class="words" data-holds>
+            <h2 class="section-title step-title" id={`${id}-title`} data-number={number}>{title}</h2>
+            <div class="passages">
+                <slot name="text" />
+                {Astro.slots.has("point") && <p class="point"><slot name="point" /></p>}
+            </div>
+            <a class="prose-link go-link deeper" href={guide}>
+                {guideLabel}
+                <ArrowRightIcon size={18} weight="bold" aria-hidden="true" />
+            </a>
+            {icon && <div class="keeps"><Companion name={icon} alt={iconAlt} size={420} /></div>}
+        </div>
+        {layout === "fiber" && <div class="strand" aria-hidden="true"><slot name="strand" /></div>}
+        <div class="shown" data-holds>
+            <slot />
+        </div>
+    </div>
+</section>

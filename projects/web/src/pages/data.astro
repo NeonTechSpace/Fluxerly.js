@@ -1,7 +1,11 @@
 ---
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import Fetches from "../components/features/stages/Fetches.astro"
+import Tower from "../components/features/stages/Tower.astro"
+import Step from "../components/features/Step.astro"
 import { guide } from "../lib/links"
 import iterateHistory from "../components/features/snippets/iterate-history.ts.txt?raw"
 import searchIndex from "../components/features/snippets/search-index.ts.txt?raw"
@@ -12,56 +16,73 @@ import confirmReaction from "../components/features/snippets/confirm-reaction.ts
 import skippedEvents from "../components/features/snippets/skipped-events.ts.txt?raw"
 
 const accent = "violet"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos.data.title,
+    history: "Find a Recent Message",
+    cache: "Set Cache Limits",
+    "get-fetch": "Choose When to Fetch",
+    collect: "Ask, Then Collect the Answer",
+    rejected: "Invalid Events Are Logged and Skipped",
+}
 ---
 
-<FeaturePage slug="data" companion="data-database" companionAlt="A database of stacked glass discs holding starry water">
-    <Fragment slot="title"><span class="hi">Read and Cache</span> Messages</Fragment>
+<FeaturePage slug="data" companionAlt="A database of stacked glass discs holding starry water" {stops} cue="try-it">
+    <Fragment slot="title"><span class="line hi">Read and</span> <span class="line hi">Cache</span> <span class="line">Messages</span></Fragment>
 
-    <Scene id="history" step={1} side="left" {accent} guide={guide("history-and-cache", "scan-for-one-message")} guideLabel="History in the Docs">
-        <Fragment slot="title">Find a Recent Message</Fragment>
+    <FeatureDemo slug="data" {accent} light="teal" act="fetches">
+        <Fetches slot="stage" />
+        <div class="moving-only" slot="hands" role="group" aria-label="Callers at the Same Moment">
+            <button class="act-button" type="button" data-callers="1" aria-pressed="false">1 Caller</button>
+            <button class="act-button" type="button" data-callers="5" aria-pressed="true">5 Callers</button>
+            <button class="act-button" type="button" data-callers="20" aria-pressed="false">20 Callers</button>
+            <button class="act-button" type="button" data-main data-read>Read Again</button>
+            <p class="told" role="status" data-told>5 callers at the same moment, 0 requests</p>
+        </div>
+    </FeatureDemo>
+
+    <Tower>
+    <Step id="history" title={stops.history} layout="layer" light="teal" {accent} guide={guide("history-and-cache", "scan-for-one-message")} guideLabel="History in the Docs">
         <Fragment slot="text">
-            <p>Scan channel history with <code class="inline-code">iterateHistory</code> without connecting to the gateway. The loop reads newest first and requests another page only if it still needs messages within <code class="inline-code">maxItems</code></p>
-            <p>For a text match, use <code class="inline-code">messages.search</code>. A result with <code class="inline-code">indexing: true</code> means the search is still pending. The example returns <code class="inline-code">undefined</code> so the caller can try again later</p>
+            <p data-lines="1:8-11">Scan channel history with <code class="inline-code">iterateHistory</code> without connecting to the gateway. The loop reads newest first and requests another page only if it still needs messages within <code class="inline-code">maxItems</code></p>
+            <p data-lines="2:4-7">For a text match, use <code class="inline-code">messages.search</code>. A result with <code class="inline-code">indexing: true</code> means the search is still pending. The example returns <code class="inline-code">undefined</code> so the caller can try again later</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Scan recent messages for one that matches" code={iterateHistory} />
         <CodePanel file="TypeScript" label="Search the message index" code={searchIndex} />
-    </Scene>
+    </Step>
 
-    <Scene id="cache" icon="cache-disc" iconAlt="A stack of cached discs" step={2} side="right" {accent} guide={guide("configuration", "cache")} guideLabel="Cache Settings in the Docs">
-        <Fragment slot="title">Set Cache Limits</Fragment>
+    <Step id="cache" title={stops.cache} layout="layer" light="violet" {accent} icon="cache-disc" iconAlt="A stack of cached discs" guide={guide("configuration", "cache")} guideLabel="Cache Settings in the Docs">
         <Fragment slot="text">
-            <p>Caching is off by default. This client keeps messages for up to a minute and limits their total count and size. For channels, the <code class="inline-code">maxAgeMs</code> function returns <code class="inline-code">null</code> for no age limit or <code class="inline-code">0</code> to skip a channel</p>
-            <p>A gateway disconnect can hide edits and deletions. Fluxerly clears affected messages even if the session resumes</p>
+            <p data-lines="9-10">Caching is off by default. This client keeps messages for up to a minute and limits their total count and size. For channels, the <code class="inline-code">maxAgeMs</code> function returns <code class="inline-code">null</code> for no age limit or <code class="inline-code">0</code> to skip a channel</p>
+            <p data-lines="10">A gateway disconnect can hide edits and deletions. Fluxerly clears affected messages even if the session resumes</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A client with bounded caches" code={cacheSettings} />
-    </Scene>
+    </Step>
 
-    <Scene id="get-fetch" step={3} side="left" {accent} guide={guide("history-and-cache", "use-the-cache-then-fetch-if-needed")} guideLabel="Use the Cache, Then Fetch">
-        <Fragment slot="title">Choose When to Fetch</Fragment>
+    <Step id="get-fetch" title={stops["get-fetch"]} layout="layer" light="cyan" {accent} guide={guide("history-and-cache", "use-the-cache-then-fetch-if-needed")} guideLabel="Use the Cache, Then Fetch">
         <Fragment slot="text">
-            <p>For an immediate lookup, <code class="inline-code">messages.get</code> returns the cached copy or <code class="inline-code">undefined</code>. To check for edits, <code class="inline-code">messages.fetch</code> asks Fluxer even when a copy exists</p>
-            <p>The example fetches only on a cache miss. The built-in <code class="inline-code">messages.getOrFetch</code> also shares one request when several callers miss the same message at once</p>
+            <p data-lines="4-7">For an immediate lookup, <code class="inline-code">messages.get</code> returns the cached copy or <code class="inline-code">undefined</code>. To check for edits, <code class="inline-code">messages.fetch</code> asks Fluxer even when a copy exists</p>
+            <p data-lines="5,7">The example fetches only on a cache miss. The built-in <code class="inline-code">messages.getOrFetch</code> also shares one request when several callers miss the same message at once</p>
+            <p class="point" data-lines="4-5">A cached copy can be out of date before it expires</p>
         </Fragment>
-        <Fragment slot="point">A cached copy can be out of date before it expires</Fragment>
         <CodePanel file="TypeScript" label="Read the cached copy, or fetch it" code={cachedOrFetch} />
-    </Scene>
+    </Step>
 
-    <Scene id="collect" step={4} side="right" {accent} guide={guide("events-and-collectors", "ask-a-question-without-missing-a-fast-reply")} guideLabel="Events and Collectors">
-        <Fragment slot="title">Ask, Then Collect the Answer</Fragment>
+    <Step id="collect" title={stops.collect} layout="layer" light="teal" {accent} guide={guide("events-and-collectors", "ask-a-question-without-missing-a-fast-reply")} guideLabel="Events and Collectors">
         <Fragment slot="text">
-            <p>Open a collector before sending a question so even a fast reply can reach it. Filter by user and stop after one message or reaction</p>
-            <p>A timeout can leave the collection empty. Losing the gateway fails the collection because the bot may have missed a reply. The <code class="inline-code">finally</code> block closes the collector even if the question fails to send</p>
+            <p data-lines="1:4-10,2:4-9">Open a collector before sending a question so even a fast reply can reach it. Filter by user and stop after one message or reaction</p>
+            <p data-lines="1:12-17">A timeout can leave the collection empty. Losing the gateway fails the collection because the bot may have missed a reply. The <code class="inline-code">finally</code> block closes the collector even if the question fails to send</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect one reply" code={askName} />
         <CodePanel file="TypeScript" label="Wait for a confirmation reaction" code={confirmReaction} />
-    </Scene>
+    </Step>
 
-    <Scene id="rejected" step={5} side="left" {accent} guide={guide("reliability", "limits-and-retry-rules")} guideLabel="Limits and Retry Rules">
-        <Fragment slot="title">Invalid Events Are Logged and Skipped</Fragment>
+    <Step id="rejected" title={stops.rejected} layout="layer" light="gold" {accent} guide={guide("reliability", "limits-and-retry-rules")} guideLabel="Limits and Retry Rules">
         <Fragment slot="text">
-            <p>When a known event fails validation, Fluxerly skips it by default and clears cache entries it could have changed. The <code class="inline-code">gateway.dispatchRejected</code> log names the event and the invalid field when available</p>
-            <p>For a bot that must stop on a malformed event, set <code class="inline-code">gateway.onMalformedDispatch</code> to <code class="inline-code">"terminate"</code></p>
+            <p data-lines="3-5">When a known event fails validation, Fluxerly skips it by default and clears cache entries it could have changed. The <code class="inline-code">gateway.dispatchRejected</code> log names the event and the invalid field when available</p>
+            <p data-lines="7">For a bot that must stop on a malformed event, set <code class="inline-code">gateway.onMalformedDispatch</code> to <code class="inline-code">"terminate"</code></p>
         </Fragment>
         <CodePanel file="TypeScript" label="Count the skipped gateway events" code={skippedEvents} />
-    </Scene>
+    </Step>
+    </Tower>
 </FeaturePage>

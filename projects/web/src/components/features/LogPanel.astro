@@ -105,14 +105,14 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
 }
 ---
 
-<figure class="log-panel glass">
+<figure class="log-panel window" data-panel>
     <figcaption class="bar"><span class="file">{caption}</span></figcaption>
     <div class="records" tabindex="0" role="group" aria-label={label}>
         {
             entries.map((entry) => (
                 <div class="rec">
                     {entry.level && (
-                        <p class:list={["rec-head", !entry.category && "rec-head-check"]}>
+                        <p data-line class:list={["rec-head", !entry.category && "rec-head-check"]}>
                             <span class={`lvl lvl-${entry.levelTone ?? entry.level.toLowerCase()}`}>{entry.level}</span>
                             {entry.category && <span class="cat">{entry.category}</span>}
                             <span class="rec-code">
@@ -123,9 +123,9 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
                         </p>
                     )}
                     <div class:list={["rec-body", !entry.level && "rec-body-plain"]}>
-                        {entry.message && <p class="msg">{entry.message}</p>}
+                        {entry.message && <p class="msg" data-line>{entry.message}</p>}
                         {entry.fields.length > 0 && (
-                            <p class="fields">
+                            <p class="fields" data-line>
                                 {entry.fields.map((field) => (
                                     <span class="kv">
                                         <span class="key">{field.key}=</span>
@@ -138,18 +138,18 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
                             <div class="nest">
                                 {entry.nested.map((line) =>
                                     line.kind === "error" ? (
-                                        <p class="n-error">
+                                        <p class="n-error" data-line>
                                             <span class="n-name">{line.name}</span>
                                             {line.code && <span class="rec-code"> [<Fragment set:html={seams(line.code)} />]</span>}
                                             <span class="n-text">: {line.text}</span>
                                         </p>
                                     ) : line.kind === "hint" ? (
-                                        <p class="n-hint">
+                                        <p class="n-hint" data-line>
                                             <span class="n-label">{line.label}</span>
                                             {line.text}
                                         </p>
                                     ) : line.kind === "details" ? (
-                                        <p class="fields n-details">
+                                        <p class="fields n-details" data-line>
                                             <span class="n-label">Details</span>
                                             {line.fields.map((field) => (
                                                 <span class="kv">
@@ -159,7 +159,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
                                             ))}
                                         </p>
                                     ) : (
-                                        <p class={`n-${line.kind}`}>{line.text}</p>
+                                        <p class={`n-${line.kind}`} data-line>{line.text}</p>
                                     ),
                                 )}
                             </div>
@@ -181,15 +181,14 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     .bar {
         display: flex;
         align-items: center;
-        min-height: 47px;
-        padding: 0 22px;
-        border-bottom: 1px solid rgb(160 190 255 / 0.12);
+        min-height: 48px;
+        padding: 6px 24px 0;
     }
 
     .file {
         font-family: var(--font-mono);
         font-size: var(--type-small);
-        color: var(--color-muted);
+        color: var(--color-faint);
     }
 
     /* The level and the category are fixed columns, so they read down the panel like a gutter, and everything else
@@ -198,7 +197,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
         --level: 6ch;
         --category: 11ch;
 
-        padding: 8px 22px 12px;
+        padding: 4px 24px 18px;
         font-family: var(--font-mono);
         font-size: var(--type-small);
         line-height: 1.6;
@@ -215,7 +214,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     }
 
     .rec + .rec {
-        border-top: 1px solid rgb(160 190 255 / 0.16);
+        border-top: 1px solid rgb(160 190 255 / 0.1);
     }
 
     .rec p {

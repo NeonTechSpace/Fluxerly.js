@@ -1,0 +1,700 @@
+/* The steps of the feature pages. Every step has the same parts, in the same order in the HTML: words, the code they are
+   about and a way deeper. The layouts below only differ in where these stand, so ten pages don't read as one template.
+   Openings, models and the way onward keep their styles in src/components/features */
+
+/* One hundredth of the screen's width and height in the page's own pixels. Wide and upright screens zoom the page, and a zoom
+   multiplies vw and svh as well, so 60vw would be most of an upright 4K screen. The type sizes that hang on them follow */
+:is(.opening, .feature-demo, .line, .limit, .step, .rack, .tower, .onward) {
+    --w: calc(1vw / var(--page-zoom, 1));
+    --h: calc(1svh / var(--page-zoom, 1));
+    --type-statement: clamp(24px, min(2.7 * var(--w), 4.8 * var(--h)), 44px);
+    --type-scene: clamp(40px, min(6.2 * var(--w), 11.5 * var(--h)), 112px);
+    --type-poster: clamp(48px, min(8.6 * var(--w), 15 * var(--h)), 156px);
+}
+
+.step {
+    --step-title: clamp(36px, min(calc(4.5 * var(--w)), calc(8.4 * var(--h))), 84px);
+    --passage: clamp(19px, min(calc(1.5 * var(--w)), calc(2.8 * var(--h))), 25px);
+    --side: clamp(28px, calc(5 * var(--w)), 104px);
+
+    padding-inline: var(--frame-inline);
+}
+
+.step + .step {
+    margin-top: clamp(96px, calc(15 * var(--h)), 190px);
+}
+
+.step .plate {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 26px;
+}
+
+.step-title.section-title {
+    max-width: 13em;
+    font-size: var(--step-title);
+    font-weight: var(--weight-poster);
+    line-height: 0.98;
+    letter-spacing: var(--tracking-poster);
+}
+
+/* The number of a step whose order matters. It is drawn, so the heading keeps its words alone */
+.step-title[data-number]::before {
+    content: attr(data-number) / "";
+    display: block;
+    margin-bottom: 0.08em;
+    font-size: 1.9em;
+    line-height: 0.9;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+.step .passages > * {
+    max-width: 38ch;
+    margin: 22px 0 0;
+    font-size: var(--passage);
+    line-height: 1.5;
+    color: var(--color-muted);
+    text-wrap: pretty;
+}
+
+.step .passages > .point {
+    font-weight: var(--weight-medium);
+    line-height: 1.4;
+    color: color-mix(in srgb, var(--accent) 55%, white);
+}
+
+.step .shown {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    align-content: start;
+    min-width: 0;
+    container-type: inline-size;
+}
+
+.step .shown .code {
+    font-size: clamp(15px, min(calc(1.12 * var(--w)), calc(1.9 * var(--h))), 17px);
+    line-height: 1.65;
+}
+
+.step .deeper {
+    margin-top: 18px;
+    min-height: 44px;
+    font-size: var(--type-lead);
+}
+
+.step .keeps {
+    --keep: 220px;
+
+    margin-top: 28px;
+    pointer-events: none;
+}
+
+.step .keeps .companion,
+.step .keeps .companion .whole {
+    --shown: var(--keep);
+
+    width: var(--keep);
+    height: var(--keep);
+    max-width: none;
+}
+
+/* Commands stand on their own line, large enough to read from the other end of a desk */
+.step .cmd-chip {
+    justify-self: start;
+    min-height: 56px;
+    padding: 12px 8px 12px 20px;
+    background: rgb(160 190 255 / 0.09);
+    border-color: transparent;
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: none;
+}
+
+.step .cmd-chip code {
+    font-size: clamp(15px, calc(1.2 * var(--w)), 18px);
+}
+
+.step .cmd-chip .copy-button {
+    width: 44px;
+    height: 44px;
+    margin-block: -12px;
+}
+
+@container (max-width: 700px) {
+    .step .cmd-chip code {
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+}
+
+/* What a passage is about. The other lines step back a little and stay readable */
+.step .ln,
+.step [data-line] {
+    transition: opacity var(--speed-slow) var(--ease-out);
+}
+
+@media (min-width: 900px) {
+    .step[data-reading] :is(.ln, [data-line]):not([data-lit]) {
+        opacity: 0.74;
+    }
+
+    .step[data-reading] .ln[data-lit] {
+        background: linear-gradient(90deg, var(--accent) 3px, color-mix(in srgb, var(--accent) 15%, transparent) 3px, transparent 94%);
+    }
+
+    .step .passages > [data-lines] {
+        transition: color var(--speed-slow) var(--ease-out);
+    }
+
+    .step[data-reading] .passages > [data-now] {
+        color: var(--color-ink);
+    }
+}
+
+html[data-still] .step :is(.ln, [data-line], .passages > *) {
+    transition: none;
+}
+
+/* A path through an app's menus, or a list of names in an order that matters */
+.step .path {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 0;
+    align-items: center;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.step .path li {
+    display: flex;
+    align-items: center;
+    font-size: clamp(21px, min(calc(1.72 * var(--w)), calc(3.4 * var(--h))), 32px);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-snug);
+    color: var(--color-ink);
+}
+
+.step .path li:not(:last-child)::after {
+    content: "";
+    width: 9px;
+    height: 9px;
+    margin-inline: 14px 18px;
+    border: solid var(--accent);
+    border-width: 2.5px 2.5px 0 0;
+    rotate: 45deg;
+}
+
+.step .path li:last-child {
+    color: var(--accent);
+}
+
+.step .path[data-kind="set"] {
+    gap: 10px;
+}
+
+.step .path[data-kind="set"] li {
+    padding: 0.45em 0.9em;
+    font-family: var(--font-mono);
+    font-size: clamp(17px, min(calc(1.6 * var(--w)), calc(3.2 * var(--h))), 27px);
+    letter-spacing: 0;
+    color: var(--color-ink);
+    background: rgb(160 190 255 / 0.1);
+    border-radius: var(--corner-round);
+}
+
+.step .path[data-kind="set"] li::after {
+    display: none;
+}
+
+/* Two short files side by side where both show their lines whole */
+.step .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+}
+
+@container (min-width: 680px) {
+    .step .pair {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+    }
+}
+
+@media (min-width: 900px) {
+    /* Both columns hold still at the top while the other one passes. A column taller than the screen has shown its last line
+       before it stops, which the act measures as --rest */
+    @media (scripting: enabled) {
+        html:not([data-still]) .step[data-layout="unit"] .words,
+        html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) :is(.words, .shown) {
+            position: sticky;
+            top: var(--rest, 96px);
+        }
+
+        html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > * {
+            margin: 0;
+            padding-block: calc(13 * var(--h));
+        }
+
+        /* A step that shows a short list instead of code has no long way to go */
+        html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]):has(.path) .passages > * {
+            padding-block: calc(5 * var(--h));
+        }
+
+        html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > :first-child {
+            padding-top: calc(9 * var(--h));
+        }
+
+        html:not([data-still]) .step:is([data-layout="walk"], [data-layout="bench"], [data-layout="fiber"]) .passages > :last-child {
+            padding-bottom: calc(9 * var(--h));
+        }
+    }
+
+    /* walk and bench: Words beside code, the code the larger half */
+    .step:is([data-layout="walk"], [data-layout="bench"]) .plate {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        column-gap: var(--side);
+        align-items: start;
+    }
+
+    .step[data-layout="bench"] .plate {
+        grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
+
+    .step[data-layout="bench"] .words {
+        grid-column: 2;
+        grid-row: 1;
+    }
+
+    .step[data-layout="bench"] .shown {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .step:is([data-layout="walk"], [data-layout="bench"]) .keeps {
+        --keep: min(calc(24 * var(--w)), 340px);
+    }
+
+    /* strip: A title across the screen, one passage over the code on the left, one under it on the right */
+    .step[data-layout="strip"] {
+        --step-title: clamp(44px, min(calc(6.4 * var(--w)), calc(11.5 * var(--h))), 118px);
+    }
+
+    .step[data-layout="strip"] .plate {
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: clamp(28px, calc(5 * var(--h)), 56px) var(--page-gutter);
+    }
+
+    .step[data-layout="strip"] .words,
+    .step[data-layout="strip"] .passages {
+        display: contents;
+    }
+
+    .step[data-layout="strip"] .step-title {
+        grid-column: 1 / span 10;
+    }
+
+    .step[data-layout="strip"] .passages > * {
+        max-width: 44ch;
+        margin: 0;
+    }
+
+    .step[data-layout="strip"] .passages > :nth-child(1) {
+        grid-column: 1 / span 6;
+        grid-row: 2;
+    }
+
+    .step[data-layout="strip"] .shown {
+        grid-column: 3 / -1;
+        grid-row: 3;
+    }
+
+    .step[data-layout="strip"] .passages > :nth-child(2) {
+        grid-column: 7 / -1;
+        grid-row: 4;
+    }
+
+    .step[data-layout="strip"] .passages > :nth-child(3) {
+        grid-column: 7 / -1;
+        grid-row: 5;
+    }
+
+    .step[data-layout="strip"] .deeper {
+        grid-column: 3 / span 4;
+        grid-row: 4;
+        align-self: start;
+        justify-self: start;
+        margin: 0;
+    }
+
+    .step[data-layout="strip"] .keeps {
+        --keep: min(calc(27 * var(--w)), 400px);
+
+        grid-column: 9 / -1;
+        grid-row: 1 / span 2;
+        align-self: end;
+        justify-self: end;
+        margin: 0 0 calc(-4 * var(--w));
+    }
+
+    .step[data-layout="strip"] .shown .code {
+        font-size: clamp(15px, min(calc(1.3 * var(--w)), calc(2.2 * var(--h))), 20px);
+    }
+
+    /* tape: One sheet down the middle and notes in both margins, each level with what it is about */
+    .step[data-layout="tape"] .plate {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 6.4fr) minmax(0, 3fr);
+        gap: clamp(28px, calc(5 * var(--h)), 52px) clamp(24px, calc(3 * var(--w)), 60px);
+    }
+
+    .step[data-layout="tape"] .words,
+    .step[data-layout="tape"] .passages {
+        display: contents;
+    }
+
+    .step[data-layout="tape"] .step-title {
+        grid-column: 1 / -1;
+        justify-self: center;
+        text-align: center;
+    }
+
+    .step[data-layout="tape"] .passages > * {
+        margin: 0;
+        font-size: clamp(17px, min(calc(1.3 * var(--w)), calc(2.5 * var(--h))), 21px);
+    }
+
+    .step[data-layout="tape"] .passages > :nth-child(1) {
+        grid-column: 1;
+        grid-row: 2;
+        align-self: start;
+        padding-top: 48px;
+        text-align: right;
+        text-wrap: balance;
+    }
+
+    .step[data-layout="tape"] .passages > :nth-child(2) {
+        grid-column: 3;
+        grid-row: 2;
+        align-self: end;
+        padding-bottom: 28px;
+    }
+
+    .step[data-layout="tape"] .shown {
+        grid-column: 2;
+        grid-row: 2;
+    }
+
+    .step[data-layout="tape"] .deeper {
+        grid-column: 1 / -1;
+        justify-self: center;
+        margin: 0;
+    }
+
+    /* prompt: The command is the largest thing of the step, words and output share the row under it */
+    .step[data-layout="prompt"] .plate {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        gap: clamp(26px, calc(4 * var(--h)), 44px) var(--side);
+        align-items: start;
+    }
+
+    .step[data-layout="prompt"] .words,
+    .step[data-layout="prompt"] .shown {
+        display: contents;
+    }
+
+    .step[data-layout="prompt"] .step-title,
+    .step[data-layout="prompt"] .cmd-chip {
+        grid-column: 1 / -1;
+    }
+
+    .step[data-layout="prompt"] .step-title {
+        grid-row: 1;
+        max-width: none;
+    }
+
+    .step[data-layout="prompt"] .cmd-chip {
+        grid-row: 2;
+        justify-self: stretch;
+        min-height: 84px;
+        padding: 18px 20px 18px 26px;
+    }
+
+    .step[data-layout="prompt"] .cmd-chip code {
+        font-size: clamp(18px, min(calc(2.3 * var(--w)), calc(4.4 * var(--h))), 38px);
+        line-height: 1.35;
+        white-space: normal;
+    }
+
+    .step[data-layout="prompt"] .cmd-chip ~ .cmd-chip {
+        grid-row: 3;
+    }
+
+    .step[data-layout="prompt"] .passages {
+        grid-column: 1;
+        grid-row: 4;
+        margin-top: -22px;
+    }
+
+    .step[data-layout="prompt"] :is(.code-panel, .log-panel) {
+        grid-column: 2;
+        grid-row: 4 / span 2;
+    }
+
+    .step[data-layout="prompt"] .deeper {
+        grid-column: 1;
+        grid-row: 5;
+        justify-self: start;
+        margin: 0;
+    }
+
+    .step[data-layout="prompt"]:not(:has(.code-panel, .log-panel)) .passages {
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: subgrid;
+    }
+
+    /* unit: A slab as wide as the screen. The next one slides over it, so the page piles up like a rack */
+    .step[data-layout="unit"] {
+        --side: clamp(28px, calc(4 * var(--w)), 80px);
+    }
+
+    .step[data-layout="unit"] .plate {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        gap: 10px var(--side);
+        align-items: start;
+        padding: clamp(28px, calc(4 * var(--w)), 64px);
+        background: linear-gradient(180deg, #0d1131, #070a26 60%);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+        box-shadow:
+            inset 0 2px 0 rgb(160 215 255 / 0.3),
+            0 -30px 80px -20px rgb(2 3 15 / 0.9);
+    }
+
+    .step[data-layout="unit"] .shown {
+        grid-column: 2;
+    }
+
+    .step[data-layout="unit"] :is(.code-panel, .log-panel) {
+        background: #04051a;
+        box-shadow: none;
+    }
+
+    .step[data-layout="unit"] .keeps {
+        --keep: min(calc(19 * var(--w)), 270px);
+    }
+
+    @media (min-height: 560px) and (scripting: enabled) {
+        html:not([data-still]) .step[data-layout="unit"] {
+            position: sticky;
+            top: var(--stop, 72px);
+        }
+
+        html:not([data-still]) .step[data-layout="unit"] .plate {
+            min-height: calc(var(--screen) - 72px - 24px);
+            align-content: center;
+        }
+
+        html:not([data-still]) .step[data-layout="unit"] + .step {
+            margin-top: calc(22 * var(--h));
+        }
+    }
+
+    /* layer: The page's object stands beside the steps, words over code */
+    .step[data-layout="layer"] .plate {
+        margin-left: 36%;
+    }
+
+    .step[data-layout="layer"] .passages {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0 clamp(24px, calc(3 * var(--w)), 56px);
+    }
+
+    .step[data-layout="layer"] .keeps {
+        --keep: min(calc(13 * var(--w)), 200px);
+
+        position: absolute;
+        top: calc(var(--keep) * -0.74);
+        right: 0;
+        margin: 0;
+    }
+
+    .step[data-layout="layer"] .passages > .point {
+        grid-column: 1 / -1;
+    }
+
+    /* fiber: Code, a strand of the running program, words */
+    .step[data-layout="fiber"] .plate {
+        grid-template-columns: minmax(0, 6.6fr) clamp(56px, calc(8 * var(--w)), 150px) minmax(0, 4.6fr);
+        column-gap: 0;
+        align-items: start;
+    }
+
+    .step[data-layout="fiber"] .shown {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .step[data-layout="fiber"] .strand {
+        position: relative;
+        grid-column: 2;
+        grid-row: 1;
+        align-self: stretch;
+    }
+
+    .step[data-layout="fiber"] .words {
+        grid-column: 3;
+        grid-row: 1;
+    }
+}
+
+/* The strand is for the wide layout. Beside a phone's column it would only be a line */
+@media (max-width: 899px) {
+    .step .strand {
+        display: none;
+    }
+
+    .step .keeps {
+        margin-top: -12px;
+    }
+}
+
+@media (max-width: 599px) {
+    .step .code-panel,
+    .step .log-panel {
+        margin-inline: -8px;
+    }
+
+    .step .cmd-chip {
+        justify-self: stretch;
+        justify-content: space-between;
+    }
+
+    .step .path:not([data-kind]) {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .step .path:not([data-kind]) li:not(:last-child)::after {
+        rotate: 135deg;
+        margin: 0 0 6px 16px;
+    }
+}
+
+/* The pictures of a model. What belongs to a pair of choices names it as first/second and shows with it, so every state is
+   there before any script and in the Still mode */
+.feature-demo [data-when] {
+    visibility: hidden;
+}
+
+.feature-demo:has([name="first"][value="0"]:checked):has([name="second"][value="0"]:checked) [data-when~="0/0"],
+.feature-demo:has([name="first"][value="0"]:checked):has([name="second"][value="1"]:checked) [data-when~="0/1"],
+.feature-demo:has([name="first"][value="0"]:checked):has([name="second"][value="2"]:checked) [data-when~="0/2"],
+.feature-demo:has([name="first"][value="1"]:checked):has([name="second"][value="0"]:checked) [data-when~="1/0"],
+.feature-demo:has([name="first"][value="1"]:checked):has([name="second"][value="1"]:checked) [data-when~="1/1"],
+.feature-demo:has([name="first"][value="1"]:checked):has([name="second"][value="2"]:checked) [data-when~="1/2"],
+.feature-demo:has([name="first"][value="2"]:checked):has([name="second"][value="0"]:checked) [data-when~="2/0"],
+.feature-demo:has([name="first"][value="2"]:checked):has([name="second"][value="1"]:checked) [data-when~="2/1"],
+.feature-demo:has([name="first"][value="2"]:checked):has([name="second"][value="2"]:checked) [data-when~="2/2"] {
+    visibility: visible;
+}
+
+/* Controls of what moves. The Still mode and a page without script don't show buttons that would do nothing */
+.moving-only {
+    display: none;
+}
+
+@media (scripting: enabled) {
+    html:not([data-still]) .moving-only {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+    }
+}
+
+.act-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: 8px 24px;
+    font-size: var(--type-lead);
+    font-weight: var(--weight-semibold);
+    color: var(--color-ink);
+    cursor: pointer;
+    background: none;
+    border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+    border-radius: var(--corner-round);
+    transition:
+        background-color var(--speed-fast) var(--ease-out),
+        border-color var(--speed-fast) var(--ease-out);
+}
+
+.act-button:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: var(--accent);
+}
+
+.act-button[data-main] {
+    color: var(--color-night);
+    background: var(--accent);
+    border-color: transparent;
+}
+
+.act-button[data-main]:hover {
+    background: color-mix(in srgb, var(--accent) 78%, white);
+}
+
+.told {
+    flex-basis: 100%;
+    max-width: 54ch;
+    margin: 4px 0 0;
+    font-size: var(--type-lead);
+    line-height: 1.45;
+    color: var(--color-ink-soft);
+    text-wrap: pretty;
+}
+
+.act-button[aria-pressed="true"] {
+    color: var(--color-ink);
+    background: color-mix(in srgb, var(--accent) 34%, transparent);
+    border-color: var(--accent);
+}
+
+.act-button:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+
+/* A quantity a visitor pulls. The words over it say what it does */
+.slider {
+    display: grid;
+    flex-basis: 100%;
+    gap: 4px;
+    font-size: var(--type-lead);
+    font-weight: var(--weight-medium);
+    color: var(--color-ink);
+}
+
+.slider input {
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--accent);
+}
+
+/* Units pile up inside their rack and leave with it */
+.rack {
+    position: relative;
+    z-index: 1;
+    margin-top: var(--scene-gap);
+}
+
+html[data-still] .act-button {
+    transition: none;
+}

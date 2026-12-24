@@ -430,10 +430,12 @@ export function registerChromeParts(ctx) {
                 }
             })
         }
-        const expectMode = (state, moving, where) => {
+        // The feature pages have no part that keeps a copy of the mode. Their acts end with it instead, which the models part and
+        // the watch over endless animations below cover, so there only a part that is still while the page moves is wrong
+        const expectMode = (state, moving, where, { copies = !/(^| )\/commands\/$/.test(where) } = {}) => {
             if (state.still === moving)
                 report(`<html> has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
-            if (state.held === moving)
+            if (state.held === moving && (moving || copies))
                 report(`a page part has the wrong mode for ${moving ? "a saved press to run" : "still"}`, where)
             if (state.checked !== moving) report(`the switch reads ${state.checked ? "on" : "off"}`, where)
             if (state.logo !== moving) report(`the logo's waves ${moving ? "stand still" : "move"}`, where)

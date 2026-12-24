@@ -1,0 +1,294 @@
+---
+// A command a visitor types, taken apart the way the router does it. The first example is in the HTML with its parts and its
+// reply. The line works in both modes, and only the Motion mode lets the parts spring
+import { offered, readLine } from "../models/command-line"
+
+interface Props {
+    id: string
+    title: string
+}
+
+const { id, title } = Astro.props
+const first = readLine(offered[0])
+---
+
+<section class="line" {id} aria-labelledby={`${id}-title`} data-accent="cyan" data-light="cyan" data-line-reader>
+    <h2 class="section-title scene-title" id={`${id}-title`}>{title}</h2>
+    <label class="typed">
+        <span class="hint">Message</span>
+        <input type="text" value={offered[0]} maxlength="60" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" enterkeyhint="done" data-typed />
+    </label>
+    <ol class="parts" aria-label="Parts of the Message" data-parts>
+        {first.parts.map((part) => (
+            <li class="part" data-kind={part.kind} data-refused={part.refused ? "" : undefined}>
+                <span class="text">{part.text || "?"}</span>
+                <span class="label">{part.label}</span>
+                {part.value && <span class="value">{part.value}</span>}
+            </li>
+        ))}
+    </ol>
+    <div class="answer" role="status" aria-atomic="true" data-answer data-outcome={first.outcome}>
+        <p class="reply"><span class="who">Bot</span> <span data-reply>{first.reply}</span></p>
+        <p class="note" data-note>{first.note}</p>
+    </div>
+    <div class="offers" role="group" aria-label="Example Messages">
+        {offered.map((message, index) => <button type="button" class="offer" data-offer={message} aria-pressed={index === 0 ? "true" : "false"}>{message}</button>)}
+    </div>
+</section>
+
+<script>
+    import { getExperience } from "../../../lib/experience"
+    import { readLine, type ReadLine } from "../models/command-line"
+
+    for (const section of document.querySelectorAll<HTMLElement>("[data-line-reader]")) {
+        const field = section.querySelector<HTMLInputElement>("[data-typed]")!
+        const list = section.querySelector<HTMLElement>("[data-parts]")!
+        const answer = section.querySelector<HTMLElement>("[data-answer]")!
+        const offers = [...section.querySelectorAll<HTMLButtonElement>("[data-offer]")]
+        const element = (className: string, text: string) => {
+            const made = document.createElement("span")
+            made.className = className
+            made.textContent = text
+            return made
+        }
+
+        const draw = async ({ parts, reply, outcome, note }: ReadLine) => {
+            const before = list.children.length
+            list.replaceChildren(
+                ...parts.map((part) => {
+                    const item = document.createElement("li")
+                    item.className = "part"
+                    item.dataset.kind = part.kind
+                    if (part.refused) item.dataset.refused = ""
+                    item.append(element("text", part.text || "?"), element("label", part.label))
+                    if (part.value) item.append(element("value", part.value))
+                    return item
+                }),
+            )
+            answer.dataset.outcome = outcome
+            answer.querySelector("[data-reply]")!.textContent = reply ?? "(silent)"
+            answer.querySelector("[data-note]")!.textContent = note
+            if (getExperience() === "still") return
+            // Only what is new springs, so typing one letter doesn't shake the whole line
+            const { animate } = await import("motion/mini")
+            const made = [...list.children].slice(before === parts.length ? -1 : 0) as HTMLElement[]
+            made.forEach((item, index) => animate(item, { transform: ["translateY(-26px) scale(0.92)", "translateY(0) scale(1)"] }, { duration: 0.5, delay: index * 0.05, ease: [0.22, 1.28, 0.36, 1] }))
+        }
+
+        const read = () => {
+            for (const offer of offers) offer.setAttribute("aria-pressed", String(offer.dataset.offer === field.value))
+            void draw(readLine(field.value))
+        }
+        field.addEventListener("input", read)
+        for (const offer of offers) {
+            offer.addEventListener("click", () => {
+                field.value = offer.dataset.offer!
+                read()
+            })
+        }
+        // A reload may bring back what was typed
+        if (field.value !== field.defaultValue) read()
+    }
+</script>
+
+<style>
+    .line {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: clamp(24px, calc(4.6 * var(--h)), 52px);
+        padding-inline: var(--frame-inline);
+    }
+
+    .typed {
+        position: relative;
+        display: block;
+    }
+
+    .hint {
+        display: block;
+        margin-bottom: 6px;
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        color: var(--color-muted);
+    }
+
+    input {
+        width: 100%;
+        min-width: 0;
+        min-height: 56px;
+        padding: 0.24em 0 0.3em;
+        font-family: var(--font-mono);
+        font-size: clamp(21px, min(calc(4.9 * var(--w)), calc(9.6 * var(--h))), 88px);
+        font-weight: var(--weight-medium);
+        line-height: 1.2;
+        letter-spacing: -0.03em;
+        color: var(--color-ink);
+        caret-color: var(--color-cyan);
+        background: none;
+        border: 0;
+        border-bottom: 3px solid rgb(70 227 239 / 0.45);
+        border-radius: 0;
+        outline: 0;
+        transition: border-color var(--speed-normal) var(--ease-out);
+    }
+
+    input:focus {
+        border-color: var(--color-cyan);
+    }
+
+    .parts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 22px clamp(18px, calc(2.6 * var(--w)), 48px);
+        min-height: 128px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .part {
+        --tone: var(--color-cyan);
+
+        display: grid;
+        grid-template-rows: auto auto auto 1fr;
+        align-content: start;
+        max-width: 100%;
+        min-width: 64px;
+    }
+
+    .part[data-kind="name"] {
+        --tone: var(--color-violet-light);
+    }
+
+    .part[data-kind="argument"] {
+        --tone: var(--color-gold);
+    }
+
+    .part[data-refused] {
+        --tone: #ff8f9c;
+    }
+
+    .text {
+        padding-bottom: 10px;
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: clamp(20px, min(calc(2.3 * var(--w)), calc(4.4 * var(--h))), 38px);
+        font-weight: var(--weight-semibold);
+        line-height: 1.15;
+        color: var(--tone);
+        border-bottom: 3px solid var(--tone);
+    }
+
+    .label {
+        margin-top: 10px;
+        font-size: var(--type-lead);
+        font-weight: var(--weight-semibold);
+        color: var(--color-ink);
+    }
+
+    .value {
+        margin-top: 2px;
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: var(--type-body);
+        color: var(--color-muted);
+    }
+
+    .answer {
+        --tone: var(--color-cyan-light);
+
+        min-height: 5.4em;
+        font-size: var(--type-lead);
+    }
+
+    .answer[data-outcome="refused"] {
+        --tone: var(--color-gold);
+    }
+
+    .answer[data-outcome="silent"] {
+        --tone: var(--color-faint);
+    }
+
+    .reply {
+        margin: 0;
+        overflow-wrap: anywhere;
+        font-size: var(--type-statement);
+        font-weight: var(--weight-semibold);
+        line-height: 1.2;
+        letter-spacing: var(--tracking-tight);
+        color: var(--tone);
+        text-wrap: balance;
+    }
+
+    .who {
+        margin-right: 0.35em;
+        color: var(--color-muted);
+    }
+
+    .note {
+        max-width: 60ch;
+        margin: 12px 0 0;
+        line-height: 1.5;
+        color: var(--color-muted);
+    }
+
+    .offers {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .offer {
+        min-height: 48px;
+        padding: 10px 20px;
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+        text-align: left;
+        color: var(--color-ink-soft);
+        cursor: pointer;
+        background: rgb(160 190 255 / 0.1);
+        border: 0;
+        border-radius: var(--corner-round);
+        transition:
+            background-color var(--speed-fast) var(--ease-out),
+            color var(--speed-fast) var(--ease-out);
+    }
+
+    .offer:hover {
+        background: rgb(160 190 255 / 0.18);
+    }
+
+    .offer[aria-pressed="true"] {
+        color: var(--color-night);
+        background: var(--color-cyan);
+    }
+
+    /* Without script the first example stands alone, with its parts and its reply */
+    @media (scripting: none) {
+        .offers {
+            display: none;
+        }
+    }
+
+    :global(html[data-still]) :is(input, .offer) {
+        transition: none;
+    }
+
+    @media (min-width: 900px) {
+        .line {
+            grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+            column-gap: clamp(28px, calc(5 * var(--w)), 96px);
+        }
+
+        .scene-title,
+        .typed,
+        .offers {
+            grid-column: 1 / -1;
+        }
+
+        .parts {
+            min-height: 148px;
+        }
+    }
+</style>

@@ -3,8 +3,11 @@ import { ArrowRightIcon } from "../lib/icons-ssr"
 import Code from "../components/docs/Code.astro"
 import CommandChip from "../components/sections/CommandChip.astro"
 import CodePanel from "../components/features/CodePanel.astro"
+import { demos } from "../components/features/demos"
+import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import Scene from "../components/features/Scene.astro"
+import Flask from "../components/features/stages/Flask.astro"
+import Step from "../components/features/Step.astro"
 import { execCommands, guide, links } from "../lib/links"
 import botOptions from "../components/features/snippets/bot-options.ts.txt?raw"
 import firstTest from "../components/features/snippets/first-test.ts.txt?raw"
@@ -15,10 +18,21 @@ import clockTest from "../components/features/snippets/clock-test.ts.txt?raw"
 import effectTest from "../components/features/snippets/effect-test.ts.txt?raw"
 
 const accent = "violet"
+// The scenes in order, for their titles and the rail
+const stops = {
+    "try-it": demos.testing.title,
+    options: "Reuse the Bot’s Commands",
+    "first-test": "Check the Reply",
+    failures: "Catch a Broken Handler",
+    respond: "Inspect a Welcome Message",
+    world: "Simulate a Community",
+    clock: "Skip a Ten-Minute Wait",
+    effect: "Test an Effect Bot",
+}
 ---
 
-<FeaturePage slug="testing" companion="testing-flask" companionAlt="A lab flask with a large checkmark on it">
-    <Fragment slot="title">Test Fluxer Bots <span class="hi">Offline</span></Fragment>
+<FeaturePage slug="testing" companionAlt="A lab flask with a large checkmark on it" {stops} cue="try-it">
+    <Fragment slot="title"><span class="first"><span class="line">Test Fluxer</span> <span class="line">Bots</span></span> <span class="last hi">Offline</span></Fragment>
     <Fragment slot="links">
         <a class="prose-link go-link" href={`${links.playground}#tickets`}>
             Test a Private Ticket
@@ -30,70 +44,70 @@ const accent = "violet"
         </a>
     </Fragment>
 
-    <Scene id="options" step={1} side="left" {accent} guide={guide("testing", "share-the-bots-options-with-its-tests")} guideLabel="Share Options with Tests">
-        <Fragment slot="title">Reuse the Bot’s Commands</Fragment>
+    <FeatureDemo slug="testing" {accent} light="teal" act="flask" layout="under">
+        <Flask slot="stage" />
+        <div class="moving-only" slot="hands">
+            <button class="act-button" type="button" data-main data-drop>Send !ping</button>
+        </div>
+    </FeatureDemo>
+
+    <Step id="options" title={stops.options} layout="bench" light="teal" {accent} guide={guide("testing", "share-the-bots-options-with-its-tests")} guideLabel="Share Options with Tests">
         <Fragment slot="text">
-            <p>A shared options file lets <code class="inline-code">runBot</code> and <code class="inline-code">createTestBot</code> run the same commands and event handlers. Here the test uses the bot’s real <code class="inline-code">!ping</code> command</p>
-            <p>The SDK includes <Code class="inline-code" text="@neontechspace/fluxerly/testing" />. The test client provides its own instance and transport, and the token can stay unset</p>
+            <p data-lines="9-12">A shared options file lets <code class="inline-code">runBot</code> and <code class="inline-code">createTestBot</code> run the same commands and event handlers. Here the test uses the bot’s real <code class="inline-code">!ping</code> command</p>
+            <p data-lines="5">The SDK includes <Code class="inline-code" text="@neontechspace/fluxerly/testing" />. The test client provides its own instance and transport, and the token can stay unset</p>
         </Fragment>
         <CodePanel file="bot-options.ts" label="The bot's options in their own module" code={botOptions} />
-    </Scene>
+    </Step>
 
-    <Scene id="first-test" step={2} side="right" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="Write a First Test">
-        <Fragment slot="title">Check the Reply</Fragment>
+    <Step id="first-test" title={stops["first-test"]} layout="bench" light="cyan" {accent} guide={guide("testing", "write-a-first-test")} guideLabel="Write a First Test">
         <Fragment slot="text">
-            <p>Once the bot is ready, <code class="inline-code">bot.say("!ping")</code> sends a message as a test user. The test checks that the channel received exactly one <code class="inline-code">Pong!</code></p>
-            <p>Only confirmed replies appear in the list. Use <code class="inline-code">bot.requests()</code> to count send attempts, including rejected requests and retries</p>
+            <p data-lines="9-11">Once the bot is ready, <code class="inline-code">bot.say("!ping")</code> sends a message as a test user. The test checks that the channel received exactly one <code class="inline-code">Pong!</code></p>
+            <p data-lines="12-15">Only confirmed replies appear in the list. Use <code class="inline-code">bot.requests()</code> to count send attempts, including rejected requests and retries</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A first test" code={firstTest} />
         <CommandChip command="node --test --test-timeout=30000 --test-force-exit" />
-    </Scene>
+    </Step>
 
-    <Scene id="failures" icon="errors-beacon" iconAlt="A beacon that lights on failure" step={3} side="left" {accent} guide={guide("testing", "what-the-test-does")} guideLabel="What the Test Does">
-        <Fragment slot="title">Catch a Broken Handler</Fragment>
+    <Step id="failures" title={stops.failures} layout="bench" light="gold" {accent} icon="errors-beacon" iconAlt="A beacon that lights on failure" guide={guide("testing", "what-the-test-does")} guideLabel="What the Test Does">
         <Fragment slot="text">
-            <p>Here <code class="inline-code">!broken</code> throws. The test checks <code class="inline-code">bot.failures()</code> for a <code class="inline-code">commands.failed</code> record. An unread failure makes the test fail at shutdown</p>
-            <p>When an <code class="inline-code">onError</code> hook handles the error, the test checks what the hook received</p>
+            <p data-lines="11-13,20-26">Here <code class="inline-code">!broken</code> throws. The test checks <code class="inline-code">bot.failures()</code> for a <code class="inline-code">commands.failed</code> record. An unread failure makes the test fail at shutdown</p>
+            <p data-lines="22">When an <code class="inline-code">onError</code> hook handles the error, the test checks what the hook received</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A test for a command that throws" code={throwingTest} />
-    </Scene>
+    </Step>
 
-    <Scene id="respond" step={4} side="right" {accent} guide={guide("testing", "test-handlers-registered-with-clienton")} guideLabel="Test client.on Handlers">
-        <Fragment slot="title">Inspect a Welcome Message</Fragment>
+    <Step id="respond" title={stops.respond} layout="bench" light="violet" {accent} guide={guide("testing", "test-handlers-registered-with-clienton")} guideLabel="Test client.on Handlers">
         <Fragment slot="text">
-            <p>This welcome handler uses <code class="inline-code">client.on</code>. The test registers it on a client from <code class="inline-code">createTestClient</code> and simulates a member joining</p>
-            <p>The <code class="inline-code">rest.respond</code> helper supplies the API response. The test waits for the request with <code class="inline-code">sent.next()</code> and checks the greeting</p>
+            <p data-lines="7-9,12,15,18">This welcome handler uses <code class="inline-code">client.on</code>. The test registers it on a client from <code class="inline-code">createTestClient</code> and simulates a member joining</p>
+            <p data-lines="14,20-21">The <code class="inline-code">rest.respond</code> helper supplies the API response. The test waits for the request with <code class="inline-code">sent.next()</code> and checks the greeting</p>
         </Fragment>
         <CodePanel file="welcome-test.ts" label="A test with a fake API answer" code={restRespond} />
-    </Scene>
+    </Step>
 
-    <Scene id="world" step={5} side="left" {accent} guide={guide("testing", "seed-a-stateful-community-with-createtestworld")} guideLabel="Seed a Test World in the Docs">
-        <Fragment slot="title">Simulate a Community</Fragment>
+    <Step id="world" title={stops.world} layout="bench" light="teal" {accent} guide={guide("testing", "seed-a-stateful-community-with-createtestworld")} guideLabel="Seed a Test World in the Docs">
         <Fragment slot="text">
-            <p>In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
-            <p>When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
-            <p>In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, select 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
-            <p>Test worlds check permissions by default. In the <a class="prose-link" href={`${links.playground}#tickets`}>ticket bot</a>, send <code class="inline-code">!ticket</code>, enter the new channel and switch to Other Member. Only the requester and staff should see the conversation</p>
+            <p data-lines="7-14">In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
+            <p data-lines="16-26">When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
+            <p data-lines="17-21">In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, select 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
+            <p data-lines="7-8">Test worlds check permissions by default. In the <a class="prose-link" href={`${links.playground}#tickets`}>ticket bot</a>, send <code class="inline-code">!ticket</code>, enter the new channel and switch to Other Member. Only the requester and staff should see the conversation</p>
         </Fragment>
         <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
-    </Scene>
+    </Step>
 
-    <Scene id="clock" step={6} side="right" {accent} guide={guide("testing", "test-work-that-waits")} guideLabel="Test Work That Waits">
-        <Fragment slot="title">Skip a Ten-Minute Wait</Fragment>
+    <Step id="clock" title={stops.clock} layout="bench" light="gold" {accent} guide={guide("testing", "test-work-that-waits")} guideLabel="Test Work That Waits">
         <Fragment slot="text">
-            <p>With <code class="inline-code">clock: "manual"</code>, one call to <code class="inline-code">bot.advance</code> moves the SDK clock ahead ten minutes and waits for the reminder to run</p>
-            <p>The bot’s own timers and <code class="inline-code">Date.now()</code> still use real time</p>
+            <p data-lines="8,16">With <code class="inline-code">clock: "manual"</code>, one call to <code class="inline-code">bot.advance</code> moves the SDK clock ahead ten minutes and waits for the reminder to run</p>
+            <p data-lines="12-14">The bot’s own timers and <code class="inline-code">Date.now()</code> still use real time</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="A test that moves the clock ten minutes" code={clockTest} />
-    </Scene>
+    </Step>
 
-    <Scene id="effect" step={7} side="left" {accent} guide={guide("effect-application-testing", "test-a-runbot-bot-against-an-in-memory-fluxer")} guideLabel="The Effect Application Testing Guide">
-        <Fragment slot="title">Test an Effect Bot</Fragment>
+    <Step id="effect" title={stops.effect} layout="bench" light="violet" {accent} guide={guide("effect-application-testing", "test-a-runbot-bot-against-an-in-memory-fluxer")} guideLabel="The Effect Application Testing Guide">
         <Fragment slot="text">
-            <p>The <Code class="inline-code" text="@neontechspace/fluxerly/effect/testing" /> entry point provides <code class="inline-code">createTestBot</code> with Effect controls</p>
-            <p>This test checks that the bot answers <code class="inline-code">!ping</code> and ignores <code class="inline-code">hello</code>. The bot shuts down when <code class="inline-code">Effect.scoped</code> ends</p>
+            <p data-lines="4,8-13">The <Code class="inline-code" text="@neontechspace/fluxerly/effect/testing" /> entry point provides <code class="inline-code">createTestBot</code> with Effect controls</p>
+            <p data-lines="6,16-18">This test checks that the bot answers <code class="inline-code">!ping</code> and ignores <code class="inline-code">hello</code>. The bot shuts down when <code class="inline-code">Effect.scoped</code> ends</p>
         </Fragment>
         <CodePanel file="bot.test.ts" label="An Effect test" code={effectTest} />
-    </Scene>
+    </Step>
 </FeaturePage>

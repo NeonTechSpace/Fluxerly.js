@@ -1,0 +1,82 @@
+---
+// Communities as stars that gather around their shard, each shard with its own connection to the bot. Before the sketch runs,
+// and in the Still mode, a drawing of three shards stands here, made with the sketch's own rules
+import { communitiesPerStar, communityIds, places, seat, shardCount, shardOf } from "../models/shards"
+
+const width = 1200
+const height = 560
+const communities = 6_000
+const shards = shardCount(communities)
+const groups = places(shards, width, height)
+const members = groups.map(() => [] as number[])
+communityIds(communities / communitiesPerStar).forEach((id, index) => members[shardOf(id, shards)]!.push(index))
+const stars = groups
+    .flatMap((place, shard) => members[shard]!.map((_, index) => ({ place, at: seat(index, members[shard]!.length, place.radius * 0.86) })))
+    .map(({ place, at }) => `M${(place.x + at.x).toFixed(0)} ${(place.y + at.y).toFixed(0)}h0`)
+    .join("")
+const bot = { x: width / 2, y: height - 62 }
+---
+
+<div class="sky" data-host>
+    <svg viewBox={`0 0 ${width} ${height}`} aria-hidden="true" focusable="false">
+        {groups.map((place) => <path class="link" d={`M${place.x} ${place.y + place.radius}Q${place.x} ${bot.y} ${bot.x} ${bot.y}`} />)}
+        {groups.map((place, shard) => (
+            <>
+                <circle class="group" cx={place.x} cy={place.y} r={place.radius} />
+                <text x={place.x} y={place.y - place.radius - 16}>{`Shard ${shard}`}</text>
+            </>
+        ))}
+        <path class="stars" d={stars} />
+        <circle class="bot" cx={bot.x} cy={bot.y} r="15" />
+    </svg>
+</div>
+
+<style>
+    .sky {
+        position: relative;
+        height: clamp(330px, calc(56 * var(--h)), 660px);
+        margin-inline: calc(-1 * var(--page-margin));
+        cursor: pointer;
+    }
+
+    svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+    }
+
+    .sky[data-sketch="on"] svg {
+        display: none;
+    }
+
+    .group {
+        fill: rgb(70 227 239 / 0.07);
+        stroke: rgb(70 227 239 / 0.5);
+        stroke-width: 2;
+    }
+
+    .link {
+        fill: none;
+        stroke: rgb(70 227 239 / 0.34);
+        stroke-width: 2;
+    }
+
+    .stars {
+        fill: none;
+        stroke: var(--color-ink);
+        stroke-width: 5;
+        stroke-linecap: round;
+    }
+
+    .bot {
+        fill: var(--color-cyan);
+    }
+
+    text {
+        font-size: var(--type-lead);
+        font-weight: var(--weight-semibold);
+        text-anchor: middle;
+        fill: var(--color-muted);
+    }
+</style>

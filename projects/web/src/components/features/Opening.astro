@@ -1,0 +1,582 @@
+---
+// The first screen of a feature page: The title at poster size, the page's painted object at the size it was painted for and
+// the light of its subject. Every page stands its object somewhere else, so ten pages open in ten silhouettes
+import { ArrowDownIcon } from "@phosphor-icons/react/dist/ssr/ArrowDown"
+import type { FeatureSlug } from "../../lib/links"
+import Companion from "../sections/Companion.astro"
+import { lights, objectOf } from "./chapters"
+
+interface Props {
+    slug: FeatureSlug
+    summary: string
+    accent: "cyan" | "violet"
+    alt: string
+    cue: { href: string; label: string }
+    // The page's own links, already HTML
+    links?: string
+}
+
+const { slug, summary, accent, alt, cue, links } = Astro.props
+---
+
+<section class="opening" aria-labelledby="page-title" data-page={slug} data-accent={accent} data-tint={lights[slug]}>
+    <h1 class="poster" id="page-title"><slot /></h1>
+    <div class="subject">
+        <Companion name={objectOf(slug)} {alt} size={640} eager />
+    </div>
+    <div class="about">
+        <p class="statement">{summary}</p>
+        {links && <div class="ways" set:html={links} />}
+        <a class="cue" href={cue.href}>
+            <span class="cue-mark"><ArrowDownIcon size={22} weight="bold" aria-hidden="true" /></span>
+            {cue.label}
+        </a>
+    </div>
+</section>
+
+<style>
+    .opening {
+        --tint: 70 170 239;
+
+        position: relative;
+        isolation: isolate;
+        display: flex;
+        flex-direction: column;
+        gap: clamp(20px, calc(4 * var(--h)), 36px);
+        /* The night keeps this much room above its first section, which belongs to this screen */
+        --above: clamp(20px, calc(2 * var(--w)), 32px);
+
+        padding: 76px var(--frame-inline) 0;
+    }
+
+    .opening[data-tint="violet"] {
+        --tint: 128 92 246;
+    }
+
+    .opening[data-tint="teal"] {
+        --tint: 34 176 190;
+    }
+
+    .opening[data-tint="gold"] {
+        --tint: 222 160 74;
+    }
+
+    /* The light behind the object. Painted once, it ends well inside the next scene */
+    .opening::before {
+        content: "";
+        position: absolute;
+        inset: calc(-1 * var(--above)) 0 calc(-30 * var(--h));
+        z-index: -2;
+        pointer-events: none;
+        background:
+            radial-gradient(var(--light-size, 60% 62%) at var(--light, 74% 52%), rgb(var(--tint) / 0.42), rgb(var(--tint) / 0.12) 46%, transparent 72%),
+            radial-gradient(46% 40% at 8% 4%, rgb(58 92 220 / 0.24), transparent 70%);
+        mask-image: linear-gradient(to bottom, #000 calc(100% - calc(42 * var(--h))), transparent);
+    }
+
+    .poster {
+        margin: 0;
+        font-size: var(--type-poster);
+        font-weight: var(--weight-poster);
+        line-height: 0.93;
+        letter-spacing: var(--tracking-poster);
+        color: var(--color-ink);
+        text-wrap: balance;
+    }
+
+    .poster :global(.hi) {
+        color: var(--accent);
+    }
+
+    /* Lines the design breaks on wide screens. On a phone they run on */
+    .poster :global(.line) {
+        display: inline;
+    }
+
+    .about {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: clamp(18px, calc(3 * var(--h)), 30px);
+    }
+
+    .ways {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px 30px;
+    }
+
+    .cue {
+        display: inline-flex;
+        align-items: center;
+        gap: 14px;
+        min-height: 52px;
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        letter-spacing: var(--tracking-snug);
+        color: var(--color-ink);
+        text-decoration: none;
+    }
+
+    .cue-mark {
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 52px;
+        height: 52px;
+        color: var(--color-night);
+        background: var(--accent);
+        border-radius: 50%;
+        transition: transform var(--speed-normal) var(--ease-spring);
+    }
+
+    .cue:hover .cue-mark,
+    .cue:focus-visible .cue-mark {
+        transform: translateY(5px);
+    }
+
+    :global(html[data-still]) .cue-mark {
+        transform: none;
+        transition: none;
+    }
+
+    /* The object at its own size. The companion's caps for keepsakes beside a paragraph don't hold here */
+    .subject {
+        --object: min(calc(88 * var(--w)), calc(52 * var(--h)), 460px);
+
+        position: relative;
+        z-index: -1;
+        align-self: flex-end;
+        width: var(--object);
+        margin: 0 calc(-7 * var(--w)) calc(-2 * var(--h)) 0;
+    }
+
+    .opening .subject :global(.companion),
+    .opening .subject :global(.companion .whole) {
+        --shown: var(--object);
+
+        width: var(--object);
+        height: var(--object);
+        max-width: none;
+    }
+
+    /* The object settles into place once and leaves a little faster than the page. The words stand from the first frame */
+    :global(html:not([data-still])) .subject {
+        animation: subject-arrives 1100ms var(--ease-fluid) both;
+    }
+
+    @keyframes subject-arrives {
+        from {
+            transform: translateY(46px) rotate(-3deg) scale(0.95);
+        }
+    }
+
+    /* An upright tablet has the height for the object at full size */
+    @media (min-width: 600px) and (max-width: 899px) and (min-height: 700px) {
+        .subject {
+            --object: min(calc(82 * var(--w)), calc(56 * var(--h)), 720px);
+
+            margin-block: calc(-3 * var(--w)) 0;
+        }
+
+        .opening[data-page="testing"] .subject {
+            margin-top: 0;
+        }
+    }
+
+    @media (min-width: 900px) {
+        .opening {
+            display: grid;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-template-rows: auto minmax(0, 1fr);
+            column-gap: var(--page-gutter);
+            row-gap: clamp(20px, calc(4 * var(--h)), 48px);
+            min-height: calc(var(--screen) - var(--above));
+            padding-top: calc(clamp(84px, calc(14 * var(--h)), 150px) - var(--above));
+            padding-bottom: clamp(28px, calc(7 * var(--h)), 80px);
+        }
+
+        .poster :global(.line) {
+            display: block;
+        }
+
+        .subject {
+            margin: 0;
+        }
+
+        /* A keycap that rises from the lower edge, under a title across the whole screen */
+        .opening[data-page="commands"] {
+            --light: 78% 84%;
+        }
+
+        .opening[data-page="commands"] .poster {
+            grid-column: 1 / -1;
+        }
+
+        .opening[data-page="commands"] .about {
+            grid-column: 1 / span 6;
+            grid-row: 2;
+            align-self: end;
+        }
+
+        .opening[data-page="commands"] .subject {
+            --object: min(calc(52 * var(--w)), calc(74 * var(--h)), 820px);
+
+            grid-column: 7 / -1;
+            grid-row: 2;
+            align-self: start;
+            justify-self: end;
+            margin: 0 calc(-2 * var(--w)) calc(-34 * var(--h)) 0;
+        }
+
+        /* A radio taller than the screen, its antenna over the title's first line */
+        .opening[data-page="first-reply"] {
+            --light: 80% 40%;
+
+            grid-template-rows: minmax(0, 1fr) auto auto;
+        }
+
+        .opening[data-page="first-reply"] .poster {
+            grid-column: 1 / span 8;
+            grid-row: 2;
+        }
+
+        .opening[data-page="first-reply"] .about {
+            grid-column: 1 / span 6;
+            grid-row: 3;
+        }
+
+        .opening[data-page="first-reply"] .subject {
+            --object: min(calc(60 * var(--w)), calc(104 * var(--h)), 1080px);
+
+            grid-column: 7 / -1;
+            grid-row: 1 / span 3;
+            justify-self: end;
+            align-self: start;
+            margin: calc(calc(-3 * var(--h))) calc(-13 * var(--w)) calc(-24 * var(--h)) 0;
+        }
+
+        /* The flask stands between the first words and the last */
+        .opening[data-page="testing"] {
+            --light: 56% 62%;
+
+            grid-template-rows: auto minmax(0, 1fr) auto;
+        }
+
+        .opening[data-page="testing"] .poster {
+            display: grid;
+            grid-column: 1 / -1;
+            grid-row: 1 / span 3;
+            grid-template-columns: subgrid;
+            grid-template-rows: subgrid;
+            font-size: clamp(48px, min(calc(8.2 * var(--w)), calc(14.4 * var(--h))), 140px);
+        }
+
+        .opening[data-page="testing"] .poster :global(.first) {
+            grid-column: 1 / span 6;
+            grid-row: 1;
+        }
+
+        .opening[data-page="testing"] .poster :global(.last) {
+            grid-column: 8 / -1;
+            grid-row: 3;
+            justify-self: end;
+            align-self: end;
+        }
+
+        .opening[data-page="testing"] .subject {
+            --object: min(calc(41 * var(--w)), calc(76 * var(--h)), 740px);
+
+            grid-column: 5 / span 6;
+            grid-row: 1 / span 3;
+            align-self: start;
+            justify-self: center;
+            margin: calc(-5 * var(--h)) 0 calc(-20 * var(--h)) 0;
+        }
+
+        .opening[data-page="testing"] .about {
+            grid-column: 1 / span 4;
+            grid-row: 2 / span 2;
+            align-self: end;
+        }
+
+        /* The toolbox on top, the title along the floor in one line, like a prompt */
+        .opening[data-page="cli"] {
+            --light: 30% 40%;
+
+            grid-template-rows: minmax(0, 1fr) auto;
+        }
+
+        .opening[data-page="cli"] .poster {
+            grid-column: 1 / -1;
+            grid-row: 2;
+            white-space: nowrap;
+        }
+
+        .opening[data-page="cli"] .poster :global(.line) {
+            display: inline;
+        }
+
+        .opening[data-page="cli"] .subject {
+            --object: min(calc(50 * var(--w)), calc(68 * var(--h)), 760px);
+
+            grid-column: 1 / span 7;
+            grid-row: 1;
+            align-self: end;
+            margin: calc(-6 * var(--h)) 0 calc(-1 * var(--h)) calc(-3 * var(--w));
+        }
+
+        .opening[data-page="cli"] .about {
+            grid-column: 8 / -1;
+            grid-row: 1;
+            align-self: center;
+        }
+
+        /* The book leans in from the left edge */
+        .opening[data-page="raw"] {
+            --light: 18% 56%;
+
+            grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
+        }
+
+        .opening[data-page="raw"] .subject {
+            --object: min(calc(54 * var(--w)), calc(92 * var(--h)), 980px);
+
+            grid-column: 1 / span 6;
+            grid-row: 1 / -1;
+            align-self: center;
+            margin: 0 0 calc(-8 * var(--h)) calc(-15 * var(--w));
+        }
+
+        .opening[data-page="raw"] .poster {
+            grid-column: 6 / -1;
+            grid-row: 2;
+        }
+
+        .opening[data-page="raw"] .about {
+            grid-column: 6 / -1;
+            grid-row: 3;
+        }
+
+        /* The post in the middle, each arm pointing at its half of the title */
+        .opening[data-page="results"] {
+            --light: 50% 50%;
+            --light-size: 48% 78%;
+            /* The arms reach to the edges of the picture, so the words start where it ends */
+            --post: min(calc(36 * var(--w)), calc(80 * var(--h)), 740px);
+
+            grid-template-rows: auto minmax(0, 1fr) auto;
+        }
+
+        .opening[data-page="results"] .poster {
+            display: grid;
+            grid-column: 1 / -1;
+            grid-row: 1 / span 2;
+            grid-template-columns: subgrid;
+            grid-template-rows: subgrid;
+            font-size: clamp(48px, min(calc(6.5 * var(--w)), calc(12.6 * var(--h))), 128px);
+        }
+
+        .opening[data-page="results"] .poster :global(.first) {
+            grid-column: 1 / span 6;
+            grid-row: 1;
+            justify-self: end;
+            padding: calc(5 * var(--h)) calc(var(--post) / 2 + 0.14em) 0 0;
+            text-align: right;
+        }
+
+        .opening[data-page="results"] .poster :global(.last) {
+            grid-column: 7 / -1;
+            grid-row: 2;
+            align-self: start;
+            margin-left: calc(var(--page-gutter) / -2);
+            padding: calc(4 * var(--h)) 0 0 calc(var(--post) / 2 + 0.14em);
+        }
+
+        .opening[data-page="results"] .subject {
+            --object: var(--post);
+
+            grid-column: 1 / -1;
+            grid-row: 1 / -1;
+            justify-self: center;
+            align-self: start;
+            margin-bottom: calc(-20 * var(--h));
+        }
+
+        .opening[data-page="results"] .about {
+            grid-column: 1 / span 4;
+            grid-row: 2 / span 2;
+            align-self: end;
+        }
+
+        .opening[data-page="results"] .statement {
+            font-size: clamp(21px, min(calc(1.9 * var(--w)), calc(3.6 * var(--h))), 32px);
+        }
+
+        /* The scroll hangs from the top edge and unrolls over the screen */
+        .opening[data-page="logs"] {
+            --light: 72% 22%;
+
+            grid-template-rows: minmax(0, 1fr) auto auto;
+        }
+
+        .opening[data-page="logs"] .subject {
+            --object: min(calc(58 * var(--w)), calc(100 * var(--h)), 1040px);
+
+            grid-column: 5 / -1;
+            grid-row: 1 / -1;
+            justify-self: end;
+            align-self: start;
+            margin: calc(-1 * clamp(20px, calc(5 * var(--h)), 56px)) calc(-5 * var(--w)) calc(-20 * var(--h)) 0;
+        }
+
+        .opening[data-page="logs"] .poster {
+            grid-column: 1 / span 7;
+            grid-row: 2;
+        }
+
+        .opening[data-page="logs"] .about {
+            grid-column: 1 / span 6;
+            grid-row: 3;
+        }
+
+        /* A tower of discs as tall as the screen */
+        .opening[data-page="data"] {
+            --light: 80% 50%;
+            --light-size: 44% 90%;
+
+            grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
+        }
+
+        .opening[data-page="data"] .subject {
+            --object: min(calc(64 * var(--w)), calc(104 * var(--h)), 1100px);
+
+            grid-column: 6 / -1;
+            grid-row: 1 / -1;
+            justify-self: end;
+            align-self: start;
+            margin: calc(-3 * var(--h)) calc(-10 * var(--w)) calc(-30 * var(--h)) 0;
+        }
+
+        .opening[data-page="data"] .poster {
+            grid-column: 1 / span 8;
+            grid-row: 2;
+        }
+
+        .opening[data-page="data"] .about {
+            grid-column: 1 / span 5;
+            grid-row: 3;
+        }
+
+        /* The rack in the middle of its own horizon, the title over it in one line */
+        .opening[data-page="production"] {
+            --light: 50% 78%;
+            --light-size: 62% 60%;
+        }
+
+        .opening[data-page="production"] .poster {
+            grid-column: 1 / -1;
+            justify-self: center;
+            white-space: nowrap;
+        }
+
+        .opening[data-page="production"] .poster :global(.line) {
+            display: inline;
+        }
+
+        .opening[data-page="production"] .subject {
+            --object: min(calc(45 * var(--w)), calc(74 * var(--h)), 820px);
+
+            grid-column: 1 / -1;
+            grid-row: 2;
+            justify-self: center;
+            align-self: start;
+            margin-bottom: calc(-30 * var(--h));
+        }
+
+        .opening[data-page="production"] .about {
+            display: grid;
+            grid-column: 1 / -1;
+            grid-row: 2;
+            grid-template-columns: subgrid;
+            align-content: center;
+            align-self: stretch;
+        }
+
+        .opening[data-page="production"] .statement {
+            grid-column: 1 / span 3;
+            font-size: clamp(20px, min(calc(1.8 * var(--w)), calc(3.6 * var(--h))), 32px);
+        }
+
+        .opening[data-page="production"] .cue {
+            grid-column: 10 / -1;
+            grid-row: 1;
+            align-self: center;
+            justify-self: end;
+        }
+
+        /* The plug lies across the floor, its cable coming in from the edge */
+        .opening[data-page="effect"] {
+            --light: 34% 74%;
+            --light-size: 58% 50%;
+        }
+
+        .opening[data-page="effect"] .poster {
+            grid-column: 1 / -1;
+            font-size: clamp(48px, min(calc(9.6 * var(--w)), calc(17 * var(--h))), 176px);
+        }
+
+        .opening[data-page="effect"] .subject {
+            --object: min(calc(58 * var(--w)), calc(94 * var(--h)), 1120px);
+
+            grid-column: 1 / span 8;
+            grid-row: 2;
+            align-self: start;
+            /* The picture is empty over the plug for a quarter of its height */
+            margin: calc(var(--object) * -0.19) 0 calc(-30 * var(--h)) calc(-1 * var(--page-margin) - calc(1 * var(--w)));
+        }
+
+        .opening[data-page="effect"] .about {
+            grid-column: 9 / -1;
+            grid-row: 2;
+            align-self: end;
+        }
+
+        .opening:is([data-page="effect"], [data-page="testing"], [data-page="data"], [data-page="first-reply"]) .statement {
+            font-size: clamp(20px, min(calc(2 * var(--w)), calc(3.8 * var(--h))), 36px);
+        }
+    }
+
+    @media (min-width: 900px) and (max-height: 640px) {
+        .opening {
+            row-gap: 16px;
+        }
+
+        .about {
+            gap: 12px;
+        }
+    }
+
+    /* The object leaves with a pace of its own */
+    @supports (animation-timeline: scroll()) {
+        @media (min-width: 900px) {
+            :global(html:not([data-still])) .subject {
+                animation-name: subject-arrives, subject-leaves;
+                animation-duration: 1100ms, auto;
+                animation-timing-function: var(--ease-fluid), linear;
+                animation-fill-mode: both, both;
+                animation-timeline: auto, scroll(root);
+                animation-range: normal, 0px 110vh;
+            }
+        }
+    }
+
+    @keyframes subject-leaves {
+        to {
+            translate: 0 calc(-9 * var(--h));
+            rotate: 5deg;
+        }
+    }
+</style>

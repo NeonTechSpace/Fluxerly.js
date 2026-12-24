@@ -10,6 +10,7 @@ import { registerChromeParts } from "../scripts/checks/sweep/chrome.mjs"
 import { registerDocsPart } from "../scripts/checks/sweep/docs.mjs"
 import { registerHomeParts } from "../scripts/checks/sweep/home.mjs"
 import { registerScenesPart } from "../scripts/checks/sweep/scenes.mjs"
+import { registerFeaturesPart } from "../scripts/checks/sweep/features.mjs"
 import { registerLayoutPart } from "../scripts/checks/sweep/layout.mjs"
 import {
     chunkScreens,
@@ -161,6 +162,7 @@ test("all sweep groups stay registered in parallel with WebGL disabled on non-We
     registerHomeParts(stubCtx)
     registerAlivePart(stubCtx)
     registerDocsPart(stubCtx)
+    registerFeaturesPart(stubCtx)
     registerChromeParts(stubCtx)
     registerPlaygroundPart(stubCtx)
     registerScenesPart(stubCtx)
@@ -176,6 +178,7 @@ test("all sweep groups stay registered in parallel with WebGL disabled on non-We
     const nonWebglGroups = [
         "install",
         "layout",
+        "models",
         "scroll",
         "questions",
         "parts",
