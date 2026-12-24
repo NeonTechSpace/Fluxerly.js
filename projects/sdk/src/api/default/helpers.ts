@@ -68,6 +68,7 @@ export type FormatHelpers = Readonly<{
      * Text without a visible character, such as an empty string, shows two plain backticks around it.
      * Form feeds and U+202E are left out, as Fluxer removes them from messages.
      * Keep bold, italic and other marks away from the span, because Fluxer lets `**` or a similar mark inside the code end them.
+     * Put a space between the span and a link or another span before it, because their characters would otherwise run together.
      * Throws HelperError for non-string input
      */
     inlineCode: (value: string) => string

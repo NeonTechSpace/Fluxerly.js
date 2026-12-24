@@ -7,12 +7,11 @@
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { inputId } from "../decode/primitives.js"
+import { blankLiteralMarkdown } from "../markdown.js"
 import type { WireRole, WireUser } from "./fixtures.js"
 import { WorldRefusal } from "./world-permissions.js"
 
-/** Alternatives in the parser's order. Only the mention groups capture, so everything else is skipped as one token */
-const mentionToken =
-    /\\(?:`{3,}|[[\]()\\*_~`@#\-|:<>])|(?:(`{3,})[\s\S]*?\1)|(?:(?<!`)(`{1,2})(?!`)(?:\\.|[^\n\\])*?(?<!`)\2(?!`))|https?:\/\/[^\s<>]+|<@!?(\d+)>|<@&(\d+)>|<#(\d+)>|(@everyone)|(@here)/g
+const mentionToken = /<@!?(\d+)>|<@&(\d+)>|<#(\d+)>|(@everyone)|(@here)/g
 
 export interface ContentMentions {
     readonly users: Set<string>
@@ -36,7 +35,8 @@ export function readContentMentions(...texts: readonly unknown[]): ContentMentio
     }
     for (const text of texts) {
         if (typeof text !== "string") continue
-        for (const [, , , user, role, channel, everyone, here] of text.matchAll(mentionToken)) {
+        if (!/[@#]/.test(text)) continue
+        for (const [, user, role, channel, everyone, here] of blankLiteralMarkdown(text).matchAll(mentionToken)) {
             add(found.users, user)
             add(found.roles, role)
             add(found.channels, channel)

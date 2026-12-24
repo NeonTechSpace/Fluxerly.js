@@ -1177,6 +1177,31 @@ export function findMarkdownTokens(input: string, blocks: readonly CodeBlockRang
     return tokens
 }
 
+/**
+ * The text with everything that hides a mention from Fluxer replaced by spaces of the same length: Code, escapes, plain
+ * links and text that Fluxer shows without any markup
+ */
+export function blankLiteralMarkdown(input: string): string {
+    const code = indexCode(input)
+    const fixed = new FixedCursor(code, 0, input.length)
+    let output = ""
+    let index = 0
+    while (index < input.length) {
+        const limit = fixed.startFrom(index)
+        let end = index
+        if (limit === index) end = fixed.read().end
+        else if (input[index] === "`") end = findCode(input, index, limit, code.spans, 0).next
+        else if (input[index] === "\\") end = index + escapeLength(input, index, limit)
+        else if (input[index] === "h") {
+            tokenPatterns.h.lastIndex = index
+            if (tokenPatterns.h.test(input)) end = Math.min(tokenPatterns.h.lastIndex, limit)
+        }
+        output += end > index ? " ".repeat(end - index) : input[index]!
+        index = Math.max(end, index + 1)
+    }
+    return output
+}
+
 function lookupMentionName(source: MentionNameSource | undefined, id: string): string | undefined {
     if (source === undefined) return undefined
     let value: unknown

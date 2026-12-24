@@ -7,6 +7,7 @@ import {
     Permissions,
     type ForumPostMessage,
     type Message,
+    format,
 } from "../../src/index.js"
 import { createTestBot, createTestClient, createTestWorld, type TestWorldOptions } from "../../src/testing.js"
 import { createTestClient as createNativeTestClient } from "../../src/effect-testing.js"
@@ -533,6 +534,9 @@ describe("mentions a person types", () => {
             { text: "@everyone hi", persona: "member" },
             { text: `\`<@${botId}>\` \\<@${botId}> \`\`\`\n@everyone <@${botId}>\n\`\`\``, persona: "owner" },
             { text: "https://example.com/@everyone", persona: "owner" },
+            // The quote ends before the closing fence, so Fluxer reads no code block here
+            { text: `> \`\`\`\n<@${botId}>\n> \`\`\``, persona: "owner", mentions: [botId] },
+            { text: format.inlineCode(`\`\`\`<@${botId}>`), persona: "owner" },
             { text: "<@123456>" },
         ]
         for (const { text, persona = "member" } of cases) await bot.say(text, { persona })
