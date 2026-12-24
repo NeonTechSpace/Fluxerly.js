@@ -184,7 +184,7 @@ test.each(modes)("%s guild iteration forwards withCounts to every remote page", 
 })
 
 test.each(modes)(
-    "%s guild iteration advances the after cursor and rejects a removed cursor before repeating a page",
+    "%s guild iteration advances the after cursor and rejects a repeated page before delivering it",
     async (mode) => {
         // Laziness, early exit and page budgets are shared paginator behavior covered in pagination.test.ts
         const api = await setup(mode)

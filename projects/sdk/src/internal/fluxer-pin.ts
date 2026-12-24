@@ -3,4 +3,4 @@
  * Kept in sync with projects/release/upstream/manifest.json and tested by triage-command.test.ts
  */
 export const pinnedFluxerRepository = "fluxerapp/fluxer" as const
-export const pinnedFluxerCommit = "147a2e2328fbb9f122e236215b3c8f0a61058a4b" as const
+export const pinnedFluxerCommit = "dceea4e28fec4e0d38b37080374666520ed8e85d" as const

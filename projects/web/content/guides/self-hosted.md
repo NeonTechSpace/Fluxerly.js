@@ -87,7 +87,7 @@ The resolved object exposes every service fact the SDK needs from discovery:
 
 A `WebhookClient` exposes the same `webhook.instance.resolve()` helper. Neither method refreshes discovery after the first successful resolution, so an operator's endpoint change takes effect only on a new client. On a bot client, `client.instance.fetchBadges({ version? })` reads community badges (passing `version` lets Fluxer serve a cached catalog), and `client.instance.fetchExperiments({ etag? })` fetches active feature experiments with conditional `If-None-Match` / HTTP 304 support (`modified: false` when unchanged)
 
-When `result.modified` is true, `result.assignments.tokenSendWarning?.enabled` reports whether the Fluxer app warns before sending a message containing a sign-in token. An absent assignment means the server did not report this setting. The SDK does not scan or block bot messages based on it
+The Fluxer app now warns about sign-in tokens independently of experiment assignments. When `result.modified` is true, current servers report `result.assignments.tokenSendWarning?.enabled` as `true` for everyone. Older instances can report `false` or omit the assignment. The SDK does not scan or block bot messages based on this flag
 
 ## Verify credentials and build install links
 

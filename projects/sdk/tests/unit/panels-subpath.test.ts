@@ -903,6 +903,7 @@ describe("panels subpath", () => {
             type: "rich",
             title: "Status",
             description: "Current",
+            color: 2003199,
             timestamp: "2026-01-01T00:00:00+00:00",
             image: Object.freeze({
                 url: "https://example.com/img.png",
@@ -924,7 +925,12 @@ describe("panels subpath", () => {
                     )
                 },
                 fetchHistory: () =>
-                    Effect.succeed([makeMessage("9301", { content: "", embeds: Object.freeze([matchingEmbed]) })]),
+                    Effect.succeed([
+                        makeMessage("9301", {
+                            content: "",
+                            embeds: Object.freeze([matchingEmbed, { type: "rich", title: "Default", color: 0 }]),
+                        }),
+                    ]),
                 addReaction: () => Effect.void,
             },
         }
@@ -939,9 +945,11 @@ describe("panels subpath", () => {
                         {
                             title: "Status",
                             description: "Current",
+                            color: " +02003199 ",
                             timestamp: "2026-01-01T00:00:00.000Z",
                             image: { url: "https://example.com/img.png" },
                         },
+                        { title: "Default" },
                     ],
                 },
                 matchUncertain: (msg) => msg.id === "9301",

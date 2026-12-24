@@ -173,6 +173,8 @@ export async function postSchedule(client: Client, channelId: string) {
 
 The `inline` option places fields side by side. The `color` method accepts a hex string such as `"#8b7cf8"`, a number or an RGB tuple, and `timestamp` accepts a `Date`, epoch milliseconds or an ISO 8601 string with a time zone
 
+For a plain embed, `{ color: "123456" }` sends the decimal number `123456`. The builder reads `.color("123456")` as hexadecimal `0x123456`. Passing a number gives the same color in both forms
+
 The send checks the embed against Fluxer's limits. It reads the builder once, so later builder changes do not alter the sent message. Use `messages.edit` for that. The builder's `build()` method returns the same embed as a plain object, which could also be written by hand
 
 Embed URLs, a link channel's `url` and a webhook message's `avatarUrl` must start with `http://` or `https://`, and their host must be an IP address or a domain name with a top-level domain, such as `example.com`. A host such as `localhost` fails with reason `input` before any request, as hosted Fluxer refuses it. A client or webhook client created with a custom `instance` skips only the top-level domain rule locally and leaves it to that server, because a Fluxer server in development mode accepts such hosts

@@ -8,6 +8,7 @@ import type { RestRoutes } from "#sdk/rest-routes"
 import { AuditLogActions } from "../../audit-logs.js"
 import { Permissions } from "../../guilds.js"
 import { inputId, integerInRange } from "../decode/primitives.js"
+import { parseEmbedColor } from "../embed-input.js"
 import { groupRecipientIds } from "../group-dm.js"
 import { normalizeText } from "../text-normalize.js"
 import {
@@ -194,19 +195,31 @@ function canonicalReactionKey(raw: string): string {
     return parseTestReactionEmoji(raw)?.key ?? raw
 }
 
-/** Turn a request embed into the response shape, adding the rich type, media flags and field inline defaults */
-export function echoedEmbed(embed: unknown): unknown {
-    if (typeof embed !== "object" || embed === null) return embed
+/** Raw REST calls can send decimal color strings. Convert these before storing any message or returning a reply.
+ * Undefined signals an invalid embed list or color
+ */
+export function echoedEmbeds(input: unknown): readonly unknown[] | undefined {
+    if (input === undefined) return []
+    if (!Array.isArray(input)) return undefined
     const withDefaults = (value: unknown, defaults: object) =>
         typeof value === "object" && value !== null ? { ...defaults, ...value } : value
-    const { image, thumbnail, fields, ...rest } = embed as Record<string, unknown>
-    return {
-        type: "rich",
-        ...rest,
-        ...(image === undefined ? {} : { image: withDefaults(image, { flags: 0 }) }),
-        ...(thumbnail === undefined ? {} : { thumbnail: withDefaults(thumbnail, { flags: 0 }) }),
-        ...(Array.isArray(fields) ? { fields: fields.map((field) => withDefaults(field, { inline: false })) } : {}),
+    const embeds = []
+    for (const embed of input) {
+        if (!isPlainObject(embed)) return undefined
+        const { image, thumbnail, fields, color, ...rest } = embed
+        // Fluxer stores an omitted or null custom color as zero (fluxer_api/src/api/infrastructure/EmbedService.ts:302)
+        const parsed = color == null ? 0 : parseEmbedColor(color)
+        if (parsed === undefined) return undefined
+        embeds.push({
+            type: "rich",
+            ...rest,
+            color: parsed,
+            ...(image === undefined ? {} : { image: withDefaults(image, { flags: 0 }) }),
+            ...(thumbnail === undefined ? {} : { thumbnail: withDefaults(thumbnail, { flags: 0 }) }),
+            ...(Array.isArray(fields) ? { fields: fields.map((field) => withDefaults(field, { inline: false })) } : {}),
+        })
     }
+    return embeds
 }
 
 function compareSnowflakes(left: string, right: string): number {
@@ -860,7 +873,7 @@ function buildWorldMessage(
         readonly edit: boolean
         readonly previous?: WireMessage | undefined
     },
-): WireMessage {
+): WireMessage | undefined {
     const { channelId, messageId, body, edit, previous } = input
     const content =
         body.content === null
@@ -870,11 +883,8 @@ function buildWorldMessage(
               : typeof previous?.content === "string"
                 ? previous.content
                 : ""
-    const embeds = Array.isArray(body.embeds)
-        ? body.embeds.map(echoedEmbed)
-        : Array.isArray(previous?.embeds)
-          ? previous.embeds
-          : []
+    const embeds = body.embeds === undefined && previous ? previous.embeds : echoedEmbeds(body.embeds)
+    if (embeds === undefined) return undefined
     const flags = typeof body.flags === "number" ? body.flags : (previous?.flags ?? 0)
     const tts = typeof body.tts === "boolean" ? body.tts : (previous?.tts ?? false)
     const { guild_id: _, ...message } = state.fixtures.message({
@@ -1116,8 +1126,8 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
                     (after === undefined || compareSnowflakes(entry.guild.id, after) > 0) &&
                     (before === undefined || compareSnowflakes(entry.guild.id, before) < 0),
             )
-        const selected = before !== undefined ? filtered.slice(-limit) : filtered.slice(0, limit)
-        const all = selected.map((entry) => {
+        // Fluxer takes the first matching IDs in ascending order for either cursor
+        const all = filtered.slice(0, limit).map((entry) => {
             const perms = computeWorldMemberPermissions({
                 guild: entry.guild,
                 member: currentBotMember(state, entry),
@@ -2213,7 +2223,6 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
                 member: Object.freeze({ join_timestamp: fixtureTimestamp, flags: 0 }),
             }),
         )
-        loc.guildState.threads.set(thread.id, thread)
         let responseBody: unknown = thread
         if (isForumPost) {
             const firstMessage = buildWorldMessage(state, {
@@ -2222,9 +2231,11 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
                 body: body.message as Record<string, unknown>,
                 edit: false,
             })
+            if (!firstMessage) return answer(request, 400, { code: "INVALID_FORM_BODY" })
             state.messages.set(firstMessage.id, firstMessage)
             responseBody = Object.freeze({ ...thread, message: firstMessage })
         }
+        loc.guildState.threads.set(thread.id, thread)
         recordAudit(state, loc.guildState, request, {
             actionType: AuditLogActions.ThreadCreate,
             targetId: thread.id,
@@ -2721,6 +2732,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 body,
                 edit: false,
             })
+            if (!base) return answer(request, 400, { code: "INVALID_FORM_BODY" })
             const message = poll ? Object.freeze({ ...base, poll }) : base
             state.messages.set(message.id, message)
             dispatch("MESSAGE_CREATE", {
@@ -2762,6 +2774,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 edit: true,
                 previous: stored,
             })
+            if (!message) return answer(request, 400, { code: "INVALID_FORM_BODY" })
             state.messages.set(message.id, message)
             dispatch("MESSAGE_UPDATE", {
                 ...message,
@@ -3046,6 +3059,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
  * Supply botPermissions for features such as moderation or channel management. Capability checks and gateway
  * synchronization are optional. Pass the world to createTestClient({ world }) or createTestBot({ world }), or
  * install its REST routes manually with world.install(test.rest).
+ * Message writes store decimal embed colors as numbers, defaulting to zero. Invalid colors return HTTP 400 without storing a message or thread.
  * Opening a group DM creates a new channel owned by the bot. Each listed user must share a community with the bot.
  * Register custom responses to simulate privacy settings, lower recipient limits or CAPTCHA challenges
  *

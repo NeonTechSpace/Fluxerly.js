@@ -7,7 +7,7 @@
  * message routes, so the SDK sends it as given, while an empty timestamp is checked like any other value on sends,
  * replies, channel message edits and webhook sends. A webhook message edit differs, because Fluxer treats an empty
  * string there as absent everywhere except in fields, including timestamp, so the SDK sends it as given, and an embed
- * whose values are all empty text fails locally with reason input and path embeds[], since Fluxer refuses it. A color
+ * whose values are all empty text fails locally with reason input and path embeds[], since Fluxer refuses it. A numeric color
  * or a fields list, even an empty one, keeps such an embed
  *
  * Text length limits count UTF-16 code units, the units used by JavaScript string length. For validation, the SDK removes
@@ -74,8 +74,12 @@ export interface EmbedInput {
     readonly description?: string
     /** Destination URL for the title. An empty string is omitted by Fluxer */
     readonly url?: string
-    /** RGB integer from 0x000000 through 0xffffff */
-    readonly color?: number
+    /** RGB integer from 0 through 16,777,215, or a decimal integer string such as `"2003199"`.
+     * Message operations trim surrounding whitespace, accept a sign and leading zeros, check the range and send a number.
+     * Fluxer stores an omitted color as zero. An empty string counts as absent only on webhook message edits.
+     * For hexadecimal text, use `colors.parse` or `EmbedBuilder.color`
+     */
+    readonly color?: number | string
     /** Time shown with the embed, an ISO 8601 string with a timezone such as `new Date().toISOString()`.
      * Invalid calendar dates are rejected locally. In a webhook message edit, an empty string counts as absent
      */

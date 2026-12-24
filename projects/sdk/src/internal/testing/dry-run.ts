@@ -11,7 +11,7 @@ import { normalizeText } from "../text-normalize.js"
 import { platformHttpTransport } from "../transport/index.js"
 import { createFixtures, fixtureTimestamp, type Fixtures, type WireUser } from "./fixtures.js"
 import type { DryRunTransport, DryRunTransportOptions, TestRequest, TestRequestFile, TestResponse } from "./types.js"
-import { echoedEmbed, groupDmResponse } from "./world.js"
+import { echoedEmbeds, groupDmResponse } from "./world.js"
 
 const readMethods = new Set(["GET", "HEAD"])
 const nullBodyStatuses = new Set([204, 205, 304])
@@ -143,30 +143,20 @@ function synthesizeMessageResponse(
     { fixtures, author }: DryRunContext,
 ): Response | undefined {
     const sendMessage = method === "POST" ? /^\/channels\/([^/]+)\/messages$/.exec(path) : null
-    if (sendMessage) {
-        const { guild_id: _, ...message } = fixtures.message({
-            id: fixtures.nextId(),
-            channel_id: sendMessage[1]!,
-            author,
-            content: typeof payload.content === "string" ? normalizeText(payload.content) : "",
-            embeds: Array.isArray(payload.embeds) ? payload.embeds.map(echoedEmbed) : [],
-            flags: typeof payload.flags === "number" ? payload.flags : 0,
-            tts: payload.tts === true,
-            edited_timestamp: null,
-        })
-        return Response.json(message, { status: 200 })
-    }
     const editMessage = method === "PATCH" ? /^\/channels\/([^/]+)\/messages\/([^/]+)$/.exec(path) : null
-    if (editMessage) {
+    const target = sendMessage ?? editMessage
+    if (target) {
+        const embeds = echoedEmbeds(payload.embeds)
+        if (!embeds) return Response.json({ code: "INVALID_FORM_BODY" }, { status: 400 })
         const { guild_id: _, ...message } = fixtures.message({
-            id: editMessage[2]!,
-            channel_id: editMessage[1]!,
+            id: target[2] ?? fixtures.nextId(),
+            channel_id: target[1]!,
             author,
             content: typeof payload.content === "string" ? normalizeText(payload.content) : "",
-            embeds: Array.isArray(payload.embeds) ? payload.embeds.map(echoedEmbed) : [],
+            embeds,
             flags: typeof payload.flags === "number" ? payload.flags : 0,
             tts: payload.tts === true,
-            edited_timestamp: fixtureTimestamp,
+            edited_timestamp: editMessage ? fixtureTimestamp : null,
         })
         return Response.json(message, { status: 200 })
     }
@@ -290,6 +280,9 @@ function synthesizeThreadCreateResponse(
 ): Response {
     const isForumPost =
         typeof payload.message === "object" && payload.message !== null && !Array.isArray(payload.message)
+    const msgPayload = bodyRecord(payload.message)
+    const embeds = echoedEmbeds(msgPayload.embeds)
+    if (!embeds) return Response.json({ code: "INVALID_FORM_BODY" }, { status: 400 })
     const threadId = fixtures.nextId()
     const threadType = isForumPost
         ? 11
@@ -305,13 +298,12 @@ function synthesizeThreadCreateResponse(
         owner_id: author.id,
     })
     if (isForumPost) {
-        const msgPayload = payload.message as Record<string, unknown>
         const { guild_id: _, ...starterMessage } = fixtures.message({
             id: threadId,
             channel_id: threadId,
             author,
             content: typeof msgPayload.content === "string" ? normalizeText(msgPayload.content) : "",
-            embeds: Array.isArray(msgPayload.embeds) ? msgPayload.embeds.map(echoedEmbed) : [],
+            embeds,
             flags: typeof msgPayload.flags === "number" ? msgPayload.flags : 0,
             tts: false,
             edited_timestamp: null,
@@ -647,6 +639,7 @@ function validateDryRunArguments(
  * Wrap a TransportOptions object (or platform fetch) so GET and HEAD requests pass through to the underlying transport
  * while every POST, PUT, PATCH and DELETE request is intercepted, recorded into writes() without credentials and
  * answered with a synthetic Fluxer-shaped response. Zero write requests reach Fluxer.
+ * Synthetic message replies return decimal embed colors as numbers and reject invalid colors with HTTP 400.
  * Group DM creation returns the configured author as owner and fixture users for the other recipients.
  * Later reads still use the underlying transport
  *

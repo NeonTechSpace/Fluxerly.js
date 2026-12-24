@@ -155,6 +155,8 @@ export interface Threads<M extends MessageCore = Message> {
     /**
      * Search the threads of a text, announcement, forum or media channel by name, tags and state, and return one frozen
      * page. Fluxer requires Read Message History.
+     * A search at offset zero can start a background check for missing threads and still omit archived posts.
+     * Use threads.fetchArchived or threads.iterateArchived to list archived posts without relying on the search index.
      * While Fluxer builds the community's search index it answers HTTP 202 with code SEARCH_INDEX_NOT_READY, which this
      * method returns as an indexing page without retrying. Any other HTTP 202 answer fails with reason response.
      * While Fluxer's search service is turned off, the call fails with reason rejected and apiError.providerCode

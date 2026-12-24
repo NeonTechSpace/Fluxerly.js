@@ -15,7 +15,7 @@ import { validateGatewayMessage } from "../message.js"
 import { normalizeText } from "../text-normalize.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
-import { echoedEmbed } from "./world.js"
+import { echoedEmbeds } from "./world.js"
 import type {
     TestHold,
     TestRequest,
@@ -131,16 +131,18 @@ const sendPath = pathPattern("/channels/:channel/messages")
 const editPath = pathPattern("/channels/:channel/messages/:message")
 
 /** Build the message a send or edit request describes, echoing the fields a bot usually sets as Fluxer stores them */
-function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean): WireMessage {
+function echoedMessage(replies: TestReplies, request: TestRequest, edit: boolean): WireMessage | undefined {
     const [, , channelId, , messageId] = request.path.split("/")
     const body =
         typeof request.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
+    const embeds = echoedEmbeds(body.embeds)
+    if (embeds === undefined) return undefined
     const { guild_id: _, ...message } = replies.fixtures.message({
         id: edit ? messageId! : replies.fixtures.nextId(),
         channel_id: channelId!,
         author: replies.author,
         content: typeof body.content === "string" ? normalizeText(body.content) : "",
-        embeds: Array.isArray(body.embeds) ? body.embeds.map(echoedEmbed) : [],
+        embeds,
         flags: typeof body.flags === "number" ? body.flags : 0,
         tts: body.tts === true,
         edited_timestamp: edit ? fixtureTimestamp : null,
@@ -532,14 +534,10 @@ export class TestHttp implements TestRest {
             edit,
         } = recordRequest({ ...base, matched: route !== undefined }, init.signal, this.replies.fixtures)
         this.#requests.push(recorded)
-        if (!route && send) {
-            attempt.status = 200
-            return Response.json(echoedMessage(this.replies, recorded, false))
-        }
-        if (!route && edit) {
-            const edited = echoedMessage(this.replies, recorded, true)
-            attempt.status = 200
-            return Response.json(edited)
+        if (!route && (send || edit)) {
+            const message = echoedMessage(this.replies, recorded, edit)
+            attempt.status = message ? 200 : 400
+            return Response.json(message ?? { code: "INVALID_FORM_BODY" }, { status: attempt.status })
         }
         if (!route) {
             this.record({

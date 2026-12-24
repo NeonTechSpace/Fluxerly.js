@@ -50,7 +50,7 @@ export class EmbedBuilder {
     private titleValue: string | undefined
     private descriptionValue: string | undefined
     private urlValue: string | undefined
-    private colorValue: number | undefined
+    private colorValue: EmbedInput["color"]
     private timestampValue: string | undefined
     private authorValue: EmbedAuthorInput | undefined
     private footerValue: EmbedFooterInput | undefined
@@ -63,6 +63,7 @@ export class EmbedBuilder {
      * Create a new mutable EmbedBuilder by deep-copying an existing EmbedInput object, received Embed, EmbedChild or EmbedBuilder.
      * Server-generated read-only fields from a received Embed, such as `type`, `provider`, `proxyIconUrl` and media
      * metadata, are omitted so the built embed passes message validation on send or edit.
+     * A decimal color string is copied unchanged for the message operation to convert.
      * Later changes to the source or the returned builder do not affect each other.
      * Non-object input or a non-array fields property throws ConfigurationError
      */
@@ -126,7 +127,8 @@ export class EmbedBuilder {
 
     /**
      * Replace the color and return this builder. Accepts any ColorInput, such as `0xff8800`, `"#ff8800"` or `[255, 136, 0]`,
-     * converted with colors.parse. Input that cannot be converted throws HelperError with operation embed.color
+     * converted with colors.parse. This setter reads six-digit strings as hexadecimal, even without a leading `#`.
+     * Input that cannot be converted throws HelperError with operation embed.color
      */
     color(value: ColorInput): this {
         try {

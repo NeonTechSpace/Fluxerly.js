@@ -352,6 +352,18 @@
             ]
         },
         {
+            "schema": "RichEmbedRequest",
+            "property": "color",
+            "branches": [{ "type": "string" }],
+            "reason": "The document lists only integers and null, but the server also parses trimmed decimal integer strings before checking the RGB range",
+            "evidence": [
+                "fluxer_common/js/fluxer-schema/src/domains/message/MessageRequestSchemas.ts:111",
+                "fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:26",
+                "fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:120-125",
+                "fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:145-158"
+            ]
+        },
+        {
             "schema": "MessageUpdateRequestSchema",
             "remove": ["message_snapshots"],
             "reason": "The document offers snapshot attachment edits, but the server refuses every edit that sends message_snapshots with MISSING_PERMISSIONS",

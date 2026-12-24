@@ -564,6 +564,23 @@ describe("createDryRunTransport", () => {
         expect(effectSent.content).toBe("effect dry run")
         expect(effectDryRun.writes()).toHaveLength(1)
     })
+
+    test("raw message colors stay in recorded writes and become numbers in synthetic replies", async () => {
+        const transport = createDryRunTransport({ fetch: async () => Response.json(hostedDiscoveryDocument) })
+        const client = createDefaultClient({ token: "secret-token", transport })
+        const params = { channel_id: "100" }
+        const send = (color: string) =>
+            client.rest.call("POST /channels/{channel_id}/messages", { params, body: { embeds: [{ color }] } })
+        try {
+            const rejected = await send("12abc")
+            expect(rejected.isErr() && rejected.error).toMatchObject({ status: 400 })
+            const sent = await send(" +00042 ")
+            expect(sent.isOk() && sent.value.body.embeds?.[0]?.color).toBe(42)
+            expect(transport.writes()[1]?.body).toMatchObject({ embeds: [{ color: " +00042 " }] })
+        } finally {
+            await client.shutdown()
+        }
+    })
 })
 
 describe("zstd-stream compatibility under Effect TestClock", () => {

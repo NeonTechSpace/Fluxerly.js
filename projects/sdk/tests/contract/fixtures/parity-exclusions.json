@@ -193,6 +193,8 @@
             "STRIPE_WEBHOOK_SIGNATURE_MISSING": "Server Stripe webhook error outside bot SDK scope",
             "SUDO_MODE_REQUIRED": "User-account sudo re-authentication error outside bot SDK scope",
             "SUDO_SECOND_FACTOR_REQUIRED": "User-account sudo re-authentication error outside bot SDK scope",
+            "SUPPORT_RESOURCES_BLOCKED": "Sending support resources requires an admin API key and the SUPPORT_RESOURCES_SEND permission",
+            "SUPPORT_RESOURCES_SEND_FAILED": "Sending support resources requires an admin API key and the SUPPORT_RESOURCES_SEND permission",
             "SYNCED_PREFERENCES_CONFLICT": "User-account synced preferences error outside bot SDK scope",
             "TAG_ALREADY_TAKEN": "User-account username tag error outside bot SDK scope",
             "TEST_HARNESS_DISABLED": "Server test harness endpoint error outside bot SDK scope",

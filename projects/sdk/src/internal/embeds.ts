@@ -11,6 +11,7 @@ import {
     type InputValidationConstraint,
 } from "#sdk/input-validation"
 import { timestamp as isoTimestamp } from "./decode/timestamp.js"
+import { embedColorExplanation, keptEmbed, parseEmbedColor } from "./embed-input.js"
 import { fluxerHttpUrl, normalizeText, normalizedText } from "./field-text.js"
 import { count, record as object } from "./decode/primitives.js"
 
@@ -380,12 +381,7 @@ const inputEmbed = (uploadedFilenames: EmbedAttachmentFiles, emptyIsAbsent: bool
             "Embed URL must be empty or an HTTP or HTTPS URL without credentials whose host is an IP address or a domain name, with a top-level domain on hosted Fluxer, of 1 through 2,048 characters after Fluxer's normalization",
         ],
     ],
-    color: [
-        "color",
-        (value) => (integer(value) !== undefined && (value as number) <= 0xffffff ? value : undefined),
-        false,
-        ["range", "Embed color must be an integer from 0 through 16,777,215"],
-    ],
+    color: ["color", parseEmbedColor, false, ["range", embedColorExplanation]],
     timestamp: [
         "timestamp",
         timestamp,
@@ -523,23 +519,6 @@ export const encodeEmbeds = (value: unknown, uploadedFilenames?: EmbedAttachment
         Infinity,
         "embeds",
     )
-
-/** Whether Fluxer reads a value as absent where empty strings count as absent: An empty string, or an object, such as
- * an embed, author or footer, whose values are all absent. Lists, numbers and booleans are kept, even an empty list
- */
-const absent = (value: unknown): boolean => value === "" || (object(value) && Object.values(value).every(absent))
-
-/** Where empty strings count as absent, Fluxer turns an embed whose values are all absent into null and then refuses
- * it (fluxer_api/src/api/Validator.ts:68-78 and fluxer_common/js/fluxer-schema/src/domains/webhook/WebhookRequestSchemas.ts:170), so such an embed fails locally
- */
-const keptEmbed = (embed: Record<string, unknown> | InputValidationFailure) =>
-    embed instanceof InputValidationFailure || !absent(embed)
-        ? embed
-        : inputValidationFailure(
-              "embeds[]",
-              "required",
-              "Each embed in a webhook message edit needs a nonempty value, as Fluxer treats empty text there as absent and refuses an embed with none",
-          )
 
 export function decodeEmbeds(value: unknown): readonly Embed[] | undefined
 export function decodeEmbeds(value: unknown, construct: boolean): readonly Embed[] | true | undefined

@@ -65,7 +65,7 @@ export interface UserIterationQuery extends PaginationQuery {
  */
 export interface GuildIterationQuery extends PaginationQuery {
     /** Start after this decimal community ID, excluding it. Omit for the first page.
-     * Repeated results caused by a removed cursor fail with PaginationError reason cursorStalled
+     * The ID remains a valid starting point after leaving that community
      */
     readonly after?: string
     /** Ask Fluxer to include approximate member and presence counts on each page, default false.

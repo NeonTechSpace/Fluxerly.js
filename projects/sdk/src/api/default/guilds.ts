@@ -89,7 +89,7 @@ export interface Guilds {
      * Fetch one page of communities this bot belongs to, ordered by ascending guild ID.
      * The limit option defaults to 200 and accepts 1–200.
      * Choose before or after. When both are set, Fluxer uses after and ignores before.
-     * Those cursors refer to existing memberships, and if a cursor community was removed, Fluxer may restart the page.
+     * Both bounds are exclusive and still work after leaving the community. The lowest matching IDs come first.
      * The withCounts option defaults to false.
      * Permission bits or requested approximate counts may be omitted, and an omitted value means unavailable, not zero.
      * The frozen summaries do not read or populate the guild cache.
@@ -116,7 +116,7 @@ export interface Guilds {
      * The maxItems option is required.
      * The pageSize option defaults to 200, maxPages defaults to the pages maxItems needs at pageSize plus 100, and timeoutMs applies to each page.
      * Iteration ends at maxItems or an empty page, not a short page.
-     * A repeated or backward ID after a removed cursor fails with PaginationError cursorStalled before delivering that page.
+     * A repeated or backward ID fails with PaginationError cursorStalled before delivering that page.
      * Other traversal failures are input and pageLimit, and remote failures keep fetchPage's error.
      * Each consumption copies inputs independently.
      * Client closure releases the page and fails the next pull.

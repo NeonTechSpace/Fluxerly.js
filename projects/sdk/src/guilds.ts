@@ -971,12 +971,12 @@ export interface GuildListSummary extends Guild {
 export interface GuildListQuery {
     /** Page size, integer 1–200, default 200 */
     readonly limit?: number
-    /** Existing membership cursor before which to list. Fluxer ignores it when after is also set.
-     * If the cursor membership no longer exists, Fluxer can restart the page from the beginning
+    /** List the lowest community IDs strictly below this decimal ID. The ID need not be a current membership.
+     * Fluxer ignores this bound when after is also set
      */
     readonly before?: string
-    /** Existing membership cursor after which to list. When before is also set, Fluxer uses after and ignores before.
-     * If the cursor membership no longer exists, Fluxer can restart the page from the beginning
+    /** List the lowest community IDs strictly above this decimal ID, even after leaving that community.
+     * When both bounds are set, this one takes precedence
      */
     readonly after?: string
     /** Request provider-supplied approximate member and presence counts. Defaults to false.

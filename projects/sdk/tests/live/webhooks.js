@@ -257,7 +257,7 @@ try {
                 content: "SDK webhook check",
                 flags: 4096,
                 username: "SDK webhook fixture",
-                embeds: [{ title: "Verification" }],
+                embeds: [{ title: "Verification", color: " +002003199 " }],
                 attachments: [{ filename: "check.txt", data: new TextEncoder().encode("webhook fixture bytes") }],
             }),
         )
@@ -268,6 +268,7 @@ try {
         await waitObserved(sent.id, "SDK webhook check")
         assert.equal(sent.author.username, "SDK webhook fixture")
         assert.equal(sent.embeds[0]?.title, "Verification")
+        assert.equal(sent.embeds[0]?.color, 2003199)
         assert.equal(sent.attachments.length, 1)
         const attachmentUrl = new URL(sent.attachments[0].url)
         assert.ok(
@@ -426,6 +427,7 @@ try {
                     {
                         title: keptTitle,
                         url: "",
+                        color: "",
                         timestamp: "",
                         author: { name: "", url: "not a URL" },
                         footer: { text: "", iconUrl: "" },
@@ -437,6 +439,8 @@ try {
         const emptied = (await api("GET", `/channels/${sent.channelId}/messages/${sent.id}`)).data
         assert.equal(emptied.embeds?.length, 1)
         assert.equal(emptied.embeds[0].title, keptTitle)
+        // Empty color becomes null in Validator.ts:59-80, then EmbedService.ts:302 stores the default color
+        assert.equal(emptied.embeds[0].color, 0)
         for (const key of ["url", "timestamp", "author", "footer", "image"])
             assert.equal(emptied.embeds[0][key] ?? undefined, undefined, key)
         report(stage)
@@ -490,14 +494,18 @@ try {
             }),
         )
         assert.equal(nullSent.content, "")
+        assert.equal(nullSent.embeds[0]?.color, 0)
         assert.equal(nullSent.attachments.length, 1)
-        await value(hook.editMessage(nullSent.id, { content: "Text before null", flags: 0 }))
+        await value(
+            hook.editMessage(nullSent.id, { content: "Text before null", flags: 0, embeds: [{ title: keptTitle }] }),
+        )
         const nullCleared = await value(hook.editMessage(nullSent.id, { content: null, flags: 0 }))
         assert.equal(nullCleared.content, "")
         assert.equal(nullCleared.embeds[0]?.title, keptTitle)
         const nullReadback = (await api("GET", `/channels/${nullSent.channelId}/messages/${nullSent.id}`)).data
         assert.equal(nullReadback.content ?? "", "")
         assert.equal(nullReadback.embeds?.[0]?.title, keptTitle)
+        assert.equal(nullReadback.embeds[0].color, emptied.embeds[0].color)
         report(stage)
         stage = "webhook_unknown_send_reconciliation"
         let attempts = 0

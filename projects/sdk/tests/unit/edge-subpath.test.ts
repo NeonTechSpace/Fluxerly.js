@@ -464,6 +464,27 @@ describe("createEdgeWebhookClient and fromUrl", () => {
         ])
     })
 
+    test("checks webhook embed colors and treats empty strings as absent only for edits", async () => {
+        const bodies: unknown[] = []
+        const webhook = createEdgeWebhookClient({
+            id: "100",
+            token: "tok_abc",
+            fetch: async (_url, init) => {
+                bodies.push(JSON.parse(String(init.body)))
+                return Response.json({ id: "700", channel_id: "300", content: "", embeds: [] })
+            },
+        })
+        const invalid = { ok: false, code: "invalid_input" }
+        const emptyColor = { embeds: [{ title: "Kept", color: "" }] }
+        expect(await webhook.send(emptyColor)).toMatchObject(invalid)
+        expect(await webhook.editMessage("700", { embeds: [{ color: "" }] })).toMatchObject(invalid)
+        expect(await webhook.editMessage("700", { embeds: [{ color: "123abc" }] })).toMatchObject(invalid)
+        expect(await webhook.send({ embeds: [{ color: " +002003199 " }] })).toMatchObject({ ok: true })
+        expect(await webhook.editMessage("700", { embeds: [{ color: "0" }] })).toMatchObject({ ok: true })
+        expect(await webhook.editMessage("700", emptyColor)).toMatchObject({ ok: true })
+        expect(bodies).toMatchObject([{ embeds: [{ color: 2003199 }] }, { embeds: [{ color: 0 }] }, emptyColor])
+    })
+
     test("supports send, fetchMessage, editMessage, deleteMessage and self-hosted fromUrl", async () => {
         const calls: Array<{ url: string; method: string; body: unknown }> = []
         const mockFetch: EdgeFetch = async (url, init) => {

@@ -6,6 +6,7 @@
  * Implements [SDK contracts: Validation requirements](/docs/SDK-CONTRACTS.md#validation-requirements)
  */
 import { encodePoll } from "./polls.js"
+import { embedColorExplanation, parseEmbedColor } from "./embed-input.js"
 import { InputValidationFailure } from "#sdk/input-validation"
 import { EmbedBuilder, MessageBuilder } from "#sdk/builders"
 import { colors, type ColorInput } from "#sdk/colors"
@@ -783,21 +784,9 @@ function validateEmbedSection(
 
     validateEmbedUrlField(issues, value.url, `${prefix}.url`, requireTld)
 
-    if (value.color !== undefined) {
-        if (
-            typeof value.color !== "number" ||
-            !Number.isSafeInteger(value.color) ||
-            value.color < 0 ||
-            value.color > EmbedLimits.colorMax
-        ) {
-            addIssue(
-                issues,
-                `${prefix}.color`,
-                "range",
-                `Embed color must be an integer from 0 through ${EmbedLimits.colorMax}`,
-            )
-        }
-    }
+    const color = value.color
+    if (color !== undefined && parseEmbedColor(color) === undefined)
+        addIssue(issues, `${prefix}.color`, "range", embedColorExplanation)
 
     if (value.timestamp !== undefined) {
         if (typeof value.timestamp !== "string" || !isIsoTimestamp(value.timestamp)) {

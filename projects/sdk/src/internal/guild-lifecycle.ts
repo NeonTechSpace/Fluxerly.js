@@ -67,8 +67,8 @@ export function guildList(
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 200)
         return inputValidationFailure("query.limit", "range", "Guild list limit must be an integer from 1 through 200")
     const params = new URLSearchParams({ limit: String(limit), with_counts: String(query.withCounts === true) })
-    // Fluxer accepts both cursors, uses after and ignores before when both are sent
-    // (fluxer_api/src/api/guild/services/data/GuildOperationsService.ts:248-259 at 0098958f), so both are sent as given
+    // Both cursors are valid. Fluxer compares IDs even for former memberships and gives after precedence
+    // (fluxer_api/src/api/guild/services/data/GuildOperationsService.ts:267-276 at dceea4e2)
     if (before !== undefined) params.set("before", before)
     if (after !== undefined) params.set("after", after)
     return {

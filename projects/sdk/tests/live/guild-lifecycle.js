@@ -99,9 +99,11 @@ try {
         expected.slice(0, 200),
     )
     assert.equal(await cached(client.guilds.get(sandbox.id)), undefined)
+    // Missing cursor IDs used to restart the list. A bound below the first membership must return an empty page
+    // (fluxer_api/src/api/guild/services/data/GuildOperationsService.ts:267-276 at dceea4e2)
+    const belowFirst = (BigInt(expected[0]) - 1n).toString()
+    assert.deepEqual(await value(client.guilds.fetchPage({ before: belowFirst, limit: 1 })), [])
     // Fluxer uses after and ignores before when both are sent
-    // (fluxer_api/src/api/guild/services/data/GuildOperationsService.ts:248-259), so a before that would leave nothing
-    // still returns the memberships after the first
     const bothCursors = await value(client.guilds.fetchPage({ before: expected[0], after: expected[0] }))
     assert.deepEqual(
         bothCursors.map((guild) => guild.id),

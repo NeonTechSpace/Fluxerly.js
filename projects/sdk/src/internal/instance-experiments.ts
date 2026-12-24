@@ -81,6 +81,7 @@ function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     if (value.voice_p2p !== undefined && voiceP2p === undefined) return undefined
     const guildVisits = decodeToggle(value.guild_visits)
     if (value.guild_visits !== undefined && !guildVisits) return undefined
+    // Fluxer's experiments guide omits this field. ExperimentController still sends it with enabled set to true
     const tokenSendWarning = decodeToggle(value.token_send_warning)
     if (value.token_send_warning !== undefined && !tokenSendWarning) return undefined
     const favorites = decodeFeature(value.favorites)

@@ -809,19 +809,24 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
             expect(hasOverwrite(role.value.id)).toBe(false)
         }
 
-        // (g) Audit-log and @me/guilds cursor pagination adjacency + mutual exclusion
-        const cursorWorld = createTestWorld()
+        // (g) Community pages start at the smallest matching ID, even when the cursor isn't a membership
+        const cursorWorld = createTestWorld({ guild: { id: "100" } })
         cursorWorld.addGuild({ guild: { id: "200", name: "Guild 200" } })
         cursorWorld.addGuild({ guild: { id: "300", name: "Guild 300" } })
         cursorWorld.addGuild({ guild: { id: "400", name: "Guild 400" } })
         await using cursorTest = createDefaultTestClient({ world: cursorWorld })
         await cursorTest.ready()
-        const afterPage = await cursorTest.client.guilds.fetchPage({ after: "200", limit: 2 })
-        expect(afterPage.isOk()).toBe(true)
-        if (afterPage.isOk()) expect(afterPage.value.map((g) => g.id)).toEqual(["300", "400"])
-        const beforePage = await cursorTest.client.guilds.fetchPage({ before: "400", limit: 2 })
-        expect(beforePage.isOk()).toBe(true)
-        if (beforePage.isOk()) expect(beforePage.value.map((g) => g.id)).toEqual(["200", "300"])
+        for (const [bounds, expected] of [
+            [{ after: "200" }, ["300", "400"]],
+            [{ before: "400" }, ["100", "200"]],
+            [{ before: "250" }, ["100", "200"]],
+            [{ before: "100" }, []],
+            [{ after: "250", before: "200" }, ["300", "400"]],
+        ] as const) {
+            const page = await cursorTest.client.guilds.fetchPage({ ...bounds, limit: 2 })
+            if (page.isErr()) throw page.error
+            expect(page.value.map((guild) => guild.id)).toEqual(expected)
+        }
 
         // (h) Ban audit reason precedence: body.reason wins over X-Audit-Log-Reason in both world and harness
         const banWorld = createTestWorld({ botPermissions: Permissions.BanMembers })

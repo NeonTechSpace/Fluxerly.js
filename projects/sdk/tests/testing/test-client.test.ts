@@ -400,6 +400,46 @@ describe.each(modes)("%s test client", (mode) => {
         )
     })
 
+    test.each(["automatic", "world"])("%s message replies validate decimal colors on raw REST writes", async (kind) => {
+        const world = kind === "world" ? defaultTesting.createTestWorld() : undefined
+        const { test: api } = await open(mode, world ? { world } : {})
+        const { rest } = api.client
+        const params = { channel_id: world?.channel.id ?? api.fixtures.ids.channel }
+        const send = (color: string) =>
+            settle(
+                rest.call("POST /channels/{channel_id}/messages", {
+                    params,
+                    body: { embeds: [{ color }, { title: "Default" }] },
+                }),
+            )
+        await expect(send("16777216")).rejects.toMatchObject({ status: 400 })
+        const sent = await send(" +002003199 ")
+        expect(sent.body.embeds?.map((embed) => embed.color)).toEqual([2003199, 0])
+        const edit = (color: string) =>
+            settle(
+                rest.call("PATCH /channels/{channel_id}/messages/{message_id}", {
+                    params: { ...params, message_id: sent.body.id },
+                    body: { embeds: [{ color }] },
+                }),
+            )
+        await expect(edit("1e2")).rejects.toMatchObject({ status: 400 })
+        if (world) {
+            const before = world.threads.size
+            await expect(
+                settle(
+                    rest.call("POST /channels/{channel_id}/threads", {
+                        params,
+                        body: { name: "Post", message: { embeds: [{ color: "-1" }] } },
+                    }),
+                ),
+            ).rejects.toMatchObject({ status: 400 })
+            expect(world.threads.size).toBe(before)
+            expect(world.messages.size).toBe(1)
+            expect(world.messages.get(sent.body.id)?.embeds).toMatchObject([{ color: 2003199 }, { color: 0 }])
+        }
+        expect((await edit("0")).body.embeds?.[0]?.color).toBe(0)
+    })
+
     test("message sends and edits without a registered response receive an echoed bot message", async () => {
         const driver = await open(mode)
         const { client, fixtures } = driver.test

@@ -1584,10 +1584,12 @@ async function verifyEmbeds(ops, channelId) {
     report(stage, true)
 
     stage = "embeds_reply_and_edit"
-    const replied = await ops.reply(sent, { embeds: [{ title: "Embed reply" }] })
+    const replied = await ops.reply(sent, { embeds: [{ title: "Embed reply", color: "123456" }] })
+    assert.equal(replied.embeds[0]?.color, 123456)
     const replyWire = (await api("GET", `/channels/${channelId}/messages/${replied.id}`)).data
     assert.equal(replyWire?.message_reference?.message_id, sent.id)
     assert.equal(replyWire?.embeds?.[0]?.title, "Embed reply")
+    assert.equal(replyWire?.embeds?.[0]?.color, 123456)
     assert.equal(replyWire?.mention_everyone, false)
     const preserved = await ops.edit(sent, { content: "Text alongside embed" })
     assert.equal(preserved.embeds[0]?.title, title)

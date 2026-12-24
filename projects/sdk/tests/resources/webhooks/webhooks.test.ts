@@ -374,6 +374,29 @@ test.each(modes)("%s webhook message edits may name a file the message already h
     expect(bodies).toEqual([expect.objectContaining({ embeds: [{ thumbnail: { url: "attachment://chart.webp" } }] })])
 })
 
+test.each(modes)("%s checks decimal embed colors before webhook sends and edits", async (mode) => {
+    const bodies: Record<string, unknown>[] = []
+    stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)))
+        return Response.json(message())
+    })
+    const { webhook } = await setup(mode)
+    const invalid = {
+        reason: "input",
+        outcome: "notDispatched",
+        inputValidation: { path: "embeds[].color", constraint: "range" },
+    }
+    for (const color of [" ", "-1", "16777216", "123abc", "#ff8800", "1e2", "+", "1 2"]) {
+        const input = { embeds: [{ title: "Kept", color }] }
+        await expect(settle(webhook.send(input))).rejects.toMatchObject(invalid)
+        await expect(settle(webhook.editMessage("400", input))).rejects.toMatchObject(invalid)
+    }
+    await expect(settle(webhook.send({ embeds: [{ title: "Kept", color: "" }] }))).rejects.toMatchObject(invalid)
+    await settle(webhook.send({ embeds: [{ color: "2003199" }] }))
+    await settle(webhook.editMessage("400", { embeds: [{ color: " +00042 " }] }))
+    expect(bodies.map((body) => body.embeds)).toEqual([[{ color: 2003199 }], [{ color: 42 }]])
+})
+
 test.each(modes)("%s webhook message edits send empty embed text, which Fluxer reads as absent there", async (mode) => {
     const bodies: Record<string, unknown>[] = []
     stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
@@ -388,7 +411,7 @@ test.each(modes)("%s webhook message edits send empty embed text, which Fluxer r
         { title: "Kept", author: { name: "", url: "not a URL", iconUrl: "javascript:void 0" } },
         { title: "Kept", footer: { text: "", iconUrl: "not a URL" } },
         { title: "Kept", image: { url: "", description: "" }, thumbnail: { url: "", description: "Unchecked" } },
-        { title: "Kept", url: "", timestamp: "" },
+        { title: "Kept", url: "", timestamp: "", color: "" },
         { description: "Kept", author: { name: "Author", url: "", iconUrl: "" }, footer: { text: "x", iconUrl: "" } },
         // A dropped author still holds a value here, so Fluxer keeps the embed
         { author: { name: "", url: "https://example.com" } },
@@ -403,7 +426,7 @@ test.each(modes)("%s webhook message edits send empty embed text, which Fluxer r
     for (const embed of [
         {},
         { title: "" },
-        { title: "", description: "", url: "", timestamp: "" },
+        { title: "", description: "", url: "", timestamp: "", color: "" },
         { author: { name: "" } },
         { author: { name: "", url: "", iconUrl: "" } },
         { footer: { text: "" }, image: { url: "" }, thumbnail: { url: "", description: "" } },

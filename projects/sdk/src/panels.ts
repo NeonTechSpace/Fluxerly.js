@@ -18,6 +18,7 @@ import { errors } from "#sdk/error-tools"
 import { ApplicationError, CancelledError, ClientClosedError, ConfigurationError, SdkDefect } from "#sdk/errors"
 import { fromExit } from "#sdk/internal/binding/execute"
 import { inputId, integerInRange, record } from "#sdk/internal/decode/primitives"
+import { parseEmbedColor } from "#sdk/internal/embed-input"
 import { keepConvertedFailures, mapFailureCause } from "#sdk/internal/effect-failures"
 import { resolveOutcome } from "#sdk/internal/resolve-outcome"
 import { Singleflight } from "#sdk/internal/singleflight"
@@ -392,7 +393,8 @@ export interface SyncPanelOptions<M extends MessageCore = Message> extends Reque
     readonly removeStaleReactions?: boolean
     /**
      * Optional predicate used to find an existing panel message in recent channel history after an uncertain write
-     * outcome (`errors.outcome(err) === "unknown"`), avoiding duplicate posts
+     * outcome (`errors.outcome(err) === "unknown"`), avoiding duplicate posts. When comparing recovered embeds,
+     * decimal color strings match their numeric values and an omitted color matches Fluxer's default of zero
      */
     readonly matchUncertain?: (message: M) => boolean
     /**
@@ -1527,7 +1529,10 @@ function embedMatchesDesired(actual: Embed, expectedInput: EmbedInput | EmbedBui
     if (normalizeOmittedEmbedText(actual.title) !== normalizeOmittedEmbedText(expected.title)) return false
     if (normalizeOmittedEmbedText(actual.description) !== normalizeOmittedEmbedText(expected.description)) return false
     if (normalizeOmittedEmbedText(actual.url) !== normalizeOmittedEmbedText(expected.url)) return false
-    if (actual.color !== expected.color) return false
+    const color = expected.color
+    if (color === undefined) {
+        if (actual.color !== undefined && actual.color !== 0) return false
+    } else if (actual.color !== (parseEmbedColor(color) ?? color)) return false
     if (!embedTimestampMatches(actual.timestamp, expected.timestamp)) return false
     if (!embedMetaMatches(actual, expected)) return false
     if (!embedFieldsMatch(actual.fields, expected.fields ?? [])) return false

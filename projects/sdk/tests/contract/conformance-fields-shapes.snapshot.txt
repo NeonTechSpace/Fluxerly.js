@@ -1673,7 +1673,7 @@ field|shared|EmbedFooterInput.text|string|optional=false|nullable=false
 field|shared|EmbedInput.audio|undefined|optional=true|nullable=false
 field|shared|EmbedInput.author|EmbedAuthorInput | undefined|optional=true|nullable=false
 field|shared|EmbedInput.children|undefined|optional=true|nullable=false
-field|shared|EmbedInput.color|number | undefined|optional=true|nullable=false
+field|shared|EmbedInput.color|number | string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.description|string | undefined|optional=true|nullable=false
 field|shared|EmbedInput.fields|readonly EmbedFieldInput[] | undefined|optional=true|nullable=false
 field|shared|EmbedInput.footer|EmbedFooterInput | undefined|optional=true|nullable=false

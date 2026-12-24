@@ -34,6 +34,7 @@ import type {
 } from "./instance.js"
 import { AllowedMentions, MessageFlags, type MessageNonce, type PollInput, type MessagePoll } from "./messages.js"
 import { encodePoll, decodePoll } from "./internal/polls.js"
+import { embedColorExplanation, keptEmbed, parseEmbedColor } from "./internal/embed-input.js"
 import { InputValidationFailure, unsupportedKeyFailure } from "./input-validation.js"
 import {
     createPkce,
@@ -479,9 +480,9 @@ export interface EdgeCurrentUser {
  * @category Edge
  */
 export interface EdgeGuildListQuery {
-    /** Return communities with IDs strictly before this decimal snowflake */
+    /** Return the lowest IDs strictly below this decimal ID, even for a former membership. Ignored when after is set */
     readonly before?: string
-    /** Return communities with IDs strictly after this decimal snowflake */
+    /** Return the lowest IDs strictly above this decimal ID, even for a former membership */
     readonly after?: string
     /** Maximum communities to return per page, from 1 through 200 */
     readonly limit?: number
@@ -578,7 +579,9 @@ export type EdgeWebhookClientUrlOptions = Omit<EdgeWebhookClientOptions, "id" | 
 export interface EdgeWebhookMessageInput {
     /** Message text, or null for embed-only sends */
     readonly content?: string | null
-    /** Rich embeds as plain objects or EmbedBuilder instances */
+    /** Rich embeds as plain objects or EmbedBuilder instances. Decimal color strings are sent as numbers.
+     * Invalid colors return invalid_input before dispatch
+     */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
     /** Mention notification settings, defaulting to AllowedMentions.none. Each list accepts up to 100 decimal IDs. A text send cannot combine everyone with selected users or roles */
     readonly allowedMentions?: AllowedMentions
@@ -612,7 +615,9 @@ export interface EdgeWebhookMessageInput {
 export interface EdgeWebhookMessageEdit {
     /** Replacement message text, or null to clear text */
     readonly content?: string | null
-    /** Replacement embeds as plain objects or EmbedBuilder instances */
+    /** Replacement embeds as plain objects or EmbedBuilder instances. Decimal color strings are sent as numbers.
+     * Empty strings count as absent. Invalid colors and embeds with no retained value return invalid_input before dispatch
+     */
     readonly embeds?: readonly (EmbedInput | EmbedBuilder)[]
     /** Mentions to retain, defaulting to none. Each list accepts up to 100 decimal IDs. Edits never notify. Combining everyone with selected users or roles returns invalid_input before dispatch */
     readonly allowedMentions?: AllowedMentions
@@ -2808,6 +2813,7 @@ function validateEdgeAllowedMentions(
 
 function encodeEdgeEmbeds(
     rawEmbeds: unknown,
+    emptyIsAbsent = false,
 ):
     | { readonly ok: true; readonly embeds: readonly Record<string, unknown>[] | undefined }
     | { readonly ok: false; readonly message: string } {
@@ -2847,18 +2853,23 @@ function encodeEdgeEmbeds(
         if (candidate.fields !== undefined && !isDenseArrayOf(candidate.fields, isRecordValue)) {
             return { ok: false, message: "Webhook embed fields must be an array of objects" }
         }
-        encoded.push(encodeEdgeEmbed(embed as EmbedInput))
+        const rawColor = candidate.color
+        const color = emptyIsAbsent && rawColor === "" ? "" : parseEmbedColor(rawColor)
+        if (rawColor !== undefined && color === undefined) return { ok: false, message: embedColorExplanation }
+        const projected = encodeEdgeEmbed(embed as EmbedInput, color)
+        const checked = emptyIsAbsent ? keptEmbed(projected) : projected
+        if (checked instanceof InputValidationFailure) return { ok: false, message: checked.detail.explanation }
+        encoded.push(checked)
     }
     return { ok: true, embeds: encoded }
 }
 
-function encodeEdgeEmbed(raw: EmbedInput | EmbedBuilder): Record<string, unknown> {
-    const embed = raw instanceof EmbedBuilder ? raw.build() : raw
+function encodeEdgeEmbed(embed: EmbedInput, color: number | "" | undefined): Record<string, unknown> {
     return {
         ...(embed.title === undefined ? {} : { title: embed.title }),
         ...(embed.description === undefined ? {} : { description: embed.description }),
         ...(embed.url === undefined ? {} : { url: embed.url }),
-        ...(embed.color === undefined ? {} : { color: embed.color }),
+        ...(color === undefined ? {} : { color }),
         ...(embed.timestamp === undefined ? {} : { timestamp: embed.timestamp }),
         ...(embed.author === undefined
             ? {}
@@ -3150,7 +3161,7 @@ function makeEdgeWebhookClient(options: EdgeWebhookClientOptions): EdgeWebhookCl
             if (!validEdgeWebhookFlags(flags)) return edgeError(0, "invalid_input", invalidWebhookFlags)
             const allowedMentionsResult = validateEdgeAllowedMentions(normalized.allowedMentions, true)
             if (!allowedMentionsResult.ok) return edgeError(0, "invalid_input", allowedMentionsResult.message)
-            const embedsResult = encodeEdgeEmbeds(normalized.embeds)
+            const embedsResult = encodeEdgeEmbeds(normalized.embeds, true)
             if (!embedsResult.ok) return edgeError(0, "invalid_input", embedsResult.message)
             const payload: Record<string, unknown> = {
                 allowed_mentions: allowedMentionsResult.encoded,

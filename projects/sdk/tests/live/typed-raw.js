@@ -93,13 +93,14 @@ async function scenario(sdk) {
     const sent = await value(
         client.rest.call("POST /channels/{channel_id}/messages", {
             params: { channel_id: channelId },
-            body: { content, allowed_mentions: { parse: [] } },
+            body: { content, allowed_mentions: { parse: [] }, embeds: [{ title: "Decimal color", color: "2003199" }] },
         }),
     )
     assert.equal(sent.status, 200)
     assert.match(sent.body.id, snowflake)
     assert.equal(sent.body.channel_id, channelId)
     assert.equal(sent.body.content, content)
+    assert.equal(sent.body.embeds?.[0]?.color, 2003199)
     assert.equal(sent.body.author.id, botId)
     assert.equal(typeof sent.body.timestamp, "string")
     assert.ok(Array.isArray(sent.body.mentions) && sent.body.mentions.length === 0)
@@ -132,6 +133,7 @@ async function scenario(sdk) {
     assert.ok(read, "The sent message is missing from the read")
     assert.equal(read.channel_id, channelId)
     assert.equal(read.content, content)
+    assert.equal(read.embeds?.[0]?.color, 2003199)
     assert.equal(read.author.id, botId)
     report(stage)
 

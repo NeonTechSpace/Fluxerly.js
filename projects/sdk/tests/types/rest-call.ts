@@ -29,14 +29,16 @@ export async function defaultCalls(client: DefaultClient, channelId: string, sig
 
     const sent = await client.rest.call("POST /channels/{channel_id}/messages", {
         params: { channel_id: channelId },
-        body: { content: "Hello", allowed_mentions: { parse: [] }, embeds: [{ title: "Fixture" }] },
+        body: { content: "Hello", allowed_mentions: { parse: [] }, embeds: [{ title: "Fixture", color: "2003199" }] },
         auditReason: "fixture",
         timeoutMs: 5_000,
         signal,
     })
     if (sent.isOk()) {
         const id: string = sent.value.body.id
+        const color: number | null | undefined = sent.value.body.embeds?.[0]?.color
         void id
+        void color
     }
 
     // An integer query parameter takes a number, and a repeated one an array
@@ -135,7 +137,7 @@ export function nativeCalls(client: NativeClient, channelId: string) {
     const sent = client.rest
         .call("POST /channels/{channel_id}/messages", {
             params: { channel_id: channelId },
-            body: { content: "Hello" },
+            body: { content: "Hello", embeds: [{ color: "2003199" }] },
             files: [{ filename: "a.txt", data: new Uint8Array([1]) }],
             auditReason: "fixture",
         })

@@ -623,6 +623,9 @@ describe("renderCard and validateMessageInput", () => {
 
     test("validateMessageInput returns all structured form issues matching Fluxer limits", () => {
         expect(validateMessageInput("Hello Fluxer")).toEqual([])
+        expect(validateMessageInput({ embeds: [{ color: " +016777215 " }, { color: "1e2" }] })).toEqual([
+            expect.objectContaining({ path: "embeds[1].color", code: "range" }),
+        ])
         expect(
             validateMessageInput(new MessageBuilder().embed(new EmbedBuilder().title("Card").color("#112233"))),
         ).toEqual([])

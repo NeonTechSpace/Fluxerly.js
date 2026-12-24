@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest"
-import { type EmbedInput, type Message, type MessageInput } from "../../../src/index.js"
+import { EmbedBuilder, type EmbedInput, type Message, type MessageInput } from "../../../src/index.js"
 import { InputValidationFailure } from "../../../src/input-validation.js"
 import { encodeEmbeds } from "../../../src/internal/embeds.js"
 import { modes } from "../../support/both-apis.js"
@@ -88,6 +88,18 @@ test.each(modes)("%s sends embed fields with empty names and values unchanged, a
     await api.reply({ embeds: [{ fields }] })
     await api.edit({ embeds: [{ fields }] })
     expect(server.requests.map((request) => request.body.embeds?.[0]?.fields)).toEqual([fields, fields, fields])
+})
+
+test.each(modes)("%s sends plain embed colors as decimal integers, including on replies and edits", async (mode) => {
+    const server = await fixture()
+    const api = await driver(mode)
+    const copied = EmbedBuilder.from({ color: "123456" })
+    expect(copied.build().color).toBe("123456")
+    const sent = await api.send({ embeds: [copied, new EmbedBuilder().color("123456")] })
+    expect(sent.embeds.map((embed) => embed.color)).toEqual([123456, 0x123456])
+    await api.reply({ embeds: [{ color: "-0" }] })
+    await api.edit({ embeds: [{ color: " +016777215 " }] })
+    expect(server.requests.map(({ body }) => body.embeds[0].color)).toEqual([123456, 0, 0xffffff])
 })
 
 test.each(modes)("%s preserves valid leap-day offset and 24:00 embed timestamps", async (mode) => {
@@ -296,6 +308,9 @@ test.each(modes)("%s rejects invalid input before dispatch without exposing priv
         { color: -1 },
         { color: 0x1000000 },
         { color: 0.5 },
+        { color: "" },
+        { color: "0x123456" },
+        { color: "1.5" },
         { timestamp: "yesterday" },
         { timestamp: "2025-02-29T00:00:00.000Z" },
         { url: "javascript:alert(1)" },

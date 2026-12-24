@@ -1,20 +1,20 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "147a2e2328fbb9f122e236215b3c8f0a61058a4b",
+    "commit": "dceea4e28fec4e0d38b37080374666520ed8e85d",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "5047db170dd2c7ab9979f3aeedc0cc93724f0a922f10a0984b9276714a3399ba"
+        "sha256": "a615ecf819ceb1ffec6859a1f46d7f94954b2cae0a8a5bcb6b008c014217e74b"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
-            "sha256": "b83ac5630084cd066fc5d306125c6bcdc9f60c68beb2c675776b1f09075fc578"
+            "sha256": "e62d4468d21c63328e591a2a57f20f771f976d947f5ec1232033193f43a47e43"
         },
         {
             "key": "validationErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts",
-            "sha256": "3e046d4cbaafc75ea0212eb774a1c3a325cd0ec5937c944e03ab98d2260dd7c5"
+            "sha256": "676898af67a594d0e33900a7e0a7e5ec562fcc288b3b0a2c65262a7a26cddbac"
         },
         {
             "key": "channelConstants",
@@ -79,7 +79,7 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "e4fe539bac9188bc05c95557f34472670dae60cb3d7131322cc23910b9ba3f4a"
+            "sha256": "45c9facafea8b4b5a91784f708d8af849de32e4ae6b15b926cf7081565f5753c"
         },
         {
             "key": "gatewayOpcode",
@@ -431,6 +431,8 @@
             "STRIPE_WEBHOOK_SIGNATURE_MISSING",
             "SUDO_MODE_REQUIRED",
             "SUDO_SECOND_FACTOR_REQUIRED",
+            "SUPPORT_RESOURCES_BLOCKED",
+            "SUPPORT_RESOURCES_SEND_FAILED",
             "SYNCED_PREFERENCES_CONFLICT",
             "TAG_ALREADY_TAKEN",
             "TEMPORARY_INVITE_REQUIRES_PRESENCE",
@@ -767,6 +769,10 @@
             "STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER",
             "STRING_LENGTH_EXACT",
             "STRING_LENGTH_INVALID",
+            "SUPPORT_RESOURCES_HELPLINE_INVALID",
+            "SUPPORT_RESOURCES_NOT_SENT",
+            "SUPPORT_RESOURCES_REASON_INVALID",
+            "SUPPORT_RESOURCES_REPORT_INVALID",
             "SYSTEM_CHANNEL_MUST_BE_IN_GUILD",
             "SYSTEM_CHANNEL_MUST_BE_TEXT",
             "TAG_ALREADY_TAKEN",
