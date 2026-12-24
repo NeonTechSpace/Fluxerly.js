@@ -1,7 +1,7 @@
 // The history of the downloads grows across the screen with the page's scroll, and the mark at its end rides along. Two boxes that
 // move against each other uncover the line, so it is painted once. Reading it by pointer, finger and keys belongs to the section
 import { gsap, isBelow, scene, ScrollTrigger } from "../lib/motion/gsap"
-import { followPageHeight } from "../lib/scroll-places"
+import { followPageHeight } from "../lib/motion/places"
 
 export function mount(section: HTMLElement) {
     const figure = section.querySelector<HTMLElement>("[data-downloads]")!

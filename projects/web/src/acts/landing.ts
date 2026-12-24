@@ -1,6 +1,6 @@
 // The parcel lands on the title, and jumps for joy when the command has been copied
 import { gsap, isBelow, scene } from "../lib/motion/gsap"
-import { onArrival } from "../lib/scroll-places"
+import { onArrival } from "../lib/motion/places"
 
 export function mount(section: HTMLElement) {
     const parcel = section.querySelector<HTMLElement>("[data-parcel]")!

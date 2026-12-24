@@ -2,7 +2,7 @@
 // choice, and the exchange on the console plays as if it happened now. What is shown and which part is open belongs to the section's
 // own script, so the scene only adds the movement
 import { gsap, isBelow, scene, ScrollTrigger, zoomOf } from "../lib/motion/gsap"
-import { followPageHeight, onArrival } from "../lib/scroll-places"
+import { followPageHeight, onArrival } from "../lib/motion/places"
 
 const count = 7
 

@@ -1,7 +1,7 @@
 // Three claims, read aloud by light: each word brightens as it comes up the screen. The shield turns with the page, takes a pulse of
 // light when a claim has been read, and the list under it keeps the score
 import { gsap, scene, ScrollTrigger } from "../lib/motion/gsap"
-import { followPageHeight } from "../lib/scroll-places"
+import { followPageHeight } from "../lib/motion/places"
 
 export function mount(section: HTMLElement) {
     const guard = section.querySelector<HTMLElement>("[data-guard]")!

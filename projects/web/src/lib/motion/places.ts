@@ -1,6 +1,6 @@
 // Help for acts whose place on the page can still change after they start, since an act above may close or open something and move
 // everything under it
-import { ScrollTrigger } from "./motion/gsap"
+import { ScrollTrigger } from "./gsap"
 
 /** Call once when an element reaches this share of the screen's height, counted from its top. Follows the element, not a measured place */
 export function onArrival(element: Element, share: number, signal: AbortSignal, arrive: () => void) {

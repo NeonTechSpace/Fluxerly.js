@@ -87,6 +87,8 @@
                 "src/playground-runtime/entry.ts",
                 "src/playground-runtime/shims/*.ts",
                 "src/playground-ts/worker.ts",
+                // Loaded by name through import.meta.glob in src/lib/motion/acts.ts
+                "src/acts/*.ts",
                 "tests/**/*.{ts,js}",
             ],
             "project": [

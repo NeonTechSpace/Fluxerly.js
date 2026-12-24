@@ -1,6 +1,7 @@
 ---
-// The tools as one large list of what they do, each opening beside a drawer of the toolbox. Every part is open without script.
-// With it, one is open at a time, see src/acts/drawers.ts
+// The tools as one large list of what they do, each opening beside a drawer of the toolbox. The drawers are plain
+// details elements, so they open without script, and the browser's own search finds and opens them. The box answers each pull, see
+// src/acts/drawers.ts
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import CommandChip from "./CommandChip.astro"
 import Companion from "./Companion.astro"
@@ -65,10 +66,12 @@ const items: ToolItem[] = [
         <Companion class="box" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={560} />
         <ul class="drawers">
             {
-                items.map((item) => (
-                    <li class="drawer" data-drawer>
-                        <h3 data-drawer-title>{item.title}</h3>
-                        <div class="inside" data-drawer-inside>
+                items.map((item, index) => (
+                    <li>
+                        <details class="drawer" name="tool" open={index === 0}>
+                            <summary>
+                                <h3>{item.title}</h3>
+                            </summary>
                             <div class="content">
                                 <p class="text" set:html={item.text} />
                                 <div class="row">
@@ -81,7 +84,7 @@ const items: ToolItem[] = [
                                     )}
                                 </div>
                             </div>
-                        </div>
+                        </details>
                     </li>
                 ))
             }
@@ -115,8 +118,20 @@ const items: ToolItem[] = [
         list-style: none;
     }
 
-    .drawer + .drawer {
-        margin-top: clamp(20px, 2.4vw, 32px);
+    .drawers li + li {
+        margin-top: clamp(6px, 0.8vw, 14px);
+    }
+
+    summary {
+        display: flex;
+        align-items: center;
+        min-height: 48px;
+        list-style: none;
+        cursor: pointer;
+    }
+
+    summary::-webkit-details-marker {
+        display: none;
     }
 
     h3 {
@@ -164,49 +179,39 @@ const items: ToolItem[] = [
         }
     }
 
-    /* While the act runs, a title is a button and only one drawer is open */
-    .drawer :global(.pull) {
-        display: block;
-        width: 100%;
-        min-height: 44px;
-        font: inherit;
-        letter-spacing: inherit;
-        line-height: inherit;
-        color: inherit;
-        text-align: left;
-        cursor: pointer;
+    /* The open drawer's title is lit, the others wait */
+    .drawer:not([open]) h3 {
+        color: rgb(195 200 230 / 0.62);
     }
 
-    .tools[data-act-live] .drawer + .drawer {
-        margin-top: clamp(8px, 1vw, 16px);
-    }
-
-    .tools[data-act-live] .drawer h3 {
-        color: rgb(195 200 230 / 0.5);
+    h3 {
         transition: color var(--speed-normal) var(--ease-out);
     }
 
-    .tools[data-act-live] .drawer:is([data-open], :hover, :focus-within) h3 {
+    .drawer:not([open]) summary:is(:hover, :focus-visible) h3 {
         color: var(--color-ink);
     }
 
-    .tools[data-act-live] .inside {
-        display: grid;
-        grid-template-rows: 0fr;
-        visibility: hidden;
-        transition:
-            grid-template-rows var(--speed-slow) var(--ease-fluid),
-            visibility 0s var(--speed-slow);
+    @supports (interpolate-size: allow-keywords) {
+        .drawer {
+            interpolate-size: allow-keywords;
+        }
+
+        .drawer::details-content {
+            height: 0;
+            overflow: clip;
+            transition:
+                height var(--speed-slow) var(--ease-fluid),
+                content-visibility var(--speed-slow) allow-discrete;
+        }
+
+        .drawer[open]::details-content {
+            height: auto;
+        }
     }
 
-    .tools[data-act-live] .drawer[data-open] .inside {
-        grid-template-rows: 1fr;
-        visibility: visible;
-        transition-delay: 0s;
-    }
-
-    .tools[data-act-live] .content {
-        min-height: 0;
-        overflow: hidden;
+    :global(html[data-still]) h3,
+    :global(html[data-still]) .drawer::details-content {
+        transition: none;
     }
 </style>
