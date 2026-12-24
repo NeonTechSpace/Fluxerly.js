@@ -1,79 +1,83 @@
 ---
-// The end of the trip, with one thing to do. The parcel stands on the title, the command is the largest thing after it, and the
-// conductor rises out of the light under both, see FooterSeaFloor.astro. Copying the command makes the parcel jump, see src/acts/landing.ts
 import InstallPicker from "../../islands/InstallPicker"
-import { iconSrc } from "../../lib/art"
+import Companion from "./Companion.astro"
 ---
 
-<section class="install" id="install" aria-labelledby="install-title" data-accent="cyan" data-light="teal" data-act="landing">
-    <div class="finale">
-        <span class="object parcel" data-parcel>
-            <img src={iconSrc("sdk-package", 640)} alt="A parcel tied with a wave-shaped ribbon" width="640" height="640" loading="lazy" decoding="async" />
-        </span>
-        <h2 class="section-title" id="install-title"><span class="hi">Install</span> It</h2>
-        <p class="status">Choose a package manager, then add the SDK to a project or start a new one</p>
-        <div class="picker" data-picker>
+<section class="install" id="install" aria-labelledby="install-title" data-accent="cyan">
+    <div class="page-grid">
+        <div class="intro" data-rise>
+            <h2 class="section-title" id="install-title"><span class="station" data-station="install" aria-hidden="true"></span><span class="hi">Install</span> It</h2>
+        </div>
+        <p class="status" data-rise>Choose a package manager, then add the SDK to a project or start a new one</p>
+        <!-- The commands under their heading, so the line runs down the page's edge and plugs into the first one -->
+        <div class="picker" data-rise>
             <InstallPicker client:visible />
         </div>
+        <!-- The last station. The SDK's parcel rests here, beside the end of the line -->
+        <Companion toy class="keepsake" name="sdk-package" alt="A parcel tied with a wave-shaped ribbon, resting on the floor" size={300} resting />
     </div>
 </section>
 
 <style>
-    /* No layer of its own, so the beams and bubbles of the footer's sea floor pass between the finale and the sea behind it */
-    .install.install {
-        z-index: auto;
-    }
-
-    /* The sea ends here, so its light goes out before the floor begins, and no edge shows between the two */
-    .install::before {
-        content: "";
-        position: absolute;
-        inset: auto 0 calc(-1 * clamp(96px, 6.6vw, 128px));
-        z-index: 0;
-        height: 62%;
-        background: linear-gradient(to bottom, transparent, #03040f 78%);
-        pointer-events: none;
-    }
-
-    .install .finale {
+    /* Keep the install section above the footer sea-floor beams and bubbles at every width */
+    .install .page-grid {
         position: relative;
         z-index: 2;
-        display: grid;
-        justify-items: center;
-        padding-inline: var(--frame-inline);
-        text-align: center;
     }
 
-    .parcel {
-        --object: clamp(190px, min(30vw, 38svh), 420px);
-
-        z-index: 1;
-        margin-bottom: calc(var(--object) * -0.17);
-        transform-origin: 50% 88%;
-        pointer-events: none;
+    /* The heading, its line and the commands in one column down the page's edge, the parcel across from them */
+    .intro,
+    .status,
+    .picker {
+        grid-column: 1 / span 6;
     }
 
     .section-title {
-        max-width: none;
-        font-size: clamp(76px, min(17vw, 34svh), 300px);
-        font-weight: var(--weight-poster);
-        line-height: 0.88;
-        letter-spacing: -0.055em;
+        position: relative;
     }
 
     .status {
-        max-width: 34ch;
-        margin: clamp(18px, 2.4svh, 34px) 0 0;
-        font-size: var(--type-statement);
-        font-weight: var(--weight-medium);
-        line-height: 1.24;
-        letter-spacing: var(--tracking-tight);
-        color: var(--color-ink-soft);
-        text-wrap: balance;
+        max-width: 40ch;
+        text-wrap: pretty;
+        margin: 22px 0 0;
+        font-size: var(--type-lead);
+        line-height: 1.6;
+        color: var(--color-muted);
     }
 
     .picker {
-        width: 100%;
-        margin-top: clamp(24px, 4svh, 44px);
+        margin-top: 36px;
+    }
+
+    .install :global(.keepsake) {
+        /* A little more of a short screen than the other companions: it has a column of its own */
+        --companion-cap: max(200px, 30vh);
+
+        grid-column: 8 / -1;
+        grid-row: 1 / span 3;
+        justify-self: center;
+        align-self: center;
+    }
+
+    @media (max-width: 899px) {
+        /* The heading with the parcel beside it, the status and the commands under both */
+        .intro {
+            grid-column: 1 / span 7;
+            align-self: center;
+        }
+
+        .install :global(.keepsake) {
+            /* The phone's own cap, so the parcel keeps to its column and off the heading */
+            --companion-cap: min(160px, 34vw);
+
+            grid-column: 8 / -1;
+            grid-row: 1;
+            justify-self: end;
+        }
+
+        .status,
+        .picker {
+            grid-column: 1 / -1;
+        }
     }
 </style>

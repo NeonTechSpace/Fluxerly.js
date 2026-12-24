@@ -1,15 +1,14 @@
 ---
-// The tools as one large list of what they do, each opening beside a drawer of the toolbox. The drawers are plain
-// details elements, so they open without script, and the browser's own search finds and opens them. The box answers each pull, see
-// src/acts/drawers.ts
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import CommandChip from "./CommandChip.astro"
 import Companion from "./Companion.astro"
+import type { IconName } from "../../lib/art"
 import { execCommands, links, type PackageManagerCommands } from "../../lib/links"
 
 const code = (text: string) => `<code class="inline-code">${text}</code>`
 
 interface ToolItem {
+    icon: IconName
     title: string
     text: string
     href?: string
@@ -20,12 +19,14 @@ interface ToolItem {
 // Each tool ends in the page it is read about, or the command that runs it
 const items: ToolItem[] = [
     {
+        icon: "emoji-jack",
         title: "Try a Complete Bot",
         text: `Open a support ticket as a member, switch to another member and check that the channel is private. Download the edited bot and its tests in one ZIP`,
         href: `${links.playground}#tickets`,
         link: "Try Tickets in the Playground",
     },
     {
+        icon: "config-sliders",
         title: "Check Setup and Permissions",
         text: `Run ${code("fluxerly audit")} to check the project and follow local imports for missing permissions. Add ${code("--json")} for a coding agent. Before connecting, ${code("fluxerly doctor --launch")} checks required settings without printing their values`,
         commands: execCommands("fluxerly audit"),
@@ -33,6 +34,7 @@ const items: ToolItem[] = [
         link: "Explore the CLI",
     },
     {
+        icon: "errors-beacon",
         title: "Agent-Powered Triage",
         text: `Run ${code("fluxerly triage")} to bundle redacted project facts, the pinned Fluxer server commit and optional live traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other coding agent`,
         commands: execCommands("fluxerly triage"),
@@ -40,6 +42,7 @@ const items: ToolItem[] = [
         link: "See Triage Output",
     },
     {
+        icon: "retry-loop",
         title: "Save a Session as a Test",
         text: `Run a local bot with ${code("fluxerly simulate")} in the terminal or ${code("fluxerly dev")} in a browser. Switch channels, simulate a rate limit and save a test that checks the retry delivered one reply`,
         commands: execCommands("fluxerly simulate"),
@@ -47,6 +50,7 @@ const items: ToolItem[] = [
         link: "See the Simulator",
     },
     {
+        icon: "api-book",
         title: "Agent Rules and Invite CLI",
         text: `Sync SDK rules into ${code("AGENTS.md")}, ${code("SKILL.md")} and editor settings. Use ${code("fluxerly invite --from bot.ts --check")} to review the permissions before generating an invite`,
         commands: execCommands("fluxerly agents"),
@@ -55,36 +59,54 @@ const items: ToolItem[] = [
     },
 ]
 
+// The tools in short, under the lead
+const facts = [
+    "Tickets, welcomes, reaction roles and moderation",
+    "Offline project checks before adding a token",
+    "Agent triage for any coding agent",
+    "Replayable tests for bot actions and replies",
+    "Agent rules and invite CLI",
+]
 ---
 
-<section class="tools" id="tools" aria-labelledby="tools-title" data-accent="violet" data-light="violet" data-act="drawers">
-    <div class="opening">
-        <h2 class="section-title scene-title" id="tools-title">Tools That Come <span class="hi">with the SDK</span></h2>
-        <p class="statement">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
-    </div>
-    <div class="floor">
-        <Companion class="box" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={560} />
-        <ul class="drawers">
+<!-- The toolbox hands each tool to its row as the reader comes to it, see src/acts/unpack.ts -->
+<section class="tools" id="tools" aria-labelledby="tools-title" data-accent="violet" data-act="unpack">
+    <div class="split" data-side="right">
+        <div class="intro" data-rise>
+            <h2 class="section-title" id="tools-title"><span class="station" data-station="tools" aria-hidden="true"></span>Tools That Come <span class="hi">with the SDK</span></h2>
+            <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
+            <ul class="facts">
+                {
+                    facts.map((fact) => (
+                        <li>
+                            <span class="wave-mark" aria-hidden="true" />
+                            {fact}
+                        </li>
+                    ))
+                }
+            </ul>
+            <Companion toy class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} />
+        </div>
+        <ul class="body items" data-rise>
             {
-                items.map((item, index) => (
-                    <li>
-                        <details class="drawer" name="tool" open={index === 0}>
-                            <summary>
-                                <h3>{item.title}</h3>
-                            </summary>
-                            <div class="content">
-                                <p class="text" set:html={item.text} />
-                                <div class="row">
-                                    {item.commands && <CommandChip class="chip" commands={item.commands} />}
-                                    {item.href && (
-                                        <a class="prose-link go-link" href={item.href}>
-                                            {item.link}
-                                            <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
-                                        </a>
-                                    )}
-                                </div>
+                items.map((item) => (
+                    <li class="item">
+                        <div class="tool" data-tool>
+                            <Companion toy name={item.icon} alt="" size={104} />
+                        </div>
+                        <div class="content">
+                            <h3>{item.title}</h3>
+                            <p class="text" set:html={item.text} />
+                            <div class="row">
+                                {item.commands && <CommandChip class="chip" commands={item.commands} />}
+                                {item.href && (
+                                    <a class="prose-link go-link" href={item.href}>
+                                        {item.link}
+                                        <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
+                                    </a>
+                                )}
                             </div>
-                        </details>
+                        </div>
                     </li>
                 ))
             }
@@ -93,66 +115,56 @@ const items: ToolItem[] = [
 </section>
 
 <style>
-    .opening {
-        display: grid;
-        gap: 24px;
-        padding-inline: var(--frame-inline);
-    }
-
-    .floor {
-        display: grid;
-        align-items: center;
-        gap: 32px;
-        margin-top: clamp(28px, 4vw, 64px);
-        padding-inline: var(--frame-inline);
-    }
-
-    .floor :global(.box) {
-        justify-self: center;
-        --companion-cap: min(64vw, 320px);
-    }
-
-    .drawers {
-        margin: 0;
+    /* No margin reset here: on a phone the shared rule spaces the list from the lead */
+    .items {
         padding: 0;
         list-style: none;
     }
 
-    .drawers li + li {
-        margin-top: clamp(6px, 0.8vw, 14px);
-    }
-
-    summary {
+    .item {
         display: flex;
-        align-items: center;
-        min-height: 48px;
-        list-style: none;
-        cursor: pointer;
+        gap: 22px;
+        padding: 30px 0 34px;
+        border-top: 1px solid var(--color-divider);
     }
 
-    summary::-webkit-details-marker {
-        display: none;
+    .item:last-child {
+        border-bottom: 1px solid var(--color-divider);
+    }
+
+    .tool {
+        --tool: 104px;
+
+        flex: none;
+        width: var(--tool);
+    }
+
+    .tool :global(.companion) {
+        --companion-cap: var(--tool);
+        --depth: 0;
+    }
+
+    .content {
+        flex: 1;
+        min-width: 0;
     }
 
     h3 {
         margin: 0;
-        font-size: clamp(26px, min(3.3vw, 6vh), 58px);
-        font-weight: var(--weight-poster);
-        line-height: 1.04;
-        letter-spacing: var(--tracking-poster);
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        line-height: 1.3;
+        color: var(--color-ink);
         text-wrap: balance;
     }
 
-    .content {
-        padding: 14px 0 8px;
-    }
-
     .text {
-        max-width: 56ch;
-        margin: 0;
+        max-width: 58ch;
+        margin: 10px 0 0;
         font-size: var(--type-lead);
-        line-height: 1.55;
+        line-height: 1.6;
         color: var(--color-muted);
+        text-wrap: pretty;
     }
 
     .row {
@@ -163,55 +175,40 @@ const items: ToolItem[] = [
         margin-top: 18px;
     }
 
-    /* The box hangs over the left edge of the screen, and its drawers pull out to the right */
-    @media (min-width: 900px) {
-        .floor {
-            grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-            gap: clamp(24px, 4vw, 80px);
-        }
 
-        .floor :global(.box) {
-            position: sticky;
-            top: 16vh;
-            align-self: start;
-            justify-self: end;
-            --companion-cap: min(40vw, 66vh);
+    @media (max-width: 1279px) {
+        .tool {
+            --tool: 80px;
         }
     }
 
-    /* The open drawer's title is lit, the others wait */
-    .drawer:not([open]) h3 {
-        color: rgb(195 200 230 / 0.62);
-    }
-
-    h3 {
-        transition: color var(--speed-normal) var(--ease-out);
-    }
-
-    .drawer:not([open]) summary:is(:hover, :focus-visible) h3 {
-        color: var(--color-ink);
-    }
-
-    @supports (interpolate-size: allow-keywords) {
-        .drawer {
-            interpolate-size: allow-keywords;
+    @media (max-width: 599px) {
+        .item {
+            display: grid;
+            grid-template-columns: 64px minmax(0, 1fr);
+            gap: 8px 16px;
+            align-items: center;
         }
 
-        .drawer::details-content {
-            height: 0;
-            overflow: clip;
-            transition:
-                height var(--speed-slow) var(--ease-fluid),
-                content-visibility var(--speed-slow) allow-discrete;
+        .tool {
+            --tool: 64px;
         }
 
-        .drawer[open]::details-content {
-            height: auto;
+        .content {
+            display: contents;
         }
-    }
 
-    :global(html[data-still]) h3,
-    :global(html[data-still]) .drawer::details-content {
-        transition: none;
+        .text,
+        .row {
+            grid-column: 1 / -1;
+        }
+
+        .text {
+            margin-top: 2px;
+        }
+
+        .row {
+            margin-top: 10px;
+        }
     }
 </style>

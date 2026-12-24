@@ -1,0 +1,166 @@
+---
+// The conductor's train on the signal line, seen from above like a piece on a map. It keeps pace with the reader, picks up
+// what each station shows and unloads it all into the parcel at the last one. The act in src/acts/train.ts drives it, only in
+// Motion and only where the line is drawn, and until then nothing of it is downloaded or shown
+import { iconSrc, type IconName } from "../../lib/art"
+
+// One wagon for each station of the homepage but the last, in its order. That one is where the load goes
+const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "toolbox", "neonflux-bot", "guard-shield", "star-drop", "support-lifebuoy"]
+---
+
+<div class="train" aria-hidden="true" data-train>
+    <svg width="0" height="0" focusable="false">
+        <defs>
+            <linearGradient id="train-shell" x1="0" y1="0" x2="1" y2="0.25">
+                <stop offset="0" stop-color="#4fe6ee" />
+                <stop offset="0.36" stop-color="#2b86d8" />
+                <stop offset="0.68" stop-color="#3a49c4" />
+                <stop offset="1" stop-color="#8a4be0" />
+            </linearGradient>
+            <linearGradient id="train-gold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ffe2a0" />
+                <stop offset="0.55" stop-color="#e0a850" />
+                <stop offset="1" stop-color="#a86c2c" />
+            </linearGradient>
+        </defs>
+    </svg>
+    {
+        cargo.map((name) => (
+            <span class="car" data-car>
+                <span class="body" data-body>
+                    <svg class="wagon" viewBox="0 0 40 48" focusable="false">
+                        <path d="M20 0v6M20 42v6" stroke="url(#train-gold)" stroke-width="4" />
+                        <rect x="2" y="4" width="36" height="40" rx="9" fill="#050722" />
+                        <rect x="3.5" y="5.5" width="33" height="37" rx="8" fill="url(#train-shell)" />
+                        <path d="M3.5 14v-1a7.5 7.5 0 0 1 7.5-7.5h6L3.5 24Z" fill="#a9fbff" opacity="0.5" />
+                        <path d="M36.5 32v3a7.5 7.5 0 0 1-7.5 7.5h-9Z" fill="#1c1361" opacity="0.5" />
+                        <rect x="8" y="10" width="24" height="28" rx="5" fill="#070a2c" />
+                        <rect x="8" y="10" width="24" height="28" rx="5" fill="none" stroke="url(#train-gold)" stroke-width="1.6" />
+                    </svg>
+                </span>
+                <span class="load" data-load>
+                    <img data-src={iconSrc(name, 160)} alt="" width="160" height="160" decoding="async" />
+                </span>
+            </span>
+        ))
+    }
+    <span class="car engine" data-engine>
+        <span class="body" data-body>
+            <span class="beam" />
+            <svg class="loco" viewBox="0 0 44 68" focusable="false">
+                <path d="M22 0v8" stroke="url(#train-gold)" stroke-width="4" />
+                <path d="M4 14a9 9 0 0 1 9-9h18a9 9 0 0 1 9 9v28c0 13-8 24-18 24S4 55 4 42Z" fill="#050722" />
+                <path d="M5.6 14.5A7.5 7.5 0 0 1 13 7h18a7.5 7.5 0 0 1 7.4 7.5V42c0 12-7.4 22.3-16.4 22.3S5.6 54 5.6 42Z" fill="url(#train-shell)" />
+                <path d="M5.6 14.5A7.5 7.5 0 0 1 13 7h7L5.6 36Z" fill="#b5fcff" opacity="0.5" />
+                <path d="M38.4 30v12c0 12-7.4 22.3-16.4 22.3Z" fill="#1c1361" opacity="0.45" />
+                <path d="M12 38.5c6-3 14-3 20 0l-2.6 10.5c-4.4-2-10.4-2-14.8 0Z" fill="#070a2c" stroke="url(#train-gold)" stroke-width="1.5" stroke-linejoin="round" />
+                <path d="m14.8 39.8 1.7 6.5" stroke="#7df3fb" stroke-width="1.7" stroke-linecap="round" />
+                <path d="M17.5 57.5c2.9 1.2 6.1 1.2 9 0" fill="none" stroke="url(#train-gold)" stroke-width="2" stroke-linecap="round" />
+                <circle cx="12.6" cy="54.6" r="2.4" fill="#f2feff" />
+                <circle cx="31.4" cy="54.6" r="2.4" fill="#f2feff" />
+                <path d="m22 11.5 2.9 6.3 6.9.8-5.1 4.7 1.4 6.8-6.1-3.4-6.1 3.4 1.4-6.8-5.1-4.7 6.9-.8Z" fill="url(#train-gold)" stroke="#6d4115" stroke-width="0.7" />
+                <circle cx="22" cy="21.3" r="2.5" fill="#46e3ef" />
+            </svg>
+        </span>
+    </span>
+    <!-- Where the line is drawn the train rides it. On narrower screens it crosses the page between two sections instead -->
+    <span class="driver" data-act="train" data-act-media="(min-width: 1280px)"></span>
+    <span class="driver" data-act="crossings" data-act-media="(max-width: 1279px)"></span>
+</div>
+
+<style>
+    .train {
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 1;
+        width: 0;
+        height: 0;
+        pointer-events: none;
+        visibility: hidden;
+    }
+
+    .train[data-running] {
+        visibility: visible;
+    }
+
+    /* Every car is placed by its middle on the line. Its load stays upright whichever way the car turns */
+    .car,
+    .body,
+    .load {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 0;
+        height: 0;
+    }
+
+    .body svg {
+        position: absolute;
+        overflow: visible;
+    }
+
+    .wagon {
+        top: -24px;
+        left: -20px;
+        width: 40px;
+        height: 48px;
+    }
+
+    .loco {
+        top: -34px;
+        left: -22px;
+        width: 44px;
+        height: 68px;
+    }
+
+    /* The engine's light on the line ahead, soft at every edge */
+    .beam {
+        position: absolute;
+        top: 26px;
+        left: -70px;
+        width: 140px;
+        height: 170px;
+        background: conic-gradient(from 160deg at 50% -8px, transparent, rgb(190 246 255 / 0.5) 13deg 27deg, transparent 40deg);
+        mask-image: radial-gradient(150px 170px at 50% 0, #000, transparent);
+    }
+
+    .load img {
+        position: absolute;
+        top: -23px;
+        left: -21px;
+        width: 42px;
+        height: 42px;
+        max-width: none;
+        object-fit: contain;
+    }
+
+    /* A wagon joins as the end of the train passes its station */
+    .car:not(.engine) :is(.body svg, .load img) {
+        scale: 0;
+        transition: scale var(--speed-slow) var(--ease-spring);
+    }
+
+    .car[data-joined] :is(.body svg, .load img) {
+        scale: 1;
+    }
+
+    .car[data-joined] .load img {
+        transition-delay: 90ms;
+    }
+
+    .car[data-empty] .load img {
+        scale: 0;
+        transition-duration: 1ms;
+        transition-delay: 0ms;
+    }
+
+    .engine {
+        opacity: 0;
+        transition: opacity var(--speed-normal) var(--ease-out);
+    }
+
+    .engine[data-joined] {
+        opacity: 1;
+    }
+</style>

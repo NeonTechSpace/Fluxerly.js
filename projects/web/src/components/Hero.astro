@@ -205,7 +205,7 @@ const place = (b: ArtBox) =>
         <div class="copy">
             <h1 id="hero-title" class="wordmark" data-hero-text>Fluxerly<span class="js">.js</span></h1>
             <p class="tagline" data-hero-text>From your first reply to <a class="dream" href="#neonflux">the bot of your dreams</a></p>
-            <p class="subline" data-hero-text><span class="subline-intro">Fluxerly.js (</span>FluxerlyJS<span class="subline-intro">)</span> is a Fluxer bot SDK<span class="subline-languages"> for JavaScript, TypeScript and Effect</span><span class="subline-rest">. Fluxer is an open source chat app</span></p>
+            <p class="subline" data-hero-text><span class="subline-intro">Fluxerly.js (</span>FluxerlyJS<span class="subline-intro">)</span> is a Fluxer bot SDK<span class="subline-languages"> for JavaScript, TypeScript and Effect</span><span class="subline-rest">. Test offline and scale with sharding</span></p>
             <HeroControls />
         </div>
 
@@ -691,7 +691,7 @@ const place = (b: ArtBox) =>
     }
 
     .copy {
-        --wm: clamp(56px, min(8.2cqw, 13.4cqh), 176px);
+        --wm: clamp(48px, min(5cqw, 8.9cqh), 96px);
         /* What lies between the wordmark's line and the water, beyond the wordmark's own share: the words, the
            controls, the npm row on the water and a gap above it */
         --below: 170px;
@@ -719,9 +719,9 @@ const place = (b: ArtBox) =>
         left: -0.04em;
         margin: 0;
         font-size: var(--wm);
-        font-weight: var(--weight-poster);
+        font-weight: var(--weight-display);
         line-height: 1;
-        letter-spacing: var(--tracking-poster);
+        letter-spacing: -0.035em;
         white-space: nowrap;
         /* Trims the box to the baseline so the baseline sits on the eye line */
         text-box: trim-both cap alphabetic;
@@ -748,8 +748,8 @@ const place = (b: ArtBox) =>
 
     .tagline {
         text-wrap: balance;
-        margin: calc(var(--wm) * 0.16 + 8px) 0 0;
-        font-size: clamp(20px, min(1.9cqw, 3.2cqh), 40px);
+        margin: calc(var(--wm) * 0.22 + 6px) 0 0;
+        font-size: clamp(18px, min(1.41cqw, 2.5cqh), 27px);
         font-weight: var(--weight-regular);
         line-height: 1.35;
         color: var(--color-muted);
@@ -759,10 +759,10 @@ const place = (b: ArtBox) =>
     .subline {
         max-width: min(29.8em, calc(100% - 2 * var(--g)));
         margin: clamp(8px, 1.1cqh, 14px) 0 0;
-        font-size: clamp(17px, min(1.3cqw, 2.2cqh), 24px);
+        font-size: clamp(17px, min(0.94cqw, 1.67cqh), 18px);
         font-weight: var(--weight-regular);
         line-height: 1.5;
-        color: rgb(214 220 245 / 0.88);
+        color: rgb(195 200 230 / 0.72);
         text-wrap: pretty;
     }
 
@@ -825,7 +825,7 @@ const place = (b: ArtBox) =>
 
         .wordmark {
             position: static;
-            font-size: clamp(48px, 14.4vw, max(76px, 8.6svh));
+            font-size: clamp(44px, 12vw, max(72px, 6.5svh));
         }
 
         .tagline {
@@ -836,13 +836,6 @@ const place = (b: ArtBox) =>
         .horizon-glow,
         .water {
             display: none;
-        }
-    }
-
-    /* Where the first screen is short, the name gives the install row and its menu their room */
-    @media (max-width: 899px) and (max-height: 760px) {
-        .wordmark {
-            font-size: clamp(42px, 10.4vw, max(52px, 6.5svh));
         }
     }
 

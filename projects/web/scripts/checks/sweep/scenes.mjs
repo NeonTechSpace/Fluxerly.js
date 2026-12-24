@@ -1,4 +1,4 @@
-import { chunkScreens, screenPixelArea } from "./runtime.mjs"
+import { chunkScreens, paintCovers, paintedRows, screenPixelArea, wordLines } from "./runtime.mjs"
 
 // The scenes: What data-act promises on every page that has one. A reader who scrolls through sees every title and link
 // uncovered and inside the screen, nothing jumps while they read, each act runs exactly where its size allows it, and the
@@ -62,6 +62,39 @@ export function auditScene() {
             problems.push(`"${element.textContent.trim().slice(0, 40)}" is covered by ${by}`)
         }
     }
+
+    // No painted picture lies over words, at any place the reader may stop. Every picture on the page counts, whatever draws or
+    // moves it, since the one kind nobody thought to name here is the one that ends up on a title. What jumps from one place to
+    // another says so while it is on its way
+    const words = []
+    const walker = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_ELEMENT, (node) => {
+        if (node.matches("[aria-hidden=true], .sr-only, script, style, svg")) return NodeFilter.FILTER_REJECT
+        return [...node.childNodes].some((child) => child.nodeType === 3 && child.data.trim()) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+    })
+    while (walker.nextNode()) {
+        const element = walker.currentNode
+        const box = element.getBoundingClientRect()
+        if (box.bottom < 0 || box.top > innerHeight || box.width === 0 || !element.checkVisibility() || seenAs(element) < 0.3) continue
+        for (const line of window.__wordLines(element)) if (line.width > 2) words.push({ element, line })
+    }
+    const full = Array.from({ length: 8 }, () => [0, 1])
+    const painted = [...document.querySelectorAll('main img[src*="/art/icons/"]:not(.part, .part-shadow), main [data-engine] .loco')]
+    for (const picture of painted) {
+        let box = picture.getBoundingClientRect()
+        // The engine turns with the line and has round corners, so the square around it says too much
+        if (picture.matches(".loco")) {
+            const half = Math.min(box.width, box.height) * 0.36
+            box = new DOMRect(box.left + box.width / 2 - half, box.top + box.height / 2 - half, half * 2, half * 2)
+        }
+        if (box.width < 16 || box.bottom < 0 || box.top > innerHeight || picture.closest("[data-passing]")) continue
+        // A picture whose parts have taken over is hidden itself, but still lies exactly where they are
+        const figure = picture.closest("figure[data-live]")
+        if (seenAs(figure ?? picture) < 0.3) continue
+        const name = picture.getAttribute("src")?.split("/").at(-1).replace(/-\d+\.\w+$/, "")
+        const rows = (name && window.__paintedRows[name]) ?? full
+        const hit = words.find(({ element, line }) => !(figure ?? picture.parentElement).contains(element) && !nextCard(element, picture) && !nextCard(picture, element) && window.__paintCovers(rows, box, line, 5))
+        if (hit) problems.push(`${name ?? "the train"} lies over "${hit.element.textContent.trim().slice(0, 40)}" at ${Math.round(scrollY)} px`)
+    }
     return problems
 }
 
@@ -82,7 +115,7 @@ export function registerScenesPart(ctx) {
     const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
 
     async function walkPage(page, name) {
-        const { end, step } = await page.evaluate(() => ({ end: document.documentElement.scrollHeight - innerHeight, step: Math.max(180, innerHeight * 0.6) }))
+        const { end, step } = await page.evaluate(() => ({ end: document.documentElement.scrollHeight - innerHeight, step: Math.max(180, innerHeight * 0.46) }))
         for (let y = 0; y <= end + step; y += step) {
             await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" }), Math.min(y, end))
             await settle(page)
@@ -92,28 +125,8 @@ export function registerScenesPart(ctx) {
         }
     }
 
-    // The room of six parts on the homepage: Every name brings its whole part into view, by pointer and by keyboard
-    async function walkRoom(page, name) {
-        const held = await page.evaluate(() => document.querySelector('[data-act="gallery"]')?.dataset.actLive !== undefined)
-        if (!held) return
-        const whole = (index) =>
-            page.waitForFunction(
-                (at) => {
-                    const words = document.querySelectorAll("[data-part]")[at].querySelector(".words").getBoundingClientRect()
-                    return words.left >= 0 && words.right <= innerWidth + 1 && words.top >= 60 && words.bottom <= innerHeight - 60
-                },
-                index,
-                { timeout: 4000 },
-            )
-        for (const index of [0, 3, 5]) {
-            await page.evaluate((at) => document.querySelectorAll("[data-place]")[at].click(), index)
-            await whole(index).catch(() => report(`part ${index + 1} of the room doesn't fit the screen`, name))
-        }
-        await page.evaluate(() => document.querySelectorAll("[data-part]")[1].querySelector("a.way-on").focus())
-        await whole(1).catch(() => report("a link reached by keyboard stays outside the room", name))
-    }
-
     part("scenes", pages, async (list) => {
+        const rows = await paintedRows()
         const jobs = list.filter(covers).flatMap((route, routeIndex) => {
             // The homepage on every screen. The feature pages share their code, so each takes every fourth screen, another set each
             const screens = route === "/" || quick ? sizes : sizes.filter((_, index) => index % 4 === routeIndex % 4)
@@ -125,6 +138,7 @@ export function registerScenesPart(ctx) {
                 const name = `${route} ${screen.name}`
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
+                    await page.addInitScript({ content: `window.__paintedRows = ${JSON.stringify(rows)}; window.__paintCovers = ${paintCovers.toString()}; window.__wordLines = ${wordLines.toString()}` })
                     await page.addInitScript(watchShifts)
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.evaluate(() => document.fonts.ready.then(() => {}))
@@ -139,9 +153,8 @@ export function registerScenesPart(ctx) {
                     const seenOff = await page.evaluate(() => document.querySelector(".sea-floor .ending")?.getBoundingClientRect().height ?? 0)
                     if (seenOff < 100) report("the footer ends without its conductor", name)
                     for (const problem of await page.evaluate(auditActs, false)) report(problem, name)
-                    if (route === "/") await walkRoom(page, name)
 
-                    await page.evaluate(() => document.querySelector("[data-motion-control]").click())
+                    await page.evaluate(() => document.querySelector(".motion").click())
                     await settle(page)
                     for (const problem of await page.evaluate(auditActs, true)) report(`${problem} in Still`, name)
                     const left = await page.evaluate(() =>

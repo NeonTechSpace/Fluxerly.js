@@ -33,7 +33,4 @@ export function scene(element: HTMLElement, setup: (signal: AbortSignal, later: 
     }
 }
 
-/** Whether an element is still below the screen. Only such an element may start hidden, so nothing seen ever blinks out */
-export const isBelow = (element: Element) => element.getBoundingClientRect().top > window.innerHeight * 0.92
-
 export { gsap, ScrollTrigger }

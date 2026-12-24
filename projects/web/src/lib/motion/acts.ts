@@ -92,9 +92,11 @@ export function startActs(root: ParentNode = document) {
     subscribeExperience(() => acts.forEach(update))
 }
 
-/** Runs once the page's own loading is over, so no act competes with the first picture */
+/** Runs once the page's own loading is over and its first picture is on the screen, so no act competes with it */
 export function whenSettled(run: () => void) {
-    const idle = () => ("requestIdleCallback" in window ? requestIdleCallback(run, { timeout: 1200 }) : setTimeout(run, 200))
+    const rest = () => ("requestIdleCallback" in window ? requestIdleCallback(run, { timeout: 1200 }) : setTimeout(run, 200))
+    // A page that loads at once may be done before it is painted, so two frames go first
+    const idle = () => requestAnimationFrame(() => requestAnimationFrame(rest))
     if (document.readyState === "complete") idle()
     else window.addEventListener("load", idle, { once: true })
 }

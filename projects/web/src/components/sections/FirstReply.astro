@@ -1,15 +1,14 @@
 ---
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import FirstReplyScene from "../../islands/FirstReply"
-import { iconSrc } from "../../lib/art"
 import { guide, links } from "../../lib/links"
 ---
 
-<section class="first-reply" id="first-reply" aria-labelledby="first-reply-title" data-accent="cyan" data-light="cyan" data-act="flight" data-act-media="(min-width: 900px)">
+<section class="first-reply" id="first-reply" aria-labelledby="first-reply-title" data-accent="cyan">
     <div class="page-grid">
-        <div class="intro">
-            <h2 class="section-title scene-title" id="first-reply-title">Your <span class="hi">First Reply</span></h2>
-            <p class="statement">This is the whole bot in one file. Send <code class="inline-code">!ping</code> and watch the handler answer</p>
+        <div class="intro" data-rise>
+            <h2 class="section-title" id="first-reply-title"><span class="station" data-station="first-reply" aria-hidden="true"></span>Your <span class="hi">First Reply</span></h2>
+            <p class="lead">This is the whole bot in one file. Send <code class="inline-code">!ping</code> and watch the handler answer</p>
             <div class="actions">
                 <a class="prose-link go-link" href={links.playground}>
                     Open in Playground
@@ -25,10 +24,7 @@ import { guide, links } from "../../lib/links"
                 </a>
             </div>
         </div>
-        <span class="object plane" data-plane>
-            <img src={iconSrc("messages-plane", 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
-        </span>
-        <div class="scene" data-demo>
+        <div class="scene" data-rise>
             <FirstReplyScene client:visible={{ rootMargin: "120px" }} />
         </div>
     </div>
@@ -36,28 +32,11 @@ import { guide, links } from "../../lib/links"
 
 <style>
     .intro {
+        grid-column: 1 / span 7;
+    }
+
+    .section-title {
         position: relative;
-        z-index: 1;
-        grid-column: 1 / span 9;
-    }
-
-    .statement {
-        margin-top: clamp(18px, 2vw, 32px);
-    }
-
-    /* The message itself. It comes in from the right and lands on the chat */
-    .plane {
-        --object: clamp(150px, 27vw, 480px);
-
-        grid-column: 8 / -1;
-        grid-row: 1;
-        align-self: center;
-        justify-self: end;
-    }
-
-    .first-reply .page-grid {
-        max-width: none;
-        padding-inline: var(--frame-inline);
     }
 
     .actions {
@@ -69,7 +48,7 @@ import { guide, links } from "../../lib/links"
 
     .scene {
         grid-column: 1 / -1;
-        margin-top: clamp(36px, 3.8vw, 72px);
+        margin-top: clamp(48px, 3.8vw, 72px);
     }
 
     @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
@@ -81,12 +60,6 @@ import { guide, links } from "../../lib/links"
     @media (max-width: 899px) {
         .intro {
             grid-column: 1 / -1;
-        }
-
-        .plane {
-            grid-column: 1 / -1;
-            grid-row: 2;
-            margin-block: -8px -40px;
         }
     }
 </style>

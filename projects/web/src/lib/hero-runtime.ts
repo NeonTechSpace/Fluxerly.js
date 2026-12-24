@@ -85,7 +85,7 @@ export function startHero(hero: HTMLElement) {
     void nextFrame().then(() => {
         if (booted) return
         const sceneMod = preloadScene(getExperience())
-        void Promise.all([mascotHere, sceneMod.catch(() => {})]).then(boot)
+        void Promise.all([mascotHere, firstPicture(), sceneMod.catch(() => {})]).then(boot)
     })
 }
 
@@ -172,6 +172,26 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
 }
 
 const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
+
+// Resolves once the browser has painted the page. A frame's callback runs before that, and the scene's shaders would then keep the
+// graphics process from showing the first picture for as long as they compile. Without paint timing, or in a tab nobody looks at,
+// it waits no longer than paintLimit
+const paintLimit = 1200
+const firstPicture = () =>
+    new Promise<void>((done) => {
+        const painted = "first-contentful-paint"
+        if (!PerformanceObserver.supportedEntryTypes.includes("paint") || performance.getEntriesByName(painted).length > 0) return done()
+        const watcher = new PerformanceObserver((list) => {
+            if (list.getEntriesByName(painted).length > 0) finish()
+        })
+        const timer = window.setTimeout(() => finish(), paintLimit)
+        const finish = () => {
+            window.clearTimeout(timer)
+            watcher.disconnect()
+            done()
+        }
+        watcher.observe({ type: "paint", buffered: true })
+    })
 
 function watchControlReflections(hero: HTMLElement) {
     const stage = hero.querySelector<HTMLElement>("[data-stage-pin]") ?? hero

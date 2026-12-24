@@ -38,6 +38,15 @@ html[data-still] .ref a.go-link {
     transition: none;
 }
 
+/* A station's name catches the light once as the signal line newly reaches it during Motion */
+html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
+    background: linear-gradient(100deg, var(--accent, var(--color-cyan)) 40%, #fff 50%, var(--accent, var(--color-cyan)) 60%) 100% 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: name-catches-light 1500ms ease-out both;
+}
+
 /* Whatever follows the page's scroll needs a browser with scroll timelines. Others show the settled page */
 @supports (animation-timeline: scroll()) {
     /* Leaving the hero: the words lift away and the conductor sinks toward its reflection, so scrolling reads as going
@@ -282,6 +291,15 @@ html[data-still] .ref a.go-link {
 @keyframes hero-depth-close {
     to {
         opacity: 0.24;
+    }
+}
+
+@keyframes name-catches-light {
+    from {
+        background-position: 100% 0;
+    }
+    to {
+        background-position: 0% 0;
     }
 }
 

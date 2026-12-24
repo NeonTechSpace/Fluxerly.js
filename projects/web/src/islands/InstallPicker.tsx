@@ -56,9 +56,9 @@ export default function InstallPicker() {
                     </label>
                 ))}
             </fieldset>
-            <CommandChip className="pm-main" commands={installCommands} active={choice} />
+            <CommandChip className="pm-chip" commands={installCommands} active={choice} />
             <p className="pm-note">Adds the SDK to an existing project</p>
-            <CommandChip className="pm-init" commands={initCommands} active={choice} />
+            <CommandChip className="pm-chip" commands={initCommands} active={choice} />
             <p className="pm-note">Or start from a generated project with its first test</p>
         </div>
     )

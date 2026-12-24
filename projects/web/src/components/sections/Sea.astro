@@ -1,0 +1,277 @@
+---
+// The feature pages' sea. It keeps the screen while the scenes pass, and its light changes with the scene
+// the reader is in. A chapter rail on the right edge shows where that is and leads anywhere else
+
+interface Props {
+    stops: { id: string; label: string }[]
+}
+
+const { stops } = Astro.props
+const lights = ["cyan", "violet", "teal", "gold"] as const
+---
+
+<div class="night" data-night>
+    <div class="sea" aria-hidden="true">
+        {lights.map((light) => <i class="light" data-sea={light} data-on={light === "cyan" ? "" : undefined} />)}
+    </div>
+    <!-- In the hero's own color at its lower edge, so the two meet without a seam -->
+    <div class="surface" aria-hidden="true"></div>
+    <slot />
+    <nav class="log" aria-label="Sections" data-log>
+        <ol>
+            {
+                stops.map((stop) => (
+                    <li>
+                        <a href={`#${stop.id}`} data-stop={stop.id}>
+                            <span class="log-label">{stop.label}</span>
+                            <span class="log-mark" aria-hidden="true" />
+                        </a>
+                    </li>
+                ))
+            }
+        </ol>
+    </nav>
+</div>
+
+<script>
+    import { getExperience } from "../../lib/experience"
+
+    const night = document.querySelector<HTMLElement>("[data-night]")
+    if (night) {
+        const sections = [...night.querySelectorAll<HTMLElement>("section[id]")]
+        const links = [...night.querySelectorAll<HTMLAnchorElement>("[data-stop]")]
+        const lights = [...night.querySelectorAll<HTMLElement>("[data-sea]")]
+        const log = night.querySelector<HTMLElement>("[data-log]")
+
+        // The section across the middle of the screen is the one the reader is in
+        const inView = new Set<Element>()
+        let current: HTMLElement | undefined
+        const arrive = () => {
+            const next = sections.findLast((section) => inView.has(section))
+            log?.toggleAttribute("data-visible", next !== undefined)
+            if (!next || next === current) return
+            current = next
+            for (const link of links) {
+                if (link.dataset.stop === next.id) link.setAttribute("aria-current", "location")
+                else link.removeAttribute("aria-current")
+            }
+            for (const light of lights) light.toggleAttribute("data-on", light.dataset.sea === (next.dataset.light ?? "cyan"))
+        }
+        const watcher = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) inView.add(entry.target)
+                    else inView.delete(entry.target)
+                }
+                arrive()
+            },
+            { rootMargin: "-45% 0px -54% 0px" },
+        )
+        for (const section of sections) watcher.observe(section)
+
+        // A link to a section scrolls there in the page's own motion, at once with time stopped, and focus follows, so the
+        // next Tab continues from the section instead of from the link
+        document.addEventListener("click", (event) => {
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
+            const id = link && decodeURIComponent(link.hash.slice(1))
+            const target = id ? document.getElementById(id) : null
+            if (!target) return
+            event.preventDefault()
+            window.dispatchEvent(new Event("fluxerly:jump"))
+            target.scrollIntoView({ behavior: getExperience() === "still" ? "instant" : "smooth", block: "start" })
+            const heading = target.querySelector<HTMLElement>(".section-title") ?? target
+            if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1")
+            heading.focus({ preventScroll: true })
+            if (location.hash !== link!.hash) history.pushState(null, "", link!.hash)
+        })
+    }
+</script>
+
+<style>
+    .night {
+        position: relative;
+        /* Clip, not hidden: hidden would make this a scroll container, and nothing in it could stay pinned to the screen */
+        overflow: clip;
+        padding-block: clamp(20px, 2vw, 32px) clamp(96px, 6.6vw, 128px);
+        background: linear-gradient(to bottom, rgb(5 9 28), var(--color-night) 22%, #03040f);
+    }
+
+    /* One screen of water behind every scene. Each light is painted once and only fades */
+    .sea {
+        position: sticky;
+        top: 0;
+        z-index: 0;
+        height: calc(100lvh / var(--page-zoom, 1));
+        margin-bottom: calc(-100lvh / var(--page-zoom, 1));
+        overflow: hidden;
+        contain: strict;
+        pointer-events: none;
+    }
+
+    .light {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        transition: opacity 1200ms ease;
+    }
+
+    .light[data-on] {
+        opacity: 1;
+    }
+
+    .light[data-sea="cyan"] {
+        background:
+            radial-gradient(70% 90% at 12% 0%, rgb(34 128 196 / 0.34), transparent 70%),
+            radial-gradient(60% 70% at 96% 88%, rgb(40 190 214 / 0.16), transparent 70%);
+    }
+
+    .light[data-sea="violet"] {
+        background:
+            radial-gradient(76% 90% at 88% 6%, rgb(104 72 224 / 0.36), transparent 70%),
+            radial-gradient(60% 70% at 4% 96%, rgb(60 90 220 / 0.24), transparent 70%);
+    }
+
+    .light[data-sea="teal"] {
+        background:
+            radial-gradient(80% 80% at 50% 108%, rgb(24 160 178 / 0.34), transparent 70%),
+            radial-gradient(60% 60% at 92% 0%, rgb(48 96 214 / 0.24), transparent 70%);
+    }
+
+    .light[data-sea="gold"] {
+        background:
+            radial-gradient(70% 80% at 80% 100%, rgb(214 150 62 / 0.24), transparent 70%),
+            radial-gradient(70% 80% at 10% 0%, rgb(96 70 210 / 0.28), transparent 70%);
+    }
+
+    :global(html[data-still]) .light {
+        transition: none;
+    }
+
+    .surface {
+        position: absolute;
+        inset: 0 0 auto;
+        height: 300px;
+        pointer-events: none;
+        background: linear-gradient(to right, rgb(4 8 25) 0%, rgb(5 9 28) 25%, rgb(6 11 32) 45%, rgb(6 12 34) 62%, rgb(6 11 32) 82%, rgb(5 9 28) 100%);
+        mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.65) 54%, transparent 100%);
+    }
+
+    /* The last scene's light runs out before the footer begins, in the footer's own color */
+    .night::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        height: 420px;
+        pointer-events: none;
+        background: linear-gradient(to bottom, transparent, #03040f 88%);
+    }
+
+    .night > :global(section) {
+        position: relative;
+        z-index: 1;
+    }
+
+    /* The scenes move their own objects, so nothing here drifts with the page on its own */
+    .night :global([data-depth]) {
+        translate: none;
+        animation: none;
+    }
+
+    .night > :global(section ~ section) {
+        margin-top: var(--scene-gap);
+    }
+
+    /* The rail. Marks only, until the reader points at it or reaches it with the keyboard */
+    .log {
+        position: fixed;
+        top: 50%;
+        right: max(8px, calc(var(--site-margin) / 2 - 22px));
+        z-index: 20;
+        opacity: 0;
+        visibility: hidden;
+        transform: translate(8px, -50%);
+        transition:
+            opacity var(--speed-slow) var(--ease-out),
+            transform var(--speed-slow) var(--ease-fluid),
+            visibility 0s var(--speed-slow);
+    }
+
+    .log[data-visible] {
+        opacity: 1;
+        visibility: visible;
+        transform: translate(0, -50%);
+        transition-delay: 0s;
+    }
+
+    .log ol {
+        display: grid;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .log a {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 34px;
+        text-decoration: none;
+    }
+
+    .log-mark {
+        width: 4px;
+        height: 14px;
+        background: rgb(160 190 255 / 0.4);
+        border-radius: var(--corner-round);
+        transition:
+            transform var(--speed-normal) var(--ease-spring),
+            background-color var(--speed-fast) var(--ease-out);
+    }
+
+    .log a:hover .log-mark {
+        background: var(--color-ink);
+    }
+
+    .log a[aria-current] .log-mark {
+        background: var(--color-cyan);
+        transform: scaleY(2);
+    }
+
+    .log-label {
+        position: absolute;
+        right: 40px;
+        padding: 7px 14px;
+        font-size: var(--type-small);
+        font-weight: var(--weight-medium);
+        line-height: 1.2;
+        white-space: nowrap;
+        color: var(--color-ink);
+        background: #0b0e2e;
+        border-radius: var(--corner-round);
+        box-shadow: 0 8px 24px -10px rgb(0 0 0 / 0.9);
+        opacity: 0;
+        transform: translateX(6px);
+        pointer-events: none;
+        transition:
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-fluid);
+    }
+
+    .log a:is(:hover, :focus-visible) .log-label {
+        opacity: 1;
+        transform: none;
+    }
+
+    :global(html[data-still]) :is(.log, .log-mark, .log-label) {
+        transition: none;
+    }
+
+    @media (max-width: 1279px), (max-height: 520px) {
+        .log {
+            display: none;
+        }
+    }
+</style>

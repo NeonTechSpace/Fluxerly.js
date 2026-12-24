@@ -157,7 +157,7 @@ const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon"
 // The icons that circle NeonFlux on the homepage, drawn at up to twice the size of the menu's
 const orbitIcons = new Set(["config-sliders", "data-database", "guard-shield", "logs-scroll", "permission-lock", "roles-tags", "support-lifebuoy"])
 // The icons no menu or card shows, only a section or a docs opening
-const largeIcons = new Set(["cooldown-hourglass", "roles-tags", "sdk-package"])
+const largeIcons = new Set(["cooldown-hourglass", "sdk-package"])
 
 // An icon's whole picture: a multi-part icon keeps it in a folder of its own, with its parts
 async function wholeIcon(slug) {

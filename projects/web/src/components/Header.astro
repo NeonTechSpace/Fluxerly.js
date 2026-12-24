@@ -48,7 +48,9 @@ const inPlayground = current === "/playground"
             <GithubLogoIcon className="nav-icon" size={22} aria-hidden="true" />
             <span class="nav-label">GitHub</span>
         </a>
-        <MotionControl />
+        <div class="modes" data-modes>
+            <MotionControl />
+        </div>
     </nav>
     <!-- Dims the page while the Discover menu is open. A press on it only closes, see DiscoverMenu.astro -->
     <div class="scrim" aria-hidden="true" data-discover-scrim></div>
@@ -61,6 +63,18 @@ const inPlayground = current === "/playground"
 
     const header = document.querySelector<HTMLElement>("[data-site-header]")
     if (header) watchHeader(header)
+
+    // Escape puts away the controls' tooltips, without moving the pointer or the focus, until the
+    // pointer leaves the controls or the focus moves on
+    const modes = document.querySelector<HTMLElement>("[data-modes]")
+    if (modes) {
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") modes.toggleAttribute("data-tips-away", true)
+        })
+        const back = () => modes.removeAttribute("data-tips-away")
+        modes.addEventListener("pointerleave", back)
+        modes.addEventListener("focusin", back)
+    }
 
     // Hides the header while reading down the page and shows it again on the way up
     function watchHeader(header: HTMLElement) {
@@ -651,6 +665,128 @@ const inPlayground = current === "/playground"
         flex: none;
     }
 
+    /* The motion switch */
+    .modes {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    /* The switch's tooltip. It says what a press does next and sits under its button,
+       aligned to the button's right edge so it never runs off the page, with a notch pointing up at the
+       button. The motion switch is its own component, so its parts are reached with :global */
+    .modes :global(.mode-control) {
+        position: relative;
+        display: flex;
+    }
+
+    .modes :global(.mode-tip) {
+        position: absolute;
+        top: calc(100% + 10px);
+        right: 0;
+        z-index: 1;
+        padding: 6px 11px;
+        font-size: var(--type-small);
+        font-weight: var(--weight-medium);
+        line-height: 1.3;
+        color: var(--color-ink);
+        white-space: nowrap;
+        background: rgb(8 11 40 / 0.96);
+        border: 1px solid rgb(160 190 255 / 0.24);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+        box-shadow: 0 12px 30px -16px rgb(0 0 0 / 0.9);
+        visibility: hidden;
+        opacity: 0;
+        transform: translateY(-5px) scale(0.96);
+        transform-origin: top right;
+        pointer-events: none;
+        transition:
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-normal) var(--ease-out),
+            visibility 0ms linear var(--speed-fast);
+    }
+
+    /* Bridges the gap to the button, so the pointer can move onto the tooltip without losing it */
+    .modes :global(.mode-tip)::before {
+        content: "";
+        position: absolute;
+        inset: -11px 0 100%;
+    }
+
+    /* The notch, centred under the button whatever its width */
+    .modes :global(.mode-control)::after {
+        content: "";
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 50%;
+        z-index: 2;
+        width: 8px;
+        height: 8px;
+        background: rgb(8 11 40);
+        border: 1px solid rgb(160 190 255 / 0.24);
+        border-width: 1px 0 0 1px;
+        border-top-left-radius: 2px;
+        visibility: hidden;
+        opacity: 0;
+        transform: translate(-50%, -4px) rotate(45deg);
+        pointer-events: none;
+        transition:
+            opacity var(--speed-fast) var(--ease-out),
+            transform var(--speed-fast) var(--ease-out),
+            visibility 0ms linear var(--speed-fast);
+    }
+
+    .modes :global(.mode-control:has(:focus-visible) .mode-tip),
+    .modes :global(.mode-control:has(:focus-visible))::after {
+        visibility: visible;
+        opacity: 1;
+        transform: none;
+        transition-delay: 0ms;
+    }
+
+    .modes :global(.mode-control:has(:focus-visible))::after {
+        transform: translate(-50%, 0) rotate(45deg);
+    }
+
+    /* Pointing shows it after a short pause, so passing over the header stays quiet. Touch screens
+       skip it, a tap acts at once */
+    @media (hover: hover) {
+        .modes :global(.mode-control:hover .mode-tip),
+        .modes :global(.mode-control:hover)::after {
+            visibility: visible;
+            opacity: 1;
+            transform: none;
+            transition-delay: 250ms;
+        }
+
+        .modes :global(.mode-control:hover)::after {
+            transform: translate(-50%, 0) rotate(45deg);
+        }
+
+        .modes :global(.mode-control:hover .mode-tip) {
+            pointer-events: auto;
+        }
+    }
+
+    /* Escape put them away */
+    .modes[data-tips-away] :global(.mode-control .mode-tip),
+    .modes[data-tips-away] :global(.mode-control)::after {
+        visibility: hidden;
+        opacity: 0;
+    }
+
+    /* Without motion they appear and leave at once, after the same pause for pointing */
+    .site-header[data-instant] :global(.mode-tip),
+    .site-header[data-instant] :global(.mode-control)::after {
+        transition: visibility 0ms linear;
+    }
+
+    .site-header[data-instant] :global(.mode-tip),
+    :global(html[data-still]) .modes :global(.mode-tip) {
+        transform: none;
+    }
+
     /* Compact header height on laptops and shorter screens to keep more content above the fold */
     @media (max-width: 1440px), (max-height: 820px) {
         .site-header {
@@ -688,7 +824,8 @@ const inPlayground = current === "/playground"
         }
 
         /* The touch areas are wider than what they show, so the gaps between them can stay small */
-        .nav {
+        .nav,
+        .modes {
             gap: 4px;
         }
 
@@ -723,8 +860,20 @@ const inPlayground = current === "/playground"
             white-space: nowrap;
         }
 
+        /* The 36 px buttons reach 44 px for a finger, without growing on screen */
+        .modes :global(.motion)::before {
+            content: "";
+            position: absolute;
+            inset: -4px;
+        }
+
+        .modes :global(.motion) {
+            position: relative;
+        }
+
         @media (max-width: 439px) {
-            .nav {
+            .nav,
+            .modes {
                 gap: 2px;
             }
         }
@@ -785,6 +934,18 @@ const inPlayground = current === "/playground"
             .nav :global(.trigger)::before {
                 inset: 0 -6px;
             }
+        }
+    }
+
+    @media (any-pointer: coarse) {
+        .modes :global(.motion)::before {
+            content: "";
+            position: absolute;
+            inset: -4px;
+        }
+
+        .modes :global(.motion) {
+            position: relative;
         }
     }
 </style>

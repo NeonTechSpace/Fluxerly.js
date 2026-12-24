@@ -99,7 +99,7 @@ export function registerChromeParts(ctx) {
                             `first visit tip off screen: ${round(card.left)},${round(card.top)} to ${round(card.right)},${round(card.bottom)} on ${innerWidth}x${innerHeight}`,
                         )
                     const light = document.querySelector(".tour-light").getBoundingClientRect()
-                    const toggle = document.querySelector(".motion-track").getBoundingClientRect()
+                    const toggle = document.querySelector(".motion").getBoundingClientRect()
                     if (
                         light.left > toggle.left ||
                         light.right < toggle.right ||
@@ -167,8 +167,10 @@ export function registerChromeParts(ctx) {
                 try {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.addStyleTag({
-                        content: "*,*::before,*::after{animation:none!important;transition:none!important}",
+                        content: "*,*::before,*::after{animation:none!important;transition:none!important}.train{display:none!important}",
                     })
+                    // Icons are compared at rest, and one without its trick's name never plays it
+                    await page.evaluate(() => document.querySelectorAll("[data-toy]").forEach((figure) => (figure.dataset.toy = "")))
                     for (const figure of await page.$$(".companion[data-parts]")) {
                         await figure.scrollIntoViewIfNeeded()
                         // Bounded only so a broken page can't hang the run. A busy machine took more than 8 s for the homepage's first icon
@@ -214,6 +216,8 @@ export function registerChromeParts(ctx) {
                                 )
                                 .then(() => frames(page))
                         await drawn()
+                        // The toolbox may just be handing this one over
+                        await page.waitForFunction(() => !document.querySelector("[data-passing]"), null, { timeout: 15000 })
                         const box = await figure.boundingBox()
                         if (!box) continue
                         const clip = {

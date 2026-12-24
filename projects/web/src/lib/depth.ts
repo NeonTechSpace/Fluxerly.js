@@ -26,3 +26,14 @@ export function anchorDepth(space: HTMLElement) {
 export function markSpaceTop(space: HTMLElement) {
     space.style.setProperty("--night-top", `${(space.getBoundingClientRect().top + window.scrollY).toFixed(1)}px`)
 }
+
+// A section's heading stays pinned while its content scrolls, but only where it fits: on a short screen, or with a tall
+// list beside it, a pinned heading would keep its own lower part out of view. Measured with the rest of the layout
+export function fitPinnedIntros(space: HTMLElement) {
+    const zoom = space.offsetWidth > 0 ? space.getBoundingClientRect().width / space.offsetWidth : 1
+    const room = window.innerHeight / zoom
+    for (const intro of space.querySelectorAll<HTMLElement>(".split > .intro")) {
+        const top = parseFloat(getComputedStyle(intro).top) || 0
+        intro.toggleAttribute("data-unpinned", intro.offsetHeight + top + 16 > room)
+    }
+}

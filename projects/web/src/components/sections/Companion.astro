@@ -19,10 +19,14 @@ interface Props {
     resting?: boolean
     // The page's own icon, in view on arrival, comes with the page instead of when it nears the screen
     eager?: boolean
+    // It plays its small trick when pressed, and once as the reader comes past, see src/lib/motion/toys.ts
+    toy?: boolean
+    // The homepage's signal line runs through it, see Night.astro
+    halt?: boolean
     class?: string
 }
 
-const { name, alt, size = 220, resting = false, eager = false, class: className } = Astro.props
+const { name, alt, size = 220, resting = false, eager = false, toy = false, halt = false, class: className } = Astro.props
 // A multi-part icon moves part by part once the site is moving and it nears the screen. Still shows the whole picture alone and
 // never downloads its parts
 const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
@@ -37,17 +41,17 @@ const place = (piece: IconPartSet["pieces"][number]) => {
 }
 ---
 
-<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts ? "" : undefined}>
+<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts ? "" : undefined} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
     <!-- Each moving layer carries no filter of its own. Its shadowed art inside is painted once,
          so the floating and drifting never redraw a blur on any frame -->
-    <span class="float">
+    <span class="float" data-whole>
         <img class="whole" src={iconSrc(name, 640)} alt={alt} width="640" height="640" loading={eager ? "eager" : "lazy"} fetchpriority={eager ? "high" : "low"} decoding="async" />
         {
             parts && (
                 <span class="parts" aria-hidden="true">
                     <img class="part-shadow" data-src={parts.shadow} width="320" height="320" alt="" decoding="async" style={`left: ${pct(-parts.shadowRoom)}; top: ${pct(-parts.shadowRoom)}; width: ${pct(1 + 2 * parts.shadowRoom)}; height: ${pct(1 + 2 * parts.shadowRoom)}`} />
                     {parts.pieces.map((piece) => (
-                        <img class="part" data-src={piece.src} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={place(piece)} />
+                        <img class="part" data-src={piece.src} data-part={piece.src.slice(piece.src.lastIndexOf("/") + 1, -".webp".length)} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={place(piece)} />
                     ))}
                 </span>
             )
@@ -92,6 +96,28 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         if (figure.dataset.parts !== undefined) nearby.observe(figure)
     }
     subscribeExperience(() => near.forEach(wake))
+
+    const toys = [...document.querySelectorAll<HTMLElement>("[data-toy]")]
+    if (toys.length > 0) {
+        const play = (figure: HTMLElement) => {
+            if (moving()) import("../../lib/motion/toys").then((toy) => toy.play(figure), (reason) => console.warn("A toy stays still:", reason))
+        }
+        for (const figure of toys) figure.addEventListener("click", () => play(figure))
+        // Where the homepage's line is drawn, the train plays them as it passes. Elsewhere each plays once as it comes to the
+        // middle of the screen
+        const rides = window.matchMedia("(min-width: 1280px)")
+        const passing = new IntersectionObserver(
+            (entries) => {
+                for (const { isIntersecting, target } of entries) {
+                    if (!isIntersecting || (rides.matches && target.hasAttribute("data-halt"))) continue
+                    passing.unobserve(target)
+                    play(target as HTMLElement)
+                }
+            },
+            { rootMargin: "-35% 0px -35% 0px" },
+        )
+        for (const figure of toys) passing.observe(figure)
+    }
 </script>
 
 <style>
@@ -129,6 +155,17 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         animation-fill-mode: both;
         animation-timeline: scroll(root);
         animation-range: 0px var(--follow);
+    }
+
+    :global(html:not([data-still])) .companion[data-toy] {
+        pointer-events: auto;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    /* The object's own square answers a press, not the wide soft shadow around it */
+    .companion[data-toy] > * {
+        pointer-events: none;
     }
 
     :global(html:not([data-still])) .companion[data-seen] {

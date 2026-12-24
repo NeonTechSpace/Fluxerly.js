@@ -8,12 +8,14 @@ interface Props {
     label: string
     // What the block holds, JavaScript unless named. Output such as a terminal's reply is text and keeps one color
     language?: Language
+    // Which part of the program each line belongs to, for a page that lights one part at a time
+    parts?: (string | undefined)[]
     class?: string
 }
 
-const { code, label, language = "js", class: className } = Astro.props
+const { code, label, language = "js", parts, class: className } = Astro.props
 const raw = code.replace(/\n$/, "").split("\n")
 const lines = codeLines(code, language)
 ---
 
-<pre class:list={["code", className]} tabindex="0" role="group" aria-label={label}><code>{lines.map((pieces, index) => <span class="ln" style={codeIndentStyle(raw[index])}>{pieces.map((piece, at) => piece.space ? (at === 0 ? <span class="ln-in">{piece.text}</span> : piece.text) : <>{piece.seam && <wbr />}<span class={piece.kind === "plain" ? "tw" : `tw tk-${piece.kind}`}>{piece.text}</span></>)}</span>)}</code></pre>
+<pre class:list={["code", className]} tabindex="0" role="group" aria-label={label}><code>{lines.map((pieces, index) => <span class="ln" style={codeIndentStyle(raw[index])} data-part={parts?.[index]}>{pieces.map((piece, at) => piece.space ? (at === 0 ? <span class="ln-in">{piece.text}</span> : piece.text) : <>{piece.seam && <wbr />}<span class={piece.kind === "plain" ? "tw" : `tw tk-${piece.kind}`}>{piece.text}</span></>)}</span>)}</code></pre>

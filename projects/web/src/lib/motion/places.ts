@@ -1,6 +1,8 @@
-// Help for acts whose place on the page can still change after they start, since an act above may close or open something and move
-// everything under it
-import { ScrollTrigger } from "./gsap"
+// Help for scripts that wait for a place on the page. The place can still change after they start, since something above may close or
+// open and move everything under it
+
+/** Whether an element is still below the screen. Only such an element may start hidden, so nothing seen ever blinks out */
+export const isBelow = (element: Element) => element.getBoundingClientRect().top > window.innerHeight * 0.92
 
 /** Call once when an element reaches this share of the screen's height, counted from its top. Follows the element, not a measured place */
 export function onArrival(element: Element, share: number, signal: AbortSignal, arrive: () => void) {
@@ -14,31 +16,4 @@ export function onArrival(element: Element, share: number, signal: AbortSignal, 
     )
     watcher.observe(element)
     signal.addEventListener("abort", () => watcher.disconnect())
-}
-
-let users = 0
-let watcher: ResizeObserver | undefined
-
-/** Measure every scroll scene again once the page has taken another height */
-export function followPageHeight(signal: AbortSignal) {
-    users++
-    if (!watcher) {
-        let height = document.body.offsetHeight
-        let timer = 0
-        watcher = new ResizeObserver(() => {
-            window.clearTimeout(timer)
-            timer = window.setTimeout(() => {
-                const next = document.body.offsetHeight
-                if (Math.abs(next - height) < 2) return
-                height = next
-                ScrollTrigger.refresh()
-            }, 160)
-        })
-        watcher.observe(document.body)
-    }
-    signal.addEventListener("abort", () => {
-        if (--users > 0) return
-        watcher?.disconnect()
-        watcher = undefined
-    })
 }

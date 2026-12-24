@@ -4,15 +4,25 @@ Read this before changing anything visual. Then run the check, it knows more tha
 
 ## Keep
 
-The site tells one message's trip, from the surface to the bot and back, in scenes. These carry its character and stay unless the owner asks:
+The site's character is hand-made and not open for restyling without the owner asking. A page that could belong to any product is a step back, however polished it is
 
-- The mascot, the sky and water hero, and the painted icon family, shown large: One painted object per scene at 280 to 560 px, never a small icon beside a paragraph
-- Poster type for scene titles (`--type-scene`, `--type-poster`), one statement read in two seconds, then the detail at reading size
-- Light and depth instead of boxes. Each homepage section names its light with `data-light`, and the sea in `Night.astro` follows it
-- Something to touch in every scene that explains its subject, and two neighboring scenes that never share a layout
+The homepage:
+
+- The mascot, a conductor, with a living face and a black hole, the sky and water hero, and the far and near depth layers
+- The signal line with its numbered stations, which runs beside the words and through the painted objects marked `data-halt`, and crosses the page only in the empty space between rows and sections
+- The conductor's train on that line ([train.ts](/projects/web/src/acts/train.ts), and [crossings.ts](/projects/web/src/acts/crossings.ts) where the page is too narrow for the line). It picks up what each station shows and unloads it into the parcel at the last one
+- Painted objects as toys: Each does one small thing made from its own parts ([toys.ts](/projects/web/src/lib/motion/toys.ts)), when pressed and once as the reader comes past
+- Close, warm reading sizes (`--type-display`, `--type-title`, `--type-lead`). No poster type, no sideways scrolling and no pinned screens
+
+Every page:
+
+- No picture ever lies over words, at rest or on the way. The `scenes` check looks at every painted picture at every stop of the scroll
+- Something to touch that explains its subject
 - The docs as the calm part, where reading comes first and motion only confirms what the reader did
-- The Motion and Still modes, and a first visit that learns about the switch
+- The Motion and Still modes with the wave switch in the header, and a first visit that learns about it
 - The cyan, violet and gold palette, the Outfit typeface and self-hosted JetBrains Mono (`public/fonts/jetbrains-mono.woff2`)
+
+The feature pages open with one large painted object and a title in poster type (`--type-poster`), and each has a working model to play with
 
 ## Use the shared values
 
@@ -53,8 +63,8 @@ Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs
 ## Motion
 
 - An act is an element with `data-act="<name>"` and a module `src/acts/<name>.ts` that exports `mount(element)` and returns what undoes it. [acts.ts](/projects/web/src/lib/motion/acts.ts) loads it one screen before it is seen, only in the Motion mode and only at the sizes `data-act-media` names
-- The HTML of a scene is complete without script, for readers in Still, crawlers and slow connections. Stylesheets never hide what a script should show, and only an element still below the screen may start hidden, from script (`isBelow`)
-- GSAP with ScrollTrigger runs scroll scenes, Motion (`motion/mini`) answers input, and p5.js draws working models a visitor plays with through [sketch.ts](/projects/web/src/lib/motion/sketch.ts). Only acts and islands import them, so no page waits for them. A sketch always has text and real buttons beside it that say and do the same
+- The HTML of a scene is complete without script, for readers in Still, crawlers and slow connections. Stylesheets never hide what a script should show, and only an element still below the screen may start hidden, from script (`isBelow` in [places.ts](/projects/web/src/lib/motion/places.ts))
+- The homepage's acts use the browser's own animations, so they stay small. On the feature pages GSAP with ScrollTrigger runs scroll scenes, Motion (`motion/mini`) answers input, and p5.js draws working models a visitor plays with through [sketch.ts](/projects/web/src/lib/motion/sketch.ts). Only acts and islands import them, so no page waits for them. A sketch always has text and real buttons beside it that say and do the same
 - Pin with `position: sticky`, never with ScrollTrigger's pin. The room for a pinned scene comes from the stylesheet, under `html:not([data-still])`, a size query and `(scripting: enabled)`, so nothing shifts when its act starts
 - Animate only `transform` and `opacity` while scrolling
 - Heights in `svh` are divided by `--page-zoom` and capped (`--screen`), because wide screens zoom the page and crawlers render it in a window many thousand pixels tall. Measured boxes are divided by `zoomOf(element)`

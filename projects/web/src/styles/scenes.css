@@ -13,14 +13,6 @@
     text-wrap: balance;
 }
 
-.scene-title .hi {
-    color: var(--accent, var(--color-cyan));
-}
-
-.scene-title .keep {
-    display: inline-block;
-}
-
 .statement {
     max-width: 30ch;
     margin: 0;
@@ -55,23 +47,6 @@
     pointer-events: none;
 }
 
-/* A painted object at the size it was painted for. The shadow lies under it as its own soft light, not as a filter */
-.object {
-    position: relative;
-    display: block;
-    width: var(--object, 420px);
-    max-width: 100%;
-}
-
-.object > img {
-    width: 100%;
-    height: auto;
-    aspect-ratio: 1;
-    object-fit: contain;
-    user-select: none;
-    pointer-events: none;
-}
-
 /* A window that shows code or a running tool: light on its upper edge, depth under it, no frame drawn around it */
 .window {
     position: relative;
@@ -85,55 +60,7 @@
         0 40px 80px -40px rgb(0 0 0 / 0.9);
 }
 
-.window-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 14px 20px;
-    font-family: var(--font-mono);
-    font-size: var(--type-small);
-    color: var(--color-faint);
-}
-
 .window > .code {
     margin: 0;
     padding: 4px 22px 24px;
-}
-
-/* The one large way onward of a scene */
-.way-on {
-    display: inline-flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 44px;
-    font-size: var(--type-title);
-    font-weight: var(--weight-semibold);
-    letter-spacing: var(--tracking-snug);
-    color: var(--color-ink);
-    text-decoration: none;
-    background: linear-gradient(var(--accent, var(--color-cyan)), var(--accent, var(--color-cyan))) 0 100% / 100% 2px no-repeat;
-    transition:
-        background-size var(--speed-slow) var(--ease-fluid),
-        color var(--speed-fast) var(--ease-out);
-}
-
-.way-on svg {
-    color: var(--accent, var(--color-cyan));
-    transition: transform var(--speed-normal) var(--ease-spring);
-}
-
-@media (hover: hover) {
-    .way-on:hover {
-        color: var(--accent, var(--color-cyan));
-    }
-
-    html:not([data-still]) .way-on:hover svg {
-        transform: translateX(6px);
-    }
-}
-
-html[data-still] .way-on,
-html[data-still] .way-on svg {
-    transition: none;
 }

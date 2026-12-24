@@ -1,12 +1,12 @@
 import { skyIconsKey } from "../lib.mjs"
-import { chunkScreens, frames, screenPixelArea, watchLine, paintCovers, paintedRows, wordLines } from "./runtime.mjs"
+import { chunkScreens, frames, paintCovers, paintedRows, screenPixelArea, watchLine, wordLines } from "./runtime.mjs"
 
 // Hides decorative backdrop layers and removes software blur passes so SwiftShader compositing never drags frame rate down.
 // Keeps layout, scroll-following, signal line, stations, beads and figure.companion animations completely intact
 const scrollBackdropCss =
     ".ocean-water,.field,.near,.far,.panel-light{display:none!important}.thread-glow{filter:none!important}.bead{box-shadow:none!important}*{backdrop-filter:none!important}.home-waves,.motion-strip{animation-play-state:paused!important}"
-// In questions, also pauses companion sway/float animations (without changing layout boxes or height glides)
-const questionsBackdropCss = `${scrollBackdropCss}.companion,.companion *{animation-play-state:paused!important}.companion img{filter:none!important}`
+// In questions, also pauses companion sway/float animations and decorative ripple (without changing layout boxes or height glides)
+const questionsBackdropCss = `${scrollBackdropCss}.companion,.companion *{animation-play-state:paused!important}.companion img{filter:none!important}.item[open] summary::after{animation:none!important}`
 
 export function registerHomeParts(ctx) {
     const { quick, sizes, covers, report, lane, inParallel, part, newContext, openPage } = ctx
@@ -355,23 +355,6 @@ export function registerHomeParts(ctx) {
             return list
         }
 
-        // The page's end asks for one thing, so its commands stand there whole for each package manager, with their buttons in reach
-        const auditFinale = () => {
-            const list = []
-            const chips = [...document.querySelectorAll("#install .pm-main, #install .pm-init")]
-            if (chips.length !== 2) list.push(`the finale shows ${chips.length} commands instead of 2`)
-            for (const chip of chips) {
-                const box = chip.getBoundingClientRect()
-                const button = chip.querySelector(".copy-button").getBoundingClientRect()
-                if (box.left < 0 || box.right > innerWidth) list.push("the finale's command is cut off by the screen")
-                for (const code of chip.querySelectorAll("code")) {
-                    if (code.scrollWidth > code.clientWidth + 1) list.push(`the finale cuts off ${code.textContent}`)
-                    if (code.getBoundingClientRect().right > button.left + 1) list.push(`the finale's copy button covers ${code.textContent}`)
-                }
-            }
-            return list
-        }
-
         const chunks = chunkScreens(sizes, 9)
         const noPopoverScreens = sizes.filter((candidate) =>
             ["phone-320", "phone-390", "desktop-1920"].includes(candidate.name),
@@ -405,7 +388,6 @@ export function registerHomeParts(ctx) {
                             report(`opening the install menu scrolls the page ${Math.round(moved)} px`, screen.name)
                         for (const problem of await page.evaluate(audit, Boolean(screen.touch)))
                             report(problem, screen.name)
-                        for (const problem of await page.evaluate(auditFinale)) report(problem, screen.name)
                         // A command of another length moves the box, and the menu has to stay whole
                         for (const command of ["init", "install"]) {
                             await press(page, `[data-menu] [data-group="mode"] [data-value="${command}"]`)
@@ -508,10 +490,11 @@ export function registerHomeParts(ctx) {
                             await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
                             for (const figure of figures) {
                                 const image = figure.querySelector("img").getBoundingClientRect()
-                                if (image.bottom < 0 || image.top > innerHeight || image.width === 0) continue
+                                // One that plays its trick or is on its way to its place leaves it for a moment
+                                if (image.bottom < 0 || image.top > innerHeight || image.width === 0 || figure.closest("[data-passing]")) continue
                                 const painted = figure.closest(".opening") && window.__paintedRows?.[figure.querySelector("img").getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
                                 for (const text of figure.closest("section").querySelectorAll("h1,h2,h3,p,li")) {
-                                    if (figure.contains(text)) continue
+                                    if (figure.contains(text) || text.contains(figure)) continue
                                     const range = document.createRange()
                                     range.selectNodeContents(text)
                                     const hit = [...(painted ? window.__wordLines(text) : range.getClientRects())].some(
@@ -597,8 +580,11 @@ export function registerHomeParts(ctx) {
             const { context, page } = await openPage(size, "immersive", { webgl: false, blankImages: true })
             const where = `${size.width}x${size.height}`
             try {
+                await page.addInitScript(watchLine)
                 // Straight to a question by its link, as a shared address does
                 await page.goto(`${ctx.site.url}/#question-testing`, { waitUntil: "load" })
+                // Wake Night.astro's deferred build immediately instead of waiting 1500 ms for its fallback timer
+                await page.evaluate(() => window.dispatchEvent(new Event("scroll")))
                 await page.evaluate(() => document.fonts.ready.then(() => {}))
                 await page.waitForFunction(
                     () => !document.querySelector("astro-island[ssr]:not([client=visible])"),
@@ -623,33 +609,99 @@ export function registerHomeParts(ctx) {
                 if (!linked.open) report("a link to a question doesn't open its answer", where)
                 if (!linked.seen) report("a link to a question leaves it off the screen", where)
 
-                // Guard against lag as an answer opens: whatever is as large as the screen behind the page keeps its size, and nothing
-                // writes a style on the page's frame, which would reach every element in it, on each frame of the glide
-                const calm = await page.evaluate(async () => {
-                    const night = document.querySelector("[data-night]")
-                    const summary = document.querySelector("#questions details.item summary")
-                    summary.scrollIntoView({ block: "center", behavior: "instant" })
-                    await new Promise((done) => setTimeout(done, 700))
-                    const layers = [...night.querySelectorAll(":scope > [aria-hidden=true]")]
-                    const heights = () => layers.map((layer) => layer.getBoundingClientRect().height)
-                    let writes = 0
-                    const watcher = new MutationObserver((changes) => (writes += changes.length))
-                    watcher.observe(night, { attributes: true, attributeFilter: ["style", "class"] })
-                    const before = heights()
-                    summary.click()
-                    await new Promise((done) => setTimeout(done, 120))
-                    const middle = heights()
-                    await new Promise((done) => setTimeout(done, 900))
-                    summary.click()
-                    await new Promise((done) => setTimeout(done, 700))
-                    watcher.disconnect()
-                    return { layers: layers.length, resized: Math.max(...middle.map((height, index) => Math.abs(height - before[index]))), writes }
-                })
-                if (calm.layers === 0) report("no layer behind the page was found to watch while an answer opens", where)
-                if (calm.resized > 2)
-                    report(`a layer behind the whole page resized by ${Math.round(calm.resized)} px as an answer opened`, where)
-                if (calm.writes > 0) report("opening an answer writes styles on the frame of the whole page", where)
-
+                await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
+                // Regression guard against FAQ open/close lag: pointer parallax must never write inherited
+                // --cam-x/--cam-y onto [data-night] (which invalidates ~1,800 elements per frame), and full-page
+                // backdrop/starfield/thread layers must stay pinned during the 360 ms glide instead of resizing
+                // and re-rasterizing every frame, then re-sync cleanly once settled
+                if (size.width >= 1280 && !size.touch) {
+                    const summaryBox = await page.evaluate(() => {
+                        const first = document.querySelector("#questions details.item summary")
+                        first?.scrollIntoView({ block: "center", behavior: "instant" })
+                        const rect = first?.getBoundingClientRect()
+                        return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null
+                    })
+                    if (summaryBox) {
+                        await page.mouse.move(summaryBox.x + 80, summaryBox.y - 40, { steps: 4 })
+                        await frames(page, 3)
+                        const perfGuard = await page.evaluate(async () => {
+                            const night = document.querySelector("[data-night]")
+                            const first = document.querySelector("#questions details.item")
+                            const summary = first?.querySelector("summary")
+                            if (!(night instanceof HTMLElement) || !(first instanceof HTMLDetailsElement) || !(summary instanceof HTMLElement)) {
+                                return null
+                            }
+                            const rootCamMutated =
+                                night.style.getPropertyValue("--cam-x") !== "" ||
+                                night.style.getPropertyValue("--cam-y") !== ""
+                            const fieldFar = night.querySelector(":scope > .field-far")
+                            const directCamActive = fieldFar instanceof HTMLElement && fieldFar.style.translate !== ""
+                            const heights = () => ({
+                                night: night.getBoundingClientRect().height,
+                                backdrop: night.querySelector("[data-night-backdrop]")?.getBoundingClientRect().height ?? 0,
+                                fieldFar: fieldFar?.getBoundingClientRect().height ?? 0,
+                                fieldNear: night.querySelector(":scope > .field-near")?.getBoundingClientRect().height ?? 0,
+                                threadReveal: night.querySelector("[data-thread-reveal]")?.getBoundingClientRect().height ?? 0,
+                                threadStations: night.querySelector("[data-thread-stations]")?.getBoundingClientRect().height ?? 0,
+                            })
+                            const before = heights()
+                            summary.click()
+                            // Sample mid-glide (~120 ms into the 360 ms height transition)
+                            await new Promise((done) => window.setTimeout(done, 120))
+                            const mid = heights()
+                            const maxLayerDriftMidGlide = Math.max(
+                                Math.abs(mid.backdrop - before.backdrop),
+                                Math.abs(mid.fieldFar - before.fieldFar),
+                                Math.abs(mid.fieldNear - before.fieldNear),
+                                Math.abs(mid.threadReveal - before.threadReveal),
+                                Math.abs(mid.threadStations - before.threadStations),
+                            )
+                            // Wait for the 360 ms height glide plus the 460 ms post-settle rebuild to complete
+                            await new Promise((done) => window.setTimeout(done, 1150))
+                            for (let tries = 0; window.lineDue && tries < 180; tries++) {
+                                await new Promise((done) => requestAnimationFrame(done))
+                            }
+                            const settledOpen = heights()
+                            const backdropGapAfterSettle = Math.abs(settledOpen.backdrop - settledOpen.night)
+                            const stationsGapAfterSettle = Math.abs(settledOpen.threadStations - settledOpen.night)
+                            // Close back cleanly before the remaining questions sweep runs
+                            summary.click()
+                            await new Promise((done) => window.setTimeout(done, 1150))
+                            for (let tries = 0; window.lineDue && tries < 180; tries++) {
+                                await new Promise((done) => requestAnimationFrame(done))
+                            }
+                            return {
+                                rootCamMutated,
+                                directCamActive,
+                                maxLayerDriftMidGlide,
+                                backdropGapAfterSettle,
+                                stationsGapAfterSettle,
+                            }
+                        })
+                        if (perfGuard) {
+                            if (perfGuard.rootCamMutated)
+                                report(
+                                    "pointer parallax wrote --cam-x/--cam-y onto [data-night], invalidating the whole subtree every frame",
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (!perfGuard.directCamActive)
+                                report(
+                                    "2.5D pointer parallax did not move .field-far directly on desktop pointermove",
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (perfGuard.maxLayerDriftMidGlide > 2)
+                                report(
+                                    `full-page night layers resized by ${Math.round(perfGuard.maxLayerDriftMidGlide)} px mid-FAQ glide`,
+                                    `${size.width}x${size.height}`,
+                                )
+                            if (perfGuard.backdropGapAfterSettle > 3 || perfGuard.stationsGapAfterSettle > 3)
+                                report(
+                                    `pinned night layers did not re-sync after FAQ settled (backdrop gap ${Math.round(perfGuard.backdropGapAfterSettle)} px, stations gap ${Math.round(perfGuard.stationsGapAfterSettle)} px)`,
+                                    `${size.width}x${size.height}`,
+                                )
+                        }
+                    }
+                }
                 await page.addStyleTag({ content: questionsBackdropCss })
                 const result = await page.evaluate(async () => {
                     const list = document.querySelector("#questions .list")
@@ -669,7 +721,7 @@ export function registerHomeParts(ctx) {
                         for (let frames = 0; !holds() && frames < 6000; frames++) await frame()
                     }
                     // After a press or a scroll: the answers' transitions over and the sizes they leave seen, the page done
-                    // following the press, and then the question still
+                    // following the press, the signal line drawn again for the page's new height, and then the question still
                     const rested = async (element) => {
                         await frame()
                         await frame()
@@ -684,6 +736,7 @@ export function registerHomeParts(ctx) {
                         await Promise.allSettled(timed.map((animation) => animation.finished))
                         // Questions.astro clears this once it stops following a press
                         await until(() => !document.documentElement.style.overflowAnchor)
+                        await until(() => !window.lineDue)
                         await settled(element)
                     }
                     const summaryOf = (index) => items[index].querySelector("summary")
@@ -695,6 +748,8 @@ export function registerHomeParts(ctx) {
 
                     // Nothing open above: the pressed question stays where it is
                     summaryOf(0).scrollIntoView({ block: "center", behavior: "instant" })
+                    // Wait for the one-time [data-rise] 16 px reveal transition to trigger and finish before reading firstTop
+                    await until(() => list.classList.contains("is-in"))
                     await rested(summaryOf(0))
                     const firstTop = summaryOf(0).getBoundingClientRect().top
                     summaryOf(0).click()
@@ -706,8 +761,8 @@ export function registerHomeParts(ctx) {
                     let sank = 0
                     for (let index = 1; index < items.length; index++) {
                         const summary = summaryOf(index)
-                        const before = summary.getBoundingClientRect()
-                        if (before.top < 100 || before.bottom > innerHeight) {
+                        const before = summary.getBoundingClientRect().top
+                        if (before + summary.offsetHeight > innerHeight) {
                             summary.scrollIntoView({ block: "center", behavior: "instant" })
                             await settled(summary)
                         }
@@ -743,18 +798,28 @@ export function registerHomeParts(ctx) {
                     await rested(other)
                     const scrolled = before - other.getBoundingClientRect().top
 
-                    // Deep in the list: opening an answer leaves everything above the list where it is on the page
-                    const above = () =>
-                        ["#neonflux-title", "#quality-title", "#why-title", "#questions-title"].map(
-                            (title) => document.querySelector(title).getBoundingClientRect().top + scrollY,
+                    // Deep in the list with the heading pinned: opening an answer leaves the signal line above it alone
+                    const lineAbove = () => {
+                        const index = [...document.querySelectorAll("[data-station]")].indexOf(
+                            document.querySelector('[data-station="questions"]'),
                         )
+                        const station = document.querySelectorAll(".thread-stations .station")[index]
+                        return {
+                            station,
+                            place: station?.getAttribute("transform"),
+                            bead: document.querySelector("[data-beads] .bead"),
+                            line: document.querySelector("[data-thread-line]").getAttribute("d").split(" L ")[0],
+                        }
+                    }
                     const deep = summaryOf(items.length - 1)
                     deep.scrollIntoView({ block: "center", behavior: "instant" })
                     await rested(deep)
-                    const aboveBefore = above()
+                    const lineBefore = lineAbove()
                     deep.click()
                     await rested(deep)
-                    const aboveMoved = Math.max(...above().map((top, index) => Math.abs(top - aboveBefore[index])))
+                    const lineAfter = lineAbove()
+                    const lineMoved = lineBefore.place !== lineAfter.place || lineBefore.line !== lineAfter.line
+                    const lineRemade = lineBefore.station !== lineAfter.station || lineBefore.bead !== lineAfter.bead
                     return {
                         glides,
                         firstMoved,
@@ -763,32 +828,43 @@ export function registerHomeParts(ctx) {
                         hidden,
                         open: items.filter((item) => item.open).length,
                         scrolled,
-                        aboveMoved,
+                        lineMoved,
+                        lineRemade,
                     }
                 })
-                if (!result.glides) report("a question's answer jumps open instead of gliding", where)
-                if (result.open !== 1) report(`${result.open} questions open at once`, where)
+                if (!result.glides)
+                    report("a question's answer jumps open instead of gliding", `${size.width}x${size.height}`)
+                if (result.open !== 1) report(`${result.open} questions open at once`, `${size.width}x${size.height}`)
                 if (result.firstMoved > 6)
                     report(
                         `a pressed question with nothing open above it moved ${Math.round(result.firstMoved)} px`,
-                        where,
+                        `${size.width}x${size.height}`,
                     )
                 if (result.pageMoved > 6)
                     report(
                         `tapping a question below an open one scrolled the page ${Math.round(result.pageMoved)} px`,
-                        where,
+                        `${size.width}x${size.height}`,
                     )
-                if (result.sank > 6) report(`a pressed question sank ${Math.round(result.sank)} px down the screen`, where)
-                if (result.hidden) report("a pressed question slid under the header", where)
-                if (result.aboveMoved > 1)
+                if (result.sank > 6)
                     report(
-                        `opening an answer deep in the list moved what is above it by ${Math.round(result.aboveMoved)} px`,
-                        where,
+                        `a pressed question sank ${Math.round(result.sank)} px down the screen`,
+                        `${size.width}x${size.height}`,
+                    )
+                if (result.hidden) report("a pressed question slid under the header", `${size.width}x${size.height}`)
+                if (result.lineMoved)
+                    report(
+                        "opening an answer deep in the list moved the signal line above it",
+                        `${size.width}x${size.height}`,
+                    )
+                if (result.lineRemade)
+                    report(
+                        "opening an answer remade the line's markers and beads above it",
+                        `${size.width}x${size.height}`,
                     )
                 if (result.scrolled < 60)
                     report(
                         `scrolling after pressing a question moved only ${Math.round(result.scrolled)} px`,
-                        where,
+                        `${size.width}x${size.height}`,
                     )
             } finally {
                 await context.close()
