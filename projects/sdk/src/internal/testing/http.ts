@@ -1,10 +1,10 @@
 /**
  * In-memory HTTP transport for test clients: Instance discovery, registered REST responses and the request record.
  * Invariant: No request leaves the process. The hosted discovery bootstrap is answered directly, every other request is
- * recorded without its Authorization header or webhook token and answered by the newest matching registration. An
- * unmatched message send or edit receives an echoed bot message, and any other unmatched request receives a
- * Fluxer-shaped 404 together with a Warn record. Cancellation settles a pending handler's request at once with the
- * signal's reason.
+ * recorded without its Authorization header or webhook token and answered by the newest matching registration. Only an
+ * attached world learns the webhook token, to check it. An unmatched message send or edit receives an echoed bot
+ * message, and any other unmatched request receives a Fluxer-shaped 404 together with a Warn record. Cancellation
+ * settles a pending handler's request at once with the signal's reason.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
@@ -16,6 +16,7 @@ import { normalizeText } from "../text-normalize.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
 import { echoedEmbeds } from "./world-messages.js"
+import { rememberWebhookToken } from "./world-webhooks.js"
 import type {
     TestHold,
     TestRequest,
@@ -478,7 +479,7 @@ export class TestHttp implements TestRest {
         return Object.freeze(messages)
     }
 
-    /** The fetch-compatible function passed to the client's transport option */
+    /** The fetch-compatible function passed to the client's transport option, and to other clients a bot opens */
     readonly fetch = async (url: string, init: RequestInit): Promise<Response> => {
         this.#inFlight++
         try {
@@ -533,6 +534,7 @@ export class TestHttp implements TestRest {
             send,
             edit,
         } = recordRequest({ ...base, matched: route !== undefined }, init.signal, this.replies.fixtures)
+        rememberWebhookToken(recorded, target.pathname)
         this.#requests.push(recorded)
         if (!route && (send || edit)) {
             const message = echoedMessage(this.replies, recorded, edit)

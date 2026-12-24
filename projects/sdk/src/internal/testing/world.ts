@@ -29,6 +29,7 @@ import {
     type WireRole,
     type WireThread,
     type WireUser,
+    type WireWebhook,
 } from "./fixtures.js"
 import type {
     TestPersona,
@@ -55,6 +56,7 @@ import type {
 } from "./types.js"
 import { readContentMentions, resolveWorldMentions } from "./world-mentions.js"
 import {
+    accountOf,
     embedsKeptOnTextChange,
     forwardSnapshot,
     isDeletable,
@@ -71,6 +73,7 @@ import {
     sentStickers,
     snowflakeTime,
     messageBody,
+    webhookMessageResponse,
     type MessageParts,
     type MessageSource,
 } from "./world-messages.js"
@@ -107,6 +110,20 @@ import {
     type WorldActor,
     type WorldThreadActor,
 } from "./world-threads.js"
+import {
+    auditedWebhook,
+    carriesToken,
+    isIncoming,
+    maxChannelWebhooks,
+    maxGuildWebhooks,
+    readWebhookAvatar,
+    readWebhookName,
+    webhookAuthor,
+    webhookChanges,
+    webhookMentions,
+    webhookResponse,
+    webhookTokenResponse,
+} from "./world-webhooks.js"
 
 const testWorldBrand = Symbol.for("fluxerly.testing.world")
 const clientClocks = new WeakMap<TestWorld, Array<() => number>>()
@@ -138,6 +155,7 @@ export const testWorldOptionKeys: readonly string[] = Object.freeze([
     "members",
     "messages",
     "bans",
+    "webhooks",
     "guilds",
     "personas",
     "enforcePermissions",
@@ -176,6 +194,11 @@ const maxReactionsPerMessage = 30
 const maxGuildChannels = 500
 const maxChannelsPerCategory = 50
 const nonceLifetimeMs = 300_000
+const webhookActions: ReadonlySet<number> = new Set([
+    AuditLogActions.WebhookCreate,
+    AuditLogActions.WebhookUpdate,
+    AuditLogActions.WebhookDelete,
+])
 const fixtureEpochMs = Date.parse(fixtureTimestamp)
 
 /** Decode a URL-encoded path or header segment without throwing on malformed escapes */
@@ -260,6 +283,7 @@ interface InternalGuildState {
     readonly threads: Map<string, WireThread>
     readonly members: Map<string, WireMember>
     readonly bans: Map<string, TestWorldBan>
+    readonly webhooks: Map<string, WireWebhook>
     readonly auditLogs: WireAuditLogEntry[]
     readonly publicView: TestWorldGuild
 }
@@ -272,7 +296,7 @@ interface WorldState extends MessageSource {
     readonly dmChannels: Map<string, WireDmChannel>
     readonly users: Map<string, WireUser>
     readonly messages: Map<string, WireMessage>
-    /** The message a nonce already sent. Fluxer keeps each one for five minutes */
+    /** The message a sender's nonce already sent, keyed by both. Fluxer keeps each one for five minutes */
     readonly nonces: Map<string, { readonly messageId: string; readonly channelId: string; readonly until: number }>
     /** Threads started from a message, which keep a starter entry after that message is deleted */
     readonly startedThreads: Set<string>
@@ -371,10 +395,11 @@ function seedGuildOptions(
         readonly users: Map<string, WireUser>
         readonly messages: Map<string, WireMessage>
         readonly bans: Map<string, TestWorldBan>
+        readonly webhooks: Map<string, WireWebhook>
     },
     options: TestWorldGuildOptions,
 ): void {
-    const { fixtures, guild, channel, roles, channels, threads, members, users, messages, bans } = target
+    const { fixtures, guild, channel, roles, channels, threads, members, users, messages, bans, webhooks } = target
     if (options.roles !== undefined) {
         if (!Array.isArray(options.roles)) throw new TypeError("Test world roles must be an array")
         for (const override of options.roles) {
@@ -419,7 +444,7 @@ function seedGuildOptions(
         for (const override of options.messages) {
             const message = fixtures.message({ channel_id: channel.id, guild_id: guild.id, ...override })
             messages.set(message.id, message)
-            if (!users.has(message.author.id)) users.set(message.author.id, message.author)
+            learnAuthor(users, message)
         }
     }
     if (options.bans !== undefined) {
@@ -429,6 +454,25 @@ function seedGuildOptions(
             if (!users.has(ban.user.id)) users.set(ban.user.id, ban.user)
         }
     }
+    if (options.webhooks !== undefined) {
+        if (!Array.isArray(options.webhooks)) throw new TypeError("Test world webhooks must be an array")
+        const creator = users.get(guild.owner_id)
+        for (const override of options.webhooks) {
+            const webhook = fixtures.webhook({
+                guild_id: guild.id,
+                channel_id: channel.id,
+                ...(creator ? { user: creator } : {}),
+                ...override,
+            })
+            webhooks.set(webhook.id, Object.freeze(webhook))
+        }
+    }
+}
+
+/** Remember the account that wrote a message, so the bot can fetch it */
+function learnAuthor(users: Map<string, WireUser>, message: WireMessage): void {
+    const id = accountOf(message)
+    if (id !== undefined && !users.has(id)) users.set(id, message.author)
 }
 
 function createGuildState(
@@ -521,9 +565,13 @@ function createGuildState(
         [botUser.id, botMember],
     ])
     const bans = new Map<string, TestWorldBan>()
+    const webhooks = new Map<string, WireWebhook>()
     const auditLogs: WireAuditLogEntry[] = []
 
-    seedGuildOptions({ fixtures, guild, channel, roles, channels, threads, members, users, messages, bans }, options)
+    seedGuildOptions(
+        { fixtures, guild, channel, roles, channels, threads, members, users, messages, bans, webhooks },
+        options,
+    )
 
     const guildState: InternalGuildState = {
         guild,
@@ -534,6 +582,7 @@ function createGuildState(
         threads,
         members,
         bans,
+        webhooks,
         auditLogs,
         publicView: null as unknown as TestWorldGuild,
     }
@@ -552,6 +601,7 @@ function createGuildState(
         threads,
         members,
         bans,
+        webhooks,
         auditLogs,
         guildCreate: () => buildGuildCreatePayload(stateAccessor(), guildState),
     })
@@ -798,7 +848,14 @@ function queryAuditLogs(state: WorldState, guildState: InternalGuildState, reque
     }
     const userIds = new Set<string>()
     const threadIds = new Set<string>()
+    const webhooks = new Map<string, ReturnType<typeof auditedWebhook>>()
     for (const entry of pageEntries) {
+        if (webhookActions.has(entry.action_type)) {
+            const webhook = guildState.webhooks.get(entry.target_id ?? "")
+            if (webhook) webhooks.set(webhook.id, auditedWebhook(webhook))
+            const creator = entry.changes?.find((change) => change.key === "creator_id")?.old_value
+            if (typeof creator === "string") userIds.add(creator)
+        }
         if (typeof entry.user_id === "string") userIds.add(entry.user_id)
         if (typeof entry.target_id === "string") {
             if (state.users.has(entry.target_id)) userIds.add(entry.target_id)
@@ -809,7 +866,7 @@ function queryAuditLogs(state: WorldState, guildState: InternalGuildState, reque
     const threads = [...threadIds]
         .map((id) => guildState.threads.get(id))
         .filter((t): t is WireThread => t !== undefined)
-    return { audit_log_entries: pageEntries, users, webhooks: [], threads }
+    return { audit_log_entries: pageEntries, users, webhooks: [...webhooks.values()], threads }
 }
 
 type WorldPoll = NonNullable<WireMessage["poll"]>
@@ -989,6 +1046,9 @@ function recordAudit(
     guildState.auditLogs.push(record)
     return record
 }
+
+const noted = (violation: TestWorldCapabilityViolation | undefined) =>
+    violation ? { capabilityViolation: violation } : undefined
 
 interface PermissionCheck {
     readonly request: TestRequest
@@ -2319,6 +2379,8 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         }
         for (const [threadId, thread] of loc.guildState.threads)
             if (thread.parent_id === loc.channel.id) loc.guildState.threads.delete(threadId)
+        for (const [webhookId, webhook] of loc.guildState.webhooks)
+            if (webhook.channel_id === loc.channel.id) loc.guildState.webhooks.delete(webhookId)
         if (request.query.delete_messages === "true") {
             for (const message of state.messages.values())
                 if (message.channel_id === loc.channel.id) deleteWorldMessage(state, message)
@@ -2403,46 +2465,6 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
     })
 
     // Thread creation (standalone, forum post, and from message)
-    interface NewThread {
-        readonly id: string
-        readonly type: number
-        readonly tags?: readonly string[]
-        readonly invitable?: boolean
-    }
-    const storeThread = (
-        loc: Extract<GuildLocation, { kind: "channel" }>,
-        body: Record<string, unknown>,
-        { id, type, tags, invitable }: NewThread,
-    ): WireThread => {
-        const name = typeof body.name === "string" ? normalizeText(body.name) : ""
-        if (name.length < 1 || name.length > 100) throw WorldRefusal.field("name", "STRING_LENGTH_INVALID")
-        const { default_thread_rate_limit_per_user: slowmode = 0 } = loc.channel as Partial<WireForumChannel>
-        const thread = Object.freeze(
-            state.fixtures.thread({
-                id,
-                guild_id: loc.guildState.guild.id,
-                parent_id: loc.channel.id,
-                owner_id: state.botUser.id,
-                type,
-                name,
-                rate_limit_per_user: typeof body.rate_limit_per_user === "number" ? body.rate_limit_per_user : slowmode,
-                ...(tags === undefined ? {} : { applied_tags: tags }),
-                thread_metadata: Object.freeze({
-                    archived: false,
-                    auto_archive_duration:
-                        typeof body.auto_archive_duration === "number" ? body.auto_archive_duration : 4320,
-                    archive_timestamp: fixtureTimestamp,
-                    locked: false,
-                    ...(invitable === undefined ? {} : { invitable }),
-                    create_timestamp: fixtureTimestamp,
-                }),
-                member: Object.freeze({ join_timestamp: fixtureTimestamp, flags: 0 }),
-            }),
-        )
-        loc.guildState.threads.set(thread.id, thread)
-        dispatch("THREAD_CREATE", { ...thread, newly_created: true })
-        return thread
-    }
     const auditThread = (loc: GuildLocation, request: TestRequest, thread: WireThread) =>
         recordAudit(state, loc.guildState, request, {
             actionType: AuditLogActions.ThreadCreate,
@@ -2473,8 +2495,6 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         refuseSilenced(ctx.actor(loc))
         return ctx.require({ request, ...loc, requiredBits: Permissions.ViewChannel | threadCreateBits(kind) })
     }
-    const noted = (violation: TestWorldCapabilityViolation | undefined) =>
-        violation ? { capabilityViolation: violation } : undefined
     // The answer describes the thread itself. The bot's membership arrives with the event and with later reads
     const withoutMember = (thread: WireThread): WireThread => {
         const { member: _, ...answered } = thread
@@ -2504,7 +2524,7 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         const starter = { channelId: id, body: body.message, location: loc }
         const parts = readOutgoing(ctx, request, starter)
         const composed = composeMessage(ctx, { ...starter, messageId: id, parts })
-        const thread = storeThread(loc, body, { id, type: 11, tags })
+        const thread = storeThread(ctx, loc, body, { id, type: 11, tags })
         const location = findChannelLocation(state, thread.id)
         const message = deliverMessage(ctx, composed, { ...starter, location })
         auditThread(loc, request, thread)
@@ -2524,7 +2544,7 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         const fits = loc.channel.type === 5 ? type === 10 : type === 11 || type === 12
         if (!fits) throw new WorldRefusal(400, "INVALID_CHANNEL_TYPE")
         const violation = admitThread(request, loc, type === 12 ? "private" : "public")
-        const thread = storeThread(loc, body, {
+        const thread = storeThread(ctx, loc, body, {
             id: state.fixtures.nextId(),
             type,
             ...(type === 12 ? { invitable: body.invitable !== false } : {}),
@@ -2543,7 +2563,7 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         if ((source.flags & MessageFlags.HasThread) !== 0 || loc.guildState.threads.has(source.id))
             throw new WorldRefusal(400, "THREAD_ALREADY_CREATED_FOR_MESSAGE")
         const body = isPlainObject(request.body) ? request.body : {}
-        const thread = storeThread(loc, body, { id: source.id, type: loc.channel.type === 5 ? 10 : 11 })
+        const thread = storeThread(ctx, loc, body, { id: source.id, type: loc.channel.type === 5 ? 10 : 11 })
         state.startedThreads.add(thread.id)
         auditThread(loc, request, thread)
         const marked = Object.freeze({ ...source, flags: source.flags | MessageFlags.HasThread })
@@ -2561,6 +2581,55 @@ function installChannelAndThreadRoutes(ctx: RouteContext): void {
         if (!recent.includes(marked)) announceThread(loc, thread)
         return answer(request, 201, withoutMember(thread), noted(violation))
     })
+}
+
+interface NewThread {
+    readonly id: string
+    readonly type: number
+    readonly tags?: readonly string[]
+    readonly invitable?: boolean
+    /** The webhook that starts the thread, which joins it as no member. The bot starts any other thread */
+    readonly webhookId?: string
+}
+
+/** Store and announce a new thread. Its name and slow mode come from the request body */
+function storeThread(
+    ctx: RouteContext,
+    loc: Extract<GuildLocation, { kind: "channel" }>,
+    body: Record<string, unknown>,
+    { id, type, tags, invitable, webhookId }: NewThread,
+): WireThread {
+    const { state } = ctx
+    const name = typeof body.name === "string" ? normalizeText(body.name) : ""
+    if (name.length < 1 || name.length > 100) throw WorldRefusal.field("name", "STRING_LENGTH_INVALID")
+    const { default_thread_rate_limit_per_user: slowmode = 0 } = loc.channel as Partial<WireForumChannel>
+    const thread = Object.freeze(
+        state.fixtures.thread({
+            id,
+            guild_id: loc.guildState.guild.id,
+            parent_id: loc.channel.id,
+            owner_id: webhookId ?? state.botUser.id,
+            type,
+            name,
+            rate_limit_per_user: typeof body.rate_limit_per_user === "number" ? body.rate_limit_per_user : slowmode,
+            ...(tags === undefined ? {} : { applied_tags: tags }),
+            thread_metadata: Object.freeze({
+                archived: false,
+                auto_archive_duration:
+                    typeof body.auto_archive_duration === "number" ? body.auto_archive_duration : 4320,
+                archive_timestamp: fixtureTimestamp,
+                locked: false,
+                ...(invitable === undefined ? {} : { invitable }),
+                create_timestamp: fixtureTimestamp,
+            }),
+            ...(webhookId === undefined
+                ? { member: Object.freeze({ join_timestamp: fixtureTimestamp, flags: 0 }) }
+                : { member_count: 0 }),
+        }),
+    )
+    loc.guildState.threads.set(thread.id, thread)
+    ctx.dispatch("THREAD_CREATE", { ...thread, newly_created: true })
+    return thread
 }
 
 type MessageExtras = Pick<WireMessage, "nonce" | "mention_here" | "channel_type" | "thread"> & {
@@ -2703,7 +2772,12 @@ interface OutgoingMessage {
     readonly channelId: string
     readonly body: Record<string, unknown>
     readonly location: ChannelLocation
+    /** The webhook behind the message, as its author. The bot sends and edits any other message */
+    readonly webhook?: WireUser
 }
+
+/** A webhook acts by its token alone. It has no permissions, so a lock on a thread always stops it */
+const webhookActor: WorldActor = { permissions: 0n, isOwner: false, timedOut: false }
 
 const readReference = (body: Record<string, unknown>) =>
     isPlainObject(body.message_reference) ? body.message_reference : undefined
@@ -2721,38 +2795,47 @@ function readOutgoing(ctx: RouteContext, request: TestRequest, message: Outgoing
     return undefined
 }
 
-/** Find the message a reply answers. It must be in the same channel, readable and written by a person */
+/**
+ * Find the message a reply answers. It must be in the same channel, readable and not a notice. A webhook has no
+ * permissions, so it can answer every message there
+ */
 function replyTarget(ctx: RouteContext, message: OutgoingMessage, reference: Record<string, unknown>): WireMessage {
     const { state, enforcePermissions } = ctx
-    const { channelId, location } = message
+    const { channelId, location, webhook } = message
     const id = requestId(reference.message_id) ?? ""
     const target = state.messages.get(id)
     if (target?.channel_id !== channelId) {
-        if (location?.kind === "thread" && id === channelId)
+        if (!webhook && location?.kind === "thread" && id === channelId)
             throw WorldRefusal.field("message_reference", "CANNOT_REPLY_TO_SYSTEM_MESSAGE")
         throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
     }
-    if (!botCanRead(state, enforcePermissions, location, id)) throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
+    if (!botCanRead(state, enforcePermissions && !webhook, location, id)) throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
     if (!isWritten(target)) throw WorldRefusal.field("message_reference", "CANNOT_REPLY_TO_SYSTEM_MESSAGE")
     return target
 }
 
-/** Copy the message a forward names, which needs a visible source and the permissions its media need here */
+/**
+ * Copy the message a forward names, which needs a visible source and the permissions its media need here. A webhook can
+ * forward only its own messages, within the channel or thread it writes in
+ */
 function forwardedCopy(ctx: RouteContext, message: OutgoingMessage, reference: Record<string, unknown>) {
     const { state } = ctx
+    const { webhook, channelId, location } = message
     const sourceId = requestId(reference.channel_id)
-    const from = ctx.enter(sourceId)
+    const from = webhook ? location : ctx.enter(sourceId)
     const guildId = guildOf(from)?.guildState.guild.id
-    if (reference.guild_id != null && requestId(reference.guild_id) !== guildId)
+    if (!webhook && reference.guild_id != null && requestId(reference.guild_id) !== guildId)
         throw WorldRefusal.field("message_reference.guild_id", "GUILD_ID_MUST_MATCH_REFERENCED_MESSAGE")
     const source = state.messages.get(requestId(reference.message_id) ?? "")
     if (!source || source.channel_id !== sourceId) throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
+    if (webhook && (sourceId !== channelId || source.webhook_id !== webhook.id))
+        throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
     if (source.poll) throw new WorldRefusal(400, "CANNOT_FORWARD_POLL")
     if (source.type === MessageType.ThreadCreated)
         throw WorldRefusal.field("message_reference", "CANNOT_REPLY_TO_SYSTEM_MESSAGE")
-    const copy = forwardSnapshot(source, reference, state.fixtures, message.channelId)
-    const target = guildOf(message.location)
-    if (target) {
+    const copy = forwardSnapshot(source, reference, state.fixtures, channelId)
+    const target = guildOf(location)
+    if (target && !webhook) {
         const { permissions } = ctx.actor(target)
         const media = [
             [copy.embeds, Permissions.EmbedLinks],
@@ -2779,26 +2862,33 @@ function composeMessage(
     message: OutgoingMessage & { readonly messageId: string; readonly parts: MessageParts | undefined },
 ): { readonly stored: WireMessage; readonly here: boolean } {
     const { state } = ctx
-    const { body, channelId, location, messageId, parts } = message
+    const { body, channelId, location, messageId, parts, webhook } = message
     const target = guildOf(location)
     const reference = readReference(body)
     const replied = parts && reference ? replyTarget(ctx, message, reference) : undefined
     const forward = !parts && reference ? forwardedCopy(ctx, message, reference) : undefined
+    if (webhook && target?.thread) assertThreadWrite("send", inThread(state, webhookActor, target.thread))
+    const allowed = webhook ? (body.allowed_mentions ?? webhookMentions) : body.allowed_mentions
     const poll = worldPoll(body, target?.channel?.moderators_see_anonymous_votes === true)
     if (body.poll != null && (!poll || (!target && poll.anonymous_voting)))
         throw new WorldRefusal(400, "INVALID_FORM_BODY")
     const content = parts?.content ?? ""
     const { fields, here } = describeMentions(state, location, {
         content,
-        authorId: state.botUser.id,
-        allowed: body.allowed_mentions,
-        repliedUserId: replied?.author.id,
-        canMentionEveryone: !target || hasAllPermissions(ctx.actor(target).permissions, Permissions.MentionEveryone),
+        authorId: webhook?.id ?? state.botUser.id,
+        // Fluxer reads no mention settings on a forward
+        allowed: forward ? undefined : allowed,
+        repliedUserId: replied && accountOf(replied),
+        canMentionEveryone:
+            webhook !== undefined ||
+            !target ||
+            hasAllPermissions(ctx.actor(target).permissions, Permissions.MentionEveryone),
     })
     const { guild_id: _, ...stored } = state.fixtures.message({
         id: messageId,
         channel_id: channelId,
-        author: state.botUser,
+        author: webhook ?? state.botUser,
+        ...(webhook ? { webhook_id: webhook.id } : {}),
         type: replied ? MessageType.Reply : MessageType.Default,
         content,
         embeds: parts?.embeds ?? [],
@@ -2829,14 +2919,17 @@ function deliverMessage(
     message: OutgoingMessage,
 ): WireMessage {
     const { state } = ctx
-    const { body, location } = message
+    const { body, location, webhook } = message
     const { stored, here } = composed
     const target = guildOf(location)
-    // Without Send TTS Messages, Fluxer delivers the message as ordinary text
+    // Without Send TTS Messages, or from a webhook, Fluxer delivers the message as ordinary text
     const tts =
-        body.tts === true && (!target || hasAllPermissions(ctx.actor(target).permissions, Permissions.SendTtsMessages))
+        !webhook &&
+        body.tts === true &&
+        (!target || hasAllPermissions(ctx.actor(target).permissions, Permissions.SendTtsMessages))
+    const nonce = readNonce(body)
     const sent = {
-        ...(typeof body.nonce === "string" || typeof body.nonce === "number" ? { nonce: String(body.nonce) } : {}),
+        ...(nonce === undefined ? {} : { nonce }),
         ...(tts ? { tts } : {}),
     }
     reopenThread(ctx, location)
@@ -2845,13 +2938,42 @@ function deliverMessage(
         location,
         extras: { ...channelType(location), ...sent, ...(here ? { mention_here: true } : {}) },
     })
-    return messageResponse(state, stored, sent)
+    return webhook ? webhookMessageResponse(state, stored) : messageResponse(state, stored, sent)
+}
+
+const readNonce = ({ nonce }: Record<string, unknown>) =>
+    typeof nonce === "string" || typeof nonce === "number" ? String(nonce) : undefined
+
+/** The key of a send's nonce, which belongs to its sender */
+function nonceKey(ctx: RouteContext, { body, webhook }: OutgoingMessage): string | undefined {
+    const nonce = readNonce(body)
+    return nonce ? `${webhook?.id ?? ctx.state.botUser.id}:${nonce}` : undefined
 }
 
 /**
- * Apply an edit of the bot's own message. Only the supplied fields change, and only changed text counts as an edit.
- * Fluxer works mentions out again with everything allowed when the request leaves allowed_mentions out, except that
- * a reply which did not notify its target stays quiet
+ * Find the message an earlier send with the same nonce left, which Fluxer returns instead of sending another. A nonce
+ * used elsewhere is refused, except that the posts of one forum share it
+ */
+function earlierSend(ctx: RouteContext, key: string | undefined, channelId: string): WireMessage | undefined {
+    const { state } = ctx
+    const earlier = key === undefined ? undefined : state.nonces.get(key)
+    if (!earlier || earlier.until <= state.now()) return undefined
+    const { channel, thread } = guildOf(findChannelLocation(state, earlier.channelId)) ?? {}
+    const forumId = threadOnlyTypes.has(channel?.type ?? 0) ? thread?.parent_id : undefined
+    if (channelId !== earlier.channelId && channelId !== forumId) throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
+    const sent = state.messages.get(earlier.messageId)
+    return sent?.channel_id === earlier.channelId ? sent : undefined
+}
+
+function keepNonce({ state }: RouteContext, key: string | undefined, sent: WireMessage): void {
+    if (key !== undefined)
+        state.nonces.set(key, { messageId: sent.id, channelId: sent.channel_id, until: state.now() + nonceLifetimeMs })
+}
+
+/**
+ * Apply an edit by the message's author. Only the supplied fields change, and only changed text counts as an edit.
+ * Fluxer works mentions out again when the request leaves allowed_mentions out, with everything allowed for the bot and
+ * only accounts for a webhook, except that a reply which did not notify its target stays quiet
  */
 function editOwnMessage(
     ctx: RouteContext,
@@ -2859,9 +2981,9 @@ function editOwnMessage(
     edit: OutgoingMessage & { readonly parts: MessageParts },
 ): WireMessage {
     const { state } = ctx
-    const { body, location, parts } = edit
+    const { body, location, parts, webhook } = edit
     const target = guildOf(location)
-    const permissions = target ? ctx.actor(target).permissions : allPermissionBits
+    const permissions = target && !webhook ? ctx.actor(target).permissions : allPermissionBits
     const canEmbed = hasAllPermissions(permissions, Permissions.EmbedLinks)
     // An empty stored text is null on Fluxer, so setting it to an empty string still counts as a change
     const textChanged = parts.content !== undefined && (parts.content || body.content) !== (previous.content || null)
@@ -2878,15 +3000,19 @@ function editOwnMessage(
     if (body.content === undefined && body.allowed_mentions === undefined && body.embeds === undefined)
         return Object.freeze(next)
     const replied = isReply(previous) ? state.messages.get(previous.message_reference?.message_id ?? "") : undefined
+    const repliedUserId = replied && accountOf(replied)
     const quietReply =
-        replied !== undefined &&
-        replied.author.id !== previous.author.id &&
-        !previous.mentions.some((user) => user.id === replied.author.id)
+        repliedUserId !== undefined &&
+        repliedUserId !== previous.author.id &&
+        !previous.mentions.some((user) => user.id === repliedUserId)
+    const unstated = quietReply ? { replied_user: false } : {}
+    const chosen = webhook ? (body.allowed_mentions ?? undefined) : body.allowed_mentions
+    const fallback = webhook ? { ...webhookMentions, ...unstated } : quietReply ? unstated : undefined
     const { fields, everyone } = describeMentions(state, location, {
         content,
         authorId: previous.author.id,
-        allowed: body.allowed_mentions === undefined && quietReply ? { replied_user: false } : body.allowed_mentions,
-        repliedUserId: replied?.author.id,
+        allowed: chosen === undefined ? fallback : chosen,
+        repliedUserId,
         canMentionEveryone: hasAllPermissions(permissions, Permissions.MentionEveryone),
     })
     const { mention_channels: _, ...rest } = next
@@ -2927,6 +3053,60 @@ function moderateMessage(
     })
 }
 
+/** Check, store and announce an edit. Notices, polls and forwards refuse one, whoever wrote them */
+function storeEdit(
+    ctx: RouteContext,
+    request: TestRequest,
+    previous: WireMessage,
+    edit: OutgoingMessage & { readonly own: boolean },
+): WireMessage {
+    const { state } = ctx
+    if (!isWritten(previous)) throw new WorldRefusal(400, "CANNOT_MODIFY_SYSTEM_WEBHOOK")
+    if (previous.poll) throw new WorldRefusal(400, "CANNOT_EDIT_POLL_MESSAGE")
+    const parts = readMessageParts(state.fixtures, request, { ...edit, previous })
+    if (edit.own && previous.message_snapshots)
+        throw WorldRefusal.field("message", "MESSAGES_WITH_SNAPSHOTS_CANNOT_BE_EDITED")
+    const stored = (edit.own ? editOwnMessage : moderateMessage)(ctx, previous, { ...edit, parts })
+    state.messages.set(stored.id, stored)
+    dispatchMessage(ctx, "MESSAGE_UPDATE", stored, { location: edit.location })
+    return stored
+}
+
+const guildFields = (location: ChannelLocation) => {
+    const target = guildOf(location)
+    return target ? { guild_id: target.guildState.guild.id } : {}
+}
+
+function announcePins({ state, dispatch }: RouteContext, location: ChannelLocation, channelId: string): void {
+    let last: string | null | undefined
+    if (location?.kind === "channel") last = location.guildState.channels.get(location.channel.id)?.last_pin_timestamp
+    else if (location?.kind === "thread") last = location.guildState.threads.get(location.thread.id)?.last_pin_timestamp
+    else if (location) last = state.dmPins.get(location.dm.id)
+    dispatch("CHANNEL_PINS_UPDATE", {
+        channel_id: channelId,
+        ...guildFields(location),
+        last_pin_timestamp: last ?? null,
+    })
+}
+
+/** Delete one message and announce it. The event names the account that wrote it, which a webhook message lacks */
+function removeMessage(ctx: RouteContext, location: ChannelLocation, message: WireMessage): void {
+    const { state } = ctx
+    const pinned = message.pinned || state.pinsStore.get(message.channel_id)?.has(message.id) === true
+    deleteWorldMessage(state, message)
+    const authorId = accountOf(message)
+    const { user: _, guild_id: __, ...member } = guildOf(location)?.guildState.members.get(authorId ?? "") ?? {}
+    ctx.dispatch("MESSAGE_DELETE", {
+        id: message.id,
+        channel_id: message.channel_id,
+        content: message.content,
+        ...(authorId === undefined ? {} : { author_id: authorId }),
+        ...guildFields(location),
+        ...(Object.keys(member).length > 0 ? { member } : {}),
+    })
+    if (pinned) announcePins(ctx, location, message.channel_id)
+}
+
 /**
  * Learn from an event that a test delivers itself. Fluxer only sends events about things that exist, so a bot can answer
  * an emitted message, react to it or ban an account that just joined. Payloads that a test leaves incomplete on purpose
@@ -2939,7 +3119,7 @@ export function observeDeliveredEvent(world: TestWorld, type: string, payload: u
         const { guild_id: _, ...direct } = message
         const stored = Object.freeze(fields.guild_id === undefined ? direct : message)
         world.messages.set(stored.id, stored)
-        if (!world.users.has(stored.author.id)) world.users.set(stored.author.id, stored.author)
+        learnAuthor(world.users, stored)
     }
     if (type === "MESSAGE_CREATE") {
         const { id, channel_id: channelId, author, content } = payload
@@ -2982,8 +3162,8 @@ export function describePersonaMessage(world: TestWorld, message: WireMessage): 
     const { fields, here } = describeMentions(state, location, {
         content: message.content,
         authorId: message.author.id,
-        allowed: undefined,
-        repliedUserId: replied?.author.id,
+        allowed: message.webhook_id == null ? undefined : webhookMentions,
+        repliedUserId: replied && accountOf(replied),
         canMentionEveryone: hasAllPermissions(permissions, Permissions.MentionEveryone),
     })
     return {
@@ -3020,12 +3200,6 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         (statefulMessages || !id || state.messages.has(id)
             ? undefined
             : state.fixtures.message({ id, guild_id: undefined, channel_id: channelId, author: state.botUser }))
-    const guildFields = (location: ChannelLocation) => {
-        const target = guildOf(location)
-        return target ? { guild_id: target.guildState.guild.id } : {}
-    }
-    const noted = (violation: TestWorldCapabilityViolation | undefined) =>
-        violation ? { capabilityViolation: violation } : undefined
     const assertText = (location: ChannelLocation) => {
         const target = guildOf(location)
         if (target && !target.thread && !textChannelTypes.has(target.channel?.type ?? 0))
@@ -3077,18 +3251,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 ...target,
                 requiredBits: own ? Permissions.ViewChannel : Permissions.ViewChannel | Permissions.ManageMessages,
             })
-        const pinned = message.pinned || state.pinsStore.get(message.channel_id)?.has(message.id) === true
-        deleteWorldMessage(state, message)
-        const { user: _, guild_id: __, ...member } = target?.guildState.members.get(message.author.id) ?? {}
-        dispatch("MESSAGE_DELETE", {
-            id: message.id,
-            channel_id: message.channel_id,
-            content: message.content,
-            author_id: message.author.id,
-            ...guildFields(location),
-            ...(Object.keys(member).length > 0 ? { member } : {}),
-        })
-        if (pinned) announcePins(location, message.channel_id)
+        removeMessage(ctx, location, message)
         if (target)
             recordAudit(state, target.guildState, request, {
                 actionType: AuditLogActions.MessageDelete,
@@ -3149,20 +3312,6 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
     add("GET /channels/:channelId/messages/pins", handleGetPins)
     add("GET /channels/:channelId/pins", handleGetPins)
 
-    const lastPinOf = (location: ChannelLocation) => {
-        if (location?.kind === "channel")
-            return location.guildState.channels.get(location.channel.id)?.last_pin_timestamp ?? null
-        if (location?.kind === "thread")
-            return location.guildState.threads.get(location.thread.id)?.last_pin_timestamp ?? null
-        return location ? (state.dmPins.get(location.dm.id) ?? null) : null
-    }
-    const announcePins = (location: ChannelLocation, channelId: string) => {
-        dispatch("CHANNEL_PINS_UPDATE", {
-            channel_id: channelId,
-            ...guildFields(location),
-            last_pin_timestamp: lastPinOf(location),
-        })
-    }
     const changePin = (pinning: boolean): ChannelHandler => {
         return (request, path, location) => {
             const [, , channelId, , messageId] = path
@@ -3197,7 +3346,7 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                     )
                 else state.dmPins.set(location.dm.id, last_pin_timestamp)
             } else pins.delete(message.id)
-            announcePins(location, message.channel_id)
+            announcePins(ctx, location, message.channel_id)
             if (pinning)
                 postNotice(ctx, location, {
                     channel_id: message.channel_id,
@@ -3393,20 +3542,15 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
         const violation = admitSend(ctx, request, { body, location })
         const outgoing = { channelId, body, location }
         const parts = readOutgoing(ctx, request, outgoing)
-        const nonce = typeof body.nonce === "string" || typeof body.nonce === "number" ? String(body.nonce) : ""
-        const earlier = nonce === "" ? undefined : state.nonces.get(nonce)
-        if (earlier && earlier.until > state.now()) {
-            if (earlier.channelId !== channelId) throw unknownMessage()
-            const sent = findMessage(channelId, earlier.messageId)
-            // Repeating a nonce returns the first message instead of sending another
-            if (sent) {
-                const response = messageResponse(state, sent, { nonce })
-                return answer(request, 200, response, { sentMessage: response, ...noted(violation) })
-            }
+        const nonce = nonceKey(ctx, outgoing)
+        const sent = earlierSend(ctx, nonce, channelId)
+        if (sent) {
+            const response = messageResponse(state, sent, { nonce: readNonce(body) ?? null })
+            return answer(request, 200, response, { sentMessage: response, ...noted(violation) })
         }
         const messageId = state.fixtures.nextId()
         const message = deliverMessage(ctx, composeMessage(ctx, { ...outgoing, messageId, parts }), outgoing)
-        if (nonce !== "") state.nonces.set(nonce, { messageId, channelId, until: state.now() + nonceLifetimeMs })
+        keepNonce(ctx, nonce, message)
         return answer(request, 200, message, { sentMessage: message, ...noted(violation) })
     })
 
@@ -3430,19 +3574,277 @@ function installMessagePinAndReactionRoutes(ctx: RouteContext, statefulMessages:
                 assertThreadWrite("edit", own ? threadActor : ignoringTimeout(threadActor))
             }
         }
-        if (!isWritten(previous)) throw new WorldRefusal(400, "CANNOT_MODIFY_SYSTEM_WEBHOOK")
-        if (previous.poll) throw new WorldRefusal(400, "CANNOT_EDIT_POLL_MESSAGE")
-        const parts = readMessageParts(state.fixtures, request, { channelId, body, previous })
-        const edit = { channelId, body, location, parts }
-        if (own && previous.message_snapshots)
-            throw WorldRefusal.field("message", "MESSAGES_WITH_SNAPSHOTS_CANNOT_BE_EDITED")
-        const stored = own ? editOwnMessage(ctx, previous, edit) : moderateMessage(ctx, previous, edit)
-        state.messages.set(stored.id, stored)
-        dispatchMessage(ctx, "MESSAGE_UPDATE", stored, { location })
+        const stored = storeEdit(ctx, request, previous, { channelId, body, location, own })
         const message = messageResponse(state, stored)
         // Fluxer reads the edited message back with the bot's history access after saving it
         if (!canRead(location, stored.id)) throw unknownMessage()
         return answer(request, 200, message, { editedMessage: message, ...noted(violation) })
+    })
+}
+
+/** Channels a webhook can belong to: Every channel with messages of its own, and forum and media channels */
+const canHoldWebhooks = (channel: WireChannel) =>
+    textChannelTypes.has(channel.type) || threadOnlyTypes.has(channel.type)
+
+/**
+ * Webhook routes, following the order of the checks in fluxer_api/src/api/webhook/{WebhookController,WebhookService}.ts
+ * at dceea4e2. The bot manages webhooks with its own permissions, while a webhook's token needs none and stays out of
+ * the audit log. Webhook messages go through the same steps as the bot's
+ */
+function installWebhookRoutes(ctx: RouteContext): void {
+    const { state, answer, notFound, add } = ctx
+    const manageBits = Permissions.ViewChannel | Permissions.ManageWebhooks
+    const unknownWebhook = () => new WorldRefusal(404, "UNKNOWN_WEBHOOK")
+    const unknownChannel = () => new WorldRefusal(404, "UNKNOWN_CHANNEL")
+    const bodyOf = ({ body }: TestRequest) => (isPlainObject(body) ? body : {})
+
+    const canManage = (guildState: InternalGuildState, channelId: string) => {
+        const channel = guildState.channels.get(channelId)
+        if (!ctx.enforcePermissions) return true
+        return channel !== undefined && hasAllPermissions(ctx.actor({ guildState, channel }).permissions, manageBits)
+    }
+    const enterChannel = (channelId: string | undefined) => {
+        const loc = ctx.enter(channelId)
+        if (loc?.kind !== "channel" || !canHoldWebhooks(loc.channel)) throw unknownChannel()
+        return loc
+    }
+    const findWebhook = (request: TestRequest) => {
+        const id = request.path.split("/")[2] ?? ""
+        for (const guildState of state.guildStates.values()) {
+            const webhook = guildState.webhooks.get(id)
+            if (webhook) return { guildState, webhook }
+        }
+        throw unknownWebhook()
+    }
+    /** Find a webhook for the bot, which needs to see its channel and manage webhooks there */
+    const openAsBot = (request: TestRequest) => {
+        const { guildState, webhook } = findWebhook(request)
+        const channel = guildState.channels.get(webhook.channel_id)
+        const violation =
+            request.method === "GET"
+                ? undefined
+                : ctx.require({ request, guildState, channel, requiredBits: manageBits })
+        if (!canManage(guildState, webhook.channel_id)) throw new WorldRefusal(403, "MISSING_PERMISSIONS")
+        return { guildState, webhook, violation }
+    }
+    /** Find a webhook by its token. A wrong token and a webhook without one look like an unknown webhook */
+    const openByToken = (request: TestRequest) => {
+        const found = findWebhook(request)
+        if (!isIncoming(found.webhook) || !carriesToken(request, found.webhook)) throw unknownWebhook()
+        return found
+    }
+    const assertRoom = (guildState: InternalGuildState, channelId: string, creating: boolean) => {
+        const refuse = (code: string, field: string, limit: number) => {
+            const refusal = new WorldRefusal(400, code)
+            refusal.limit = { [field]: limit }
+            throw refusal
+        }
+        if (creating && guildState.webhooks.size >= maxGuildWebhooks)
+            refuse("MAX_WEBHOOKS_PER_GUILD", "max_webhooks_per_guild", maxGuildWebhooks)
+        const inChannel = [...guildState.webhooks.values()].filter((webhook) => webhook.channel_id === channelId)
+        if (inChannel.length >= maxChannelWebhooks)
+            refuse("MAX_WEBHOOKS_PER_CHANNEL", "max_webhooks_per_channel", maxChannelWebhooks)
+    }
+
+    /** Store, move or delete a webhook. The event only names each channel whose webhooks changed */
+    const store = (guildState: InternalGuildState, before: WireWebhook | undefined, after: WireWebhook | undefined) => {
+        if (after) guildState.webhooks.set(after.id, after)
+        else if (before) guildState.webhooks.delete(before.id)
+        for (const channel_id of new Set([before, after].flatMap((webhook) => (webhook ? [webhook.channel_id] : []))))
+            ctx.dispatch("WEBHOOKS_UPDATE", { guild_id: guildState.guild.id, channel_id })
+    }
+    const audit = (request: TestRequest, guildState: InternalGuildState, before?: WireWebhook, after?: WireWebhook) => {
+        const { id, channel_id, type } = (after ?? before)!
+        const changes = webhookChanges(before, after)
+        const [created, deleted] = [AuditLogActions.WebhookCreate, AuditLogActions.WebhookDelete]
+        // Fluxer leaves an update that changed nothing out of the audit log
+        if (changes.length > 0)
+            recordAudit(state, guildState, request, {
+                actionType: !before ? created : !after ? deleted : AuditLogActions.WebhookUpdate,
+                targetId: id,
+                options: { channel_id, type },
+                changes,
+            })
+    }
+    /** Read an edit before anything looks at the webhook, as Fluxer does. Omitted fields stay as they are */
+    const readChanges = (body: Record<string, unknown>) => ({
+        ...(body.name === undefined ? {} : { name: readWebhookName(body.name, "name") }),
+        ...(body.avatar === undefined ? {} : { avatar: readWebhookAvatar(body.avatar) }),
+    })
+    const oldestFirst = (webhooks: WireWebhook[]) =>
+        webhooks.sort((left, right) => compareSnowflakes(left.id, right.id)).map(webhookResponse)
+
+    add("GET /guilds/:guildId/webhooks", (request) => {
+        const guildState = state.guildStates.get(request.path.split("/")[2] ?? "")
+        if (!guildState) return notFound(request, "UNKNOWN_GUILD", "Unknown Guild")
+        const denied = ctx.guardRead({ request, guildState, requiredBits: Permissions.ManageWebhooks })
+        if (denied) return denied
+        const shown = [...guildState.webhooks.values()].filter((webhook) => canManage(guildState, webhook.channel_id))
+        return answer(request, 200, oldestFirst(shown))
+    })
+    add("GET /channels/:channelId/webhooks", (request) => {
+        const { guildState, channel } = enterChannel(request.path.split("/")[2])
+        if (!canManage(guildState, channel.id)) throw new WorldRefusal(403, "MISSING_PERMISSIONS")
+        const shown = [...guildState.webhooks.values()].filter((webhook) => webhook.channel_id === channel.id)
+        return answer(request, 200, oldestFirst(shown))
+    })
+    add("POST /channels/:channelId/webhooks", (request) => {
+        const body = bodyOf(request)
+        const name = readWebhookName(body.name, "name")
+        const avatar = readWebhookAvatar(body.avatar)
+        const loc = enterChannel(request.path.split("/")[2])
+        const violation = ctx.require({ request, ...loc, requiredBits: manageBits })
+        const { guildState, channel } = loc
+        assertRoom(guildState, channel.id, true)
+        const place = { guild_id: guildState.guild.id, channel_id: channel.id }
+        const webhook = Object.freeze(state.fixtures.webhook({ ...place, name, avatar, user: state.botUser }))
+        store(guildState, undefined, webhook)
+        audit(request, guildState, undefined, webhook)
+        return answer(request, 200, webhookResponse(webhook), noted(violation))
+    })
+    add("GET /webhooks/:webhookId", (request) => answer(request, 200, webhookResponse(openAsBot(request).webhook)))
+    add("PATCH /webhooks/:webhookId", (request) => {
+        const body = bodyOf(request)
+        const moveTo = requestId(body.channel_id)
+        if (body.channel_id !== undefined && moveTo === undefined)
+            throw WorldRefusal.field("channel_id", "INVALID_FORMAT")
+        const changes = readChanges(body)
+        const { guildState, webhook, violation } = openAsBot(request)
+        const follower = !isIncoming(webhook)
+        if (follower && body.avatar !== undefined) throw WorldRefusal.field("avatar", "INVALID_FORMAT")
+        if (moveTo !== undefined && moveTo !== webhook.channel_id) {
+            const target = ctx.enter(moveTo)
+            // Only a text channel can follow an announcement channel
+            if (follower && target && (target.kind !== "channel" || target.channel.type !== 0))
+                throw new WorldRefusal(400, "INVALID_FOLLOW_TARGET_CHANNEL")
+            if (enterChannel(moveTo).guildState !== guildState) throw unknownChannel()
+            if (!canManage(guildState, moveTo)) throw new WorldRefusal(403, "MISSING_PERMISSIONS")
+            assertRoom(guildState, moveTo, false)
+        }
+        const updated = Object.freeze({ ...webhook, ...changes, channel_id: moveTo ?? webhook.channel_id })
+        store(guildState, webhook, updated)
+        audit(request, guildState, webhook, updated)
+        return answer(request, 200, webhookResponse(updated), noted(violation))
+    })
+    add("DELETE /webhooks/:webhookId", (request) => {
+        const { guildState, webhook, violation } = openAsBot(request)
+        store(guildState, webhook, undefined)
+        audit(request, guildState, webhook)
+        return answer(request, 204, undefined, noted(violation))
+    })
+
+    add("GET /webhooks/:webhookId/:token", (request) =>
+        answer(request, 200, webhookTokenResponse(openByToken(request).webhook)),
+    )
+    add("PATCH /webhooks/:webhookId/:token", (request) => {
+        const body = bodyOf(request)
+        if (Object.keys(body).some((key) => key !== "name" && key !== "avatar"))
+            throw new WorldRefusal(400, "INVALID_FORM_BODY")
+        const changes = readChanges(body)
+        const { guildState, webhook } = openByToken(request)
+        const updated = Object.freeze({ ...webhook, ...changes })
+        store(guildState, webhook, updated)
+        return answer(request, 200, webhookTokenResponse(updated))
+    })
+    add("DELETE /webhooks/:webhookId/:token", (request) => {
+        const { guildState, webhook } = openByToken(request)
+        store(guildState, webhook, undefined)
+        return answer(request, 204)
+    })
+
+    /** Find where a webhook writes: Its own channel, or the thread of that channel named by thread_id */
+    const destination = (request: TestRequest, { guildState, webhook }: ReturnType<typeof openByToken>) => {
+        const threadId = request.query.thread_id
+        const thread = threadId === undefined ? undefined : guildState.threads.get(threadId)
+        if (threadId !== undefined && thread?.parent_id !== webhook.channel_id) throw unknownChannel()
+        const channelId = thread?.id ?? webhook.channel_id
+        return { channelId, location: findChannelLocation(state, channelId) }
+    }
+    const readPost = (body: Record<string, unknown>, channel: WireChannel) => {
+        const { thread_name: rawName, applied_tags: rawTags } = body
+        if (rawName === undefined && rawTags === undefined) return undefined
+        if (!threadOnlyTypes.has(channel.type)) throw new WorldRefusal(400, "WEBHOOK_THREAD_NAME_REQUIRES_FORUM")
+        const name = typeof rawName === "string" ? normalizeText(rawName) : undefined
+        if (rawName !== undefined && (!name || name.length > 100))
+            throw WorldRefusal.field("thread_name", "STRING_LENGTH_INVALID")
+        const tags = (Array.isArray(rawTags) ? rawTags : []).map(requestId)
+        const requested = tags.filter((id) => id !== undefined)
+        if (requested.length < tags.length || tags.length > 5)
+            throw WorldRefusal.field("applied_tags", "INVALID_FORMAT")
+        return name === undefined ? undefined : { name, requested }
+    }
+    add("POST /webhooks/:webhookId/:token", (request) => {
+        const body = bodyOf(request)
+        const found = openByToken(request)
+        const { guildState, webhook } = found
+        const channel = guildState.channels.get(webhook.channel_id)
+        if (!channel || !canHoldWebhooks(channel)) throw unknownChannel()
+        const author = webhookAuthor(webhook, body)
+        const post = readPost(body, channel)
+        const namesThread = request.query.thread_id !== undefined
+        // A forum takes either the name of a new post or an existing one, never both and never neither
+        if (threadOnlyTypes.has(channel.type) && namesThread === (post !== undefined))
+            throw new WorldRefusal(400, namesThread ? "WEBHOOK_FORUM_TARGET_CONFLICT" : "WEBHOOK_FORUM_TARGET_REQUIRED")
+        const place = destination(request, found)
+        const messageId = state.fixtures.nextId()
+        // A new post takes the ID of its first message
+        const outgoing = { ...place, ...(post ? { channelId: messageId } : {}), body, webhook: author }
+        const parts = readOutgoing(ctx, request, outgoing)
+        const tags =
+            post &&
+            resolveWorldTags({
+                parent: channel,
+                requested: post.requested,
+                previous: [],
+                actor: webhookActor,
+                editing: false,
+            })
+        const nonce = nonceKey(ctx, outgoing)
+        const respond = (message: WireMessage) =>
+            ["true", "True", "1"].includes(request.query.wait ?? "")
+                ? answer(request, 200, message)
+                : answer(request, 204)
+        const sent = earlierSend(ctx, nonce, place.channelId)
+        if (sent) return respond(webhookMessageResponse(state, sent))
+        // Composing the message first leaves no empty post behind a refused one
+        const composed = composeMessage(ctx, { ...outgoing, messageId, parts })
+        if (post) {
+            const loc = { kind: "channel", guildState, channel, thread: undefined } as const
+            const start = { id: messageId, type: 11, webhookId: webhook.id, ...(tags ? { tags } : {}) }
+            storeThread(ctx, loc, { name: post.name }, start)
+        }
+        const location = findChannelLocation(state, outgoing.channelId)
+        const message = deliverMessage(ctx, composed, { ...outgoing, location })
+        keepNonce(ctx, nonce, message)
+        return respond(message)
+    })
+
+    /** Find a message by the webhook that wrote it. Any other message looks like an unknown one */
+    const openMessage = (request: TestRequest) => {
+        const found = openByToken(request)
+        const place = destination(request, found)
+        const message = state.messages.get(request.path.split("/")[5] ?? "")
+        if (message?.channel_id !== place.channelId || message.webhook_id !== found.webhook.id)
+            throw new WorldRefusal(404, "UNKNOWN_MESSAGE")
+        return { ...place, message }
+    }
+    add("GET /webhooks/:webhookId/:token/messages/:messageId", (request) =>
+        answer(request, 200, webhookMessageResponse(state, openMessage(request).message)),
+    )
+    add("PATCH /webhooks/:webhookId/:token/messages/:messageId", (request) => {
+        const { message, channelId, location } = openMessage(request)
+        const thread = guildOf(location)?.thread
+        if (thread) assertThreadWrite("edit", inThread(state, webhookActor, thread))
+        const { content, embeds, flags, allowed_mentions } = bodyOf(request)
+        const body = { content, embeds, flags, allowed_mentions }
+        const edit = { channelId, body, location, webhook: message.author, own: true }
+        const stored = storeEdit(ctx, request, message, edit)
+        return answer(request, 200, webhookMessageResponse(state, stored))
+    })
+    add("DELETE /webhooks/:webhookId/:token/messages/:messageId", (request) => {
+        const { message, location } = openMessage(request)
+        removeMessage(ctx, location, message)
+        return answer(request, 204)
     })
 }
 
@@ -3478,11 +3880,11 @@ function installWorldRoutes(
             capabilityViolation ? { capabilityViolation } : undefined,
         )
 
-    const refuse = (request: TestRequest, { status, code, errors, violation }: WorldRefusal) =>
+    const refuse = (request: TestRequest, { status, code, errors, limit, violation }: WorldRefusal) =>
         answer(
             request,
             status,
-            { code, ...(errors ? { errors } : {}) },
+            { code, ...(errors ? { errors } : {}), ...limit },
             violation ? { capabilityViolation: violation } : undefined,
         )
 
@@ -3540,13 +3942,14 @@ function installWorldRoutes(
 
     // The gateway leaves out events of channels the bot cannot see, and changes to messages it cannot read
     const reaches = (type: string, payload: object) => {
-        if (!enforcePermissions || !(type.startsWith("MESSAGE_") || type === "CHANNEL_PINS_UPDATE")) return true
+        const scoped = /^(?:MESSAGE|THREAD)_/.test(type) || type === "CHANNEL_PINS_UPDATE" || type === "WEBHOOKS_UPDATE"
+        if (!enforcePermissions || !scoped) return true
         const { channel_id, message_id, id } = payload as Partial<Record<string, string>>
-        const location = findChannelLocation(state, channel_id ?? "")
+        const location = findChannelLocation(state, channel_id ?? id ?? "")
         const target = guildOf(location)
         if (!target) return true
         if (!botCanSee(state, enforcePermissions, target)) return false
-        const open = type === "MESSAGE_CREATE" || type === "MESSAGE_DELETE_BULK" || type === "CHANNEL_PINS_UPDATE"
+        const open = !type.startsWith("MESSAGE_") || type === "MESSAGE_CREATE" || type === "MESSAGE_DELETE_BULK"
         return open || botCanRead(state, enforcePermissions, location, message_id ?? id ?? "")
     }
     const dispatch: RouteContext["dispatch"] = (type, payload) => {
@@ -3595,6 +3998,7 @@ function installWorldRoutes(
     installRoleAndMemberRoutes(ctx)
     installChannelAndThreadRoutes(ctx)
     installMessagePinAndReactionRoutes(ctx, statefulMessages)
+    installWebhookRoutes(ctx)
 
     // Installations can share a callback and can be removed in any order
     const registration = syncGateway && emit !== undefined ? { emit } : undefined
@@ -3714,6 +4118,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
     const allThreads = new Map<string, WireThread>()
     const allMembers = new Map<string, WireMember>()
     const allBans = new Map<string, TestWorldBan>()
+    const allWebhooks = new Map<string, WireWebhook>()
     const allAuditLogs: WireAuditLogEntry[] = []
     // Populate secondary guilds first so primaryGuild wins on shared user IDs in members/bans
     const orderedGuilds = [
@@ -3726,6 +4131,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
         for (const [id, thread] of guildState.threads) allThreads.set(id, thread)
         for (const [id, member] of guildState.members) allMembers.set(id, member)
         for (const [id, ban] of guildState.bans) allBans.set(id, ban)
+        for (const [id, webhook] of guildState.webhooks) allWebhooks.set(id, webhook)
         for (const entry of guildState.auditLogs) allAuditLogs.push(entry)
     }
     allAuditLogs.sort((left, right) => compareSnowflakes(left.id, right.id))
@@ -3754,6 +4160,7 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
         pins: Object.freeze(pinsRecord),
         reactions: Object.freeze(reactionsRecord),
         bans: mapToRecord(allBans),
+        webhooks: mapToRecord(allWebhooks),
         auditLogs: Object.freeze(allAuditLogs),
         capabilityViolations: Object.freeze([...state.capabilityViolations]),
     })
@@ -3761,15 +4168,17 @@ function buildSnapshot(state: WorldState): TestWorldSnapshot {
 
 /**
  * Create a seeded in-memory Fluxer server with multi-guild state, default roles (@everyone, Moderator and Bot),
- * built-in and custom personas (owner, moderator, member and dm), channels, threads, direct messages, bans, pins,
- * synthetic audit logs, stateful messages, persona voting and reaction tracking.
+ * built-in and custom personas (owner, moderator, member and dm), channels, threads, direct messages, bans,
+ * webhooks, pins, synthetic audit logs, stateful messages, persona voting and reaction tracking.
  * The seeded bot has ordinary messaging permissions. Permission and role hierarchy checks are enabled by default.
  * Supply botPermissions for features such as moderation or channel management. Capability checks and gateway
  * synchronization are optional. Pass the world to createTestClient({ world }) or createTestBot({ world }), or
  * install its REST routes manually with world.install(test.rest).
  * Message writes store decimal embed colors as numbers, defaulting to zero. Invalid colors return HTTP 400 without storing a message or thread.
  * Replies, forwards, attachments, mentions and nonces behave as on Fluxer, and a missing message returns HTTP 404
- * UNKNOWN_MESSAGE. Webhooks, rate limits, slow mode and server-side link previews are not simulated.
+ * UNKNOWN_MESSAGE. Webhooks follow Fluxer's permissions, limits, tokens and mention defaults. To let a webhook client
+ * reach them, pass the test client's transport to it. Rate limits, slow mode, following announcement channels and
+ * server-side link previews are not simulated.
  * Opening a group DM creates a new channel owned by the bot. Each listed user must share a community with the bot.
  * Register custom responses to simulate privacy settings, lower recipient limits or CAPTCHA challenges
  *
@@ -4053,6 +4462,7 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
         users,
         messages,
         bans: primary.guildState.bans,
+        webhooks: primary.guildState.webhooks,
         auditLogs: primary.guildState.auditLogs,
         enforcePermissions: state.defaultEnforcePermissions,
         syncGateway: state.defaultSyncGateway,

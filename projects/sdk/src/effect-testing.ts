@@ -105,6 +105,7 @@ import type {
     TestResponse,
     TestSayOptions,
     TestSettings,
+    TestTransport,
     TestTurnResult,
     TestWaitForHandledOptions,
     TestWaitOptions,
@@ -151,6 +152,7 @@ export {
     type WireVoiceServerUpdate,
     type WireVoiceSignal,
     type WireVoiceState,
+    type WireWebhook,
 } from "./internal/testing/fixtures.js"
 export type {
     DryRunTransport,
@@ -170,6 +172,7 @@ export type {
     TestRequestMatcher,
     TestResponder,
     TestResponse,
+    TestTransport,
     TestTurnBan,
     TestTurnChannelEdit,
     TestTurnDeletion,
@@ -421,6 +424,13 @@ export interface TestClient<M extends MessageCore = Message> {
     readonly fixtures: Fixtures
     /** Register the HTTP responses the fake Fluxer API returns */
     readonly rest: TestRest
+    /**
+     * The HTTP side of this test client for other clients that the bot opens itself. Pass it to a webhook client, as in
+     * createWebhookClient({ id, token, transport: test.transport }), or its fetch to an Edge client, as in
+     * createEdgeWebhookClient({ id, token, fetch: test.transport.fetch }). Their requests then reach the attached world
+     * and the registered responses, and appear in requests()
+     */
+    readonly transport: TestTransport
     /** Intercept and answer client gateway commands sent to the test gateway */
     readonly gateway: TestGateway
     /** Attached seeded test world when created with the world option, otherwise undefined */
@@ -891,6 +901,7 @@ function openTestClient<
                     })
                 },
             }),
+            transport: Object.freeze({ fetch: harness.http.fetch }),
             world: harness.world,
             ready: () =>
                 client

@@ -21,6 +21,7 @@ import type {
     WireRole,
     WireThread,
     WireUser,
+    WireWebhook,
 } from "./fixtures.js"
 
 /**
@@ -317,6 +318,15 @@ export interface TestRoute {
      */
     remove(): void
 }
+
+/**
+ * The HTTP side of a test client for other clients that a bot opens itself, such as a webhook client.
+ * Pass it as their transport option, or its fetch function to an Edge client. Their requests get the answers of the
+ * attached world and of registered responses, appear in requests() and end when the test client shuts down
+ *
+ * @category Testing
+ */
+export type TestTransport = Required<Pick<TransportOptions, "fetch">>
 
 /**
  * Limit how long a test wait, such as TestRoute.next, idle, say or react, may take
@@ -867,6 +877,11 @@ export interface TestWorldGuildOptions {
     readonly messages?: readonly (WireMessage | WireOverrides<WireMessage>)[]
     /** Initial bans seeded into this community */
     readonly bans?: readonly TestWorldBan[]
+    /**
+     * Webhooks seeded into this community, by default in its default channel and created by the community owner.
+     * Each gets a fixture token unless the entry sets one
+     */
+    readonly webhooks?: readonly (WireWebhook | WireOverrides<WireWebhook>)[]
 }
 
 /**
@@ -892,6 +907,8 @@ export interface TestWorldGuild {
     readonly members: Map<string, WireMember>
     /** Community bans keyed by banned user ID */
     readonly bans: Map<string, TestWorldBan>
+    /** Community webhooks keyed by webhook ID, including their fixture tokens */
+    readonly webhooks: Map<string, WireWebhook>
     /** Synthetic audit-log entries recorded for mutations in this community, oldest first */
     readonly auditLogs: WireAuditLogEntry[]
     /** Build a complete GUILD_CREATE payload reflecting this community's current state */
@@ -926,6 +943,8 @@ export interface TestWorldSnapshot {
     readonly reactions: Readonly<Record<string, readonly TestWorldReactionState[]>>
     /** All bans merged across communities, keyed by banned user ID, with the primary community winning on shared user IDs */
     readonly bans: Readonly<Record<string, TestWorldBan>>
+    /** All webhooks across communities, keyed by webhook ID, including their fixture tokens */
+    readonly webhooks: Readonly<Record<string, WireWebhook>>
     /** Synthetic audit-log entries merged across all communities, sorted oldest first by entry ID */
     readonly auditLogs: readonly WireAuditLogEntry[]
     /** Recorded capability violations when enforceCapabilities is enabled */
@@ -942,7 +961,8 @@ export interface TestWorldInstallOptions {
      * Whether the world installs stateful POST and PATCH handlers for /channels/:id/messages that store sent and
      * edited messages in world.messages and merge partial PATCH edits, default true.
      * Set to false to leave POST and PATCH message sends to the transport's automatic echo replies. The world then
-     * cannot tell which messages exist, so deletions and reactions accept any message ID
+     * cannot tell which messages exist, so deletions and reactions accept any message ID. Webhook messages are stored
+     * either way
      */
     readonly statefulMessages?: boolean
     /** Optional callback invoked synchronously whenever a world route handles a request */
@@ -1015,8 +1035,8 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
 
 /**
  * An in-memory seeded Fluxer server with multi-guild state, roles, channels, threads, personas, members, users, direct
- * messages, bans, pins, audit logs, stateful messages, reaction tracking and default permission checks. Capability
- * checks and gateway synchronization are optional. Attach to a test client through the world option or install its
+ * messages, bans, webhooks, pins, audit logs, stateful messages, reaction tracking and default permission checks.
+ * Capability checks and gateway synchronization are optional. Attach to a test client through the world option or install its
  * REST routes manually with install()
  * Pins, new threads and renamed threads also store the notice Fluxer posts in the channel, in the bot's name.
  * Sent polls start empty and finalize immediately on an explicit close. The fixture clock does not advance their
@@ -1057,12 +1077,15 @@ export interface TestWorld {
     /** Seeded user accounts across all communities, keyed by user ID */
     readonly users: Map<string, WireUser>
     /**
-     * Stateful message store keyed by message ID, updated by seeded messages, sends, edits and deletes. Entries leave
-     * out what Fluxer adds when a message is read, such as reactions, the reply target and a started thread
+     * Stateful message store keyed by message ID, updated by seeded messages, sends, edits and deletes, including those
+     * of webhooks. Entries leave out what Fluxer adds when a message is read, such as reactions, the reply target and a
+     * started thread
      */
     readonly messages: Map<string, WireMessage>
     /** Seeded primary community bans, keyed by banned user ID */
     readonly bans: Map<string, TestWorldBan>
+    /** Seeded and created webhooks of the primary community, keyed by webhook ID, including their fixture tokens */
+    readonly webhooks: Map<string, WireWebhook>
     /** Synthetic audit-log entries recorded for mutations in the primary community, oldest first */
     readonly auditLogs: WireAuditLogEntry[]
     /** Whether this world checks permissions and role hierarchy by default. A route installation can override it */
@@ -1110,7 +1133,7 @@ export interface TestWorld {
      * no choices. Returns undefined for unknown personas, missing polls, anonymous polls and hidden counts
      */
     pollVotes(messageId: string, persona?: TestPersonaName | (string & {})): readonly number[] | undefined
-    /** Return a deep frozen snapshot of the world's current guilds, roles, channels, threads, members, messages, pins, reactions, bans, audit logs and capability violations */
+    /** Return a deep frozen snapshot of the world's current guilds, roles, channels, threads, members, messages, pins, reactions, bans, webhooks, audit logs and capability violations */
     snapshot(): TestWorldSnapshot
     /** Return all capability violations recorded so far when enforceCapabilities is enabled */
     capabilityViolations(): readonly TestWorldCapabilityViolation[]

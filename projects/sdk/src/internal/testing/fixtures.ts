@@ -243,6 +243,30 @@ export interface WireThread {
 }
 
 /**
+ * A webhook in the wire shape of webhook reads and creation
+ *
+ * @category Testing
+ */
+export interface WireWebhook {
+    /** Webhook snowflake ID */
+    readonly id: string
+    /** Webhook type, 1 for an incoming webhook or 2 for one that follows an announcement channel */
+    readonly type: number
+    /** Guild ID */
+    readonly guild_id: string
+    /** ID of the channel its messages go to */
+    readonly channel_id: string
+    /** Display name */
+    readonly name: string
+    /** Avatar hash, or null when unset */
+    readonly avatar: string | null
+    /** Token that sends messages as this webhook. A webhook of type 2 has none */
+    readonly token?: string
+    /** Account that created the webhook. Reads with a webhook token omit it */
+    readonly user?: WireUser
+}
+
+/**
  * A forum or media channel in the wire shape of channel reads and channel events
  *
  * @category Testing
@@ -389,6 +413,8 @@ export interface WireMessage {
     readonly guild_id?: string
     /** Message author */
     readonly author: WireUser
+    /** ID of the webhook that sent the message, null or omitted for a message from an account */
+    readonly webhook_id?: string | null
     /** Message type, 0 for a default message */
     readonly type: number
     /** Message flag bits */
@@ -900,6 +926,12 @@ export interface Fixtures {
      * which then leaves out default_forum_layout as Fluxer does
      */
     forumChannel(overrides?: WireOverrides<WireForumChannel>): WireForumChannel
+    /**
+     * Build an incoming webhook with a new ID in the default channel, created by the default author. Its token has the
+     * shape of a real one, differs for each ID and opens nothing. Pass type 2 for a webhook that follows an
+     * announcement channel, which has no token
+     */
+    webhook(overrides?: WireOverrides<WireWebhook>): WireWebhook
     /** Build a role with a new ID in the default community's role list, without permissions */
     role(overrides?: WireOverrides<WireRole>): WireRole
     /** Build a membership of the default author in the default community, carrying guild_id as member events do */
@@ -1084,6 +1116,22 @@ export function createFixtures(): Fixtures {
             },
             overrides,
         )
+    const webhook = (overrides?: WireOverrides<WireWebhook>): WireWebhook => {
+        const id = resolveId(overrides)
+        return merge<WireWebhook>(
+            {
+                id,
+                type: 1,
+                guild_id: ids.guild,
+                channel_id: ids.channel,
+                name: "fixture-webhook",
+                avatar: null,
+                ...(overrides?.type === 2 ? {} : { token: `fixtureWebhookToken${id.padStart(45, "0")}` }),
+                user: user(),
+            },
+            overrides,
+        )
+    }
     const role = (overrides?: WireOverrides<WireRole>): WireRole =>
         merge<WireRole>(
             {
@@ -1344,6 +1392,7 @@ export function createFixtures(): Fixtures {
         channel,
         thread,
         forumChannel,
+        webhook,
         role,
         member,
         message,

@@ -421,7 +421,7 @@ describeBothApis("member on message, reaction and typing events", (mode) => {
             expect(driver.member(guildId, userId)).toBeDefined()
             await driver.emit(
                 type,
-                fixtures.message({ content: 5 as never, webhook_id: 5, member: strippedMember(driver) }),
+                fixtures.message({ content: 5 as never, webhook_id: 5 as never, member: strippedMember(driver) }),
             )
             expect(driver.member(guildId, userId)).toBeUndefined()
         }

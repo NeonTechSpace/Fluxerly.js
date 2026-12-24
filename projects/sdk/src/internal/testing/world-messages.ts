@@ -86,6 +86,8 @@ export const isWritten = (message: WireMessage) => writtenTypes.has(message.type
 export const isReply = ({ message_reference: reference }: WireMessage) =>
     reference?.message_id != null && (reference.type ?? 0) === 0
 export const isDeletable = (message: WireMessage) => !undeletableTypes.has(message.type)
+/** The account behind a message. The author of a webhook message is no account, so it is never notified or looked up */
+export const accountOf = (message: WireMessage) => (message.webhook_id == null ? message.author.id : undefined)
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -247,6 +249,22 @@ export function messageResponse(
         ...reactionTotals(source, stored),
         ...(thread ? { thread } : {}),
         ...sent,
+    })
+}
+
+/**
+ * The body a webhook receives for its own message. No reaction is ever its own, and Fluxer leaves out a reply target by
+ * another author together with the mention of that author
+ */
+export function webhookMessageResponse(source: MessageSource, stored: WireMessage): WireMessage {
+    const { thread: _, referenced_message: target, ...rest } = messageResponse(source, stored)
+    const foreign = stored.message_reference != null && target?.webhook_id !== stored.webhook_id
+    const named = readContentMentions(stored.content).users
+    return Object.freeze({
+        ...rest,
+        ...(rest.reactions ? { reactions: rest.reactions.map((entry) => ({ ...entry, me: false })) } : {}),
+        ...(foreign ? { mentions: rest.mentions.filter((user) => named.has(user.id)) } : {}),
+        ...(foreign || target === undefined ? {} : { referenced_message: target }),
     })
 }
 

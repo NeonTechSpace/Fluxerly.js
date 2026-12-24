@@ -46,6 +46,8 @@ const orderedPermissionEntries = Object.freeze(
 export class WorldRefusal extends Error {
     /** The capability violation behind a refused write, when a declaration was missing */
     violation: TestWorldCapabilityViolation | undefined
+    /** The limit a refusal applied, under the name Fluxer gives it in the answer */
+    limit: Readonly<Record<string, number>> | undefined
 
     constructor(
         readonly status: 400 | 403 | 404,

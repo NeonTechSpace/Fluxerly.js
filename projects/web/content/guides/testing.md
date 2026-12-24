@@ -319,9 +319,9 @@ A `TestWorld` models a full in-memory Fluxer server across one or more communiti
 - Multi-guild and channel state: Pass `guilds` to `createTestWorld` or call `world.addGuild()` to add extra communities, inspect per-guild state with `world.getGuild(guildId)`, and seed active `threads`, direct-message channels (`dmChannel`, `dmChannels`), channel `overwrites`, `bans`, `messages` and custom `personas`
 - Fluxer's own errors: A channel hidden from the bot returns `UNKNOWN_CHANNEL`, a deleted message returns `UNKNOWN_MESSAGE` and a timed-out bot gets `COMMUNICATION_DISABLED`. Locked and archived threads, forum tags, permission overwrites and category permissions follow Fluxer's rules too, so error handling can be tested without `rest.respond`
 - Messages as Fluxer returns them: Replies, forwards, attachments, reactions and mentions read the same from a send, a fetch, history and events. With a world attached, `say("<@id> help")` fills in mentions from the text. An edit changes only the fields it names
-- Access checks: Inspect `world.permissionsFor("member", channelId)` after a change. Check both `Permissions.ViewChannel` and `Permissions.SendMessages` before assuming the member can post. A hidden channel can retain the send permission. The `world.enforcePermissions` flag shows whether the world enforces permissions. Rate limits, slow mode and webhooks are not simulated. Custom `rest.respond` handlers can bypass world checks and state changes
+- Access checks: Inspect `world.permissionsFor("member", channelId)` after a change. Check both `Permissions.ViewChannel` and `Permissions.SendMessages` before assuming the member can post. A hidden channel can retain the send permission. The `world.enforcePermissions` flag shows whether the world enforces permissions. Rate limits and slow mode are not simulated. Custom `rest.respond` handlers can bypass world checks and state changes
 - Declared capability checks: Pass `enforceCapabilities: { permissions, mode: "reject" }` (or `mode: "record"`) to flag any REST write whose required Fluxer permission is missing from the bot's declared bitmask (for example from [`defineCapabilities`](/docs/production-patterns/#declare-capabilities-and-audit-guilds-with-preflight)) and inspect violations through `world.capabilityViolations()`
-- Gateway sync and snapshots: Enable `syncGateway: true` to emit `GUILD_CREATE` after `ready()` and dispatch matching gateway events when stateful REST routes mutate channels, members or messages. Call `world.snapshot()` for a deep frozen snapshot of guilds, roles, channels, threads, members, messages, pins, reactions, bans, synthetic `auditLogs` and capability violations
+- Gateway sync and snapshots: Enable `syncGateway: true` to emit `GUILD_CREATE` after `ready()` and dispatch matching gateway events when stateful REST routes mutate channels, members or messages. Call `world.snapshot()` for a deep frozen snapshot of guilds, roles, channels, threads, members, messages, pins, reactions, bans, webhooks, synthetic `auditLogs` and capability violations
 
 ### Test a poll
 
@@ -330,6 +330,48 @@ After the bot [sends a poll](/docs/messages/#run-a-poll), call `world.vote(messa
 Check the member's choices with `world.pollVotes(message.id, "member")`. Anonymous polls and polls with hidden counts return `undefined`. Use `messages.fetchPollVoters(message, 1)` to check which voters the bot can see
 
 With `syncGateway: true`, wait for `idle()` after voting before checking handlers. Otherwise pass the returned changes to `replay()` to deliver them. The bot sees the total on a fresh message fetch, even when individual counts are hidden. Close the poll with `messages.endPoll(message)` to finalize the counts immediately
+
+### Test webhooks
+
+The world keeps webhooks as Fluxer does. The bot creates, lists, moves and deletes them with `client.webhooks`, which needs `ManageWebhooks` in the webhook's channel. To start with existing ones, pass `webhooks` to `createTestWorld` and read them back from `world.webhooks`
+
+A [webhook client](/docs/webhooks-and-oauth/#send-through-a-configured-webhook) opens its own connection to Fluxer. Pass it the test client's `transport`, so its requests reach the world instead. This example checks that a log bot repeats deployment messages from a webhook
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createWebhookClient, defineBot } from "@neontechspace/fluxerly"
+import { createTestBot, createTestWorld } from "@neontechspace/fluxerly/testing"
+
+const bot = defineBot({
+    ignoreBots: false,
+    events: {
+        messageCreate: ({ message, reply }) =>
+            message.webhookId === undefined ? undefined : reply(`Logged ${message.author.username}`),
+    },
+})
+
+test("the bot logs what a webhook posts", async (t) => {
+    const world = createTestWorld({ syncGateway: true, webhooks: [{ id: "900", name: "Deployments" }] })
+    const testBot = createTestBot({ ...bot, world })
+    t.after(() => testBot.shutdown())
+    await testBot.ready()
+
+    const token = world.webhooks.get("900")!.token!
+    const webhook = createWebhookClient({ id: "900", token, transport: testBot.transport })
+    t.after(() => webhook.shutdown())
+    const sent = await webhook.send("Version 2 is live")
+    assert.ok(sent.isOk())
+    await testBot.idle()
+
+    assert.deepEqual(testBot.failures(), [])
+    assert.ok([...world.messages.values()].some((message) => message.content === "Logged Deployments"))
+})
+```
+
+With `syncGateway: true`, the bot receives webhook messages as events. Webhooks count as bots, so `runBot` handlers skip them unless `ignoreBots` is `false`. Without gateway sync, the messages still appear in history and fetches
+
+An Edge webhook client takes the function itself: `createEdgeWebhookClient({ id, token, fetch: testBot.transport.fetch })`. Webhook tokens in a test are made up from the fixture IDs and open nothing on Fluxer. A replaced avatar gets a made-up hash, because no image is downloaded, and following an announcement channel is not simulated
 
 ### Assert full turns with bot.turn()
 
