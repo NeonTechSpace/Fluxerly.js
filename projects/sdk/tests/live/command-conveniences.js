@@ -822,6 +822,9 @@ async function verifyFields(ops, channelId) {
         sent.id,
         richMarker,
     )
+    // The other lane can delete a channel of its own just now. Without a channel cache the client then drops this community's
+    // messages, since it can't tell which of them were in a thread of that channel. A second read has to bring this one back
+    if ((await ops.get(sent)) === undefined) await ops.fetch(sent)
     assertSelected(await ops.get(sent), sent.id, richMarker)
     const policy = fieldPolicyObservations.filter((observation) => observation.id === sent.id)
     assert.ok(policy.length > 0)
