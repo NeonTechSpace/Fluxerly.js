@@ -1025,13 +1025,13 @@ section[id] {
 }
 
 .glass {
-    background: var(--glass-fill);
-    border: 1px solid var(--glass-border);
-    border-radius: var(--corner-medium);
+    background: linear-gradient(180deg, #0b0e2e, #060a24);
+    border: 1px solid rgb(160 190 255 / 0.07);
+    border-radius: var(--corner-large);
     corner-shape: squircle;
     box-shadow:
-        var(--glass-highlight),
-        0 24px 60px -36px rgb(0 0 0 / 0.9);
+        inset 0 1px 0 rgb(190 215 255 / 0.22),
+        0 40px 80px -40px rgb(0 0 0 / 0.9);
 }
 
 /* Code blocks. Each line is its own block so a line can be highlighted */

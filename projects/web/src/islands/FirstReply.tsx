@@ -332,6 +332,17 @@ export default function FirstReply() {
         at(returned + pace.settle + timing.unlight, () => setLit(false))
     }
 
+    // The homepage's paper plane lands beside this chat and brings the first message, unless the visitor was faster
+    const deliver = useRef(() => {})
+    deliver.current = () => {
+        if (nextId.current === 0 && draft.trim() === trigger) send()
+    }
+    useEffect(() => {
+        const onLanded = () => deliver.current()
+        window.addEventListener("fluxerly:message-landed", onLanded, { once: true })
+        return () => window.removeEventListener("fluxerly:message-landed", onLanded)
+    }, [])
+
     const onTabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
         const last = starterSamples.length - 1
         const moves: Record<string, number> = {

@@ -75,7 +75,7 @@ export function mountSketch(host: HTMLElement, create: (p: P5) => Sketch): () =>
                     size = next
                     p.resizeCanvas(size.width, size.height, true)
                     sketch.layout?.(p, size)
-                    if (!p.isLooping()) p.redraw()
+                    if (!p.isLooping()) void p.redraw()
                 })
                 resized.observe(host)
 

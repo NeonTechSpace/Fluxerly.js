@@ -34,6 +34,7 @@ export const groups = [
     "parts",
     "sky",
     "noscript",
+    "scenes",
 ]
 
 // Default scheduling priority per part: heavier checks take lanes ahead of large pools of short jobs
@@ -43,6 +44,7 @@ export const partPriority = {
     scroll: 140,
     choice: 130,
     sky: 125,
+    scenes: 122,
     docs: 120,
     layout: 110,
     parts: 100,
@@ -1127,7 +1129,10 @@ export function registerPlaygroundPart(ctx) {
 // Creates the shared sweep runtime: worker lanes, part registry, browser context tracking and result reporting
 export function createSweepRuntime({ quick, only, changed, base }) {
     const started = Date.now()
-    const sizes = quick ? screens.filter((screen) => screen.quick) : screens
+    // SCREENS=phone-390,laptop-1440 looks at only those, for a problem that a full run found there
+    const named = process.env.SCREENS?.split(",")
+    const sizes = screens.filter((screen) => (named ? named.includes(screen.name) : !quick || screen.quick))
+    if (sizes.length === 0) throw new Error(`No screen is named ${process.env.SCREENS}`)
     // Every built page, and the missing page's own file
     const builtPages = [
         ...globSync("**/index.html", { cwd: resolve("dist") }).map((file) => {

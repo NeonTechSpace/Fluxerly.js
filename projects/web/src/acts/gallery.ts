@@ -10,15 +10,7 @@ export function mount(section: HTMLElement) {
     track.scrollLeft = 0
 
     return scene(section, (signal) => {
-        // How far each part is from the first, in the track's own pixels
-        let stops: number[] = []
-        const measure = () => {
-            const first = parts[0]!.offsetLeft
-            const furthest = track.scrollWidth - track.clientWidth
-            stops = parts.map((part) => Math.min(part.offsetLeft - first, Math.max(furthest, 0)))
-        }
-        measure()
-        // A last part narrower than the screen would stop the walk early, so the walk ends with it where the first one stood
+        // The walk ends with the last part standing where the first one stood, in the track's own pixels
         const walk = () => parts.at(-1)!.offsetLeft - parts[0]!.offsetLeft
 
         let current = -1
@@ -41,17 +33,20 @@ export function mount(section: HTMLElement) {
                 end: "bottom bottom",
                 scrub: 0.6,
                 invalidateOnRefresh: true,
-                onRefresh: measure,
                 onUpdate: ({ progress }) => show(progress),
             },
         })
         trip.to(track, { x: () => -walk(), duration: 1 }, 0)
         trip.to(bar, { scaleX: 1, duration: 1 }, 0)
+        // Each object moves a little against the room, so it stands in front of its words, and rests in place while its part is
+        // the one in view. The first and the last part have only one side to come from
         const share = 1 / (parts.length - 1)
+        const away = (side: 1 | -1) => ({ xPercent: 22 * side, rotation: 8 * side })
+        const rest = { xPercent: 0, rotation: 0 }
         parts.forEach((part, index) => {
             const object = part.querySelector("[data-object]")!
-            // The object moves a little against the room, so it stands in front of its words
-            trip.fromTo(object, { xPercent: 26, rotation: 9 }, { xPercent: -26, rotation: -9, duration: share * 2 }, (index - 1) * share)
+            if (index > 0) trip.fromTo(object, away(1), { ...rest, duration: share }, (index - 1) * share)
+            if (index < parts.length - 1) trip.fromTo(object, rest, { ...away(-1), duration: share, immediateRender: false }, index * share)
         })
 
         const goTo = (index: number, behavior: ScrollBehavior) => {
@@ -105,7 +100,7 @@ export function mount(section: HTMLElement) {
         track.addEventListener("pointerup", release, { signal })
         track.addEventListener("pointercancel", release, { signal })
 
-        document.fonts?.ready.then(() => {
+        void document.fonts?.ready.then(() => {
             if (!signal.aborted) ScrollTrigger.refresh()
         })
     })

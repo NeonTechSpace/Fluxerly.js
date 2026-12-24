@@ -4,12 +4,14 @@ Read this before changing anything visual. Then run the check, it knows more tha
 
 ## Keep
 
-The site's character is not open for restyling without the owner asking:
+The site tells one message's trip, from the surface to the bot and back, in scenes. These carry its character and stay unless the owner asks:
 
-- The mascot, the sky and water hero, the painted icon family and the far and near depth layers
-- The signal line with its numbered stations
-- The Motion and Still modes, and the one time spotlight on the switch for a first visit
-- The conductor's living face and its black hole, and the icons that move part by part (`scripts/icon-parts/parts.json`)
+- The mascot, the sky and water hero, and the painted icon family, shown large: One painted object per scene at 280 to 560 px, never a small icon beside a paragraph
+- Poster type for scene titles (`--type-scene`, `--type-poster`), one statement read in two seconds, then the detail at reading size
+- Light and depth instead of boxes. Each homepage section names its light with `data-light`, and the sea in `Night.astro` follows it
+- Something to touch in every scene that explains its subject, and two neighboring scenes that never share a layout
+- The docs as the calm part, where reading comes first and motion only confirms what the reader did
+- The Motion and Still modes, and a first visit that learns about the switch
 - The cyan, violet and gold palette, the Outfit typeface and self-hosted JetBrains Mono (`public/fonts/jetbrains-mono.woff2`)
 
 ## Use the shared values
@@ -50,10 +52,14 @@ Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs
 
 ## Motion
 
-- Motion feel: Every page should feel captivating and immersive, with the docs calmer and reading always coming first
-- GPU-friendly animation: Animate only `transform` and `opacity`, following the page's scroll with scroll timelines where possible
-- Still mode: Respect `html[data-still]` instead of `@media (prefers-reduced-motion)`, because `html[data-still]` already accounts for reduced motion when no choice is saved and a media query would overrule a visitor's saved choice. Still stops everything that moves, while a fade that only changes opacity in place, such as the mascot's preview sharpening into the full picture, may stay
-- Shared rules: Keep shared motion effects in `src/styles/immersion.css`
+- An act is an element with `data-act="<name>"` and a module `src/acts/<name>.ts` that exports `mount(element)` and returns what undoes it. [acts.ts](/projects/web/src/lib/motion/acts.ts) loads it one screen before it is seen, only in the Motion mode and only at the sizes `data-act-media` names
+- The HTML of a scene is complete without script, for readers in Still, crawlers and slow connections. Stylesheets never hide what a script should show, and only an element still below the screen may start hidden, from script (`isBelow`)
+- GSAP with ScrollTrigger runs scroll scenes, Motion (`motion/mini`) answers input, and p5.js draws working models a visitor plays with through [sketch.ts](/projects/web/src/lib/motion/sketch.ts). Only acts and islands import them, so no page waits for them. A sketch always has text and real buttons beside it that say and do the same
+- Pin with `position: sticky`, never with ScrollTrigger's pin. The room for a pinned scene comes from the stylesheet, under `html:not([data-still])`, a size query and `(scripting: enabled)`, so nothing shifts when its act starts
+- Animate only `transform` and `opacity` while scrolling
+- Heights in `svh` are divided by `--page-zoom` and capped (`--screen`), because wide screens zoom the page and crawlers render it in a window many thousand pixels tall. Measured boxes are divided by `zoomOf(element)`
+- Still mode: Respect `html[data-still]` instead of `@media (prefers-reduced-motion)`, because `html[data-still]` already accounts for reduced motion when no choice is saved and a media query would overrule a visitor's saved choice. Still stops everything that moves, while a fade that only changes opacity in place may stay
+- Shared scene styles live in `src/styles/scenes.css` and shared effects in `src/styles/immersion.css`
 
 ## Visual changes
 

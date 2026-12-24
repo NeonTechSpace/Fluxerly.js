@@ -72,11 +72,25 @@ const columns = [
         grid-column: 1;
     }
 
+    .opening .scene-title {
+        grid-column: 1 / -1;
+    }
+
     .balloon {
         --object: clamp(150px, 25vw, 440px);
 
         grid-column: 2;
-        grid-row: 1 / span 2;
+        grid-row: 2;
+    }
+
+    @media (min-width: 900px) {
+        .opening .scene-title {
+            grid-column: 1;
+        }
+
+        .balloon {
+            grid-row: 1 / span 2;
+        }
     }
 
     .deck {

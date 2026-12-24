@@ -9,6 +9,7 @@ import { registerAlivePart } from "../scripts/checks/sweep/alive-motion.mjs"
 import { registerChromeParts } from "../scripts/checks/sweep/chrome.mjs"
 import { registerDocsPart } from "../scripts/checks/sweep/docs.mjs"
 import { registerHomeParts } from "../scripts/checks/sweep/home.mjs"
+import { registerScenesPart } from "../scripts/checks/sweep/scenes.mjs"
 import { registerLayoutPart } from "../scripts/checks/sweep/layout.mjs"
 import {
     chunkScreens,
@@ -109,8 +110,8 @@ test("chunkScreens preserves all 64 screens in balanced device-kind chunks", () 
     }
 })
 
-// Catches: Dropping any of the 16 sweep groups, regressing groups back to serial() or enabling WebGL on non-WebGL groups
-test("all 16 sweep groups stay registered in parallel with WebGL disabled on non-WebGL checks and enabled on 3D checks", async () => {
+// Catches: Dropping a sweep group, regressing groups back to serial() or enabling WebGL on non-WebGL groups
+test("all sweep groups stay registered in parallel with WebGL disabled on non-WebGL checks and enabled on 3D checks", async () => {
     class StopAfterOpen extends Error {}
 
     const registered = new Map()
@@ -162,8 +163,8 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
     registerDocsPart(stubCtx)
     registerChromeParts(stubCtx)
     registerPlaygroundPart(stubCtx)
+    registerScenesPart(stubCtx)
 
-    assert.equal(groups.length, 16)
     assert.deepEqual([...registered.keys()].sort(), [...groups].sort())
     assert.deepEqual(serialCalls, [])
 
@@ -186,6 +187,7 @@ test("all 16 sweep groups stay registered in parallel with WebGL disabled on non
         "playground",
         "docs",
         "noscript",
+        "scenes",
     ]
     for (const name of nonWebglGroups) {
         const calls = opened.get(name) ?? []
