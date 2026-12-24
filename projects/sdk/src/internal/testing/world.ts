@@ -206,9 +206,13 @@ function reactionKey(stored: ReadonlyMap<string, unknown> | undefined, raw: stri
     return parsed.key
 }
 
-/** Whether text can be one Unicode emoji. Fluxer refuses plain words as reactions */
+/**
+ * Whether text can be one Unicode emoji. Fluxer refuses plain words as reactions. Unicode counts the information sign
+ * (U+2139) as a letter, although it is an emoji
+ */
 const looksLikeEmoji = (text: string) =>
-    /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text) && !/[\p{L}\s]/u.test(text)
+    /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u20e3]/u.test(text) &&
+    !/[\p{L}\s]/u.test(text.replaceAll("\u2139", ""))
 
 function compareSnowflakes(left: string, right: string): number {
     if (decimalIdPattern.test(left) && decimalIdPattern.test(right)) {
@@ -2924,6 +2928,46 @@ function moderateMessage(
 }
 
 /**
+ * Learn from an event that a test delivers itself. Fluxer only sends events about things that exist, so a bot can answer
+ * an emitted message, react to it or ban an account that just joined. Payloads that a test leaves incomplete on purpose
+ * teach the world nothing
+ */
+export function observeDeliveredEvent(world: TestWorld, type: string, payload: unknown): void {
+    const state = worldStates.get(world)
+    if (!state || !isPlainObject(payload)) return
+    const learnMessage = (fields: Record<string, unknown>) => {
+        const message = state.fixtures.message(fields)
+        const { guild_id: _, ...direct } = message
+        const stored = Object.freeze(fields.guild_id === undefined ? direct : message)
+        state.messages.set(stored.id, stored)
+        if (!state.users.has(stored.author.id)) state.users.set(stored.author.id, stored.author)
+    }
+    if (type === "MESSAGE_CREATE") {
+        const { id, channel_id: channelId, author, content } = payload
+        if (
+            requestId(id) !== undefined &&
+            requestId(channelId) !== undefined &&
+            isPlainObject(author) &&
+            requestId(author.id) !== undefined &&
+            typeof content === "string"
+        )
+            learnMessage(payload)
+    } else if (type === "MESSAGE_REACTION_ADD") {
+        // The reaction shows that its message exists. Its text and author stay unknown
+        const { message_id: id, channel_id: channelId, guild_id: guildId } = payload
+        if (requestId(id) !== undefined && requestId(channelId) !== undefined && !state.messages.has(String(id)))
+            learnMessage({ id, channel_id: channelId, guild_id: guildId, content: "" })
+    } else if (type === "GUILD_MEMBER_ADD") {
+        const { user, guild_id: guildId } = payload
+        if (!isPlainObject(user) || requestId(user.id) === undefined) return
+        const member = state.fixtures.member(payload)
+        if (!state.users.has(member.user.id)) state.users.set(member.user.id, member.user)
+        const members = state.guildStates.get(String(guildId))?.members
+        if (members && !members.has(member.user.id)) members.set(member.user.id, member)
+    }
+}
+
+/**
  * Complete a message a persona types: Its mentions, using the persona's own permissions, and the target of a reply.
  * Fields the test sets itself stay as given
  */
@@ -3833,6 +3877,17 @@ export function createTestWorld(options: TestWorldOptions = {}): TestWorld {
     const recordReaction = (messageId: string, emoji: string, userId: string, action: "add" | "remove") => {
         let byEmoji = reactionStore.get(messageId)
         const key = reactionKey(byEmoji, emoji)
+        // Seeded totals can already include the bot, which then cannot react again and takes its own share back
+        const message = userId === botUser.id ? messages.get(messageId) : undefined
+        const seeded = message?.reactions?.find((entry) => entry.me && reactionWireKey(entry.emoji) === key)
+        if (message && seeded) {
+            if (action === "add") return false
+            const left = message.reactions!.flatMap((entry) =>
+                entry !== seeded ? [entry] : entry.count > 1 ? [{ ...entry, count: entry.count - 1, me: false }] : [],
+            )
+            messages.set(messageId, Object.freeze({ ...message, reactions: Object.freeze(left) }))
+            return true
+        }
         if (action === "add") {
             if (!byEmoji) {
                 byEmoji = new Map()

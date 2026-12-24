@@ -899,7 +899,7 @@ function openTestClient<
                         Effect.andThen(Effect.promise((signal) => harness.syncReadyGuilds(clientWork(client), signal))),
                     ),
             emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
-                Effect.sync(() => harness.gateway.emit(type, payload, options)),
+                Effect.sync(() => harness.emit(type, payload, options)),
             emitGatewayError: (data: GatewayErrorData, options?: TestEmitOptions) =>
                 Effect.sync(() => harness.gateway.emitGatewayError(data, options)),
             disconnect: (options?: TestDisconnectOptions) => Effect.sync(() => harness.gateway.disconnect(options)),

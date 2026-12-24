@@ -748,3 +748,96 @@ test("the native test client reads the same world rules", async () => {
     )
     expect(outcome).toEqual({ history: [], status: 404 })
 })
+
+describe("events that a test delivers itself", () => {
+    test("teach the world about their messages and accounts, so the bot can act on them", async () => {
+        const stranger = { id: "4242", username: "raider", discriminator: "0001" }
+        for (const deliver of ["emit", "replay"] as const) {
+            await using open = await openWorld({
+                botPermissions: basic | Permissions.AddReactions | Permissions.BanMembers,
+            })
+            const { api, client, ch, guildId, world } = open
+            const send = async (type: string, payload: object) => {
+                if (deliver === "emit") api.emit(type, payload)
+                else await api.replay([{ type, payload }])
+                await api.idle()
+            }
+            const message = world.fixtures.message({
+                id: "9001",
+                channel_id: ch,
+                guild_id: guildId,
+                content: "!ping",
+                author: world.fixtures.user({ ...stranger, id: "4343" }),
+            })
+            await send("MESSAGE_CREATE", message)
+            const target = { id: message.id, channelId: ch }
+            expect((await client.messages.reply(target, "pong")).isOk(), deliver).toBe(true)
+            expect((await client.messages.addReaction(target, "ℹ️")).isOk(), deliver).toBe(true)
+            expect((await client.members.ban({ guildId, userId: "4343" })).isOk(), deliver).toBe(true)
+
+            await send(
+                "GUILD_MEMBER_ADD",
+                world.fixtures.member({ guild_id: guildId, user: world.fixtures.user(stranger) }),
+            )
+            expect((await client.members.fetch({ guildId, userId: stranger.id })).isOk(), deliver).toBe(true)
+            expect((await client.members.ban({ guildId, userId: stranger.id })).isOk(), deliver).toBe(true)
+            // Fluxer still refuses what no event ever mentioned
+            expect(await errorOf(client.messages.reply({ id: "9002", channelId: ch }, "pong"))).toMatchObject(
+                refusal(404, "UNKNOWN_MESSAGE"),
+            )
+        }
+    })
+
+    test("a reaction proves that its message exists, and incomplete payloads teach nothing", async () => {
+        const world = createTestWorld({ syncGateway: true, botPermissions: basic | Permissions.AddReactions })
+        const seen: string[] = []
+        const api = createTestBot({
+            world,
+            events: { messageReactionAdd: ({ event }) => void seen.push(event.id) },
+        })
+        await api.ready()
+        const target = { id: "9100", channelId: world.channel.id }
+        await api.react(target, "🎫")
+        expect(seen).toEqual([target.id])
+        expect((await api.client.messages.addReaction(target, "✅")).isOk()).toBe(true)
+
+        const before = world.messages.size
+        api.emit("MESSAGE_CREATE", { id: "9101", channel_id: world.channel.id })
+        await api.idle()
+        expect(world.messages.size).toBe(before)
+        await api.shutdown().catch(() => undefined)
+    })
+})
+
+test("every accepted embed time reads back as one instant from sends, fetches and history", async () => {
+    await using open = await openWorld()
+    const { client, ch } = open
+    const instant = "2026-12-24T09:30:00.000Z"
+    for (const timestamp of [
+        Date.parse(instant),
+        instant,
+        "2026-12-24T10:30:00+01:00",
+        "2026-12-24T10:30:00+0100",
+        "2026-12-24T09:30:00Z",
+    ]) {
+        const sent = (await client.messages.send(ch, { embeds: [{ title: "Raid", timestamp }] }))._unsafeUnwrap()
+        const fetched = (await client.messages.fetch(sent))._unsafeUnwrap()
+        const [latest] = (await client.messages.fetchHistory(ch, { limit: 1 }))._unsafeUnwrap()
+        for (const message of [sent, fetched, latest!])
+            expect(message.embeds[0]?.timestamp, String(timestamp)).toBe(instant)
+    }
+})
+
+test("the bot's own share of seeded reaction totals follows its later reactions", async () => {
+    await using open = await openWorld({ botPermissions: basic | Permissions.AddReactions })
+    const { client, post } = open
+    const target = post({ reactions: [{ emoji: { name: "👍" }, count: 3, me: true }] })
+    const totals = async () =>
+        (await client.messages.fetch(target))._unsafeUnwrap().reactions?.map(({ count, me }) => ({ count, me })) ?? []
+    await client.messages.addReaction(target, "👍")
+    expect(await totals()).toEqual([{ count: 3, me: true }])
+    await client.messages.removeReaction(target, "👍")
+    expect(await totals()).toEqual([{ count: 2, me: false }])
+    await client.messages.addReaction(target, "👍")
+    expect(await totals()).toEqual([{ count: 3, me: true }])
+})

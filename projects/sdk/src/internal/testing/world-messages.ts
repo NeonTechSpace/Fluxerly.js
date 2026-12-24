@@ -158,14 +158,19 @@ export function echoedEmbeds(input: unknown): readonly unknown[] | undefined {
     const embeds = []
     for (const embed of input) {
         if (!isPlainObject(embed)) return undefined
-        const { image, thumbnail, fields, color, ...rest } = embed
+        const { image, thumbnail, fields, color, timestamp, ...rest } = embed
         // Fluxer stores an omitted or null custom color as zero (fluxer_api/src/api/infrastructure/EmbedService.ts:302)
         const parsed = color == null ? 0 : parseEmbedColor(color)
         if (parsed === undefined) return undefined
+        // Fluxer stores an instant, whatever accepted form names it, and returns it in UTC with milliseconds
+        // (epoch_millis_to_iso in fluxer_messages/src/shard_impl.rs at dceea4e2)
+        const time = timestamp == null || timestamp === "" ? undefined : new Date(timestamp as number | string)
+        if (time !== undefined && Number.isNaN(time.getTime())) return undefined
         embeds.push({
             type: "rich",
             ...rest,
             color: parsed,
+            ...(time === undefined ? {} : { timestamp: time.toISOString() }),
             ...(image === undefined ? {} : { image: withDefaults(image, { flags: 0 }) }),
             ...(thumbnail === undefined ? {} : { thumbnail: withDefaults(thumbnail, { flags: 0 }) }),
             ...(Array.isArray(fields) ? { fields: fields.map((field) => withDefaults(field, { inline: false })) } : {}),

@@ -518,6 +518,11 @@ function isDirectExecution(): boolean {
 const botFileCommands: ReadonlySet<string | undefined> = new Set<CliCommandName>(["audit", "simulate", "dev"])
 
 if (isDirectExecution()) {
+    // A reader such as head can close the pipe early. Nobody is left to read the rest, so the command just ends
+    process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") throw error
+        process.exit()
+    })
     const argv = process.argv.slice(2)
     process.exitCode = await runCli(argv)
     if (botFileCommands.has(argv[0])) {

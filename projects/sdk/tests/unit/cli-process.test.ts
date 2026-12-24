@@ -223,6 +223,16 @@ describe.concurrent("simulate and audit", () => {
         expect(run.stdout().length).toBeGreaterThan(200_000)
         expect((JSON.parse(run.stdout()) as { steps: unknown[] }).steps).toHaveLength(400)
     })
+
+    test("a reader that closes the pipe early ends the command without an error", async () => {
+        const run = runCli(
+            ["simulate", "bot.js", "--script", "steps.sim"],
+            project({ "bot.js": simulatedBot, "steps.sim": "!ping\n".repeat(400) }),
+        )
+        run.child.stdout.once("data", () => run.child.stdout.destroy())
+        expect(await run.ended).toEqual({ code: 0, signal: null })
+        expect(run.stderr()).toBe("")
+    })
 })
 
 function isRunning(pid: number): boolean {

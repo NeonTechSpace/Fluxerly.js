@@ -31,7 +31,7 @@ export default defineDemo({
                   }
                 : {
                       tone: "info",
-                      heading: "Check Both Permissions",
+                      heading: "Check the Permission",
                       output: 'requiredPermissions=\n["SendMessages"]',
                       explanation: "Check the bot’s role and channel overrides for Send messages before retrying",
                   }

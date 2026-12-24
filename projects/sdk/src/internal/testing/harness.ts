@@ -27,6 +27,7 @@ import { TestGatewayTransport } from "./gateway.js"
 import { TestHttp, type TestRecordInput } from "./http.js"
 import { TestTimeoutError, UnhandledTestFailuresError } from "./errors.js"
 import type {
+    TestEmitOptions,
     TestReactionTarget,
     TestReactOptions,
     TestReplayEvent,
@@ -47,7 +48,14 @@ import type {
 } from "./types.js"
 import { timedWait, waitTimeout } from "./wait.js"
 import { parseTestReactionEmoji } from "./world-messages.js"
-import { attachWorldClock, createTestWorld, describePersonaMessage, isTestWorld, testWorldOptionKeys } from "./world.js"
+import {
+    attachWorldClock,
+    createTestWorld,
+    describePersonaMessage,
+    isTestWorld,
+    observeDeliveredEvent,
+    testWorldOptionKeys,
+} from "./world.js"
 
 const defaultHeartbeatIntervalMs = 41_250
 /** Consecutive quiet event loop turns after which idle treats the client as settled */
@@ -1088,6 +1096,12 @@ export class TestHarness {
         return advanced
     }
 
+    /** Deliver one event from the test, which the attached world then knows about */
+    emit(type: string, payload: unknown, options?: TestEmitOptions): void {
+        this.gateway.emit(type, payload, options)
+        if (this.world) observeDeliveredEvent(this.world, type, payload)
+    }
+
     /**
      * Deliver a MESSAGE_CREATE from a human author, wait until the client settles as idle does, then return the
      * messages the client sent meanwhile. With the manual clock it settles as advance does at each stop, so work that
@@ -1104,8 +1118,7 @@ export class TestHarness {
         if (this.#closed) return Promise.reject(new ClientClosedError())
         const before = this.http.requestCount
         const message = this.#buildSayMessage(content, personaName, overrides)
-        this.gateway.emit("MESSAGE_CREATE", message, undefined)
-        this.world?.messages.set(message.id, message)
+        this.emit("MESSAGE_CREATE", message)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests(before)),
         )
@@ -1125,8 +1138,7 @@ export class TestHarness {
         if (this.#closed) return Promise.reject(new ClientClosedError())
         const before = this.http.requestCount
         const message = this.#buildSayMessage(content, personaName, overrides)
-        this.gateway.emit("MESSAGE_CREATE", message, undefined)
-        this.world?.messages.set(message.id, message)
+        this.emit("MESSAGE_CREATE", message)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.#summarizeTurn(message, this.http.requests(before)),
         )
@@ -1292,6 +1304,7 @@ export class TestHarness {
                 const emitOptions = entry.shardId === undefined ? undefined : { shardId: entry.shardId }
                 if (skipIgnored) this.gateway.emitIfSubscribed(entry.type, entry.payload, emitOptions)
                 else this.gateway.emit(entry.type, entry.payload, emitOptions)
+                if (this.world) observeDeliveredEvent(this.world, entry.type, entry.payload)
                 if (settleEach) await settleReplay()
             }
             if (!settleEach && parsed.length > 0) await settleReplay()
@@ -1363,6 +1376,7 @@ export class TestHarness {
         const before = this.http.requestCount
         const eventType = action === "remove" ? "MESSAGE_REACTION_REMOVE" : "MESSAGE_REACTION_ADD"
         this.gateway.emit(eventType, payload, undefined)
+        if (this.world) observeDeliveredEvent(this.world, "MESSAGE_REACTION_ADD", payload)
         this.world?.recordReaction(resolvedTarget.messageId, parsedEmoji.key, userId, action)
         return this.#settled(work, timeoutMs, signal, this.#time !== undefined).then(() =>
             this.http.sentMessages(this.http.requests(before)),

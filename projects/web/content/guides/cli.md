@@ -211,7 +211,7 @@ Available options:
 - `--model <id>`: Passes a model identifier through to the chosen coding-agent CLI
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--log <file|->`: Attaches the last 16 KB of a local log file or standard input (`-`), stripping ANSI codes, redacting secrets and refusing credential files
-- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown. A second Ctrl+C ends them at once
+- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown on Linux and macOS. A second Ctrl+C ends them at once
 - `--timeout <duration>`: Sets the timeout for `--run` (for example `45s`, `60000` or `2m`, default 30 seconds)
 - `--debug <categories>`: Overrides `FLUXERLY_DEBUG` categories used by `--run`
 - `--print`: Prints the triage playbook and redacted context without launching an agent

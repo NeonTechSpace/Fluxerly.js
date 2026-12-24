@@ -663,7 +663,8 @@ export interface ReactionRadio<E = unknown> {
     /**
      * Process one `messageReactionAdd` observation. For a user whose earlier choices are unknown, such as after a restart,
      * this removes every other option from them, including the spelling without U+FE0F that earlier SDK versions added.
-     * An option that the same user adds while this call is still removing others is newer and stays
+     * An option that the same user adds while this call is still removing others is newer and stays, unless its removal
+     * was already on the way to Fluxer. That removal's event then counts as the user's own, so isSelfEcho returns false
      */
     handle(reaction: MessageReaction): Promise<ReactionRadioOutcome<E>>
     /**

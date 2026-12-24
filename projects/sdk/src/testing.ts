@@ -542,8 +542,7 @@ function openTestClient(options: TestClientOptions<MessageFields | undefined>): 
                 options?.signal instanceof AbortSignal ? options.signal : undefined,
             )
         },
-        emit: (type: string, payload: unknown, options?: TestEmitOptions) =>
-            harness.gateway.emit(type, payload, options),
+        emit: (type: string, payload: unknown, options?: TestEmitOptions) => harness.emit(type, payload, options),
         emitGatewayError: (data: GatewayErrorData, options?: TestEmitOptions) =>
             harness.gateway.emitGatewayError(data, options),
         disconnect: (options?: TestDisconnectOptions) => harness.gateway.disconnect(options),
