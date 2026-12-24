@@ -12,6 +12,9 @@ export function extractTitlesFromHtml(html) {
         "h1,h2,h3,h4,nav a,.control,.go-link,.nav-item,.trigger,.next-title,.pager-title,.part-tab,.station-head,.course-list a,.toc-list a,.outline-title,summary,.side-open,.search-open,.way,.fr-tab",
     )) {
         if (element.closest("pre,.mode-tip,header .panel a") || element.matches(".next-link")) continue
+        // An outline link repeats a heading of the page without marking the code in it, and the heading itself is checked
+        const target = element.getAttribute("href")?.match(/^#(.+)/)?.[1]
+        if (target && doc.getElementById(decodeURIComponent(target))?.querySelector("code")) continue
         let text = ""
         for (const node of element.childNodes) {
             if (node.nodeType === 3) text += node.textContent

@@ -15,6 +15,21 @@ describe("browser DOM guards for titles DOMParser and layout ToC fast-path", () 
         await browser?.close()
     })
 
+    // Catches: An outline link to a heading with code reported for the code's lower case, or a plain outline link skipped
+    test("titles skip an outline link only when its heading shows code", async () => {
+        const page = await browser.newPage()
+        try {
+            const titles = await page.evaluate(
+                extractTitlesFromHtml,
+                `<h3 id="menus">Use Both <code>init</code> Menus</h3><h3 id="plain">Plain Heading</h3>
+                <nav><a href="#menus">Use Both init Menus</a><a href="#plain">plain heading</a><a href="#gone">gone heading</a></nav>`,
+            )
+            assert.deepEqual(findTitleCaseViolations(titles), ["plain heading", "gone heading"])
+        } finally {
+            await page.close()
+        }
+    })
+
     // Catches: DOMParser title extraction diverging from live DOM rules or failing to exclude code, svg, sr-only, anchor, aria-hidden and pre
     test("titles DOMParser extraction matches live DOM and honors all child-node and ancestor exclusions", async () => {
         const html = `<!doctype html>
