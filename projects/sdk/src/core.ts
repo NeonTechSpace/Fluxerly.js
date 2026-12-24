@@ -70,9 +70,9 @@ export type CoreResult<A, E> =
 export type CoreFormatHelpers = Readonly<{
     /** Escape Fluxer Markdown control characters so untrusted text renders literally */
     escapeMarkdown(value: string): string
-    /** Wrap text in a fenced Markdown code block using a fence longer than any inner backtick run */
+    /** Wrap text in a fenced Markdown code block using a fence longer than any inner backtick run. Text over 1,000 lines becomes several blocks */
     codeBlock(value: string, language?: string): string
-    /** Wrap text in an inline Markdown code span safe against inner backticks and surrounding spaces */
+    /** Wrap text in an inline Markdown code span that shows backticks, backslashes and spaces as they are. A line break becomes a space, text over 4,096 UTF-8 bytes becomes several spans, and text without a visible character shows two plain backticks */
     inlineCode(value: string): string
     /** Format a nonnegative millisecond duration into a compact readable string such as "1m 30s" */
     duration(ms: number): string

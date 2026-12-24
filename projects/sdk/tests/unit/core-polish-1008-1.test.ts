@@ -320,13 +320,16 @@ describe("parseFluxerMarkdown masked links and nested bold/italic", () => {
             },
         ])
 
+        // Fluxer ends the label at the first bracket, even inside inline code
         expect(core.parseFluxerMarkdown("[`code ] inside`](https://fluxer.com/docs)")).toEqual([
-            {
-                type: "link",
-                href: "https://fluxer.com/docs",
-                label: "`code ] inside`",
-                children: [{ type: "inlineCode", code: "code ] inside" }],
-            },
+            { type: "text", value: "[" },
+            { type: "inlineCode", code: "code ] inside" },
+            { type: "text", value: "](" },
+            { type: "link", href: "https://fluxer.com/docs", label: "https://fluxer.com/docs" },
+            { type: "text", value: ")" },
+        ])
+        expect(core.parseFluxerMarkdown("[`code \\] inside`](https://fluxer.com/docs)")).toMatchObject([
+            { type: "link", children: [{ type: "inlineCode", code: "code \\] inside" }] },
         ])
 
         expect(core.parseFluxerMarkdown("[foo \\] bar](https://fluxer.com/docs)")).toEqual([

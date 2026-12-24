@@ -14,7 +14,7 @@ import type {
 import type { PrefixCommandMetadata } from "#sdk/commands"
 import { ConfigurationError } from "#sdk/errors"
 import { readCaller } from "./defects.js"
-import { splitText } from "#sdk/text"
+import { splitMarkdownToSend, splitText } from "#sdk/text"
 import { durationText } from "./command-arguments.js"
 import { commandUsage, copyCommandGroupPath, displayPrefix, sameCommandPath } from "./commands.js"
 import { unsupportedKeyHint } from "./suggest.js"
@@ -254,14 +254,14 @@ export function commandHelp(
 }
 
 function paginateHelp(help: string, maxLength: number): readonly string[] {
-    const pages = splitText(help, { maxLength })
-    if (!help.isWellFormed() || pages.isErr())
+    if (!help.isWellFormed() || splitText(help, { maxLength }).isErr())
         throw new ConfigurationError(
             "help",
             'Help text must be well-formed, and the help option "maxLength" must fit each Unicode code point',
         )
     // Fluxer trims message edges. Return sendable pages rather than whitespace-only separator pieces
-    return Object.freeze(pages.value.map((page) => page.trim()).filter((page) => page.length > 0))
+    const pages = splitMarkdownToSend(help, maxLength)
+    return Object.freeze(pages.map((page) => page.trim()).filter((page) => page.length > 0))
 }
 
 function formatEntry(command: PrefixCommandMetadata, prefix: string): string {

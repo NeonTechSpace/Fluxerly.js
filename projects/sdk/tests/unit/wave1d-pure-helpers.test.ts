@@ -576,9 +576,10 @@ describe("format additions, snowflakes.tryCreatedAt, limits, AllowedMentions.non
 
         expect(format.inlineCode("hello")).toBe("`hello`")
         expect(format.inlineCode("a`b")).toBe("``a`b``")
-        expect(format.inlineCode("`wrapped`")).toBe("`` `wrapped` ``")
-        expect(format.inlineCode(" padded ")).toBe("`  padded  `")
-        expect(format.inlineCode("")).toBe("``")
+        expect(format.inlineCode("a``b")).toBe("`a\\`\\`b`")
+        expect(format.inlineCode("`wrapped`")).toBe("`\\`wrapped\\``")
+        expect(format.inlineCode(" padded ")).toBe("` padded `")
+        expect(format.inlineCode("")).toBe("\\`\\`")
 
         expect(format.duration(0)).toBe("0ms")
         expect(format.duration(450)).toBe("450ms")

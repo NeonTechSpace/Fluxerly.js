@@ -1,4 +1,6 @@
 import { HelperError, pureErr, pureOk, valueOrThrow, type PureResult } from "./helpers.js"
+import { splitMarkdown } from "./internal/markdown-split.js"
+import { findCodeBlocks } from "./internal/markdown-code.js"
 
 /**
  * Choose the largest piece `text.split` may return. Supply a limit explicitly. This helper does not discover a server's message limit
@@ -6,8 +8,13 @@ import { HelperError, pureErr, pureOk, valueOrThrow, type PureResult } from "./h
  * @category Builders and formatting
  */
 export interface TextSplitOptions {
-    /** Maximum `string.length` of each piece, a positive safe integer with no default. Most emoji count as two or more units, and a piece can be shorter when a visible character would otherwise be cut */
+    /** Maximum `string.length` of each piece, a positive safe integer with no default. Most emoji count as two or more units, and a piece can be shorter when a visible character would otherwise be cut. With keepCodeBlocks, the added fences count too */
     readonly maxLength: number
+    /**
+     * Keep code blocks readable when they are cut. Defaults to false, where the pieces join back to the input.
+     * With true, a piece that ends inside a code block closes the fence, and the next piece opens it again with the same length and language
+     */
+    readonly keepCodeBlocks?: boolean
 }
 
 /**
@@ -36,7 +43,14 @@ export type TextHelpers = Readonly<{
      * The pieces then join to `content.toWellFormed()`. To reject such text instead, check `content.isWellFormed()` first.
      * Empty text gives []
      *
-     * No trimming, prefix or suffix insertion, Markdown repair, message-length lookup or remote request occurs.
+     * Set `options.keepCodeBlocks` for Markdown such as model output or logs, because a code block that is cut without it shows as plain text with working mentions.
+     * A block that fits whole into the next piece moves there, and a longer one is cut between its lines, or inside a line that is too long on its own.
+     * A cut also avoids inline code, links, mentions, custom emoji and timestamps while a better place is left in the piece.
+     * Blocks follow Fluxer's own rules, also in quotes, lists and block spoilers: A fence that never closes is plain text, and one in the middle of a line counts.
+     * Added are only fences with their line breaks, the quote marker of a quoted block and the marker of a block spoiler that is cut, so the pieces join back to the input without them.
+     * A language tag over 64 characters is not repeated. Throws HelperError with reason limit when maxLength has no room for the fences and some code
+     *
+     * No trimming, message-length lookup or remote request occurs, and without keepCodeBlocks nothing is added to the text.
      * Every piece ends at a grapheme boundary of `Intl.Segmenter`, so a visible character stays whole: The two UTF-16 units of a single Unicode code point,
      * a base character with its combining marks, a flag, a skin-tone emoji, a joined emoji and "\r\n" are never separated.
      * A piece can therefore be shorter than maxLength. Only a single character longer than maxLength is cut, between code points.
@@ -148,15 +162,20 @@ export function splitText(input: string, options: TextSplitOptions): SplitTextRe
         typeof options !== "object" ||
         options === null ||
         Array.isArray(options) ||
-        Object.keys(options).some((key) => key !== "maxLength") ||
+        Object.keys(options).some((key) => key !== "maxLength" && key !== "keepCodeBlocks") ||
         !Number.isSafeInteger(options.maxLength) ||
-        options.maxLength <= 0
+        options.maxLength <= 0 ||
+        (options.keepCodeBlocks !== undefined && typeof options.keepCodeBlocks !== "boolean")
     )
         return splitErr(new HelperError("text.split", "limit"))
     if (typeof input !== "string") return splitErr(new HelperError("text.split", "text"))
     const content = input.toWellFormed()
-    const chunks: string[] = []
     const segments = graphemes.segment(content)
+    if (options.keepCodeBlocks === true) {
+        const pieces = splitMarkdown(content, options.maxLength, segments)
+        return pieces === undefined ? splitErr(new HelperError("text.split", "limit")) : splitOk(Object.freeze(pieces))
+    }
+    const chunks: string[] = []
     // The end of text and the start of a grapheme are boundaries, and an index inside a grapheme is not
     const isBoundary = (index: number): boolean =>
         index >= content.length || segments.containing(index)!.index === index
@@ -196,6 +215,17 @@ export function splitText(input: string, options: TextSplitOptions): SplitTextRe
         start = end
     }
     return splitOk(Object.freeze(chunks))
+}
+
+/**
+ * Split Markdown that the SDK sends itself, keeping its code blocks whole. Text without a code block is split as before.
+ * So is text whose fences leave too little room, because the added fences would multiply the messages
+ */
+export function splitMarkdownToSend(content: string, maxLength: number): readonly string[] {
+    const plain = text.split(content, { maxLength })
+    if (plain.length < 2 || findCodeBlocks(content, true).blocks.length === 0) return plain
+    const kept = splitText(content, { maxLength, keepCodeBlocks: true })
+    return kept.isErr() || kept.value.length > plain.length * 3 ? plain : kept.value
 }
 
 function isHighSurrogate(unit: number): boolean {

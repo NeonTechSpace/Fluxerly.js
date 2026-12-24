@@ -8,6 +8,7 @@ import type { User } from "./users.js"
 import type { MessageReference } from "./messages.js"
 import { permissionLabel } from "./internal/permission-labels.js"
 import { inputId } from "./internal/decode/primitives.js"
+import { codeBlockLines, codeSpanBytes, hasVisibleText } from "./internal/markdown-code.js"
 
 const snowflakeEpochMs = 1_420_070_400_000n
 const snowflakeTimestampShift = 22n
@@ -265,7 +266,7 @@ const defaultHelperHint: Readonly<Record<HelperError["reason"], string>> = {
     link: "Pass a channel object with a decimal id, including guildId for community channels and omitting guildId for direct messages",
     color: "Convert hex strings or RGB tuples with colors.parse first, or pass an integer from 0 through 16,777,215",
     text: "Pass a string value, converting numbers or other values explicitly before calling this helper",
-    limit: "Pass { maxLength } with a positive safe integer, using at least 2 when the text contains emoji or other surrogate pairs",
+    limit: "Pass { maxLength } with a positive safe integer, at least 2 when the text contains emoji or other surrogate pairs. With keepCodeBlocks: true, use a larger value, such as MessageLimits.content",
     shardCount: "Pass the positive integer total shard count, from 1 through 16,384",
     resource:
         "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook",
@@ -325,7 +326,7 @@ const defaultHelperExplanation: Readonly<Record<HelperError["reason"], string>> 
     link: "The channel must be an object with a decimal id and, for a community channel, a decimal guildId",
     color: "Colors must be integers from 0 through 16,777,215",
     text: "Text must be a string",
-    limit: "Split options must be an object with only maxLength, a positive safe integer of at least 2 when the text contains surrogate pairs",
+    limit: "Split options must be an object with only maxLength, a positive safe integer of at least 2 when the text contains surrogate pairs, and an optional boolean keepCodeBlocks, which needs a maxLength with room for the closed and reopened fences and some code",
     shardCount: "The total shard count must be an integer from 1 through 16,384",
     resource: 'The resource must be one of the NotFoundResource names, such as "channel" or "message"',
     audio: "Samples must be an array, typed array or other array-like object of finite numbers, and the sample rate a positive finite number of hertz",
@@ -627,28 +628,69 @@ function longestBacktickRun(value: string): number {
     return maxRun
 }
 
+/** Characters Fluxer removes from a message before it reads the Markdown, which can bring two backticks together */
+const removedByFluxer = /[\f\u202e]/g
+
 function formatCodeBlock(value: string, language?: string): string {
     if (typeof value !== "string") throw helperError("format.codeBlock", "text")
     if (language !== undefined && (typeof language !== "string" || /[\r\n`]/u.test(language)))
         throw helperError("format.codeBlock", "text")
-    const fence = "`".repeat(Math.max(3, longestBacktickRun(value) + 1))
+    const fence = "`".repeat(Math.max(3, longestBacktickRun(value.replace(removedByFluxer, "")) + 1))
     const info = language ?? ""
-    return value.length === 0 ? `${fence}${info}\n${fence}` : `${fence}${info}\n${value}\n${fence}`
+    if (value.length === 0) return `${fence}${info}\n${fence}`
+    // Fluxer looks for the closing fence only so far, and shows a longer block as plain text with working mentions
+    const lines = value.split("\n")
+    const blocks: string[] = []
+    for (let start = 0; start < lines.length; start += codeBlockLines)
+        blocks.push(`${fence}${info}\n${lines.slice(start, start + codeBlockLines).join("\n")}\n${fence}`)
+    return blocks.join("\n")
 }
 
+/**
+ * Fluxer ends a span at the first run of at least as many backticks, treats three or more as a block, shows spaces next to
+ * the backticks, and never reads a span across lines (parse_code_block, code_span_end, classify_formatting and
+ * unescape_inline_code in fluxer_common/js/fluxer-markdown-parser/rust/src/{block,scan,inline}.rs at dceea4e2). Escaping
+ * every backtick therefore shows any text exactly, with one or two backticks around it
+ */
 function formatInlineCode(value: string): string {
     if (typeof value !== "string") throw helperError("format.inlineCode", "text")
-    if (value.length === 0) return "``"
-    // Fluxer reads a backslash before the closing mark of a one-backtick span as an escape but not before a longer fence,
-    // and inside a span it halves the backslashes directly before a backtick (classify_formatting, unescape_inline_code
-    // and code_span_end in fluxer_common/js/fluxer-markdown-parser/rust/src/inline.rs:681-710, 817-845 and scan.rs:523-575)
-    const fence = "`".repeat(Math.max(value.endsWith("\\") ? 2 : 1, longestBacktickRun(value) + 1))
-    const needsPad =
-        value.startsWith("`") ||
-        value.endsWith("`") ||
-        (value.startsWith(" ") && value.endsWith(" ") && /[^ ]/u.test(value))
-    const code = value.replace(/\\+`?/gu, (run) => (run.endsWith("`") ? `${run.slice(0, -1)}${run}` : run))
-    return needsPad ? `${fence} ${code} ${fence}` : `${fence}${code}${fence}`
+    const text = value.replace(removedByFluxer, "").replace(/\r\n|[\r\n]/g, " ")
+    return codeSpanParts(text).map(formatCodeSpan).join(" ")
+}
+
+function formatCodeSpan(text: string): string {
+    // Fluxer has no code without a visible character. Escaped backticks look the same and cannot pair with later ones
+    if (!hasVisibleText(text)) return `\\\`${text}\\\``
+    if (longestBacktickRun(text) === 1 && !/^`|`$/.test(text)) return `\`\`${escapeBackticks(text, "")}\`\``
+    // A backslash would escape a single closing backtick, but not two
+    const fence = text.endsWith("\\") ? "``" : "`"
+    return `${fence}${escapeBackticks(text, "\\")}${fence}`
+}
+
+/** Fluxer keeps half of the backslashes directly before a backtick, rounded down */
+function escapeBackticks(text: string, extra: string): string {
+    return text.replace(/\\+`?|`/g, (run) => (run.endsWith("`") ? `${run.slice(0, -1).repeat(2)}${extra}\`` : run))
+}
+
+/** Cut text that is longer than Fluxer reads as one code span. An escaped backtick or backslash can take two bytes */
+function codeSpanParts(text: string): readonly string[] {
+    if (text.length * 3 < codeSpanBytes) return [text]
+    const parts: string[] = []
+    let part = ""
+    let bytes = 4
+    for (const character of text) {
+        const point = character.codePointAt(0)!
+        const size =
+            character === "`" || character === "\\" ? 2 : point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4
+        if (bytes + size > codeSpanBytes) {
+            parts.push(part)
+            part = ""
+            bytes = 4
+        }
+        part += character
+        bytes += size
+    }
+    return [...parts, part]
 }
 
 function formatDurationMs(milliseconds: number): string {
@@ -673,7 +715,8 @@ function formatDurationMs(milliseconds: number): string {
 
 function stripMentionsText(value: string): string {
     if (typeof value !== "string") throw helperError("format.stripMentions", "text")
-    let current = value
+    // Characters that Fluxer removes on receipt would otherwise bring the halves of a mention together
+    let current = value.replace(removedByFluxer, "")
     let next = current.replace(mentionTokenPattern, "")
     while (next !== current) {
         current = next

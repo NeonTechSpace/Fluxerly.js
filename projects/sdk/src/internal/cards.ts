@@ -20,7 +20,7 @@ import {
 } from "#sdk/embeds"
 import { ConfigurationError } from "#sdk/errors"
 import { AllowedMentions, MessageFlags, MessageLimits, type MessageInput } from "#sdk/messages"
-import { text } from "#sdk/text"
+import { splitMarkdownToSend, text } from "#sdk/text"
 import { inputId, record } from "./decode/primitives.js"
 import { embedTimestamp, embedTimestampExplanation } from "./decode/timestamp.js"
 import { normalizeText } from "./text-normalize.js"
@@ -65,7 +65,7 @@ const allowedMentionsKeys = new Set(["users", "roles", "everyone", "repliedUser"
 export interface CardField {
     /** Section heading */
     readonly name: string
-    /** Section body text, split into continued fields when longer than 1,024 characters */
+    /** Section body text, split into continued fields when longer than 1,024 characters. A code block that is cut stays a code block in each field */
     readonly value: string
     /** Request side-by-side layout in embed mode */
     readonly inline?: boolean
@@ -227,7 +227,7 @@ function splitCardFields(fields: readonly CardField[], continuationSuffix: strin
             )
             continue
         }
-        const chunks = text.split(field.value, { maxLength: EmbedLimits.fieldValue })
+        const chunks = splitMarkdownToSend(field.value, EmbedLimits.fieldValue)
         const continuedName = formatContinuationHeading(safeName, continuationSuffix)
         for (let index = 0; index < chunks.length; index += 1) {
             const heading = index === 0 ? safeName : continuedName
@@ -364,7 +364,7 @@ function renderCardAsText(card: CardInput, maxTextLength: number, allowedMention
             "Card must contain a title, description, author, footer, image or at least one field",
         )
     }
-    const chunks = text.split(combined, { maxLength: maxTextLength })
+    const chunks = splitMarkdownToSend(combined, maxTextLength)
     const messages: MessageInput[] = chunks.map((content) => Object.freeze({ content, allowedMentions }))
     return Object.freeze({ mode: "text", messages: Object.freeze(messages) })
 }
@@ -472,7 +472,7 @@ function renderCardAsEmbeds(
     const descriptionChunks =
         card.description === undefined || card.description.length === 0
             ? []
-            : text.split(card.description, { maxLength: EmbedLimits.description })
+            : splitMarkdownToSend(card.description, EmbedLimits.description)
     const expandedFields = card.fields === undefined ? [] : splitCardFields(card.fields, options.continuationSuffix)
 
     const drafts: MutableEmbedDraft[] = []
@@ -566,6 +566,7 @@ function parseCardLimit(value: unknown, fallback: number, minimum: number, messa
  * Embed mode automatically splits field values over 1,024 characters into continued fields and spills excess fields or
  * combined embed text beyond 6,000 characters across multiple embeds and messages.
  * Text mode formats sections as plain Markdown and splits cleanly at the configured character ceiling.
+ * A code block that has to be cut closes in one part and opens again in the next, so every part still shows code.
  * Every rendered message defaults allowedMentions to AllowedMentions.none
  *
  * @category Builders and formatting

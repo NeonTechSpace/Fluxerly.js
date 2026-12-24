@@ -6,6 +6,7 @@
  */
 import { ConfigurationError } from "#sdk/errors"
 import { inputId, record } from "./decode/primitives.js"
+import { findCodeBlocks, indexCodeSpans, ticksAt, type CodeBlockRange, type CodeSpanFinder } from "./markdown-code.js"
 import { TimestampStyles, type TimestampStyle } from "./timestamp-styles.js"
 
 const maxMarkdownDepth = 16
@@ -89,28 +90,28 @@ export interface FluxerMarkdownSpoilerNode {
 }
 
 /**
- * Inline code span parsed from backtick-delimited text
+ * Inline code span parsed from one or more backticks on one line, by Fluxer's own rules
  *
  * @category Builders and formatting
  */
 export interface FluxerMarkdownInlineCodeNode {
     /** Node kind discriminator */
     readonly type: "inlineCode"
-    /** Raw code text without surrounding backticks */
+    /** Code as Fluxer shows it: Spaces next to the backticks stay, and an escaped backtick loses its backslash */
     readonly code: string
 }
 
 /**
- * Fenced code block parsed from three or more backticks
+ * Fenced code block parsed from three or more backticks, by Fluxer's own rules
  *
  * @category Builders and formatting
  */
 export interface FluxerMarkdownCodeBlockNode {
     /** Node kind discriminator */
     readonly type: "codeBlock"
-    /** Optional language tag from the opening fence, or null when omitted */
+    /** Language tag from the opening fence, or null when the fence has none or Fluxer shows that text as code */
     readonly language: string | null
-    /** Raw code contents inside the fence */
+    /** Code inside the fence, without the last line break, quote markers and the indentation of a list */
     readonly code: string
 }
 
@@ -220,13 +221,25 @@ interface TokenMatch<N extends FluxerMarkdownNode> {
     readonly nextIndex: number
 }
 
-type BacktickIndex = ReadonlyMap<number, readonly number[]>
+/** Where Fluxer reads code in the whole source text */
+interface CodeIndex {
+    /** Code blocks and literal text in source order, which no other markup reaches into */
+    readonly fixed: readonly FixedRange[]
+    readonly spans: CodeSpanFinder
+}
+
+interface FixedRange {
+    readonly start: number
+    readonly end: number
+    readonly node: FluxerMarkdownCodeBlockNode | FluxerMarkdownTextNode
+}
+
 type DelimiterPairs = ReadonlyMap<number, number>
 type SpanDelimiter = "__" | "~~" | "||" | "**" | "***"
 type SpanPositions = ReadonlyMap<SpanDelimiter, readonly number[]>
 
 interface MarkdownIndex {
-    readonly backticks: BacktickIndex
+    readonly code: CodeIndex
     readonly brackets: DelimiterPairs
     readonly parens: DelimiterPairs
     readonly spans: SpanPositions
@@ -280,31 +293,9 @@ function isInsideSkippedRange(position: number, skips: readonly number[] | undef
     return position >= skips[low * 2]! && position < skips[low * 2 + 1]!
 }
 
-function findRootCodeClose(
-    inputLength: number,
-    rootStart: number,
-    tickCount: number,
-    backticks: BacktickIndex,
-): number {
-    if (tickCount === 0) return -1
-    const positions = backticks.get(tickCount)
-    if (positions === undefined || positions.length === 0) return -1
-    const minRootPos = rootStart + tickCount
-    let low = 0
-    let high = positions.length
-    while (low < high) {
-        const mid = (low + high) >>> 1
-        if (positions[mid]! < minRootPos) low = mid + 1
-        else high = mid
-    }
-    if (low >= positions.length) return -1
-    const pos = positions[low]!
-    return pos + tickCount <= inputLength ? pos : -1
-}
-
 function indexDelimiterPairs(
     input: string,
-    backticks: BacktickIndex,
+    code: CodeIndex,
 ): Readonly<{ brackets: DelimiterPairs; parens: DelimiterPairs; spans: SpanPositions }> {
     const trackPairs = input.includes("[") && input.includes("]")
     const trackSpans = input.includes("**") || input.includes("__") || input.includes("~~") || input.includes("||")
@@ -322,17 +313,18 @@ function indexDelimiterPairs(
         }
         list.push(position)
     }
+    const fixed = new FixedCursor(code, 0, input.length)
     let index = 0
     while (index < input.length) {
-        const ch = input[index]!
-        if (ch === "\\" && index + 1 < input.length && escapableCharacters.has(input[index + 1]!)) {
-            index += 2
+        const limit = fixed.startFrom(index)
+        if (limit === index) {
+            index = fixed.read().end
             continue
         }
-        if (ch === "`") {
-            const tickCount = countRun(input, index, "`")
-            const close = findRootCodeClose(input.length, index, tickCount, backticks)
-            index = close !== -1 ? close + tickCount : index + tickCount
+        const ch = input[index]!
+        const escape = escapeLength(input, index, limit)
+        if (escape > 0) {
+            index += escape
             continue
         }
         if (trackPairs) {
@@ -393,31 +385,81 @@ function findIndexedSpan(delimiter: SpanDelimiter, minLocalPos: number, cache: S
     return pos + delimiter.length <= endOffset ? pos - cache.baseOffset : -1
 }
 
+function indexCode(input: string, { blocks, literals } = findCodeBlocks(input)): CodeIndex {
+    const fixed: FixedRange[] = [
+        ...blocks.map(({ open: start, end, language, code }) => {
+            return { start, end, node: Object.freeze({ type: "codeBlock" as const, language, code }) }
+        }),
+        ...literals.map(({ start, end }) => {
+            return { start, end, node: Object.freeze({ type: "text" as const, value: input.slice(start, end) }) }
+        }),
+    ]
+    return { fixed: fixed.sort((left, right) => left.start - right.start), spans: indexCodeSpans(input) }
+}
+
+/** Walks the fixed ranges of one stretch of text from left to right */
+class FixedCursor {
+    readonly #fixed: readonly FixedRange[]
+    readonly #offset: number
+    readonly #length: number
+    #next = 0
+
+    constructor(code: CodeIndex, baseOffset: number, length: number, from = 0) {
+        this.#fixed = code.fixed
+        this.#offset = baseOffset
+        this.#length = length
+        let high = this.#fixed.length
+        while (this.#next < high) {
+            const middle = (this.#next + high) >>> 1
+            if (this.#fixed[middle]!.start < baseOffset + from) this.#next = middle + 1
+            else high = middle
+        }
+    }
+
+    /** Where the next range starts, or the length of the text when none is left */
+    startFrom(index: number): number {
+        while (this.#next < this.#fixed.length && this.#fixed[this.#next]!.start < this.#offset + index) this.#next += 1
+        const start = this.#fixed[this.#next]?.start
+        return start === undefined ? this.#length : Math.min(start - this.#offset, this.#length)
+    }
+
+    /** The range at an index that startFrom returned */
+    read(): { readonly node: FixedRange["node"]; readonly end: number } {
+        const { node, end } = this.#fixed[this.#next]!
+        return { node, end: Math.min(end - this.#offset, this.#length) }
+    }
+}
+
+interface FoundCode {
+    /** The span, or undefined when all of the backticks are plain text */
+    readonly node: FluxerMarkdownInlineCodeNode | undefined
+    /** Start of the span. Backticks before it are plain text */
+    readonly start: number
+    /** End of the span, or of the backticks when none of them open one */
+    readonly next: number
+}
+
 /**
- * Index the positions that can close a code span by delimiter length. A one-backtick span treats a backslash as an
- * escape, so a backtick after an odd number of them closes nothing, while longer delimiters ignore backslashes
- * (fluxer_common/js/fluxer-markdown-parser/rust/src/inline.rs:654-710 and scan.rs:523-575)
+ * Read the inline code that a run of backticks opens, up to `limit`. When Fluxer finds no end for the whole run, it shows
+ * the first backtick as text and tries again with the rest
  */
-function indexBacktickRuns(input: string): BacktickIndex {
-    const runs = new Map<number, number[]>()
-    const recordRun = (count: number, position: number): void => {
-        const list = runs.get(count)
-        if (list === undefined) runs.set(count, [position])
-        else list.push(position)
+function findCode(input: string, start: number, limit: number, spans: CodeSpanFinder, baseOffset: number): FoundCode {
+    const run = Math.min(ticksAt(input, start), limit - start)
+    for (let ticks = run; ticks > 0; ticks -= 1) {
+        const open = start + run - ticks
+        const close = spans.closeOf(baseOffset + open, ticks, baseOffset + limit) - baseOffset
+        if (close < open) continue
+        const code = unescapeInlineCode(input.slice(open + ticks, close))
+        return { node: Object.freeze({ type: "inlineCode", code }), start: open, next: close + ticks }
     }
-    let index = 0
-    while (index < input.length) {
-        const found = input.indexOf("`", index)
-        if (found === -1) break
-        const count = countRun(input, found, "`")
-        let backslashes = 0
-        while (input[found - backslashes - 1] === "\\") backslashes += 1
-        const escaped = backslashes % 2
-        if (count - escaped === 1) recordRun(1, found + escaped)
-        if (count > 1) recordRun(count, found)
-        index = found + count
-    }
-    return runs
+    return { node: undefined, start, next: start + run }
+}
+
+/** Length of an escape at a backslash. Fluxer escapes three or more backticks together (inline.rs:201-208) */
+function escapeLength(input: string, index: number, limit: number): number {
+    if (input[index] !== "\\" || index + 1 >= limit || !escapableCharacters.has(input[index + 1]!)) return 0
+    const run = Math.min(ticksAt(input, index + 1), limit - index - 1)
+    return run >= 3 ? run + 1 : 2
 }
 
 /** Remove the escapes Fluxer resolves inside a code span, which are only backslashes directly before a backtick
@@ -427,24 +469,6 @@ function unescapeInlineCode(code: string): string {
     return code.replace(/\\+`?/g, (run) =>
         run.endsWith("`") ? `${run.slice(0, Math.floor((run.length - 1) / 2))}\`` : run,
     )
-}
-
-function findCodeClose(start: number, tickCount: number, cache: ScanCache, inputLength: number): number {
-    if (tickCount === 0) return -1
-    const positions = cache.index.backticks.get(tickCount)
-    if (positions === undefined || positions.length === 0) return -1
-    const minRootPos = cache.baseOffset + start + tickCount
-    const endOffset = cache.baseOffset + inputLength
-    let low = 0
-    let high = positions.length
-    while (low < high) {
-        const mid = (low + high) >>> 1
-        if (positions[mid]! < minRootPos) low = mid + 1
-        else high = mid
-    }
-    if (low >= positions.length) return -1
-    const pos = positions[low]!
-    return pos + tickCount <= endOffset ? pos - cache.baseOffset : -1
 }
 
 function isWordCharacter(char: string | undefined): boolean {
@@ -460,66 +484,6 @@ function countRun(input: string, start: number, char: string): number {
 function pushText(nodes: FluxerMarkdownNode[], value: string): void {
     if (value.length === 0) return
     nodes.push(Object.freeze({ type: "text", value }))
-}
-
-function matchCodeBlock(
-    input: string,
-    start: number,
-    fenceLength: number,
-    cursor: number,
-): TokenMatch<FluxerMarkdownCodeBlockNode> | undefined {
-    if (fenceLength < 3 || cursor === -1) return undefined
-    const afterOpen = start + fenceLength
-
-    const rawBody = input.slice(afterOpen, cursor)
-    let language: string | null = null
-    let code = rawBody
-    const newlineIndex = rawBody.indexOf("\n")
-    if (newlineIndex !== -1) {
-        const firstLine = rawBody.slice(0, newlineIndex).replace(/\r$/, "")
-        const trimmedLang = firstLine.trim()
-        if (trimmedLang.length > 0 && /^[A-Za-z0-9_+#.-]+$/.test(trimmedLang)) language = trimmedLang
-        if (trimmedLang.length === 0 || language !== null) {
-            code = rawBody.slice(newlineIndex + 1)
-        }
-    }
-    if (code.endsWith("\r\n")) code = code.slice(0, -2)
-    else if (code.endsWith("\n")) code = code.slice(0, -1)
-
-    return {
-        node: Object.freeze({ type: "codeBlock", language, code }),
-        nextIndex: cursor + fenceLength,
-    }
-}
-
-function matchInlineCode(
-    input: string,
-    start: number,
-    tickCount: number,
-    found: number,
-): TokenMatch<FluxerMarkdownInlineCodeNode> | undefined {
-    if (tickCount === 0 || found === -1) return undefined
-    let code = input.slice(start + tickCount, found)
-    if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) {
-        code = code.slice(1, -1)
-    }
-    return {
-        node: Object.freeze({ type: "inlineCode", code: unescapeInlineCode(code) }),
-        nextIndex: found + tickCount,
-    }
-}
-
-function matchCode(
-    input: string,
-    start: number,
-    tickCount: number,
-    cache: ScanCache,
-): TokenMatch<FluxerMarkdownCodeBlockNode | FluxerMarkdownInlineCodeNode> | undefined {
-    const close = findCodeClose(start, tickCount, cache, input.length)
-    if (close === -1) return undefined
-    return tickCount >= 3
-        ? matchCodeBlock(input, start, tickCount, close)
-        : matchInlineCode(input, start, tickCount, close)
 }
 
 function validateSafeHttpsUrl(candidate: string): string | undefined {
@@ -770,6 +734,30 @@ function matchMaskedLink(
     }
 }
 
+/**
+ * Find the delimiter that ends formatting in the middle of inline code. Fluxer looks for the end of formatting before it
+ * reads code, so `**` inside code closes the bold text around it (classify_formatting in inline.rs:661-727)
+ */
+function delimiterInCode(input: string, start: number, end: number, delimiter: string): number {
+    for (let index = start; index < end; index += input[index] === "\\" ? 2 : 1) {
+        if (!input.startsWith(delimiter, index)) continue
+        if (delimiter.length > 1) return index
+        const run = countRun(input, index, delimiter)
+        if (run === 1 && closesEmphasis(delimiter, input[index - 1], input[index + 1])) return index
+        index += run - 1
+    }
+    return -1
+}
+
+/** can_close_single_emphasis in links.rs:1501-1526 */
+function closesEmphasis(delimiter: string, before = " ", after = " "): boolean {
+    const space = /[\0\s]/
+    const punctuation = /[!-/:-@[-`{-~]/
+    if (space.test(before)) return false
+    if (punctuation.test(before) && !space.test(after) && !punctuation.test(after)) return false
+    return delimiter !== "_" || space.test(after) || punctuation.test(after)
+}
+
 function findUnescapedDelimiter(
     input: string,
     start: number,
@@ -797,16 +785,23 @@ function findUnescapedDelimiter(
         else skips.push(from, to)
     }
     let openSingleStar = false
+    const fixed = new FixedCursor(cache.index.code, cache.baseOffset, input.length, start)
     while (index <= maxIndex) {
+        const limit = fixed.startFrom(index)
+        if (limit === index) {
+            index = fixed.read().end
+            continue
+        }
         const ch = input[index]!
         if (ch === "\\") {
             index += 2
             continue
         }
         if (ch === "`") {
-            const tickCount = countRun(input, index, "`")
-            const close = findCodeClose(index, tickCount, cache, input.length)
-            index = close !== -1 ? close + tickCount : index + tickCount
+            const span = findCode(input, index, limit, cache.index.code.spans, cache.baseOffset)
+            const inside = span.node === undefined ? -1 : delimiterInCode(input, span.start, span.next, delimiter)
+            if (inside !== -1 && inside <= maxIndex) return inside
+            index = span.next
             continue
         }
         if (ch === "<") {
@@ -1039,25 +1034,35 @@ function parseInline(input: string, depth: number, context: InlineContext): read
         pushText(nodes, pendingText)
         pendingText = ""
     }
+    const fixed = new FixedCursor(context.index.code, context.baseOffset, input.length)
     let index = 0
     while (index < input.length) {
+        const limit = fixed.startFrom(index)
+        if (limit === index) {
+            const { node, end } = fixed.read()
+            if (node.type === "text") pendingText += input.slice(index, end)
+            else {
+                flushText()
+                nodes.push(node)
+            }
+            index = end
+            continue
+        }
         const ch = input[index]!
-        if (ch === "\\" && index + 1 < input.length && escapableCharacters.has(input[index + 1]!)) {
-            pendingText += input[index + 1]!
-            index += 2
+        const escape = escapeLength(input, index, limit)
+        if (escape > 0) {
+            pendingText += input.slice(index + 1, index + escape)
+            index += escape
             continue
         }
         if (ch === "`") {
-            const tickCount = countRun(input, index, "`")
-            const match = matchCode(input, index, tickCount, cache)
-            if (match !== undefined) {
+            const { node, start, next } = findCode(input, index, limit, context.index.code.spans, context.baseOffset)
+            pendingText += input.slice(index, node === undefined ? next : start)
+            if (node !== undefined) {
                 flushText()
-                nodes.push(match.node)
-                index = match.nextIndex
-                continue
+                nodes.push(node)
             }
-            pendingText += input.slice(index, index + tickCount)
-            index += tickCount
+            index = next
             continue
         }
         if (ch === "[" && !inLink) {
@@ -1107,6 +1112,9 @@ function parseInline(input: string, depth: number, context: InlineContext): read
  * Parse Fluxer message Markdown into a deeply frozen, SSR-safe AST supporting bold, italic, underline, strikethrough,
  * spoilers, inline code, fenced code blocks, user/role/channel mentions, timestamps, custom emojis and safe HTTPS links
  * including Markdown masked links.
+ * Code follows Fluxer's parser: A fence that never closes, code without a visible character and code across lines in one
+ * pair of backticks stay text, and formatting such as bold ends at its mark even inside inline code.
+ * Quote, list, heading and table markers stay in the text, because the tree holds no nodes for them.
  * Unsafe URI schemes such as javascript:, data: or http: remain plain text nodes.
  * Throws ConfigurationError when input is not a string
  *
@@ -1115,13 +1123,58 @@ function parseInline(input: string, depth: number, context: InlineContext): read
 export function parseFluxerMarkdown(input: string): readonly FluxerMarkdownNode[] {
     if (typeof input !== "string") throw new ConfigurationError("message", "Fluxer Markdown input must be a string")
     if (input.length === 0) return Object.freeze([])
-    const backticks = indexBacktickRuns(input)
-    const { brackets, parens, spans } = indexDelimiterPairs(input, backticks)
+    const code = indexCode(input)
+    const { brackets, parens, spans } = indexDelimiterPairs(input, code)
     return parseInline(input, 0, {
-        index: { backticks, brackets, parens, spans },
+        index: { code, brackets, parens, spans },
         baseOffset: 0,
         inLink: false,
     })
+}
+
+/** A stretch of the source text */
+export interface SourceRange {
+    readonly start: number
+    readonly end: number
+}
+
+const tokenPatterns = {
+    "<": /<(?:@[!&]?|#|t:|a?:[\w-]+:|https?:\/\/)[^<>\s]*>/y,
+    h: /https?:\/\/[^\s<>]+/y,
+    f: /fluxer:\/\/[^\s<>]+/y,
+}
+
+/**
+ * Find the markup outside code blocks that loses its meaning when it is cut: Inline code, links, mentions, custom emoji,
+ * timestamps, escapes and runs of backticks. The ranges are in source order and never overlap
+ */
+export function findMarkdownTokens(input: string, blocks: readonly CodeBlockRange[]): readonly SourceRange[] {
+    const code = indexCode(input, { blocks, spoilers: [], literals: [] })
+    const { brackets, parens } = indexDelimiterPairs(input, code)
+    const fixed = new FixedCursor(code, 0, input.length)
+    const tokenEnd = (index: number, limit: number): number => {
+        const ch = input[index]!
+        if (ch === "`") return findCode(input, index, limit, code.spans, 0).next
+        if (ch === "\\") return index + escapeLength(input, index, limit)
+        if (ch === "[") {
+            const label = brackets.get(index)
+            const target = label !== undefined && input[label + 1] === "(" ? parens.get(label + 1) : undefined
+            if (target !== undefined && target < limit) return target + 1
+        }
+        if (ch !== "<" && ch !== "h" && ch !== "f") return index
+        const pattern = tokenPatterns[ch]
+        pattern.lastIndex = index
+        return Math.min(pattern.test(input) ? pattern.lastIndex : index, limit)
+    }
+    const tokens: SourceRange[] = []
+    let index = 0
+    while (index < input.length) {
+        const limit = fixed.startFrom(index)
+        const end = limit === index ? fixed.read().end : tokenEnd(index, limit)
+        if (end > index && limit > index) tokens.push({ start: index, end })
+        index = Math.max(end, index + 1)
+    }
+    return tokens
 }
 
 function lookupMentionName(source: MentionNameSource | undefined, id: string): string | undefined {
@@ -1150,22 +1203,30 @@ export function resolveMentions(text: string, lookup: MentionLookup): string {
 
     let output = ""
     const cache = createScanCache({
-        index: { backticks: indexBacktickRuns(text), brackets: emptyPairs, parens: emptyPairs, spans: emptySpans },
+        index: { code: indexCode(text), brackets: emptyPairs, parens: emptyPairs, spans: emptySpans },
         baseOffset: 0,
         inLink: false,
     })
+    const { code } = cache.index
+    const fixed = new FixedCursor(code, 0, text.length)
     let index = 0
     while (index < text.length) {
+        const limit = fixed.startFrom(index)
+        if (limit === index) {
+            const { end } = fixed.read()
+            output += text.slice(index, end)
+            index = end
+            continue
+        }
         const ch = text[index]!
-        if (ch === "\\" && index + 1 < text.length && escapableCharacters.has(text[index + 1]!)) {
-            output += text.slice(index, index + 2)
-            index += 2
+        const escape = escapeLength(text, index, limit)
+        if (escape > 0) {
+            output += text.slice(index, index + escape)
+            index += escape
             continue
         }
         if (ch === "`") {
-            const tickCount = countRun(text, index, "`")
-            const close = findCodeClose(index, tickCount, cache, text.length)
-            const next = close !== -1 ? close + tickCount : index + tickCount
+            const { next } = findCode(text, index, limit, code.spans, 0)
             output += text.slice(index, next)
             index = next
             continue

@@ -7,6 +7,9 @@ search:
     - voting
     - voters
     - anonymous votes
+    - long messages
+    - split messages
+    - message too long
 ---
 
 Start with a bot that can reply to `!ping`. Add these helpers to the [first bot example](/docs/quick-start/) and call them from a command or message [handler](/docs/glossary/#handler). They use the bot's existing `client` rather than opening another connection. The [last section](/docs/messages/#wire-it-up) shows where they plug into `runBot`
@@ -118,6 +121,50 @@ The helper posts a message, then edits it, and returns the edit's Result or the 
 
 If the edit fails, the first message stays posted. If the connection fails after a send or edit was dispatched, the change may still have reached Fluxer. Check the returned Result before deciding whether to try again, and avoid repeating a write whose outcome is unknown.
 The [reliability guide](/docs/reliability/) explains these uncertain writes and when a retry is safe
+
+</details>
+
+## Send text that is too long for one message
+
+A message holds up to 4,000 characters, and logs or answers from an AI model often need more. Split the text with `text.split`, then send the pieces in order
+
+```ts
+import { MessageLimits, text, type Client } from "@neontechspace/fluxerly"
+
+export async function sendLongText(client: Client, channelId: string, markdown: string) {
+    const pieces = text.split(markdown, { maxLength: MessageLimits.content, keepCodeBlocks: true })
+    for (const piece of pieces) {
+        // Fluxer refuses a message that holds only blank lines
+        if (piece.trim() === "") continue
+
+        const sent = await client.messages.send(channelId, piece)
+        if (sent.isErr()) return sent
+    }
+}
+```
+
+With `keepCodeBlocks: true`, a piece that ends inside a code block closes the block, and the next piece opens it again in the same language. A block that fits into one message stays whole. Links, mentions, custom emoji and inline code also stay whole where possible. The added backticks count toward `maxLength`
+
+Without the option, the pieces join back to the exact input, which suits plain text and files. A code block that is cut that way shows as plain text, and mentions inside it work again
+
+The function returns the first failure and sends nothing after it. A `maxLength` that is too small for the backticks and some code throws a `HelperError`
+
+<details>
+<summary>Show text from users as code</summary>
+
+Use `format.codeBlock` for a block and `format.inlineCode` for a few words. Both keep backticks in the text from ending the code early, so the text cannot add formatting or mentions:
+
+```ts
+import { format } from "@neontechspace/fluxerly"
+
+export function describeUpload(fileName: string, output: string) {
+    return `Result for ${format.inlineCode(fileName)}:\n${format.codeBlock(output)}`
+}
+```
+
+Inline code stays on one line, so `format.inlineCode` turns line breaks into spaces. Fluxer never shows more than 4,096 bytes as one inline span, so longer text becomes several spans. An empty string shows two plain backticks
+
+Do not put bold or other marks directly around inline code from users. Fluxer reads `**` inside the code as the end of the bold text, and the rest is then no longer code
 
 </details>
 

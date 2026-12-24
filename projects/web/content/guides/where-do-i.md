@@ -23,6 +23,7 @@ Find a task below and follow its link to the guide section or reference page tha
 - [Reply to a message and check the result](/docs/messages/#reply-to-a-message-and-check-what-happened)
 - [Mention a user or role safely](/docs/messages/#mention-someone-deliberately)
 - [Edit a sent message](/docs/messages/#send-then-edit-the-returned-message)
+- [Split long text, logs or AI answers into several messages](/docs/messages/#send-text-that-is-too-long-for-one-message)
 - [Send an embed](/docs/messages/#build-an-embed) with [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/)
 - [Assemble messages and attachments with `MessageBuilder`](/docs/api/js-ts/messagebuilder/)
 - [Attach or download a file](/docs/messages/#upload-a-small-generated-file)

@@ -36,15 +36,59 @@ function fluxerCodeSpan(text: string): string | undefined {
 }
 
 describe("format and parseFluxerMarkdown", () => {
-    test("inlineCode shows every text as one code span in Fluxer's parser and in the SDK's", () => {
+    test("inlineCode shows every text exactly as one code span in Fluxer's parser and in the SDK's", () => {
         for (const text of strings(["a", " ", "\\", "`"], 6)) {
             const markdown = format.inlineCode(text)
-            const padded = markdown.includes("` ") && fluxerCodeSpan(markdown) === ` ${text} `
-            expect([text, padded ? text : fluxerCodeSpan(markdown)]).toEqual([text, text])
-            // Three or more backticks are a code block in the SDK's parser
-            if (!markdown.startsWith("```"))
-                expect([text, parseFluxerMarkdown(markdown)]).toEqual([text, [{ type: "inlineCode", code: text }]])
+            // Three backticks in a row would start a code block, on a line of its own and in the middle of one
+            expect([text, markdown.includes("```")]).toEqual([text, false])
+            const visible = text.trim() !== ""
+            if (visible) expect([text, fluxerCodeSpan(markdown)]).toEqual([text, text])
+            for (const [before, after] of [
+                ["", ""],
+                ["Say ", " now"],
+                ["- ", ""],
+                ["Line\n", "\nLine"],
+            ] as const) {
+                const shown = visible
+                    ? [
+                          { type: "text", value: before },
+                          { type: "inlineCode", code: text },
+                          { type: "text", value: after },
+                      ]
+                    : [{ type: "text", value: `${before}\`${text}\`${after}` }]
+                expect([text, parseFluxerMarkdown(before + markdown + after)]).toEqual([
+                    text,
+                    shown.filter((node) => node.type !== "text" || node.value !== ""),
+                ])
+            }
         }
+    })
+
+    test("inlineCode keeps text it cannot show exactly inside code and free of mentions", () => {
+        const received = (text: string) => parseFluxerMarkdown(text.replace(/[\f\u202e]/g, ""))
+        const alphabet = ["`", "\\", "\n", "\r\n", "\f", "\u202e", "<@1>"]
+        for (const text of strings(alphabet, 4)) {
+            const code = text.replace(/[\f\u202e]/g, "").replace(/\r?\n/g, " ")
+            const expected =
+                code.trim() === "" ? [{ type: "text", value: `\`${code}\`` }] : [{ type: "inlineCode", code }]
+            expect([text, received(format.inlineCode(text))]).toEqual([text, expected])
+        }
+        // Fluxer reads at most 4,096 bytes as one span, so longer text continues in another one
+        for (const character of ["a", "\u5b57", "`", "\\", "\u{1f600}"])
+            for (const length of [1_000, 2_047, 2_048, 4_094, 4_095]) {
+                const text = `${character.repeat(length)}<@1>`
+                const nodes = received(format.inlineCode(text))
+                const spans = nodes.filter((node) => node.type === "inlineCode")
+                expect(
+                    nodes.every((node) => node.type === "inlineCode" || (node.type === "text" && node.value === " ")),
+                ).toBe(true)
+                expect(spans.map((node) => node.code).join("")).toBe(text)
+            }
+        // An empty value leaves no backtick that could pair with the next value
+        expect(received(`${format.inlineCode("")} ${format.inlineCode("a`<@1>")}`)).toEqual([
+            { type: "text", value: "`` " },
+            { type: "inlineCode", code: "a`<@1>" },
+        ])
     })
 
     test("a backslash keeps a backtick from closing a one-backtick span, as in Fluxer", () => {

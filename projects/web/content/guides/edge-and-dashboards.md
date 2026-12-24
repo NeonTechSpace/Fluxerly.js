@@ -241,9 +241,9 @@ Both `createEdgeWebhookClient` and `createEdgeRestClient` return `EdgeResult<T>`
 
 ## Parse Fluxer Markdown and render adaptive cards
 
-Dashboard message editors and transcript viewers can render untrusted Fluxer message content safely with `parseFluxerMarkdown` and `resolveMentions` from `@neontechspace/fluxerly/core`. The parser returns a deeply frozen AST without synthesizing HTML strings, keeps unsafe URI schemes such as `javascript:`, `data:` and `http:` as plain `text` nodes, and turns only validated `https://` URLs into `link` nodes
+Dashboard message editors and transcript viewers can render untrusted Fluxer message content safely with `parseFluxerMarkdown` and `resolveMentions` from `@neontechspace/fluxerly/core`. The parser returns a deeply frozen AST without synthesizing HTML strings, keeps unsafe URI schemes such as `javascript:`, `data:` and `http:` as plain `text` nodes, and turns only validated `https://` URLs into `link` nodes. Code blocks and inline code follow Fluxer's own rules, so a preview shows as code what the app shows as code
 
-To preview or publish structured announcements that work both with rich embeds and in text-only channels, `renderCard` splits field values over 1,024 characters into continued fields, spills excess fields or combined embed text over 6,000 characters across multiple embeds and messages, and defaults `allowedMentions` to `AllowedMentions.none`. Before submitting a dashboard form, `validateMessageInput` checks Fluxer's exact limits and returns structured `{ path, code, message }` issues without throwing:
+To preview or publish structured announcements that work both with rich embeds and in text-only channels, `renderCard` splits field values over 1,024 characters into continued fields, spills excess fields or combined embed text over 6,000 characters across multiple embeds and messages, and defaults `allowedMentions` to `AllowedMentions.none`. A code block that has to be cut closes in one part and opens again in the next. Before submitting a dashboard form, `validateMessageInput` checks Fluxer's exact limits and returns structured `{ path, code, message }` issues without throwing:
 
 ```ts
 import {

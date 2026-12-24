@@ -58,15 +58,22 @@ export type FormatHelpers = Readonly<{
     /**
      * Wrap text in a fenced Markdown code block whose opening and closing backtick fence is strictly longer than any
      * backtick run inside the text (at least three backticks).
+     * Text over 1,000 lines becomes several blocks, because Fluxer shows a longer one as plain text with working mentions.
      * Pass an optional language tag without backticks or line breaks.
      * Throws HelperError for non-string text or an invalid language tag
      */
     codeBlock: (value: string, language?: string) => string
     /**
-     * Wrap text in an inline Markdown code span using a backtick delimiter longer than any backtick run inside the text,
-     * adding single-space padding when needed so leading or trailing backticks and spaces stay intact.
-     * Text ending in a backslash gets at least two backticks, and backslashes directly before a backtick are doubled,
-     * because Fluxer would read either as an escape
+     * Wrap text in an inline Markdown code span that shows it exactly as it is, including backticks, backslashes and
+     * spaces, so nothing in it formats, links or mentions.
+     * Text with one backtick between other characters gets two backticks around it, and any other backtick is escaped,
+     * because Fluxer reads three or more backticks in a row as a code block.
+     *
+     * Three kinds of text have no exact form in Fluxer: Each line break becomes a space, because a span ends with its line.
+     * Text that takes more than 4,096 UTF-8 bytes becomes several spans with a space between them.
+     * Text without a visible character, such as an empty string, shows two plain backticks around it.
+     * Form feeds and U+202E are left out, as Fluxer removes them from messages.
+     * Keep bold, italic and other marks away from the span, because Fluxer lets `**` or a similar mark inside the code end them.
      * Throws HelperError for non-string input
      */
     inlineCode: (value: string) => string
@@ -349,7 +356,8 @@ export const colors: ColorHelpers = /* @__PURE__ */ Object.freeze({
 
 /**
  * Split long text into length-bounded pieces without losing its contents, or truncate it to a length with a marker. Each lone surrogate becomes U+FFFD first.
- * The caller chooses the length limit, how to send the result and any Markdown handling.
+ * The caller chooses the length limit and how to send the result.
+ * Pass keepCodeBlocks to split for Markdown, so code blocks that are cut close and open again. Truncate does not repair Markdown.
  * The maxLength option of split and truncate counts UTF-16 code units, and cuts fall between visible characters, so a result can be shorter. Only split cuts inside a single character, and only one longer than maxLength. Truncate returns the suffix alone when its first character does not fit before the suffix.
  * The split and truncate methods return their result directly, without sending it.
  * Invalid text or options throw HelperError, and such a throw inside Effect code becomes a defect
