@@ -23,10 +23,10 @@ const logGroups = areas.map((area) => ({ area, id: `log-${area.toLowerCase()}`, 
 const totalEntries = codes.errors.length + codes.reasons.length + codes.logs.length
 
 const kindPills = [
-    { value: "", label: "All" },
-    { value: "error", label: "Error Codes" },
-    { value: "reason", label: "Operation Reasons" },
-    { value: "log", label: "Log Codes" },
+    { value: "", label: "All", count: totalEntries },
+    { value: "error", label: "Error Codes", count: codes.errors.length },
+    { value: "reason", label: "Operation Reasons", count: codes.reasons.length },
+    { value: "log", label: "Log Codes", count: codes.logs.length },
 ]
 
 const textOf = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ").toLowerCase()
@@ -46,47 +46,37 @@ const toc: TocItem[] = [
     section="codes"
     current={codesUrl}
     toc={toc}
+    shape="tool"
     crumbs={[{ title: "Reference", href: referenceUrl }]}
 >
     <div class="ref codes-page">
-        <div class="ref-prose ref-summary">
+        <noscript><style is:inline>form.codes-tools[data-codes-tools] { display: none; }</style></noscript>
+        <form class="codes-tools tool" role="search" aria-label="Search or Match a Log" data-codes-tools data-pagefind-ignore>
+            <label class="tool-field">
+                <span class="sr-only">Find a Code or Paste a Log</span>
+                <svg class="tool-lens" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
+                <textarea name="q" rows="1" autocomplete="off" spellcheck="false" placeholder="Type a keyword or paste a log line" data-codes-query></textarea>
+            </label>
+            <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
+            <div class="tool-row">
+                <div class="tool-pills" role="group" aria-label="Filter by Section" data-codes-pills>
+                    {
+                        kindPills.map((pill) => (
+                            <button class="tool-pill" type="button" data-codes-kind-pick={pill.value} aria-pressed={pill.value === "" ? "true" : "false"}>
+                                {pill.label} <span class="tool-count" data-codes-count>{pill.count}</span>
+                            </button>
+                        ))
+                    }
+                </div>
+                <p class="codes-status tool-status" role="status" aria-live="polite" data-codes-status>All {totalEntries} entries</p>
+                <button class="tool-reset" type="button" data-codes-reset data-inactive aria-hidden="true" inert>Reset</button>
+            </div>
+        </form>
+
+        <div class="ref-prose ref-summary" data-codes-words>
             <p>Every SDK error and log record has a stable <code>code</code>. Type a keyword or paste a log line, JSON record or stack trace below to highlight the matching entries, or search by prefix such as <code>guild</code> for <code>guild.notFound</code></p>
             <p>A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>
         </div>
-
-        <noscript><style is:inline>form.codes-tools[data-codes-tools] { display: none; }</style></noscript>
-        <form class="codes-tools" role="search" aria-label="Search or Match a Log" data-codes-tools data-pagefind-ignore>
-            <label class="codes-field">
-                <span class="codes-label">Find a Code or Paste a Log</span>
-                <textarea
-                    name="q"
-                    rows="2"
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder="Type a keyword or paste a log line, JSON record or stack trace (such as guild.rejected)"
-                    data-codes-query
-                ></textarea>
-            </label>
-            <div class="codes-pills" role="group" aria-label="Filter by Section" data-codes-pills>
-                {
-                    kindPills.map((pill) => (
-                        <button
-                            class="codes-pill"
-                            type="button"
-                            data-codes-kind-pick={pill.value}
-                            aria-pressed={pill.value === "" ? "true" : "false"}
-                        >
-                            {pill.label}
-                        </button>
-                    ))
-                }
-            </div>
-            <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
-            <div class="codes-status-row">
-                <p class="codes-status" role="status" aria-live="polite" data-codes-status>All {totalEntries} entries</p>
-                <button class="codes-reset" type="button" data-codes-reset data-inactive aria-hidden="true" inert>Reset</button>
-            </div>
-        </form>
 
         <section class="ref-group" data-code-section="error">
             <Heading level={2} id="error-codes">Error Codes</Heading>
@@ -176,6 +166,7 @@ const toc: TocItem[] = [
                             >
                                 <dt class="entry-term">
                                     <Code text={reason.reason} />
+                                    <a class="entry-mark" href={`#${entryId}`} aria-label={`Link to ${reason.reason}`} data-pagefind-ignore>#</a>
                                 </dt>
                                 <dd class="entry-part">
                                     {" "}
@@ -235,7 +226,7 @@ const toc: TocItem[] = [
             }
         </section>
 
-        <p class="codes-empty" hidden data-codes-empty>No code matches. Try a keyword such as timeout, or paste a log line or JSON record</p>
+        <p class="codes-empty tool-empty" hidden data-codes-empty>No code matches. Try a keyword such as timeout, or paste a log line or JSON record</p>
     </div>
 </Docs>
 
@@ -247,6 +238,7 @@ const toc: TocItem[] = [
         type CodeEntryKind,
         type CodeEntryMeta,
     } from "../../lib/codes-matcher"
+    import { settle } from "../../lib/docs-settle"
 
     const tools = document.querySelector<HTMLFormElement>("[data-codes-tools]")
     const query = document.querySelector<HTMLTextAreaElement>("[data-codes-query]")
@@ -255,6 +247,7 @@ const toc: TocItem[] = [
     const status = document.querySelector<HTMLElement>("[data-codes-status]")
     const reset = document.querySelector<HTMLButtonElement>("[data-codes-reset]")
     const empty = document.querySelector<HTMLElement>("[data-codes-empty]")
+    const words = document.querySelector<HTMLElement>("[data-codes-words]")
     const sections = [...document.querySelectorAll<HTMLElement>("[data-code-section]")]
     const subgroups = [...document.querySelectorAll<HTMLElement>("[data-code-subgroup]")]
 
@@ -301,10 +294,18 @@ const toc: TocItem[] = [
 
         const apply = (sync = true) => {
             const plan = evaluateCodeQuery(query.value, entries, activeKind)
+            const filtering = Boolean(query.value.trim() || activeKind)
+            // What each section filter would show for this search, on the filter itself
+            const found = activeKind ? evaluateCodeQuery(query.value, entries, "").visibleIds : plan.visibleIds
+            for (const pill of kindPills) {
+                const kind = pill.dataset.codesKindPick ?? ""
+                const count = kind ? entries.filter((entry) => entry.kind === kind && found.has(entry.id)).length : found.size
+                pill.querySelector("[data-codes-count]")!.textContent = String(count)
+                pill.toggleAttribute("data-none", count === 0)
+            }
             let shown = 0
             for (const element of entryNodes) {
                 const visible = plan.visibleIds.has(element.id)
-                element.hidden = !visible
                 element.toggleAttribute("data-codes-matched", plan.highlightedIds.has(element.id))
                 const matchedValues = plan.highlightedValues.get(element.id)
                 for (const badge of element.querySelectorAll<HTMLElement>("[data-code-value]")) {
@@ -314,12 +315,12 @@ const toc: TocItem[] = [
                 if (visible) shown++
             }
 
-            for (const subgroup of subgroups) {
-                subgroup.hidden = !subgroup.querySelector("[data-code-entry]:not([hidden])")
-            }
-            for (const section of sections) {
-                section.hidden = !section.querySelector("[data-code-entry]:not([hidden])")
-            }
+            settle(entryNodes, () => {
+                for (const element of entryNodes) element.hidden = !plan.visibleIds.has(element.id)
+                for (const group of [...subgroups, ...sections]) group.hidden = !group.querySelector("[data-code-entry]:not([hidden])")
+                if (words) words.hidden = filtering
+                empty.hidden = shown > 0
+            })
 
             hitsBox.replaceChildren()
             const visibleHits = plan.hits.filter((hit) => plan.visibleIds.has(hit.entryId))
@@ -341,7 +342,6 @@ const toc: TocItem[] = [
                 hitsBox.hidden = true
             }
 
-            const filtering = Boolean(query.value.trim() || activeKind)
             if (!filtering) {
                 status.textContent = `All ${entries.length} entries`
             } else if (plan.mode === "extracted" && visibleHits.length > 0 && shown > 0) {
@@ -355,7 +355,6 @@ const toc: TocItem[] = [
             reset.inert = !filtering
             if (filtering) reset.removeAttribute("aria-hidden")
             else reset.setAttribute("aria-hidden", "true")
-            empty.hidden = shown > 0
             syncPills()
             if (sync) syncHistory()
         }
@@ -390,118 +389,15 @@ const toc: TocItem[] = [
         white-space: nowrap;
     }
 
-    .codes-tools {
-        display: grid;
-        gap: 14px;
-        margin: 20px 0 24px;
-    }
-
-    .codes-field {
-        display: grid;
-        gap: 7px;
-        min-width: 0;
-    }
-
-    .codes-label {
-        font-size: var(--type-small);
-        font-weight: var(--weight-semibold);
-        color: var(--ink-muted);
-    }
-
-    .codes-tools textarea {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 68px;
-        max-height: 220px;
-        padding: 10px 14px;
-        font-family: var(--font-mono);
-        font-size: var(--type-small);
-        line-height: 1.55;
-        color: var(--ink-high);
-        background: var(--well);
-        background-clip: padding-box;
-        border: 1px solid var(--hair-strong);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
-        box-shadow: var(--well-shade);
-        field-sizing: content;
-        resize: vertical;
-        transition:
-            border-color var(--speed-fast) var(--ease-out),
-            box-shadow var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out);
-    }
-
-    .codes-tools textarea:hover {
-        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
-        box-shadow: var(--well-shade);
-    }
-
-    .codes-tools textarea:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-
-    .codes-tools textarea::placeholder {
-        font-family: var(--font-sans);
-        color: var(--ink-faint);
-    }
-
-    .codes-pills {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .codes-pill {
-        min-height: 44px;
-        padding: 0 14px;
-        font: inherit;
-        font-size: var(--type-small);
-        font-weight: var(--weight-medium);
-        color: var(--ink-muted);
-        background: var(--well);
-        background-clip: padding-box;
-        border: 1px solid var(--hair-strong);
-        border-radius: var(--corner-round);
-        box-shadow: var(--well-shade);
-        cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out),
-            box-shadow var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
-    }
-
-    .codes-pill:hover {
-        color: var(--ink-high);
-        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
-        box-shadow: var(--well-shade);
-    }
-
-    .codes-pill[aria-pressed="true"] {
-        color: var(--ink-high);
-        background: color-mix(in srgb, var(--accent) 18%, var(--well));
-        border-color: color-mix(in srgb, var(--accent) 60%, var(--hair-strong));
-        box-shadow: none;
-    }
-
-    .codes-pill:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-
     .codes-hits {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 8px;
-    }
-
-    .codes-hits:not([hidden]) {
-        padding-top: 12px;
-        border-top: 1px solid var(--hair);
+        max-height: 148px;
+        padding: 2px;
+        overflow-y: auto;
+        scrollbar-width: thin;
     }
 
     .codes-hits[hidden] {
@@ -509,125 +405,41 @@ const toc: TocItem[] = [
     }
 
     .codes-hits :global(.codes-hits-label) {
+        padding-left: 4px;
         font-size: var(--type-small);
         font-weight: var(--weight-semibold);
         color: var(--ink-muted);
     }
 
     .codes-hits :global(.codes-hit) {
-        position: relative;
         display: inline-flex;
         align-items: center;
-        box-sizing: border-box;
         max-width: 100%;
-        min-height: 36px;
-        padding: 6px 12px;
+        min-height: 44px;
+        padding: 6px 14px;
         font-family: var(--font-mono);
         font-size: var(--type-small);
         line-height: 1.4;
         color: var(--ink-high);
         text-decoration: none;
         overflow-wrap: anywhere;
-        background: color-mix(in srgb, var(--accent) 16%, var(--well));
-        border: 1px solid color-mix(in srgb, var(--accent) 52%, var(--hair-strong));
-        border-radius: var(--corner-small);
+        background: color-mix(in srgb, var(--accent) 34%, transparent);
+        border-radius: var(--corner-medium);
         corner-shape: squircle;
         transition:
-            color var(--speed-fast) var(--ease-out),
             background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out),
             scale var(--speed-fast) var(--ease-spring);
     }
 
-    .codes-hits :global(.codes-hit::after) {
-        content: "";
-        position: absolute;
-        inset: -4px 0;
-    }
-
-    .codes-hits :global(.codes-hit:hover),
-    .codes-hits :global(.codes-hit:focus-visible) {
-        color: var(--accent-bright);
-        background: color-mix(in srgb, var(--accent) 24%, var(--well));
-        border-color: color-mix(in srgb, var(--accent) 76%, var(--hair-strong));
-    }
-
-    .codes-status-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px 14px;
-        min-height: 36px;
-    }
-
-    .codes-page .codes-status {
-        margin: 0;
-        font-size: var(--type-small);
-        color: var(--ink-muted);
-        font-variant-numeric: tabular-nums;
-    }
-
-    .codes-reset {
-        position: relative;
-        min-height: 36px;
-        padding: 0 12px;
-        font: inherit;
-        font-size: var(--type-small);
-        font-weight: var(--weight-medium);
-        color: var(--ink-soft);
-        background: var(--well);
-        background-clip: padding-box;
-        border: 1px solid var(--hair-strong);
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        box-shadow: var(--well-shade);
-        cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
-    }
-
-    .codes-reset::after {
-        content: "";
-        position: absolute;
-        inset: -4px 0;
-    }
-
-    .codes-reset[data-inactive] {
-        visibility: hidden;
-        pointer-events: none;
-    }
-
-    .codes-reset:hover {
+    .codes-hits :global(.codes-hit:is(:hover, :focus-visible)) {
         color: var(--ink-high);
-        background: color-mix(in srgb, var(--accent) 12%, var(--well));
-        border-color: color-mix(in srgb, var(--accent) 42%, var(--hair-strong));
+        background: color-mix(in srgb, var(--accent) 56%, transparent);
     }
 
-    .codes-reset:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-
-    .codes-page .ref-group > :global(h2.ref-heading:first-child) {
-        margin-top: 20px;
-    }
-
-    .codes-page .ref-group:not([hidden]) ~ .ref-group:not([hidden]) > :global(h2.ref-heading:first-child) {
-        margin-top: 56px;
-    }
-
-    .codes-page .codes-empty {
-        margin: 36px 0 0;
-        font-size: var(--type-body);
-        color: var(--ink-muted);
-    }
-
-    .codes-page .codes-empty[hidden],
     .codes-page [data-code-section][hidden],
     .codes-page [data-code-subgroup][hidden],
+    .codes-page [data-codes-words][hidden],
+    .codes-page .codes-empty[hidden],
     .codes-page .entry[hidden] {
         display: none;
     }
@@ -636,10 +448,15 @@ const toc: TocItem[] = [
         border-top: 0;
     }
 
-    .codes-page .entry[data-codes-matched] {
-        margin-left: -16px;
-        padding-left: 13px;
-        border-left: 3px solid var(--accent);
+    /* An entry found in a pasted log stands in the light a linked one has */
+    .codes-page .entry[data-codes-matched]::before {
+        content: "";
+        position: absolute;
+        inset: 8px -18px 8px -22px;
+        z-index: -1;
+        background: linear-gradient(90deg, var(--accent) 0 4px, color-mix(in srgb, var(--accent) 14%, transparent) 4px, transparent 78%);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
     }
 
     .codes-value[data-code-value-matched] :global(code) {
@@ -648,17 +465,13 @@ const toc: TocItem[] = [
         box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
     }
 
-    html[data-still] .codes-tools textarea,
-    html[data-still] .codes-pill,
-    html[data-still] .codes-hits :global(.codes-hit),
-    html[data-still] .codes-reset {
+    html[data-still] .codes-hits :global(.codes-hit) {
         transition: none;
     }
 
     @container article (max-width: 639.98px) {
-        .codes-page .entry[data-codes-matched] {
-            margin-left: -10px;
-            padding-left: 7px;
+        .codes-page .entry[data-codes-matched]::before {
+            inset-inline: -12px;
         }
     }
 </style>

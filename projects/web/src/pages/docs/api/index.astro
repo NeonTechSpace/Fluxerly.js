@@ -1,12 +1,13 @@
 ---
 import { getEntry } from "astro:content"
 import { ArrowRightIcon } from "../../../lib/icons-ssr"
-import { iconSrc, type IconName } from "../../../lib/art"
+import { entryObject } from "../../../lib/docs-openings"
 // The reference landing: the public entry points, then the task index and the code catalogue. An entry point's import
 // path shows once, in its summary when the summary names it
 import "../../../styles/reference.css"
 import Docs from "../../../layouts/Docs.astro"
 import Code from "../../../components/docs/Code.astro"
+import PaintedObject from "../../../components/docs/PaintedObject.astro"
 import Heading from "../../../components/docs/reference/Heading.astro"
 import Md from "../../../components/docs/reference/Md.astro"
 import { isExcludedFromSearch } from "../../../lib/index-policy.mjs"
@@ -24,31 +25,15 @@ const toc: TocItem[] = [
     { depth: 2, text: "Fluxer Endpoints", id: "endpoints" },
     { depth: 2, text: "Error and Log Codes", id: "codes" },
 ]
-
-const entryIcons: Record<string, IconName> = {
-    "js-ts": "sdk-package",
-    effect: "effect-plug",
-    testing: "testing-flask",
-    "effect-testing": "testing-flask",
-    core: "toolbox",
-    edge: "deploy-balloon",
-    preflight: "guard-shield",
-    panels: "messages-plane",
-    bulk: "data-database",
-    health: "support-lifebuoy",
-    otel: "logs-scroll",
-}
 ---
 
 <Docs title="API Reference" description="Every method and type of the SDK, by entry point" section="reference" current={referenceUrl} toc={toc}>
     <div class="ref">
         {
             model.entries.map((entry) => (
-                <section class="ref-group">
-                    <div class="ref-entry-head">
-                        <img src={iconSrc(entryIcons[entry.key] ?? "api-book", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
-                        <Heading level={2} id={entry.key}>{entry.title}</Heading>
-                    </div>
+                <section class="ref-entry">
+                    <Heading level={2} id={entry.key}>{entry.title}</Heading>
+                    <PaintedObject class="ref-entry-object" name={entryObject(entry.key)} />
                     {!entry.doc.summary?.includes(entry.importPath) && (
                         <p class="ref-import">
                             Import from <Code text={entry.importPath} />

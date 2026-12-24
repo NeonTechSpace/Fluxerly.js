@@ -152,6 +152,7 @@
             // The bead travels from the page the reader came from, and the lit line grows or shrinks with it
             const origin = record && samePart && record.bead && record.bead !== location.pathname ? courseLinks(part).find((link) => link.pathname === record.bead) : undefined
             const bead = part.querySelector("[data-bead]")
+            const plate = part.querySelector("[data-bead-plate]")
             const signal = part.querySelector("[data-signal]")
             if (!moving || !origin || !row || !bead || !signal) return
             const course = bead.offsetParent
@@ -159,12 +160,16 @@
             if (!start || !course) return
             const shift = middleIn(start, course) - middleIn(row, course)
             const length = signal.offsetHeight
-            bead.style.translate = `0 ${shift}px`
+            const place = (to) => {
+                bead.style.translate = to
+                if (plate) plate.style.translate = to
+            }
+            place(`0 ${shift}px`)
             if (length > 2) signal.style.scale = `1 ${Math.max(0, (length + shift) / length)}`
             part.dataset.travel = "from"
             const travel = () => {
                 part.dataset.travel = "go"
-                bead.style.translate = ""
+                place("")
                 signal.style.scale = ""
                 bead.addEventListener("transitionend", () => delete part.dataset.travel, { once: true })
                 // A travel that never runs, such as in a hidden tab, still lands

@@ -1,6 +1,6 @@
 // The docs' small behaviors: the package manager and code language choices, copy buttons, the menu on narrow
-// screens, the switch between guides and reference, the outline's current heading and its smooth scrolling,
-// and the sidebar's reach above the footer. How the course carries over from page to page lives in
+// screens, the switch between guides and reference, the light under the pointer, the outline with its gliding mark, its
+// filter and its smooth scrolling, and the sidebar's reach above the footer. How the course carries over from page to page lives in
 // CourseState, which has to run before the first frame
 import { reportCopyFailed } from "./copy-failed"
 import { getExperience, subscribeExperience } from "./experience"
@@ -180,6 +180,22 @@ document.addEventListener("click", (event) => {
     })()
 })
 
+// Every signature of the reference can be copied. Its button is made here, as it would add a third to the largest pages' HTML
+const copyMarks =
+    '<svg class="icon-copy" width="17" height="17" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"/></svg><svg class="icon-done" width="17" height="17" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"/></svg>'
+for (const signature of document.querySelectorAll<HTMLElement>(".ref-sig")) {
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "copy-button"
+    button.dataset.copySignature = ""
+    button.setAttribute("aria-label", "Copy Signature")
+    button.innerHTML = copyMarks
+    const status = document.createElement("span")
+    status.className = "sr-only"
+    status.setAttribute("aria-live", "polite")
+    signature.append(button, status)
+}
+
 const copyResets = new WeakMap<HTMLElement, number>()
 
 function showCopied(copy: HTMLElement) {
@@ -249,6 +265,13 @@ document.addEventListener("click", (event) => {
             }
             showCopied(copyMarkdown)
         })()
+        return
+    }
+    const signature = target.closest<HTMLElement>("[data-copy-signature]")
+    if (signature) {
+        // The type is there at two widths, and what is drawn is what is copied
+        const text = signature.parentElement?.querySelector<HTMLElement>("code")?.innerText ?? ""
+        navigator.clipboard.writeText(text.replaceAll("\u200b", "").trim()).then(() => showCopied(signature), reportCopyFailed)
         return
     }
     const copy = target.closest<HTMLElement>("[data-copy]")
@@ -365,36 +388,104 @@ document.addEventListener("click", (event) => {
     }
 })
 
+// The light under the pointer: One plate in the course and one in the outline glides from row to row. It takes its first row without
+// a glide, so it never flies in from the row the pointer left a while ago. Touch has no pointer to follow
+function glide(container: HTMLElement, rows: string) {
+    const plate = document.createElement("span")
+    plate.className = "glide"
+    plate.setAttribute("aria-hidden", "true")
+    container.append(plate)
+    container.addEventListener("pointerover", (event) => {
+        const row = event.pointerType === "mouse" ? (event.target as Element).closest<HTMLElement>(rows) : null
+        if (!row) return
+        let top = 0
+        for (let node: HTMLElement | null = row; node && node !== container; node = node.offsetParent as HTMLElement | null) top += node.offsetTop
+        plate.dataset.on = plate.dataset.on === undefined || still() ? "placed" : "moving"
+        plate.style.transform = `translateY(${top}px)`
+        plate.style.height = `${row.offsetHeight}px`
+    })
+    container.addEventListener("pointerleave", () => delete plate.dataset.on)
+}
+for (const course of document.querySelectorAll<HTMLElement>(".course")) glide(course, ".station-head, .course-list a")
+
+// Every section of a guide can be linked to: its heading gets the mark that the reference's headings carry in their HTML
+for (const heading of document.querySelectorAll<HTMLElement>(".docs-prose > :is(h2, h3)[id]")) {
+    if (heading.querySelector(".ref-mark, .head-mark")) continue
+    const mark = document.createElement("a")
+    mark.className = "head-mark"
+    mark.href = `#${heading.id}`
+    mark.setAttribute("aria-label", "Link to this section")
+    mark.textContent = "#"
+    heading.append(mark)
+}
+
 // The outline marks the last heading that has passed under the header. At the bottom of the page the last heading is
-// current, even when it cannot reach the header. The outline scrolls on its own and keeps its current entry in view,
-// unless the pointer is over it, when the reader is scrolling it themselves. The mark is checked again as a page is
-// revealed, so a page opened at a heading or arriving from a prerender is right in its first frame
+// current, even when it cannot reach the header. The mark glides to it, and the line above it is what has been read. The
+// outline scrolls on its own and keeps its current entry in view, unless the pointer is over it, when the reader is
+// scrolling it themselves. Where the headings are is measured when the page is laid out anew, never while it scrolls
 const outline = document.querySelector<HTMLElement>("[data-outline-root]")
-const outlineEntries = [...document.querySelectorAll<HTMLAnchorElement>("[data-outline-link]")]
-    .map((link) => ({ link, heading: document.getElementById(decodeURIComponent(link.hash.slice(1))) }))
-    .filter((entry): entry is { link: HTMLAnchorElement; heading: HTMLElement } => entry.heading !== null)
+const outlineList = document.querySelector<HTMLElement>("[data-outline]")
+interface Entry {
+    readonly link: HTMLAnchorElement
+    readonly heading: HTMLElement
+    // Where the heading starts on the page, in the window's pixels
+    top: number
+    // Where the entry stands in the outline's list, in the list's own pixels
+    row: number
+    height: number
+}
+const entriesOf = (selector: string) =>
+    [...document.querySelectorAll<HTMLAnchorElement>(selector)].flatMap((link): Entry[] => {
+        const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)))
+        return heading ? [{ link, heading, top: 0, row: 0, height: 0 }] : []
+    })
+const outlineEntries = entriesOf("[data-outline-link]")
 const fold = document.querySelector<HTMLDetailsElement>(".toc-fold")
-const foldEntries = [...document.querySelectorAll<HTMLAnchorElement>("[data-fold-link]")]
-    .map((link) => ({ link, heading: document.getElementById(decodeURIComponent(link.hash.slice(1))) }))
-    .filter((entry): entry is { link: HTMLAnchorElement; heading: HTMLElement } => entry.heading !== null)
-// The footer passes over the floating sidebar and outline. Where it does, they end above it, so a focused link in
-// them is never out of sight under it
+const foldEntries = entriesOf("[data-fold-link]")
+const foldNow = document.querySelector<HTMLElement>("[data-toc-now]")
+// The footer passes over the fixed course. Where it does, the course ends above it, so a focused link in it is never out of
+// sight under the footer
 const footer = document.querySelector<HTMLElement>(".site-footer")
-const floating = [side, outline].filter((panel): panel is HTMLElement => panel !== null)
+let footerTop = Number.POSITIVE_INFINITY
 let footerCut = 0
 function cutAboveFooter() {
-    if (!footer) return
-    const cut = Math.max(0, Math.round((window.innerHeight - footer.getBoundingClientRect().top) / pageZoom()))
+    if (!side) return
+    const cut = Math.max(0, Math.round((window.scrollY + window.innerHeight - footerTop) / pageZoom()))
     if (cut === footerCut) return
     footerCut = cut
-    for (const panel of floating) panel.style.setProperty("--footer-cut", `${cut}px`)
+    side.style.setProperty("--footer-cut", `${cut}px`)
 }
 {
     let frame = 0
-    let shown: HTMLAnchorElement | undefined
+    let shown: Entry | undefined
     let visible = outlineEntries
     let held = false
+    let pageEnd = 0
+    const read = document.createElement("span")
+    const at = document.createElement("span")
+    read.className = "toc-read"
+    at.className = "toc-mark"
+    if (outlineList && outlineEntries.length) {
+        outlineList.append(read, at)
+        glide(outlineList, "a")
+    }
+
     const schedule = () => (frame ||= requestAnimationFrame(update))
+    const rowsOnScreen = () => outline?.checkVisibility() ?? false
+    const measure = () => {
+        const scrolled = window.scrollY
+        for (const entry of outlineEntries) entry.top = entry.heading.getBoundingClientRect().top + scrolled
+        footerTop = footer ? footer.getBoundingClientRect().top + scrolled : Number.POSITIVE_INFINITY
+        pageEnd = root.scrollHeight - window.innerHeight
+        measureRows()
+    }
+    const measureRows = () => {
+        if (!rowsOnScreen()) return
+        for (const entry of outlineEntries) {
+            entry.row = (entry.link.parentElement?.offsetTop ?? 0) + entry.link.offsetTop - (entry.link.offsetParent === entry.link.parentElement ? 0 : (entry.link.parentElement?.offsetTop ?? 0))
+            entry.height = entry.link.offsetHeight
+        }
+    }
     // A section hidden by a filter, such as an area of the endpoint map or codes page, takes both its desktop and
     // mobile outline entries with it. When zero entries remain, hide the entire On This Page wrapper cleanly
     const refresh = () => {
@@ -423,40 +514,47 @@ function cutAboveFooter() {
             }
         }
     }
+    const placeMark = () => {
+        if (!shown || !outlineList || !rowsOnScreen()) return
+        // The mark's own box is 100 px tall, so its scale is its height in hundredths
+        at.style.transform = `translateY(${shown.row + 5}px) scaleY(${Math.max(0, shown.height - 10) / 100})`
+        read.style.transform = `scaleY(${(shown.row + 5) / Math.max(1, outlineList.offsetHeight)})`
+    }
     const mark = () => {
         if (!visible.length) return
-        const page = document.scrollingElement ?? root
+        const line = window.scrollY + 140
         let current = visible[0]!
-        if (page.scrollTop > 0 && page.scrollTop + page.clientHeight >= page.scrollHeight - 2) {
+        if (window.scrollY > 0 && window.scrollY >= pageEnd - 2) {
             current = visible.at(-1)!
         } else {
             let low = 0
             let high = visible.length - 1
-            let found = 0
             while (low <= high) {
                 const mid = (low + high) >> 1
-                if (visible[mid]!.heading.getBoundingClientRect().top < 140) {
-                    found = mid
+                if (visible[mid]!.top < line) {
+                    current = visible[mid]!
                     low = mid + 1
                 } else {
                     high = mid - 1
                 }
             }
-            current = visible[found]!
         }
-        if (current.link === shown) return
-        const link = (shown = current.link)
+        // The dock names the section on screen, once the reader is past the page's opening
+        if (foldNow) {
+            const name = window.scrollY + 140 >= visible[0]!.top ? (current.link.querySelector(".sr-only") ? `${current.link.querySelector(".sr-only")!.textContent}${current.link.lastChild?.textContent ?? ""}` : (current.link.textContent ?? "")) : ""
+            if (foldNow.textContent !== name) foldNow.textContent = name
+        }
+        if (current === shown) return
+        shown = current
         for (const entry of outlineEntries) {
-            if (entry.link === link) entry.link.setAttribute("aria-current", "location")
+            if (entry === current) entry.link.setAttribute("aria-current", "location")
             else entry.link.removeAttribute("aria-current")
         }
-        // In the outline's own pixels, clear of its top and bottom padding
+        placeMark()
         if (!outline || held || outline.scrollHeight <= outline.clientHeight) return
-        let top = 0
-        for (let node: HTMLElement | null = link; node && node !== outline; node = node.offsetParent as HTMLElement | null) top += node.offsetTop
-        top -= outline.scrollTop
-        const bottom = top + link.offsetHeight
-        const shift = top < 56 ? top - 56 : bottom > outline.clientHeight - 48 ? bottom - outline.clientHeight + 48 : 0
+        const top = current.row + (outlineList?.offsetTop ?? 0) - outline.scrollTop
+        const bottom = top + current.height
+        const shift = top < 72 ? top - 72 : bottom > outline.clientHeight - 72 ? bottom - outline.clientHeight + 72 : 0
         if (shift) outline.scrollTo({ top: outline.scrollTop + shift, behavior: still() ? "instant" : "smooth" })
     }
     const update = () => {
@@ -464,30 +562,77 @@ function cutAboveFooter() {
         cutAboveFooter()
         mark()
     }
+    const relaid = () => {
+        measure()
+        update()
+        placeMark()
+    }
     window.addEventListener("scroll", schedule, { passive: true })
     window.addEventListener(
         "resize",
         () => {
             refreshZoom()
-            schedule()
+            relaid()
         },
         { passive: true },
     )
     window.addEventListener("pagereveal", () => {
         refreshZoom()
         refresh()
-        update()
+        relaid()
     })
+    // Code that opens, a fold or a filter moves every heading below it
+    const room = document.querySelector(".docs-room")
+    if (room) new ResizeObserver(relaid).observe(room)
     if (outline) {
         outline.addEventListener("pointerenter", () => (held = true))
         outline.addEventListener("pointerleave", () => (held = false))
+        // The mark takes its first place without a glide
+        requestAnimationFrame(() => requestAnimationFrame(() => (outline.dataset.placed = "")))
     }
     if (outlineEntries.length || foldEntries.length) {
         new MutationObserver(() => {
             refresh()
-            schedule()
+            relaid()
         }).observe(document.querySelector("main") ?? document.body, { subtree: true, attributeFilter: ["hidden"] })
         refresh()
     }
-    update()
+    relaid()
+
+    // A long outline narrows to the names that hold what was typed. Enter goes to the first of them and Escape brings all back
+    const filter = document.querySelector<HTMLInputElement>("[data-toc-filter]")
+    if (filter) {
+        const narrow = () => {
+            const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean)
+            for (const { link } of outlineEntries) link.closest("li")?.toggleAttribute("data-filtered", !words.every((word) => (link.textContent ?? "").toLowerCase().includes(word)))
+            measureRows()
+            const gone = shown?.link.closest("li")?.hasAttribute("data-filtered") ?? false
+            at.hidden = read.hidden = gone || words.length > 0
+            if (!at.hidden) placeMark()
+        }
+        filter.addEventListener("input", narrow)
+        filter.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault()
+                if (filter.value.trim()) outlineEntries.find(({ link }) => link.checkVisibility())?.link.click()
+            } else if (event.key === "Escape" && filter.value) {
+                event.preventDefault()
+                filter.value = ""
+                narrow()
+            }
+        })
+    }
+}
+
+// The dock's list closes on a press elsewhere or Escape, like any menu
+if (fold) {
+    document.addEventListener("click", (event) => {
+        if (fold.open && !fold.contains(event.target as Node)) fold.open = false
+    })
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || !fold.open) return
+        event.preventDefault()
+        fold.open = false
+        fold.querySelector("summary")?.focus()
+    })
 }

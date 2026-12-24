@@ -34,12 +34,14 @@ const fallbackText = (route: EndpointRoute) =>
     route.note ?? (route.fallback === "typedCall" && restCall ? `Use ${restCall.name}` : `Use ${rest.name}`)
 
 const kindPills = [
-    { value: "", label: "All" },
-    { value: "method", label: "Method" },
-    ...(counts.typedCall > 0 || restCall ? [{ value: "typedCall", label: "Typed Call" }] : []),
-    ...(counts.rest > 0 ? [{ value: "rest", label: "Raw Request" }] : []),
-    ...(counts.ownerOnly > 0 ? [{ value: "ownerOnly", label: "Owner Only" }] : []),
+    { value: "", label: "All", count: counts.routes },
+    { value: "method", label: "Method", count: counts.withMethod },
+    ...(counts.typedCall > 0 || restCall ? [{ value: "typedCall", label: "Typed Call", count: counts.typedCall }] : []),
+    ...(counts.rest > 0 ? [{ value: "rest", label: "Raw Request", count: counts.rest }] : []),
+    ...(counts.ownerOnly > 0 ? [{ value: "ownerOnly", label: "Owner Only", count: counts.ownerOnly }] : []),
 ]
+// The map's coverage drawn as one line, each part as long as its share of the routes
+const shares = kindPills.slice(1).filter((pill) => pill.count > 0)
 
 // What the search reads for a row: the route, its summary and the names a reader may know it by
 const searchText = (route: EndpointRoute) =>
@@ -60,6 +62,7 @@ const searchText = (route: EndpointRoute) =>
     section="reference"
     current={endpointsUrl}
     toc={toc}
+    shape="tool"
     crumbs={[{ title: "Reference", href: referenceUrl }]}
 >
     <div class="ref ep">
@@ -90,40 +93,41 @@ const searchText = (route: EndpointRoute) =>
                 )
             })}
         </p>
-        <p class="ep-note">The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through <code>client.rest.call</code> or <code>client.rest.request</code> and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them. <a href="/raw/#rest-call">See a typed REST call</a></p>
+        <div class="ep-share" aria-hidden="true">
+            {shares.map((share) => <span data-kind={share.value} style={`flex-grow: ${share.count}`} />)}
+        </div>
 
         <noscript><style is:inline>form.ep-tools[data-ep-tools] { display: none; }</style></noscript>
-        <form class="ep-tools" role="search" aria-label="Filter Routes" data-ep-tools data-pagefind-ignore>
-            <label class="ep-field ep-find">
-                <span class="ep-label">Find a Route</span>
-                <input type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Such as /channels/123/messages or ban" data-ep-query />
-            </label>
-            <label class="ep-field ep-pick">
-                <span class="ep-label">Area</span>
-                <select name="area" data-ep-area-pick>
-                    <option value="">All Areas</option>
-                    {areas.map((area) => <option value={area.slug}>{titleCase(area.title)}</option>)}
-                </select>
-            </label>
-            <div class="ep-pills" role="group" aria-label="Filter by Coverage" data-ep-pills>
-                {
-                    kindPills.map((pill) => (
-                        <button
-                            class="ep-pill"
-                            type="button"
-                            data-ep-kind-pick={pill.value}
-                            aria-pressed={pill.value === "" ? "true" : "false"}
-                        >
-                            {pill.label}
-                        </button>
-                    ))
-                }
+        <form class="ep-tools tool" role="search" aria-label="Filter Routes" data-ep-tools data-pagefind-ignore>
+            <div class="ep-fields">
+                <label class="tool-field ep-find">
+                    <span class="sr-only">Find a Route</span>
+                    <svg class="tool-lens" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
+                    <input type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Such as /channels/123/messages or ban" data-ep-query />
+                </label>
+                <label class="tool-field ep-pick">
+                    <span class="sr-only">Area</span>
+                    <select name="area" data-ep-area-pick>
+                        <option value="">All Areas</option>
+                        {areas.map((area) => <option value={area.slug}>{titleCase(area.title)}</option>)}
+                    </select>
+                </label>
             </div>
-            <div class="ep-status-row">
-                <p class="ep-status" role="status" aria-live="polite" data-ep-status>All {counts.routes} routes</p>
-                <button class="ep-clear" type="button" data-ep-clear data-inactive aria-hidden="true" inert>Clear Filters</button>
+            <div class="tool-row">
+                <div class="tool-pills" role="group" aria-label="Filter by Coverage" data-ep-pills>
+                    {
+                        kindPills.map((pill) => (
+                            <button class="tool-pill" type="button" data-ep-kind-pick={pill.value} aria-pressed={pill.value === "" ? "true" : "false"}>
+                                {pill.label} <span class="tool-count" data-ep-count>{pill.count}</span>
+                            </button>
+                        ))
+                    }
+                </div>
+                <p class="ep-status tool-status" role="status" aria-live="polite" data-ep-status>All {counts.routes} routes</p>
+                <button class="tool-reset" type="button" data-ep-clear data-inactive aria-hidden="true" inert>Clear Filters</button>
             </div>
         </form>
+        <p class="ep-note" data-ep-note>The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through <code>client.rest.call</code> or <code>client.rest.request</code> and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them. <a href="/raw/#rest-call">See a typed REST call</a></p>
 
         {
             areas.map((area) => (
@@ -148,6 +152,7 @@ const searchText = (route: EndpointRoute) =>
                                             <span class="ep-line">
                                                 <span class="ep-verb" data-verb={route.method.toLowerCase()}>{route.method}</span>
                                                 <Code class="ep-path" text={route.path} route />
+                                                <a class="ref-mark ep-mark" href={`#${routeId(route)}`} aria-label={`Link to ${route.method} ${route.path}`} data-pagefind-ignore>#</a>
                                             </span>
                                             {/* The gap before the docs link stays at the end of the summary's line, so a wrapped link starts flush */}
                                             <span class="ep-summary">
@@ -188,11 +193,13 @@ const searchText = (route: EndpointRoute) =>
                 </section>
             ))
         }
-        <p class="ep-empty" hidden data-ep-empty>No route matches. Try a path such as /guilds or a method such as ban</p>
+        <p class="ep-empty tool-empty" hidden data-ep-empty>No route matches. Try a path such as /guilds or a method such as ban</p>
     </div>
 </Docs>
 
 <script>
+    import { settle } from "../../../lib/docs-settle"
+
     // Filters the rows as the reader types or picks an area or coverage kind. A pasted request URL or path, such as
     // https://fluxer.com/api/v1/channels/123/messages, finds the route template it calls. The filter lives in the
     // address, so a filtered view can be shared and survives a reload
@@ -203,6 +210,7 @@ const searchText = (route: EndpointRoute) =>
     const status = document.querySelector<HTMLElement>("[data-ep-status]")
     const clear = document.querySelector<HTMLButtonElement>("[data-ep-clear]")
     const empty = document.querySelector<HTMLElement>("[data-ep-empty]")
+    const note = document.querySelector<HTMLElement>("[data-ep-note]")
     const areas = [...document.querySelectorAll<HTMLElement>("[data-ep-area]")]
 
     if (tools && query && pick && status && clear && empty) {
@@ -265,23 +273,32 @@ const searchText = (route: EndpointRoute) =>
             // A whole path, such as a pasted request URL, shows the route it calls. One still being typed shows every
             // route it could become
             const exact = !!route && !route.below && rows.some((item) => fits(route, item, true))
-            let shown = 0
-            for (const item of rows) {
-                const inArea = !area || item.area.dataset.epArea === area
-                const inKind = !activeKind || item.kind === activeKind
-                const matches = route ? fits(route, item, exact) : terms.every((term) => item.text.includes(term))
-                item.row.hidden = !(inArea && inKind && matches)
-                if (!item.row.hidden) shown++
+            // What each coverage filter would show for this search, on the filter itself
+            const found = rows.filter((item) => (!area || item.area.dataset.epArea === area) && (route ? fits(route, item, exact) : terms.every((term) => item.text.includes(term))))
+            for (const pill of kindPills) {
+                const kind = pill.dataset.epKindPick ?? ""
+                const count = kind ? found.filter((item) => item.kind === kind).length : found.length
+                pill.querySelector("[data-ep-count]")!.textContent = String(count)
+                pill.toggleAttribute("data-none", count === 0)
             }
-            for (const section of areas) section.hidden = !section.querySelector("[data-ep-row]:not([hidden])")
+            const visible = new Set(activeKind ? found.filter((item) => item.kind === activeKind) : found)
+            const shown = visible.size
             const filtering = Boolean(value || area || activeKind)
+            settle(
+                rows.map((item) => item.row),
+                () => {
+                    for (const item of rows) item.row.hidden = !visible.has(item)
+                    for (const section of areas) section.hidden = !section.querySelector("[data-ep-row]:not([hidden])")
+                    if (note) note.hidden = filtering
+                    empty.hidden = shown > 0
+                },
+            )
             status.textContent = filtering ? `${shown} of ${rows.length} routes` : `All ${rows.length} routes`
             const hideClear = !filtering && shown > 0
             clear.toggleAttribute("data-inactive", hideClear)
             clear.inert = hideClear
             if (hideClear) clear.setAttribute("aria-hidden", "true")
             else clear.removeAttribute("aria-hidden")
-            empty.hidden = shown > 0
             syncPills()
             if (sync) syncHistory()
         }

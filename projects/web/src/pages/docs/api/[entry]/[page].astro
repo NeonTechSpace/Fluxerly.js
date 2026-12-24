@@ -27,6 +27,7 @@ import {
     type TocItem,
 } from "../../../../lib/reference"
 import { declarationHtml, fitted } from "../../../../lib/reference-format"
+import { topicObject } from "../../../../lib/docs-openings"
 import { plainText } from "../../../../lib/seo"
 
 export function getStaticPaths() {
@@ -91,7 +92,7 @@ const searchDescription = declaration
     : `${pageTitle} in the Fluxerly.js API for ${entry.title}, including ${category!.top.slice(0, 3).join(", ")}`
 ---
 
-<Docs title={pageTitle} description={description} searchDescription={searchDescription} section="reference" current={current} toc={toc} crumbs={crumbs}>
+<Docs title={pageTitle} description={description} searchDescription={searchDescription} section="reference" current={current} toc={toc} crumbs={crumbs} object={declaration ? undefined : topicObject(category!.title)} codeTitle={!!declaration}>
     <div class="ref">
         {
             declaration && (

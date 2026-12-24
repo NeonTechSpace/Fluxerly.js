@@ -119,7 +119,7 @@ async function writeSizes(source, name, quality, widths = [crop.width, crop.widt
 
 // The icons the site places, by name. src/lib/art.ts lists the same names. Each is trimmed to what it draws and
 // keeps a little clear margin, so texture filtering never clips its edge. It comes at the sizes the site loads: 160 for the
-// menu and the docs, 320 for the sky and NeonFlux's orbit, and 640 for the sky and the sections
+// menu, 320 for the sky and NeonFlux's orbit, and 640 for the sky, the sections and the docs' openings
 const icons = [
     "first-reply-radio",
     "effect-plug",
@@ -152,9 +152,8 @@ const icons = [
     "errors-beacon",
 ]
 
-// The icons in the hero's sky, src/scene/companion-specs.ts, and the ones that never appear at section size
+// The icons in the hero's sky, src/scene/companion-specs.ts
 const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
-const menuOnlyIcons = new Set(["config-sliders", "emoji-jack", "permission-lock", "roles-tags", "webhook-hook"])
 // The icons that circle NeonFlux on the homepage, drawn at up to twice the size of the menu's
 const orbitIcons = new Set(["config-sliders", "data-database", "guard-shield", "logs-scroll", "permission-lock", "roles-tags", "support-lifebuoy"])
 
@@ -174,7 +173,7 @@ async function writeIcons(slugs = icons) {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
         const isSky = skyIcons.has(slug)
-        for (const longest of [160, ...(isSky || orbitIcons.has(slug) ? [320] : []), ...(menuOnlyIcons.has(slug) ? [] : [640])]) {
+        for (const longest of [160, ...(isSky || orbitIcons.has(slug) ? [320] : []), 640]) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)
@@ -183,7 +182,7 @@ async function writeIcons(slugs = icons) {
                 .resize(width, height, { kernel: "lanczos3" })
                 .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
             await sized.clone().webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
-            if (isSky) await sized.clone().avif(avif(66)).toFile(art(`icons/${slug}-${longest}.avif`))
+            if (isSky || longest === 640) await sized.clone().avif(avif(66)).toFile(art(`icons/${slug}-${longest}.avif`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
     }

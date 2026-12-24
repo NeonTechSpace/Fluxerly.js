@@ -1,0 +1,811 @@
+---
+// The docs' start page as a map: search, three ways in, then the course as large places. The words are the overview guide's own.
+// Its Markdown is cut at its headings, and each section becomes a place with a painted object. A list whose lines name a page and
+// say what it is about becomes the place's index, and the pages of the course the section doesn't mention follow it. So the page
+// follows the guide, whatever a version of it says
+import { ArrowRightIcon } from "../../lib/icons-ssr"
+import type { IconName } from "../../lib/art"
+import { docsCourse, type CourseGroup, type NavItem } from "../../lib/docs-nav"
+import { docsLight, docsObject, type DocsLight } from "../../lib/docs-openings"
+import PaintedObject from "./PaintedObject.astro"
+
+interface Props {
+    title: string
+    description: string
+}
+
+const { title, description } = Astro.props
+const [intro = "", ...sections] = (await Astro.slots.render("default")).split(/(?=<h2\b)/)
+
+// What a line of a list names, up to its first colon outside a tag, and what it says about it
+function splitLine(line: string): { name: string; colon: string; about: string } | undefined {
+    const bold = /^<strong>[\s\S]*?:<\/strong>/.exec(line)
+    if (bold) return { name: bold[0].replace(/:<\/strong>$/, '<span class="sr-only">:</span></strong>'), colon: "", about: line.slice(bold[0].length) }
+    let depth = 0
+    for (const match of line.matchAll(/<(\/?)[a-z][^>]*?(\/?)>|: /g)) {
+        if (match[0] === ": ") {
+            if (depth === 0) return { name: line.slice(0, match.index), colon: ": ", about: line.slice(match.index + 2) }
+        } else if (!match[2] && !/^<(?:wbr|br|img)\b/.test(match[0])) depth += match[1] ? -1 : 1
+    }
+    return undefined
+}
+
+const firstPage = (html: string) => /href="(\/docs\/[^"#]*)/.exec(html)?.[1]
+const lists = (html: string) =>
+    html
+        .replace(/<li>([\s\S]*?)<\/li>/g, (_, line: string) => {
+            const parts = splitLine(line)
+            const page = firstPage(parts?.name || line)
+            const object = page && page !== "/docs/" ? docsObject(page) : undefined
+            const mark = object ? ` data-shows="${object}"` : ""
+            if (!parts) return `<li class="stop"${mark}>${line}</li>`
+            const colon = parts.colon && `<span class="sr-only">${parts.colon}</span>`
+            return `<li class="stop"${mark}><span class="stop-name">${parts.name}</span>${colon}<span class="stop-about">${parts.about}</span></li>`
+        })
+        .replaceAll("<ul>", '<ul class="stops">')
+
+// The object and the light of a place, by what its heading is about
+const looks: readonly (readonly [RegExp, IconName, DocsLight])[] = [
+    [/effect/i, "effect-plug", "violet"],
+    [/production|operate/i, "production-server", "gold"],
+    [/reference|api/i, "api-book", "violet"],
+    [/test|diagnose/i, "testing-flask", "teal"],
+    [/install/i, "sdk-package", "cyan"],
+    [/command|message|event/i, "commands-key", "teal"],
+    [/voice/i, "announce-megaphone", "cyan"],
+]
+
+const [guides, reference] = await docsCourse("/docs/", "guides")
+const linksIn = (html: string, items: NavItem[]) => items.filter((item) => html.includes(`href="${item.href}"`) || html.includes(`href="${item.href}#`))
+const groups: CourseGroup[] = [
+    ...guides!.groups,
+    // The reference is one place on the map, by its entry points
+    { id: "reference", title: "Reference", current: false, items: [...reference!.groups[0]!.items, ...reference!.groups.slice(1).map((group) => ({ title: group.title, href: group.items[0]!.href }))] },
+]
+// Each part of the course belongs to the section that names most of its pages
+const pieces = [intro, ...sections]
+const partOf = new Map<number, CourseGroup>()
+for (const group of groups) {
+    const counts = pieces.map((piece) => linksIn(piece, group.items).length)
+    const at = counts.indexOf(Math.max(...counts))
+    if (counts[at] && !partOf.has(at)) partOf.set(at, group)
+}
+const restOf = (index: number) => {
+    const group = partOf.get(index)
+    if (!group) return undefined
+    const named = new Set(linksIn(pieces[index]!, group.items).map((item) => item.href))
+    const items = group.items.filter((item) => !named.has(item.href) && item.href !== "/docs/")
+    return items.length ? { title: group.title, items } : undefined
+}
+
+const places = sections.map((section, index) => {
+    const [, id = "", heading = "", rest = ""] = /^<h2 id="([^"]*)"[^>]*>([\s\S]*?)<\/h2>([\s\S]*)$/.exec(section) ?? []
+    const look = looks.find(([about]) => about.test(heading))
+    const html = lists(rest)
+    return {
+        id,
+        heading,
+        html,
+        object: look?.[1] ?? ("star-drop" as IconName),
+        light: look?.[2] ?? docsLight("guides", partOf.get(index + 1)?.title),
+        more: restOf(index + 1),
+        // A place with a list is an index beside its object, one with code shows the code at full size, and a place of a few
+        // sentences is a short stop
+        kind: html.includes('class="stops"') ? "index" : html.includes("code-frame") ? "code" : "note",
+    }
+})
+
+// Only pages this version has
+const all = new Map(groups.flatMap((group) => group.items).map((item) => [item.href, item]))
+const known = (href: string) => all.get(href)
+const lookups = ["/docs/api/tasks/", "/docs/where-do-i/", "/docs/codes/", "/docs/api/endpoints/", "/docs/changelog/"].flatMap((href) => known(href) ?? [])
+const firstMore = restOf(0)
+const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
+---
+
+<div class="start" data-act="map" data-act-media="(min-width: 900px) and (hover: hover)">
+    <header class="start-sky">
+        <div class="start-words">
+            <h1 class="start-title">{title}</h1>
+            <p class="start-lead">{description}</p>
+            <div class="start-search" data-pagefind-ignore>
+                <button class="start-field" type="button" aria-haspopup="dialog" data-search-open>
+                    <svg viewBox="0 0 256 256" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
+                    <span class="start-field-words">Search Guides and Reference</span>
+                    <kbd aria-hidden="true">/</kbd>
+                </button>
+                <div class="start-searches" role="group" aria-label="Popular Searches">
+                    {searches.map((words) => <button type="button" data-search-open={words.toLowerCase()}>{words}</button>)}
+                </div>
+            </div>
+        </div>
+        <div class="start-objects" data-light="cyan" aria-hidden="true">
+            <PaintedObject class="start-book" name="api-book" first />
+            <PaintedObject class="start-plane" name="messages-plane" sizes="min(36vw, 280px)" first />
+            <PaintedObject class="start-key" name="commands-key" sizes="min(36vw, 280px)" first />
+            <PaintedObject class="start-drop" name="star-drop" sizes="min(20vw, 170px)" first />
+        </div>
+    </header>
+
+    <section class="start-way way-first" data-light="cyan">
+        <PaintedObject class="way-object" name="first-reply-radio" />
+        <div class="way-words">
+            <h2 class="way-title" data-pagefind-ignore>Start a First Bot</h2>
+            <div class="way-steps" set:html={intro} />
+            {
+                firstMore && (
+                    <nav class="more" aria-label={firstMore.title} data-pagefind-ignore>
+                        <p class="more-title">More in {firstMore.title}</p>
+                        <ul>{firstMore.items.map((item) => <li><a href={item.href}>{item.title}</a></li>)}</ul>
+                    </nav>
+                )
+            }
+        </div>
+    </section>
+
+    <div class="ways">
+        <section class="start-way way-look" data-light="gold" data-pagefind-ignore>
+            <PaintedObject class="way-object" name="toolbox" />
+            <h2 class="way-title">Continue an Existing Bot</h2>
+            <p>Look up a method, a code or a route, or read what changed in the latest release</p>
+            <ul class="way-links">
+                {lookups.map((item) => <li><a href={item.href}>{item.title}<ArrowRightIcon size={19} weight="bold" aria-hidden="true" /></a></li>)}
+            </ul>
+        </section>
+        <section class="start-way way-agent" data-light="violet" data-pagefind-ignore>
+            <PaintedObject class="way-object" name="neonflux-bot" />
+            <h2 class="way-title">Set Up a Coding Agent</h2>
+            <p>Every guide also exists as plain Markdown, at its own address with <code>.md</code> in place of the last slash</p>
+            <ul class="way-links">
+                <li><a href="/docs/llms.txt">Index for AI Tools<ArrowRightIcon size={19} weight="bold" aria-hidden="true" /></a></li>
+                <li><a href="/SKILL.md">Skill File for Agents<ArrowRightIcon size={19} weight="bold" aria-hidden="true" /></a></li>
+                {known("/docs/cli/") && <li><a href="/docs/cli/">Agent Rules from the CLI<ArrowRightIcon size={19} weight="bold" aria-hidden="true" /></a></li>}
+            </ul>
+        </section>
+    </div>
+
+    {
+        places.map((place, index) => (
+            <section class="place" data-kind={place.kind} data-light={place.light} data-side={index % 2 ? "left" : "right"}>
+                <h2 class="place-title" id={place.id} set:html={place.heading} />
+                <div class="place-object">
+                    <PaintedObject name={place.object} />
+                </div>
+                <div class="place-words" set:html={place.html} />
+                {place.more && (
+                    <nav class="more" aria-label={place.more.title} data-pagefind-ignore>
+                        <p class="more-title">More in {place.more.title}</p>
+                        <ul>{place.more.items.map((item) => <li data-shows={docsObject(item.href)}><a href={item.href}>{item.title}</a></li>)}</ul>
+                    </nav>
+                )}
+            </section>
+        ))
+    }
+</div>
+
+<style is:global>
+    .start {
+        --place-gap: clamp(112px, 17svh / var(--page-zoom, 1), 220px);
+        --huge: clamp(38px, min(5.6vw, 10.4svh / var(--page-zoom, 1)), 96px);
+    }
+
+    /* The opening: the title across the water, search under it and what the docs hold standing beside them */
+    .start-sky {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: center;
+        gap: 24px clamp(24px, 4vw, 72px);
+        min-height: calc(min(100svh, 1500px) / var(--page-zoom, 1));
+        padding: clamp(84px, 12svh, 132px) 0 96px;
+    }
+
+    .start-words {
+        position: relative;
+        z-index: 1;
+    }
+
+    .start-title {
+        margin: 0;
+        font-size: clamp(52px, min(8.7vw, 16svh / var(--page-zoom, 1)), 150px);
+        font-weight: var(--weight-poster);
+        line-height: 0.92;
+        letter-spacing: -0.05em;
+        color: var(--ink-high);
+        text-wrap: balance;
+    }
+
+    .docs-prose .start-lead {
+        max-width: 31em;
+        margin: clamp(18px, 2vw, 30px) 0 0;
+        font-size: clamp(19px, 1.7vw, 25px);
+        line-height: 1.42;
+        letter-spacing: var(--tracking-snug);
+        color: var(--ink-soft);
+    }
+
+    .start-search {
+        max-width: 700px;
+        margin-top: clamp(26px, 3vw, 44px);
+    }
+
+    .start-field {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        width: 100%;
+        height: 76px;
+        padding: 0 16px 0 24px;
+        font: inherit;
+        font-size: var(--type-title);
+        letter-spacing: var(--tracking-snug);
+        color: var(--ink-body);
+        text-align: left;
+        background: var(--well);
+        border: 0;
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+        box-shadow:
+            inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent),
+            0 24px 80px -30px color-mix(in srgb, var(--accent) 55%, transparent);
+        cursor: pointer;
+        transition:
+            color var(--speed-fast) var(--ease-out),
+            box-shadow var(--speed-normal) var(--ease-out),
+            scale var(--speed-fast) var(--ease-spring);
+    }
+
+    .start-field svg {
+        flex: none;
+        color: var(--accent);
+    }
+
+    .start-field-words {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .start-field kbd {
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        font-family: var(--font-mono);
+        font-size: var(--type-lead);
+        color: var(--ink-soft);
+        background: var(--tint);
+        border-radius: var(--corner-medium);
+        corner-shape: squircle;
+    }
+
+    .start-field:hover {
+        color: var(--ink-high);
+        box-shadow:
+            inset 0 0 0 2px var(--accent),
+            0 24px 90px -26px color-mix(in srgb, var(--accent) 80%, transparent);
+    }
+
+    .start-field:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+    }
+
+    .start-searches {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 26px;
+        margin-top: 14px;
+        padding-left: 24px;
+    }
+
+    .start-searches button {
+        min-height: 44px;
+        font: inherit;
+        font-size: var(--type-body);
+        font-weight: var(--weight-medium);
+        color: var(--ink-muted);
+        cursor: pointer;
+        transition: color var(--speed-fast) var(--ease-out);
+    }
+
+    .start-searches button:hover {
+        color: var(--accent-bright);
+    }
+
+    .start-objects {
+        position: relative;
+        aspect-ratio: 1;
+        width: min(100%, 72svh / var(--page-zoom, 1), 680px);
+        justify-self: end;
+        margin-right: -4%;
+    }
+
+    .start-objects .painted {
+        position: absolute;
+    }
+
+    .start-objects .painted:not(.start-book)::before {
+        content: none;
+    }
+
+    .start-book {
+        top: 16%;
+        left: 22%;
+        width: 66%;
+        rotate: 5deg;
+    }
+
+    .start-plane {
+        top: -4%;
+        right: -6%;
+        width: 44%;
+    }
+
+    .start-key {
+        bottom: 0;
+        left: -6%;
+        width: 44%;
+        rotate: -8deg;
+    }
+
+    .start-drop {
+        right: 4%;
+        bottom: 2%;
+        width: 25%;
+    }
+
+    /* The three ways in. The first is the longest, so it has the whole width and its steps are counted */
+    .start-way {
+        position: relative;
+        isolation: isolate;
+    }
+
+    .docs-prose :is(.way-title, .place-title) {
+        margin: 0;
+        font-size: var(--huge);
+        font-weight: var(--weight-poster);
+        line-height: 0.98;
+        letter-spacing: var(--tracking-poster);
+        color: var(--ink-high);
+        text-wrap: balance;
+        scroll-margin-top: 104px;
+    }
+
+    .way-first {
+        display: grid;
+        gap: 12px clamp(24px, 4vw, 72px);
+    }
+
+    .way-steps > p {
+        max-width: 44em;
+        margin: 20px 0 0;
+    }
+
+    .docs-prose .way-steps ol {
+        --count: clamp(64px, 5.4vw, 84px);
+
+        display: grid;
+        gap: 40px clamp(28px, 4vw, 64px);
+        margin: 36px 0 0;
+        padding: 0;
+    }
+
+    .docs-prose .way-steps ol > li {
+        margin: 0;
+        padding-top: calc(var(--count) * 0.95);
+        line-height: 1.55;
+    }
+
+    .docs-prose .way-steps ol > li::before {
+        top: 0;
+        left: 0;
+        font-size: var(--count);
+        line-height: 0.8;
+        letter-spacing: -0.05em;
+        color: transparent;
+        background: linear-gradient(180deg, var(--accent-bright), color-mix(in srgb, var(--accent) 20%, transparent));
+        background-clip: text;
+    }
+
+    .ways {
+        display: grid;
+        gap: clamp(72px, 9vw, 120px) clamp(32px, 7vw, 128px);
+        margin-top: var(--place-gap);
+    }
+
+    .ways .way-title {
+        font-size: clamp(34px, min(4vw, 7.6svh / var(--page-zoom, 1)), 66px);
+    }
+
+    .ways .start-way > p {
+        max-width: 30em;
+        margin: 18px 0 0;
+    }
+
+    .docs-prose .way-links {
+        margin: 20px 0 0;
+        padding: 0;
+    }
+
+    .docs-prose .way-links > li {
+        margin: 0;
+    }
+
+    .docs-prose .way-links > li::before {
+        content: none;
+    }
+
+    .docs-prose .way-links a {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 58px;
+        font-size: var(--type-title);
+        font-weight: var(--weight-semibold);
+        letter-spacing: var(--tracking-snug);
+        color: var(--ink-high);
+        text-decoration: none;
+        box-shadow: inset 0 -1px 0 var(--hair);
+        transition: color var(--speed-fast) var(--ease-out);
+    }
+
+    .way-links svg {
+        flex: none;
+        color: var(--accent);
+        transition: transform var(--speed-normal) var(--ease-spring);
+    }
+
+    .way-look {
+        --accent: var(--gold);
+        --accent-bright: var(--gold-bright);
+    }
+
+    .way-agent {
+        --accent: var(--color-violet-light);
+        --accent-bright: var(--violet-bright);
+    }
+
+    /* The course as places: a title at poster size, an object that turns into the one of the page pointed at, and the pages */
+    .place {
+        position: relative;
+        display: grid;
+        margin-top: var(--place-gap);
+    }
+
+    .place-words > p {
+        max-width: 44em;
+        margin: 0 0 28px;
+        color: var(--ink-soft);
+    }
+
+    .docs-prose .stops {
+        margin: 0;
+        padding: 0;
+    }
+
+    .docs-prose .stops > .stop {
+        margin: 0;
+        padding: 18px 0 20px;
+        line-height: 1.55;
+        color: var(--ink-body);
+        box-shadow: inset 0 1px 0 var(--hair);
+    }
+
+    .docs-prose .stops > .stop::before {
+        content: none;
+    }
+
+    .stop-name {
+        display: block;
+        margin-bottom: 5px;
+        font-size: clamp(21px, 1.8vw, 27px);
+        font-weight: var(--weight-display);
+        line-height: 1.2;
+        letter-spacing: var(--tracking-tight);
+        color: var(--ink-high);
+    }
+
+    .stop-name > strong {
+        font-weight: inherit;
+    }
+
+    .docs-prose .stop-name code {
+        padding: 0;
+        font-size: 0.92em;
+        font-weight: var(--weight-semibold);
+        color: inherit;
+        background: none;
+        box-shadow: none;
+    }
+
+    .docs-prose .stop-name a:not(.peek) {
+        color: var(--ink-high);
+        text-decoration-color: transparent;
+    }
+
+    .stop:hover .stop-name a:not(.peek),
+    .docs-prose .stop-name a:not(.peek):is(:hover, :focus-visible) {
+        color: var(--accent-bright);
+        text-decoration-color: currentColor;
+    }
+
+    .stop-about {
+        display: block;
+    }
+
+    .more-title {
+        font-size: var(--type-small);
+        font-weight: var(--weight-semibold);
+        color: var(--ink-muted);
+    }
+
+    .docs-prose .more-title {
+        margin: 34px 0 6px;
+    }
+
+    .docs-prose .more ul {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 26px;
+        margin: 0;
+        padding: 0;
+    }
+
+    .docs-prose .more li {
+        margin: 0;
+    }
+
+    .docs-prose .more li::before {
+        content: none;
+    }
+
+    .docs-prose .more a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        font-weight: var(--weight-medium);
+        color: var(--ink-soft);
+        text-decoration-color: transparent;
+    }
+
+    .docs-prose .more a:hover,
+    .docs-prose .more a:focus-visible {
+        color: var(--accent-bright);
+        text-decoration-color: currentColor;
+    }
+
+    /* Two pictures while one object turns into the next, see src/acts/map.ts */
+    .place-object .painted picture + picture {
+        position: absolute;
+        inset: 0;
+    }
+
+    .place[data-kind="note"] .place-title {
+        font-size: clamp(32px, min(3.6vw, 7svh / var(--page-zoom, 1)), 58px);
+    }
+
+    @media (hover: hover) {
+        html:not([data-still]) .way-links a:hover svg {
+            transform: translateX(6px);
+        }
+
+        .docs-prose .way-links a:hover {
+            color: var(--accent-bright);
+        }
+    }
+
+    @media (min-width: 900px) {
+        .start-sky {
+            grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+        }
+
+        .start-words {
+            margin-right: -6vw;
+        }
+
+        .way-first {
+            grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+        }
+
+        .way-first .way-object {
+            position: sticky;
+            top: 16svh;
+            align-self: start;
+            width: min(118%, 62svh / var(--page-zoom, 1));
+            margin-left: -10%;
+        }
+
+        .docs-prose .way-steps ol {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .ways {
+            grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+        }
+
+        .ways .way-object {
+            width: clamp(200px, 21vw, 340px);
+            margin-bottom: -10px;
+        }
+
+        /* The two never stand on one line: the second starts lower, and its object leans in from the other side */
+        .way-agent {
+            margin-top: clamp(80px, 11vw, 190px);
+        }
+
+        .way-look .way-object {
+            margin-left: 34%;
+        }
+
+        .way-agent .way-object {
+            margin-left: -8%;
+        }
+
+        .place {
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-template-rows: auto auto 1fr;
+            column-gap: clamp(20px, 2.4vw, 44px);
+        }
+
+        .place-title {
+            z-index: 1;
+            grid-row: 1;
+            grid-column: 1 / span 9;
+            padding-bottom: clamp(28px, 3vw, 52px);
+        }
+
+        .place-words {
+            grid-row: 2;
+            grid-column: 1 / span 7;
+        }
+
+        .place .more {
+            grid-row: 3;
+            grid-column: 1 / span 7;
+        }
+
+        .place-object {
+            grid-row: 1 / -1;
+            grid-column: 8 / -1;
+        }
+
+        .place-object .painted {
+            position: sticky;
+            top: calc(50svh / var(--page-zoom, 1) - min(34vw, 60svh / var(--page-zoom, 1), 560px) / 2);
+            width: min(34vw, 60svh / var(--page-zoom, 1), 560px);
+            margin-right: -4vw;
+            margin-left: auto;
+        }
+
+        .place[data-side="left"] .place-title {
+            grid-column: 6 / -1;
+        }
+
+        .place[data-side="left"] :is(.place-words, .more) {
+            grid-column: 6 / -1;
+        }
+
+        .place[data-side="left"] .place-object {
+            grid-column: 1 / span 5;
+        }
+
+        .place[data-side="left"] .place-object .painted {
+            margin-right: auto;
+            margin-left: -6vw;
+        }
+
+        /* Code takes the wide side, and the object stands small enough to leave it there */
+        .place[data-kind="code"] .place-words {
+            grid-column: 5 / -1;
+        }
+
+        .place[data-kind="code"] .place-object .painted {
+            width: min(27vw, 44svh / var(--page-zoom, 1), 440px);
+        }
+
+        /* The reference has the most pages, so they stand in two columns under a title that has the whole width */
+        .place:has(.stop:nth-child(5)) .place-title {
+            grid-column-end: -1;
+        }
+
+        .place[data-kind="note"] .place-object .painted {
+            position: relative;
+            top: auto;
+            width: min(24vw, 340px);
+        }
+
+        .place[data-kind="note"] .place-words {
+            grid-column: 1 / span 8;
+        }
+
+        .place[data-kind="note"][data-side="left"] .place-words {
+            grid-column: 5 / -1;
+        }
+
+        .place[data-kind="note"][data-side="left"] .place-title {
+            grid-column: 5 / -1;
+        }
+    }
+
+    @media (min-width: 1280px) {
+        .docs-prose .stops:has(> .stop:nth-child(5)) {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: clamp(24px, 2.6vw, 48px);
+        }
+    }
+
+    @media (max-width: 899px) {
+        .start-sky {
+            min-height: 0;
+            padding: 0 0 24px;
+        }
+
+        .start-words {
+            margin-top: -14px;
+        }
+
+        .start-objects {
+            order: -1;
+            width: min(82vw, 44svh, 420px);
+            margin: 52px -8% 0 0;
+        }
+
+        .start-field {
+            height: 64px;
+            padding: 0 10px 0 18px;
+            font-size: var(--type-lead);
+        }
+
+        .start-field kbd {
+            display: none;
+        }
+
+        .start-searches {
+            padding-left: 4px;
+        }
+
+        .way-first,
+        .ways,
+        .place {
+            margin-top: var(--place-gap);
+        }
+
+        .way-first,
+        .way-look,
+        .way-agent {
+            display: grid;
+        }
+
+        .way-object,
+        .place-object {
+            justify-self: end;
+            width: min(58vw, 34svh, 300px);
+            margin: 0 -24px -10px 0;
+        }
+
+        .way-agent .way-object,
+        .place[data-side="left"] .place-object {
+            justify-self: start;
+            margin-right: 0;
+            margin-left: -28px;
+        }
+
+        .place-object {
+            order: -1;
+        }
+
+        .place-title {
+            z-index: 1;
+            padding-bottom: 22px;
+        }
+    }
+
+    html[data-still] :is(.start-field, .way-links svg) {
+        transition: none;
+    }
+</style>

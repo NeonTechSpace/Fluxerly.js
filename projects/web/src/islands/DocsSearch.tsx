@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react"
 import { MagnifyingGlassIcon, XIcon } from "../lib/icons"
-import { answer as answerQuery, pagefindOptions, searchable, warmIndex, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchWords } from "../lib/docs-search"
+import { answer as answerQuery, pagefindOptions, searchable, warmIndex, type Answer, type HeadingCounts, type Hit, type PagefindApi, type PagefindModule, type SearchHitKind, type SearchWords } from "../lib/docs-search"
 import { composing, EnterIntent } from "../lib/search-enter"
 
 // Each published version has its own index, beside its own pages
@@ -188,6 +188,51 @@ const quickPicks = [
     { label: "Rate Limits", query: "rate limits" },
 ] as const
 
+// What kind of page a result is, as Phosphor's book, code and warning marks, and the return key on the chosen result
+const marks: Readonly<Record<SearchHitKind, string>> = {
+    guide: "M232,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H24a8,8,0,0,0-8,8V200a8,8,0,0,0,8,8H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h72a8,8,0,0,0,8-8V56A8,8,0,0,0,232,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z",
+    reference: "M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z",
+    codes: "M236.8,188.09,149.35,36.22a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM222.93,203.8a8.5,8.5,0,0,1-7.48,4.2H40.55a8.5,8.5,0,0,1-7.48-4.2,7.59,7.59,0,0,1,0-7.72L120.52,44.21a8.75,8.75,0,0,1,15,0l87.45,151.87A7.59,7.59,0,0,1,222.93,203.8ZM120,144V104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,180Z",
+}
+const enterMark = "M184,104v32a8,8,0,0,1-8,8H99.31l10.35,10.34a8,8,0,0,1-11.32,11.32l-24-24a8,8,0,0,1,0-11.32l24-24a8,8,0,0,1,11.32,11.32L99.31,128H168V104a8,8,0,0,1,16,0Zm48-48V200a16,16,0,0,1-16,16H40a16,16,0,0,1-16-16V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56Zm-16,144V56H40V200H216Z"
+const Mark = ({ path, className }: { readonly path: string; readonly className: string }) => (
+    <svg className={className} viewBox="0 0 256 256" aria-hidden="true" focusable="false">
+        <path d={path} />
+    </svg>
+)
+const kindOf = (hit: Pick<Hit, "kind" | "group">): SearchHitKind =>
+    hit.kind ?? (hit.group === "API reference" ? "reference" : hit.group === "Error and log codes" ? "codes" : "guide")
+
+// The pages this browser opened last, newest first and without the one on screen. Their names come from the course in the sidebar,
+// which holds every page there is, so a page that is gone is not offered
+interface Recent {
+    readonly url: string
+    readonly title: string
+    readonly part: string
+    readonly kind: SearchHitKind
+}
+const recentLimit = 4
+function recentPages(): Recent[] {
+    let visited: unknown = []
+    try {
+        visited = JSON.parse(window.localStorage.getItem("fluxerly.visited.v1") ?? "[]")
+    } catch {
+        // Storage is blocked, so nothing was remembered
+    }
+    if (!Array.isArray(visited)) return []
+    const links = new Map([...document.querySelectorAll<HTMLAnchorElement>("a[data-course-link]")].map((link) => [link.pathname, link]))
+    return [...new Set(visited as string[])]
+        .reverse()
+        .flatMap((path): Recent[] => {
+            const link = links.get(path)
+            if (!link || path === window.location.pathname) return []
+            const part = link.closest("details")?.querySelector(".station-title")?.textContent ?? ""
+            const reference = link.closest<HTMLElement>("[data-part]")?.dataset.part === "reference"
+            return [{ url: path, title: (link.textContent ?? "").trim(), part, kind: path.endsWith("/codes/") ? "codes" : reference ? "reference" : "guide" }]
+        })
+        .slice(0, recentLimit)
+}
+
 interface SearchResultsProps {
     readonly listId: string
     readonly hits: readonly Hit[]
@@ -213,8 +258,11 @@ export function SearchResults({ listId, hits, active, onHitPointerMove, onHitCli
                             aria-selected={selected}
                             href={hit.url}
                             tabIndex={-1}
+                            data-kind={kindOf(hit)}
                             onClick={(event) => onHitClick(event, hit.url)}
                         >
+                            <Mark className="search-hit-mark" path={marks[kindOf(hit)]} />
+                            <span className="search-hit-words">
                             <span className="search-hit-head">
                                 <span className="search-hit-title">
                                     {hit.title}
@@ -224,14 +272,7 @@ export function SearchResults({ listId, hits, active, onHitPointerMove, onHitCli
                                     <span
                                         className="search-hit-group"
                                         data-group={hit.group}
-                                        data-kind={
-                                            hit.kind ??
-                                            (hit.group === "API reference"
-                                                ? "reference"
-                                                : hit.group === "Error and log codes"
-                                                  ? "codes"
-                                                  : "guide")
-                                        }
+                                        data-kind={kindOf(hit)}
                                     >
                                         {hit.group}
                                     </span>
@@ -239,6 +280,8 @@ export function SearchResults({ listId, hits, active, onHitPointerMove, onHitCli
                             </span>
                             {/* The page text as Pagefind escaped it, with the matched words marked */}
                             <span className="search-hit-excerpt" dangerouslySetInnerHTML={{ __html: hit.excerpt }} />
+                            </span>
+                            <Mark className="search-hit-enter" path={enterMark} />
                         </a>
                     </li>
                 )
@@ -265,6 +308,9 @@ export default function DocsSearch() {
     const [active, setActive] = useState(0)
     const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle")
     const [mac, setMac] = useState(false)
+    // Before the first letter: the pages read last, and which of them the keyboard is on
+    const [recent, setRecent] = useState<readonly Recent[]>([])
+    const [activeRecent, setActiveRecent] = useState(-1)
     const listId = useId()
     // Enter pressed before the query's results arrived opens the first of them when they do
     const [enter] = useState(() => new EnterIntent())
@@ -294,9 +340,16 @@ export default function DocsSearch() {
         )
     }
 
+    // The index comes as soon as the reader reaches for search, so it is there for the first letter
+    const warm = () => {
+        if (state === "idle") start(loadPagefind())
+    }
+
     const open = () => {
         if (!dialog.current || dialog.current.open) return
         lastPointerRef.current = null
+        setRecent(recentPages())
+        setActiveRecent(-1)
         // Dismiss any active first-visit spotlight synchronously first so the dialog remembers the original focus target
         window.dispatchEvent(new Event("fluxerly:dismiss-tour"))
         dialog.current.showModal()
@@ -315,6 +368,25 @@ export default function DocsSearch() {
 
     useEffect(() => {
         setMac(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent))
+    }, [])
+
+    // docs-sheet.js opens the plain dialog when search is asked for before this script has run. What was typed until now is searched
+    useEffect(() => {
+        const box = dialog.current
+        if (!box?.setAttribute) return
+        box.setAttribute("data-ready", "")
+        if (box.open) {
+            setRecent(recentPages())
+            start(loadPagefind())
+            if (input.current?.value) setQuery(input.current.value)
+        }
+        const onAsk = (event: Event) => {
+            openRef.current()
+            const asked = (event as CustomEvent<string>).detail
+            if (asked) searchForRef.current(asked, false)
+        }
+        window.addEventListener("fluxerly:search", onAsk)
+        return () => window.removeEventListener("fluxerly:search", onAsk)
     }, [])
 
     useEffect(() => {
@@ -433,6 +505,9 @@ export default function DocsSearch() {
         input.current?.focus()
     }
 
+    const searchForRef = useRef(searchFor)
+    searchForRef.current = searchFor
+
     const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (composing(event.nativeEvent)) return
         // A search field's own Escape would only clear the query. Escape leaves search, as the Esc button does
@@ -442,14 +517,23 @@ export default function DocsSearch() {
             dialog.current?.close()
         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault()
+            const step = event.key === "ArrowDown" ? 1 : -1
+            if (!trimmed && recent.length) {
+                setActiveRecent((now) => (now < 0 ? (step > 0 ? 0 : recent.length - 1) : (now + step + recent.length) % recent.length))
+                return
+            }
             if (!hits.length) return
             lastPointerRef.current = null
-            const step = event.key === "ArrowDown" ? 1 : -1
             const next = (active + step + hits.length) % hits.length
             setActive(next)
             document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: "nearest" })
         } else if (event.key === "Enter") {
             event.preventDefault()
+            if (!trimmed) {
+                const page = recent[activeRecent]
+                if (page) window.location.assign(page.url)
+                return
+            }
             const latest = latestRef.current
             const delivered = latest.key === currentKey
             go(enter.press(currentKey, latest.key, delivered ? latest.hits : hits, delivered && upToDate ? active : 0))
@@ -504,7 +588,7 @@ export default function DocsSearch() {
 
     return (
         <>
-            <button className="search-open" type="button" onClick={open} aria-haspopup="dialog">
+            <button className="search-open" type="button" onClick={open} onPointerEnter={warm} onFocus={warm} aria-haspopup="dialog">
                 <MagnifyingGlassIcon size={19} aria-hidden="true" />
                 <span className="search-open-label">Search the Docs</span>
                 <kbd>{mac ? "⌘ K" : "Ctrl K"}</kbd>
@@ -547,7 +631,7 @@ export default function DocsSearch() {
                         role="combobox"
                         aria-expanded={hits.length > 0}
                         aria-controls={listId}
-                        aria-activedescendant={hits.length ? `${listId}-${active}` : undefined}
+                        aria-activedescendant={hits.length ? `${listId}-${active}` : !trimmed && activeRecent >= 0 ? `${listId}-recent-${activeRecent}` : undefined}
                         aria-autocomplete="list"
                         autoComplete="off"
                         autoCapitalize="none"
@@ -569,6 +653,27 @@ export default function DocsSearch() {
                 </div>
                 {!trimmed && state !== "unavailable" && (
                     <div className="search-empty">
+                        {recent.length > 0 && (
+                            <>
+                                <p className="search-empty-label">Read Last</p>
+                                <ul className="search-results search-recent" role="listbox" aria-label="Read Last">
+                                    {recent.map((page, index) => (
+                                        <li key={page.url} role="none" onPointerMove={() => setActiveRecent(index)}>
+                                            <a id={`${listId}-recent-${index}`} role="option" aria-selected={index === activeRecent} href={page.url} tabIndex={-1} data-kind={page.kind}>
+                                                <Mark className="search-hit-mark" path={marks[page.kind]} />
+                                                <span className="search-hit-head">
+                                                    <span className="search-hit-title">{page.title}</span>
+                                                    <span className="search-hit-group" data-kind={page.kind}>
+                                                        {page.part}
+                                                    </span>
+                                                </span>
+                                                <Mark className="search-hit-enter" path={enterMark} />
+                                            </a>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </>
+                        )}
                         <p className="search-empty-label">Popular Topics</p>
                         <div className="search-picks">
                             {quickPicks.map((topic) => (
@@ -577,7 +682,6 @@ export default function DocsSearch() {
                                 </button>
                             ))}
                         </div>
-                        <p className="search-keys">Arrow keys to move · Enter to open · Esc to close</p>
                     </div>
                 )}
                 <SearchResults
@@ -604,6 +708,7 @@ export default function DocsSearch() {
                         </button>
                     )}
                 </p>
+                <p className="search-keys">Arrow keys to move · Enter to open · Esc to close</p>
             </dialog>
         </>
     )

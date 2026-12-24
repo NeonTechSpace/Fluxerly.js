@@ -1,0 +1,24 @@
+---
+// Copies the page as Markdown, for a coding agent or a note. docs-client.ts fetches it when pressed
+interface Props {
+    url: string
+}
+
+const { url } = Astro.props
+---
+
+<p class="docs-copy-page" data-pagefind-ignore>
+    <button class="docs-copy-markdown" type="button" data-copy-markdown={url}>
+        <svg class="icon-copy" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+            <path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z" />
+        </svg>
+        <svg class="icon-done" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+            <path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z" />
+        </svg>
+        <span class="copy-label">
+            <span class="copy-text-idle">Copy as Markdown</span>
+            <span class="copy-text-done" aria-hidden="true">Copied</span>
+        </span>
+    </button>
+    <span class="sr-only" aria-live="polite" data-copy-status />
+</p>

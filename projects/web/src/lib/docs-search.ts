@@ -453,6 +453,7 @@ const sentenceEnd = (word = "") => /[.!?:]$/.test(word)
 
 const excerptWords = 24
 
+const unescaped = (text: string) => text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
 const display = (word: string) => word.replace(/&(?!lt;|gt;|amp;)/g, "&amp;").replace(/"/g, "&quot;")
 
 // The mark covers the word, not the punctuation after it. An escaped character such as &gt; stays whole, so its
@@ -1048,7 +1049,7 @@ async function toHit(api: PagefindApi, result: PagefindResult, query: Query): Pr
         hit: {
             url,
             title: data.titleClean,
-            section: heading && heading !== data.titleClean ? heading : undefined,
+            section: heading && heading !== data.titleClean ? unescaped(heading) : undefined,
             group: data.meta.group,
             kind: data.kind,
             excerpt: "",

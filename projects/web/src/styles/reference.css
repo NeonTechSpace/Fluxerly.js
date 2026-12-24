@@ -1,5 +1,5 @@
-/* The API reference. It is the half of the docs about what the SDK knows, so its accents are violet.
-   Type sizes: body 19px, summaries 20px, h2 32px, h3 24px, code 15px, nothing smaller than 15px */
+/* The API reference. It is the half of the docs about what the SDK knows, so its accents are violet. Dense and in clear layers: a
+   name in the code's typeface, what it does in one sentence, its signature in a window with a copy button, then the details */
 
 .ref {
     --accent: var(--violet);
@@ -12,9 +12,8 @@
     --type-keyword: var(--color-violet-light);
     --type-param: var(--color-periwinkle);
     --type-text: var(--color-ink-soft);
-    margin-top: 28px;
     font-size: var(--type-body);
-    line-height: 1.7;
+    line-height: 1.65;
     color: var(--ink-body);
 }
 
@@ -163,22 +162,21 @@ html[data-still] .ref a.go-link {
     font-family: var(--font-mono);
     font-size: 0.9em;
     font-weight: var(--weight-semibold);
-    letter-spacing: 0;
+    letter-spacing: -0.02em;
     background: none;
 }
 
-h2.ref-heading {
-    margin: 72px 0 20px;
-    font-size: var(--type-heading);
+.docs-prose h2.ref-heading {
+    margin: 104px 0 26px;
 }
 
-h3.ref-heading {
-    margin: 0 0 14px;
-    font-size: var(--type-title);
-}
-
-h4.ref-heading {
+.docs-prose h3.ref-heading {
     margin: 0 0 12px;
+    font-size: clamp(22px, 1.7vw, 26px);
+}
+
+.docs-prose h4.ref-heading {
+    margin: 0 0 10px;
     font-size: var(--type-lead);
 }
 
@@ -212,25 +210,42 @@ h4.ref-heading {
     }
 }
 
-.ref-group > h2.ref-heading:first-child {
-    margin-top: 72px;
-}
-
 .ref > .ref-group:first-child > h2.ref-heading:first-child {
     margin-top: 0;
 }
 
 /* A documented symbol, and a member with its own heading */
 .ref-symbol,
-.ref-member,
 .ref-tasks,
 .ref-codes {
-    margin-top: 56px;
+    margin-top: 72px;
     scroll-margin-top: 96px;
 }
 
+/* Members follow each other closely, each opened by a line of the part's light */
 .ref-member {
-    margin-top: 44px;
+    position: relative;
+    margin-top: 30px;
+    padding-top: 30px;
+    scroll-margin-top: 96px;
+}
+
+.ref-member + .ref-member::before,
+.ref-symbol + .ref-symbol::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), var(--hair) 34%, transparent);
+}
+
+.ref-symbol {
+    position: relative;
+}
+
+.ref-symbol + .ref-symbol {
+    margin-top: 52px;
+    padding-top: 52px;
 }
 
 .ref-heading + .ref-symbol,
@@ -247,11 +262,12 @@ h4.ref-heading {
     border-top: 1px solid var(--rule);
 }
 
-/* Signatures and declarations: the name in ink, the types in the code wells' hues. A signature lies in a well cut
-   into the night like code. A long line wraps at its seams rather than scrolling away on a phone */
+/* Signatures and declarations: the name in ink, the types in the code's hues, in a window that keeps the room for its copy button.
+   A long line wraps at its seams rather than scrolling away on a phone */
 .ref .ref-sig {
-    margin: 16px 0 22px;
-    padding: 18px 22px;
+    position: relative;
+    margin: 14px calc(-1 * var(--bleed)) 20px 0;
+    padding: 15px 58px 15px 20px;
     overflow-x: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
@@ -259,11 +275,36 @@ h4.ref-heading {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--type-text);
-    background: var(--well);
+    background: var(--window);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    box-shadow: var(--well-shade);
+    box-shadow:
+        inset 0 1px 0 rgb(190 215 255 / 0.18),
+        inset 0 0 0 1px rgb(160 190 255 / 0.07);
     scrollbar-width: thin;
+    transition: box-shadow var(--speed-normal) var(--ease-out);
+}
+
+.ref .ref-sig:has([data-copied]) {
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.ref .ref-sig > .copy-button {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 38px;
+    height: 38px;
+}
+
+@media (hover: hover) {
+    .ref .ref-sig > .copy-button:not([data-copied], :focus-visible) {
+        opacity: 0.45;
+    }
+
+    .ref .ref-sig:hover > .copy-button {
+        opacity: 1;
+    }
 }
 
 .ref-type {
@@ -337,6 +378,7 @@ h4.ref-heading {
 }
 
 .ref-row {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 6px 24px;
@@ -347,13 +389,6 @@ h4.ref-heading {
 /* A line only between two rows, so a row is never framed by two */
 .ref-row + .ref-row {
     border-top: 1px solid var(--rule);
-}
-
-/* A linked row is marked like a linked entry, with a rule in the reference's violet along its left edge */
-.ref-row:target {
-    margin-left: -16px;
-    padding-left: 13px;
-    border-left: 3px solid var(--accent);
 }
 
 .ref-row dt {
@@ -375,6 +410,34 @@ h4.ref-heading {
 }
 
 .ref-row dd > .ref-type:last-child {
+    margin-bottom: 0;
+}
+
+/* A parameter, a result or a field reads across: its name on the left, its type and what it means on the right */
+@container article (min-width: 560px) {
+    :is(.ref-params, .ref-result, .ref-members):not(.ref-nested) > .ref-row {
+        grid-template-columns: minmax(0, 11.5rem) minmax(0, 1fr);
+        align-items: baseline;
+    }
+
+    .ref-members:not(.ref-nested) > .ref-row {
+        grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+    }
+}
+
+.ref-result {
+    margin-top: 0;
+}
+
+:is(.ref-params, .ref-result) > .ref-row {
+    padding-block: 12px 13px;
+}
+
+.ref-params + .ref-result {
+    box-shadow: inset 0 1px 0 var(--rule);
+}
+
+.docs-prose .ref-params:has(+ .ref-result) {
     margin-bottom: 0;
 }
 
@@ -478,10 +541,9 @@ h4.ref-heading {
     margin-top: 18px;
 }
 
-/* Entry point categories: one row each on a hairline, with the category name, how much it holds and the first names
-   in it */
-/* The categories are rows parted by hairlines, not a list with marks */
+/* An entry point's categories: large names to pick from, each with what it holds */
 .docs-prose .ref-categories {
+    display: grid;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -491,48 +553,59 @@ h4.ref-heading {
     content: none;
 }
 
-.ref-category {
-    padding: 18px 0 20px;
-    border-top: 1px solid var(--rule);
-}
-
-.ref-category:last-child {
-    border-bottom: 1px solid var(--rule);
+.docs-prose .ref-category {
+    position: relative;
+    margin: 0;
+    padding: 24px 0 26px;
+    box-shadow: inset 0 1px 0 var(--hair);
 }
 
 .ref .ref-category > a {
-    display: inline-block;
-    font-size: var(--type-title);
-    font-weight: var(--weight-semibold);
+    font-size: clamp(23px, 1.95vw, 30px);
+    font-weight: var(--weight-display);
+    line-height: 1.15;
+    letter-spacing: var(--tracking-tight);
     color: var(--ink-high);
-    text-decoration: underline;
-    text-decoration-thickness: 1.5px;
     text-decoration-color: transparent;
-    text-underline-offset: 5px;
-    border-radius: var(--corner-small);
+}
+
+/* The whole place answers, not only its name */
+.ref .ref-category > a::after {
+    content: "";
+    position: absolute;
+    inset: 0 -16px;
+    border-radius: var(--corner-large);
     corner-shape: squircle;
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        text-decoration-color var(--speed-fast) var(--ease-out);
+    transition: background-color var(--speed-fast) var(--ease-out);
 }
 
 .ref .ref-category > a:hover,
 .ref .ref-category > a:focus-visible {
     color: var(--accent-bright);
-    text-decoration-color: color-mix(in srgb, var(--accent-bright) 58%, transparent);
 }
 
-.ref-count {
-    margin: 2px 0 10px;
+.ref .ref-category > a:hover::after {
+    background: var(--tint);
+}
+
+.docs-prose .ref-count {
+    margin: 4px 0 12px;
     font-size: var(--type-small);
     color: var(--ink-muted);
 }
 
-.ref-top {
+.docs-prose .ref-top {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     margin: 0;
+}
+
+@container article (min-width: 640px) {
+    .docs-prose .ref-categories {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 48px;
+    }
 }
 
 .ref-import {
@@ -582,34 +655,328 @@ h4.ref-heading {
     --level: var(--bad);
 }
 
-/* Laptops have little height, so sections sit a little closer together */
-@media (min-width: 900px) and (max-height: 920px) {
-    h2.ref-heading,
-    .ref-group > h2.ref-heading:first-child {
-        margin-top: 56px;
+/* An entry point on the reference's front page: its object beside its name and what it is for, on changing sides, and its first
+   program below both */
+.ref-entry {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(104px, 30%);
+    column-gap: 32px;
+    align-items: start;
+    margin-top: 112px;
+}
+
+.ref > .ref-entry:first-child {
+    margin-top: 0;
+}
+
+.ref-entry > * {
+    grid-column: 1;
+}
+
+.ref-entry .ref-example {
+    grid-column: 1 / -1;
+}
+
+.ref-entry .ref-entry-object {
+    grid-row: 1 / span 3;
+    grid-column: 2;
+    align-self: center;
+    justify-self: end;
+    width: 100%;
+    max-width: 210px;
+}
+
+.ref-entry .painted::before {
+    content: none;
+}
+
+.docs-prose .ref-entry h2.ref-heading {
+    margin: 0 0 14px;
+}
+
+/* A narrow column keeps the object beside the name alone, and the words take the whole width */
+@container article (max-width: 559.98px) {
+    .ref-entry > :not(.ref-heading, .ref-entry-object) {
+        grid-column: 1 / -1;
     }
 
-    .ref-symbol,
-    .ref-tasks,
-    .ref-codes {
-        margin-top: 44px;
+    .ref-entry .ref-entry-object {
+        grid-row: 1;
     }
 }
 
-/* An entry point's heading with its painted icon */
-.ref-entry-head {
+@container article (min-width: 560px) {
+    .ref-entry:nth-child(odd) {
+        grid-template-columns: minmax(120px, 30%) minmax(0, 1fr);
+    }
+
+    .ref-entry:nth-child(odd) > :not(.ref-example, .ref-entry-object) {
+        grid-column: 2;
+    }
+
+    .ref-entry:nth-child(odd) > .ref-entry-object {
+        grid-column: 1;
+        justify-self: start;
+    }
+
+    .ref-entry:nth-child(odd) > .ref-example {
+        grid-column: 1 / -1;
+    }
+}
+
+/* The console of a page that is a tool, such as the codes and the endpoint map: its field first, large, then its filters. It stays in
+   reach at the top while the results pass under it */
+.tool {
+    position: sticky;
+    top: calc(var(--room-top) + 10px);
+    z-index: 5;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin: 0 -14px 36px;
+    padding: 14px;
+    background: var(--raised);
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--raised-shade);
+    transition: top var(--speed-normal) var(--ease-fluid);
+}
+
+.docs:has(.site-header[data-hidden]) .tool {
+    --room-top: 0px;
+}
+
+.tool-field {
+    position: relative;
+    display: grid;
+    min-width: 0;
+}
+
+.tool :is(input, textarea, select) {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 56px;
+    padding: 0 18px 0 52px;
+    font: inherit;
+    font-size: var(--type-lead);
+    line-height: 1.45;
+    color: var(--ink-high);
+    background: var(--well);
+    border: 0;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    box-shadow: var(--well-shade);
+    transition: box-shadow var(--speed-fast) var(--ease-out);
+}
+
+.tool textarea {
+    display: block;
+    max-height: 190px;
+    padding-block: 14px;
+    field-sizing: content;
+    resize: none;
+}
+
+.tool :is(input, textarea, select):hover {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 3px 10px rgb(0 0 0 / 0.5);
+}
+
+.tool :is(input, textarea, select):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.tool :is(input, textarea)::placeholder {
+    color: var(--nav-ink);
+}
+
+.tool input::-webkit-search-cancel-button {
+    filter: grayscale(1) brightness(1.6);
+    cursor: pointer;
+}
+
+.tool-lens {
+    position: absolute;
+    top: 17px;
+    left: 18px;
+    z-index: 1;
+    width: 22px;
+    height: 22px;
+    fill: var(--accent-bright);
+    pointer-events: none;
+}
+
+.tool-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 14px;
+    gap: 6px 10px;
 }
 
-.ref-entry-head img {
-    flex: none;
-    width: 56px;
-    height: 56px;
-    object-fit: contain;
+.tool-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
 }
 
-.ref-entry-head > :last-child {
-    margin-block: 0;
+.tool-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 15px;
+    font: inherit;
+    font-size: var(--type-small);
+    font-weight: var(--weight-medium);
+    color: var(--ink-soft);
+    white-space: nowrap;
+    background: var(--tint);
+    border: 0;
+    border-radius: var(--corner-round);
+    cursor: pointer;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        background-color var(--speed-fast) var(--ease-out),
+        opacity var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
+}
+
+.tool-pill:hover {
+    color: var(--ink-high);
+    background: var(--tint-strong);
+}
+
+.tool-pill[aria-pressed="true"] {
+    color: var(--color-night);
+    background: var(--accent-bright);
+}
+
+/* How many results a filter would show for what is typed now */
+.tool-count {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
+}
+
+.tool-pill[data-none]:not([aria-pressed="true"]) {
+    opacity: 0.55;
+}
+
+.tool-pill:focus-visible,
+.tool-reset:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.docs-prose .tool-status {
+    margin: 0 4px 0 auto;
+    font-size: var(--type-small);
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.tool-reset {
+    min-height: 40px;
+    padding: 0 12px;
+    font: inherit;
+    font-size: var(--type-small);
+    font-weight: var(--weight-semibold);
+    color: var(--accent-bright);
+    background: none;
+    border: 0;
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    cursor: pointer;
+}
+
+.tool-reset[data-inactive] {
+    display: none;
+}
+
+.tool-reset:hover {
+    color: var(--ink-high);
+}
+
+.docs-prose .tool-empty {
+    margin: 48px 0;
+    font-size: var(--type-title);
+    line-height: 1.4;
+    color: var(--ink-soft);
+}
+
+html[data-still] :is(.tool, .tool-pill, .ref-sig, .ref-category a::after) {
+    transition: none;
+}
+
+/* A linked result lands under the console */
+.docs[data-shape="tool"] .docs-prose :is(h2, h3, .entry, .ep-row) {
+    scroll-margin-top: 224px;
+}
+
+@media (max-width: 899px), (any-pointer: coarse) {
+    .tool-pill,
+    .tool-reset {
+        min-height: 44px;
+    }
+}
+
+/* On a phone the filters stand in one row that scrolls sideways, so the console stays low */
+@media (max-width: 640px) {
+    .tool {
+        top: calc(var(--room-top) + 6px);
+        gap: 8px;
+        margin-inline: -10px;
+        padding: 8px;
+    }
+
+    .tool :is(input, textarea, select) {
+        min-height: 50px;
+        font-size: var(--type-body);
+    }
+
+    .tool-lens {
+        top: 14px;
+    }
+
+    .tool-row {
+        flex-wrap: nowrap;
+    }
+
+    .tool-pills {
+        flex: 1;
+        flex-wrap: nowrap;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    /* The number on the lit filter says the same, so the sentence is only spoken here */
+    .docs-prose .tool-status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .tool-reset {
+        flex: none;
+        white-space: nowrap;
+    }
+
+    .docs[data-shape="tool"] .docs-prose :is(h2, h3, .entry, .ep-row) {
+        scroll-margin-top: 200px;
+    }
+}
+
+@media (max-height: 520px) {
+    .tool {
+        position: relative;
+        top: 0;
+    }
+
+    .docs[data-shape="tool"] .docs-prose :is(h2, h3, .entry, .ep-row) {
+        scroll-margin-top: 80px;
+    }
 }

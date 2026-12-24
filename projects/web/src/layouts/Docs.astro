@@ -1,6 +1,8 @@
 ---
 // The chart room: the documentation's reading layout. Sidebar with search and the course, then the outline, then the
-// page. The sidebar holds both parts of the docs and opens on the part this page belongs to
+// page. The sidebar holds both parts of the docs and opens on the part this page belongs to. A page opens with its title
+// at poster size and its painted object at the size it was painted for, and ends in the next one. On a narrow screen the
+// menu, the outline and search stand in a dock at the thumb. The start page is a map of its own and brings its own opening
 import "../styles/global.css"
 import "../styles/docs.css"
 import "../styles/peek.css"
@@ -11,14 +13,17 @@ import { guides } from "../lib/ai-docs"
 import SiteFooter from "../components/sections/SiteFooter.astro"
 import Course from "../components/docs/Course.astro"
 import CrystalDefs from "../components/CrystalDefs.astro"
+import CopyPage from "../components/docs/CopyPage.astro"
 import CourseState from "../components/docs/CourseState.astro"
 import DocsSearch from "../islands/DocsSearch"
 import InviteBuilder from "../islands/InviteBuilder"
 import { loadPermissionsData } from "../lib/permissions-data"
 import { completeDescription, docsPageTitle, openingParagraphs } from "../lib/docs-meta"
-import { docsIcons, iconSrc } from "../lib/art"
+import PaintedObject from "../components/docs/PaintedObject.astro"
+import { docsIcons, iconSrc, type IconName } from "../lib/art"
 import { aliasKey } from "../lib/docs-search"
-import { docsCourse, guideGroup, type NavItem, type TocItem } from "../lib/docs-nav"
+import { docsCourse, guideDescription, guideGroup, type NavItem, type TocItem } from "../lib/docs-nav"
+import { docsLight, docsObject } from "../lib/docs-openings"
 import { docsTitleQualifier } from "../lib/docs-titles"
 import { endpoints } from "../lib/endpoints"
 import { fluxerPinOf } from "../lib/fluxer-pin"
@@ -48,9 +53,16 @@ interface Props {
     unsearchable?: boolean
     // A class for the page's prose, for a page with styles of its own such as the changelog
     proseClass?: string
+    // The painted object the page opens with, where its address alone doesn't tell, such as a category of the reference
+    object?: IconName
+    // A page with a composition of its own: The start page is a map, and a tool such as the endpoint map takes the whole width
+    // and starts with its controls
+    shape?: "start" | "tool"
+    // The title is a name from the code, set in the code's typeface
+    codeTitle?: boolean
 }
 
-const { title, description, section, current, toc, crumbs, searchDescription, navTitle, unsearchable = false, proseClass } = Astro.props
+const { title, description, section, current, toc, crumbs, searchDescription, navTitle, unsearchable = false, proseClass, shape, codeTitle = false } = Astro.props
 // Readers look for a page by the name the sidebar gives it as well as by its title. A name the title or an earlier name
 // already gives, ignoring case and punctuation, is left out
 const names = [navTitle, ...(Astro.props.searchTerms ?? [])].filter((term): term is string => !!term)
@@ -75,8 +87,19 @@ const previous = at > 0 ? course[at - 1] : undefined
 const next = at >= 0 && at < course.length - 1 ? course[at + 1] : undefined
 
 const slug = current.replace(/^\/docs\/|\/$/g, "") || "index"
-// The page's icon beside its title. Every page of the API reference shares the book
-const icon = docsIcons[slug] ?? (section === "reference" ? docsIcons.api : undefined)
+const start = shape === "start"
+const object = start ? undefined : (Astro.props.object ?? docsObject(current))
+const light = docsLight(section, guideGroup(slug))
+// The small picture search keeps for the page. The painted objects themselves stay out of the index
+const indexIcon = docsIcons[slug] ?? (section === "reference" ? docsIcons.api : undefined)
+// A guide ends in the next one as a large turn of the page. The reference is looked up rather than read through, so there
+// the two neighbors stay small
+const turns = section === "guides"
+const nextAbout = turns && next ? await guideDescription(next.href) : undefined
+// A long title takes a smaller step, so it stays at two or three lines
+const titleStep = title.length > 38 ? "long" : title.length > 24 ? "medium" : undefined
+// Long enough that finding an entry takes reading, so it gets a filter
+const filtersOutline = toc.length > 24
 const searchGroup = section === "guides" ? (guideGroup(slug) ?? "Guides") : section === "codes" ? "Error and log codes" : "API reference"
 const searchKind = section === "guides" ? "guide" : section
 // Search asks the codes page alone for a pasted code, which other pages that use the same words may push out of its results
@@ -85,7 +108,7 @@ const searchFilter = section === "codes" ? "page:codes" : undefined
 // twin comes after other pages that answer a query as well
 const searchWeight = section === "reference" && /\/api\/effect(?:-testing)?\//.test(current) ? "0.5" : undefined
 
-// Crystal bubbles drifting up across three safe ocean zones in three depth planes, plus bioluminescent plankton motes.
+// Crystal bubbles drifting up across three safe ocean zones in three depth planes.
 // Every duration divides the 3600 s clock evenly, so the phase carries on seamlessly across pages
 type BubbleTone = "cyan" | "violet" | "gold"
 type BubbleSwim = "drift" | "sweep" | "eddy"
@@ -287,25 +310,6 @@ const bubbleZones = [
     { name: "right", items: rightBubbles },
 ] as const
 
-const moteDraw = seededRandom(7919)
-const moteRises = [24, 30, 36, 40] as const
-const moteAnchors = [4, 9, 15, 22, 30, 43, 54, 61, 67, 73, 79, 85, 90, 95] as const
-const moteTones: readonly BubbleTone[] = ["cyan", "violet", "cyan", "gold", "cyan", "cyan", "violet", "gold", "cyan", "violet", "cyan", "gold", "violet", "cyan"]
-const motes = moteAnchors.map((anchor, slot) => {
-    const tone = moteTones[slot]!
-    const duration = moteRises[Math.floor(moteDraw() * moteRises.length)]!
-    const size = 6 + Math.round(moteDraw() * 7)
-    const xStart = Math.round((anchor + (moteDraw() - 0.5) * 3.4) * 10) / 10
-    // Follow the same gentle left-to-right ocean current as the surface wave and sunbeams
-    const driftX = 48 + Math.round(moteDraw() * 52)
-    const fromStart = Math.round(((slot + 0.15 + moteDraw() * 0.7) / moteAnchors.length) * duration * 10) / 10
-    const peak = slot === 5 || slot === 6 ? 0.42 : Math.round((0.58 + moteDraw() * 0.24) * 100) / 100
-    return {
-        tone,
-        style: `--mote-x-start: ${xStart}%; --mote-size: ${size}px; --mote-x: ${driftX}px; --mote-for: ${duration}s; --from-start: ${fromStart}s; --mote-peak: ${peak}`,
-    }
-})
-
 // The published versions this site serves, from scripts/docs/build-public.mjs, each with npm's deprecation or removal
 // notice when applicable. A build of the working tree has none
 type DocsVersion = {
@@ -427,7 +431,7 @@ const graph =
         <link rel="expect" href="#docs-side-end" blocking="render" />
         <link rel="expect" href="#docs-outline-end" blocking="render" />
     </head>
-    <body class="docs" data-section={section}>
+    <body class="docs" data-section={section} data-light={light} data-shape={shape}>
         <a class="skip-link" href="#main">Skip to Content</a>
         <!-- The night: deep water, painted, and in Animated moving -->
         <div class="docs-night" aria-hidden="true" data-night>
@@ -453,7 +457,6 @@ const graph =
             <span class="ray ray-d"></span>
             <span class="ray ray-e"></span>
             <span class="ray ray-f"></span>
-            {motes.map((mote) => <span class="ray docs-mote" data-mote={mote.tone} style={mote.style}></span>)}
             <CrystalDefs />
             <div class="docs-bubbles">
                 {
@@ -475,6 +478,7 @@ const graph =
 
         <div class="docs-room">
             <aside class="docs-side" id="docs-side" aria-label="Documentation" data-pagefind-ignore data-side>
+                <span class="side-grip" aria-hidden="true" data-side-grip></span>
                 <div class="side-top">
                     <DocsSearch client:idle />
                     <button class="side-close" type="button" aria-label="Close the docs menu" data-side-close>
@@ -561,6 +565,7 @@ const graph =
                         </p>
                     )
                 }
+                <Course parts={parts} />
                 {
                     fluxerPin && (
                         <p class="fluxer-pin" data-pagefind-ignore>
@@ -571,7 +576,6 @@ const graph =
                         </p>
                     )
                 }
-                <Course parts={parts} />
                 <span id="docs-side-end" hidden></span>
             </aside>
             <div class="side-scrim" data-side-close aria-hidden="true"></div>
@@ -579,11 +583,18 @@ const graph =
             <!-- The outline comes before the page, so it is whole when the first frame is drawn. The first entry is
                  current until the page is scrolled, and a page opened at a heading marks that heading before the
                  first paint -->
+            <div class="outline-rail">
             <aside class="docs-outline" aria-label="On This Page" data-pagefind-ignore data-outline-root>
                 {
                     toc.length > 0 && (
                         <>
                             <p class="outline-title">On This Page</p>
+                            {filtersOutline && (
+                                <label class="toc-find">
+                                    <span class="sr-only">Filter On This Page</span>
+                                    <input type="search" placeholder="Filter" autocomplete="off" spellcheck="false" data-toc-filter />
+                                </label>
+                            )}
                             <ul class="toc-list" data-outline>
                                 {toc.map((item, index) => (
                                     <li data-depth={item.depth}>
@@ -607,8 +618,13 @@ const graph =
                 </script>
                 <span id="docs-outline-end" hidden></span>
             </aside>
+            </div>
+
+            {object && <PaintedObject class="docs-object" name={object} first />}
 
             <main id="main" class="docs-main" data-tone={tone}>
+                <!-- The dock. On a narrow screen it stands at the lower edge, where a thumb is: the menu, the outline and search -->
+                <div class="dock" data-dock>
                 <button class="side-open" type="button" aria-controls="docs-side" aria-expanded="false" data-side-open>
                     <svg viewBox="0 0 256 256" width="20" height="20" fill="currentColor" aria-hidden="true"
                         ><path
@@ -621,7 +637,10 @@ const graph =
                 {
                     toc.length > 0 && (
                         <details class="toc-fold" data-pagefind-ignore>
-                            <summary>On This Page</summary>
+                            <summary>
+                                <span class="toc-fold-label">On This Page</span>
+                                <span class="toc-now" aria-hidden="true" data-toc-now />
+                            </summary>
                             <ul class="toc-list">
                                 {toc.map((item) => (
                                     <li data-depth={item.depth}>
@@ -632,9 +651,19 @@ const graph =
                         </details>
                     )
                 }
+                <button class="dock-search" type="button" aria-label="Search the Docs" aria-haspopup="dialog" data-search-open>
+                    <svg viewBox="0 0 256 256" width="21" height="21" fill="currentColor" aria-hidden="true"
+                        ><path
+                            d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"
+                        ></path></svg
+                    >
+                </button>
+                <span class="dock-read" aria-hidden="true"></span>
+                </div>
 
                 <article class="docs-article" data-pagefind-body={unsearchable ? undefined : ""} data-pagefind-meta={`group:${searchGroup}`} data-pagefind-filter={searchFilter} data-pagefind-weight={searchWeight}>
                     <span hidden data-pagefind-meta="kind[data-kind]" data-kind={searchKind} />
+                    {indexIcon && <span hidden data-pagefind-meta="image[data-image], image_alt[data-image-alt]" data-image={iconSrc(indexIcon, 160)} data-image-alt="" />}
                     {searchTerms?.length ? <span hidden data-pagefind-meta="search[data-search]" data-search={searchTerms.join(", ")} /> : null}
                     {aliases.map((term) => <span hidden data-pagefind-filter="alias[data-alias]" data-alias={aliasKey(term)} />)}
                     {
@@ -650,28 +679,17 @@ const graph =
                             </nav>
                         ) : null
                     }
-                    <div class:list={["docs-heading", { "has-icon": icon }]}>
-                        <h1 class="docs-title" set:html={identifierHtml(title)} />
-                        {icon && <img class="docs-icon" src={iconSrc(icon, 160)} alt="" width="160" height="160" decoding="async" data-pagefind-ignore />}
-                    </div>
-                    {description && <p class="docs-lead">{description}</p>}
                     {
-                        markdownUrl && (
-                            <p class="docs-copy-page" data-pagefind-ignore>
-                                <button class="docs-copy-markdown" type="button" data-copy-markdown={markdownUrl}>
-                                    <svg class="icon-copy" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-                                        <path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z" />
-                                    </svg>
-                                    <svg class="icon-done" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-                                        <path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z" />
-                                    </svg>
-                                    <span class="copy-label">
-                                        <span class="copy-text-idle">Copy as Markdown</span>
-                                        <span class="copy-text-done" aria-hidden="true">Copied</span>
-                                    </span>
-                                </button>
-                                <span class="sr-only" aria-live="polite" data-copy-status />
-                            </p>
+                        !start && (
+                            <div class="docs-heading">
+                                <h1 class:list={["docs-title", { "is-code": codeTitle }]} data-step={titleStep} style={codeTitle ? `--length: ${title.length}` : undefined} set:html={identifierHtml(title)} />
+                            </div>
+                        )
+                    }
+                    {!start && description && <p class="docs-lead">{description}</p>}
+                    {
+                        !start && markdownUrl && (
+                            <CopyPage url={markdownUrl} />
                         )
                     }
                     <div class:list={["docs-prose", proseClass]}>
@@ -703,27 +721,32 @@ const graph =
                             ))
                         }
                     </div>
+                    {start && markdownUrl && <CopyPage url={markdownUrl} />}
                 </article>
+            </main>
 
-                {
-                    (previous || next) && (
-                        <nav class="pager" aria-label="Previous and next page" data-pagefind-ignore>
-                            {previous && (
-                                <a class="pager-link prev" href={previous.href} rel={isExcludedFromSearch(previous.href) ? "nofollow" : undefined}>
-                                    <span class="pager-dir">Previous</span>
-                                    <span class="pager-title">{previous.title}</span>
-                                </a>
-                            )}
-                            {next && (
+            {
+                (previous || next) && (
+                    <nav class="pager" aria-label="Previous and next page" data-turns={turns ? "" : undefined} data-light={next && turns ? docsLight(section, guideGroup(next.href.replace(/^\/docs\/|\/$/g, ""))) : undefined} data-tone={tone} data-pagefind-ignore>
+                        {previous && (
+                            <a class="pager-link prev" href={previous.href} rel={isExcludedFromSearch(previous.href) ? "nofollow" : undefined}>
+                                <span class="pager-dir">Previous</span>
+                                <span class="pager-title">{previous.title}</span>
+                            </a>
+                        )}
+                        {next && (
+                            <div class="pager-next">
                                 <a class="pager-link next" href={next.href} rel={isExcludedFromSearch(next.href) ? "nofollow" : undefined}>
                                     <span class="pager-dir">Next</span>
                                     <span class="pager-title">{next.title}</span>
                                 </a>
-                            )}
-                        </nav>
-                    )
-                }
-            </main>
+                                {nextAbout && <p class="pager-about">{nextAbout}</p>}
+                                {turns && <PaintedObject class="pager-object" name={docsObject(next.href) ?? "star-drop"} />}
+                            </div>
+                        )}
+                    </nav>
+                )
+            }
         </div>
 
         <SiteFooter plain />
@@ -731,6 +754,9 @@ const graph =
         <script>
             import "../lib/docs-client"
             import "../lib/docs-peek"
+            import { startActs, whenSettled } from "../lib/motion/acts"
+            // Only the start page has an act
+            if (document.querySelector("[data-act]")) whenSettled(() => startActs())
         </script>
     </body>
 </html>

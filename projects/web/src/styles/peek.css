@@ -181,8 +181,7 @@ a.peek-level[data-level="fatal"],
 
 /* The card */
 
-/* The card is the raised plane: frosted and a little lighter than the night, with a hairline of light along its top
-   edge and a deep shade under it. Only its link carries the tone of what it explains */
+/* The card is the raised plane: a little lighter than the night, with light along its upper edge and a deep shade under it. Only its link carries the tone of what it explains */
 .peek-card {
     --peek-tone: var(--violet);
     position: fixed;
@@ -199,12 +198,10 @@ a.peek-level[data-level="fatal"],
     line-height: 1.5;
     color: var(--ink-body);
     text-align: left;
-    /* The prose behind is blurred away, so it never reads through the words of the card */
     background: var(--raised);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--raised-shade);
-    backdrop-filter: var(--raised-blur);
     opacity: 0;
     pointer-events: none;
     transform: translateY(5px) scale(0.97);

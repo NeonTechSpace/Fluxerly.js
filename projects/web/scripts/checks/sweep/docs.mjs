@@ -1,5 +1,6 @@
 import { globSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
+import { docsRoomTasks } from "./docs-room.mjs"
 import { createDocsHelpers, docsPinAndEndpointTasks, docsSearchTasks } from "./docs-search.mjs"
 import { frames, settle } from "./runtime.mjs"
 
@@ -335,8 +336,14 @@ function docsNavigationAndReferenceTasks(ctx, { openPage, openDocs, rest }, wide
                     await page.evaluate(() =>
                         scrollTo({ top: Math.round(document.documentElement.scrollHeight * 0.3), behavior: "instant" }),
                     )
-                    const reading = await rest(page)
+                    await rest(page)
+                    // The reader's place is where the page stands as the entry is pressed. Reaching for an entry deep in the outline can
+                    // move the page on its own in this tool
+                    await page.evaluate(() =>
+                        addEventListener("click", () => (window.pressedAt = scrollY), { capture: true, once: true }),
+                    )
                     await link.click()
+                    const reading = await page.evaluate(() => window.pressedAt)
                     await page.waitForFunction((id) => decodeURIComponent(location.hash.slice(1)) === id, id, {
                         timeout: 60000,
                     })
@@ -731,8 +738,8 @@ function docsNavigationAndReferenceTasks(ctx, { openPage, openDocs, rest }, wide
                     if ((await held()) !== before)
                         report("closing the phone menu leaves the page out of reach", "/docs/quick-start/")
 
-                    // Beside the open sheet the page recedes: Its header controls, Docs Menu button and text barely differ from a page with
-                    // nothing on it. The strip is pictured once with the page and once with the page hidden, after the sheet has come to rest
+                    // Above the open sheet the page recedes: Its header controls and text barely differ from a page with nothing on it. The
+                    // strip is pictured once with the page and once with the page hidden, after the sheet has come to rest
                     await page.click("[data-side-open]")
                     await page.waitForSelector("[data-side][data-open]")
                     await page.waitForFunction(() =>
@@ -742,16 +749,19 @@ function docsNavigationAndReferenceTasks(ctx, { openPage, openDocs, rest }, wide
                     )
                     {
                         const sharp = await getSharp()
-                        const right = await page.evaluate(() =>
-                            Math.ceil(document.querySelector(".docs-side").getBoundingClientRect().right),
+                        const top = await page.evaluate(() =>
+                            Math.floor(document.querySelector(".docs-side").getBoundingClientRect().top),
                         )
+                        // The sheet rises from the dock, so what it holds is within a thumb's reach, and leaves a strip to tap it away
+                        if (top < 44 || top > 844 / 2)
+                            report(`the phone menu's sheet starts ${top} px down the screen`, "/docs/quick-start/")
                         const strip = () =>
                             page
-                                .screenshot({ clip: { x: right + 1, y: 0, width: 390 - right - 1, height: 844 } })
+                                .screenshot({ clip: { x: 0, y: 0, width: 390, height: Math.max(1, top - 1) } })
                                 .then((png) => sharp(png).removeAlpha().raw().toBuffer())
                         const withPage = await strip()
                         const hide = await page.addStyleTag({
-                            content: ".site-header, .docs-main, .docs-night { visibility: hidden !important }",
+                            content: ".site-header, .docs-main, .docs-object, .docs-night { visibility: hidden !important }",
                         })
                         await frames(page)
                         const without = await strip()
@@ -768,13 +778,13 @@ function docsNavigationAndReferenceTasks(ctx, { openPage, openDocs, rest }, wide
                                 clear++
                         if (clear > 0)
                             report(
-                                `the page beside the open phone menu shows clearly (${clear} pixels)`,
+                                `the page above the open phone menu shows clearly (${clear} pixels)`,
                                 "/docs/quick-start/",
                             )
                     }
 
-                    // A tap beside the sheet closes it
-                    await page.mouse.click(380, 500)
+                    // A tap above the sheet closes it
+                    await page.mouse.click(195, 20)
                     if (
                         !(await page
                             .waitForFunction(() => !document.querySelector("[data-side][data-open]"), null, {
@@ -785,9 +795,9 @@ function docsNavigationAndReferenceTasks(ctx, { openPage, openDocs, rest }, wide
                                 () => false,
                             ))
                     )
-                        report("a tap beside the phone menu doesn't close it", "/docs/quick-start/")
+                        report("a tap above the phone menu doesn't close it", "/docs/quick-start/")
                     if ((await held()) !== before)
-                        report("a tap beside the phone menu leaves the page out of reach", "/docs/quick-start/")
+                        report("a tap above the phone menu leaves the page out of reach", "/docs/quick-start/")
 
                     // A window that grows past the sheet's width ends it
                     await page.click("[data-side-open]")
@@ -826,6 +836,7 @@ export function registerDocsPart(ctx) {
             ...docsPinAndEndpointTasks(ctx, helpers.openPage, wide),
             ...docsSearchTasks(ctx, helpers.openPage, helpers.openSearch, wide),
             ...docsNavigationAndReferenceTasks(ctx, helpers, wide, getSharp),
+            ...docsRoomTasks(ctx, helpers, wide),
         ].sort((a, b) => b.priority - a.priority)
         await inParallel(
             tasks,

@@ -1,88 +1,94 @@
-/* The chart room: the documentation's reading layout. Calm and still, the same night and voices as the homepage.
+/* The chart room: the documentation's reading layout. The calm part of the site, in the same night as its scenes.
    Guides speak in cyan, what you do. Reference speaks in violet, what the SDK knows.
 
-   The palette follows the conductor's art: cyan is light, violet is shadow, and gold is the badge on the cap, kept for
-   the reader's own place and next step. Green and coral are the two outcomes, a record that went well and one that
-   failed, as the site's terminal panels print them. Every other color is a shade of these.
+   A page opens like a scene: its title at poster size, its painted object at the size it was painted for, and one light
+   behind both, which is the light of its part of the course. Then the reading starts, in one column of 65 to 75
+   characters. Code stands in windows that reach a little past that column where the screen has the room.
 
-   Depth comes from three planes, never from cards or backgrounds. The night is the base plane, and everything the
-   reader reads sits directly on it: the title, headings, prose, folds, tables, entries and rows, parted by hairlines
-   where they need parting. A well is cut into the night, darker, with a soft shade along its top edge, for code,
-   signatures and inputs. A raised plane floats above the page only where something really does: the frosted header
-   the article passes under, the search dialog, a hover peek and the phone's menu sheet. Those are a little lighter
-   than the night, blurred, with a soft shadow and one hairline of light along their top edge.
+   Light and depth part things, not boxes and lines. The night carries everything that is read. A window is a little
+   lighter, lit along its upper edge. What floats, such as the dock, search and a hover card, is lighter still.
 
-   Chrome is quiet and content is vivid. Hairlines, separators and control outlines are white at a low alpha. The
-   part's hue marks only what belongs to the part: links, the chosen tab's underline, the current outline entry, focus
-   rings and fold chevrons. Gold marks one place in the room, the current page in the course. Color lives in the code
-   wells, where every kind of token has its own hue, and in the meaning colors of levels, methods and warnings */
+   One mark says where the reader is, gold in the course and in the part's hue in the outline, and it glides there.
+   Motion only confirms what the reader did, in under 300 ms, and always comes to rest */
 
 .docs {
-    --side-w: 300px;
+    --side-w: 264px;
     --outline-w: 240px;
+    /* The reading column, 70 to 75 characters of a guide's text */
+    --read-w: 660px;
+    /* From the sidebar to the page, and from the page to the outline */
+    --room-gap: 56px;
+    --outline-gap: 48px;
+    /* Where the page's words start */
+    --main-top: 148px;
+    --object-top: 84px;
+    --object: clamp(200px, min(24vw, 42svh / var(--page-zoom, 1)), 360px);
+    /* How far a window or a table reaches past the reading column, in the room the outline leaves */
+    --room-w: calc(min(100vw / var(--page-zoom, 1), var(--frame)) - 2 * var(--site-margin) - 16px);
+    --bleed: 0px;
+    --read-size: var(--type-lead);
+
     --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 14' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round'%3E%3Cpath d='M1.5 4.2c2.3-2.9 4.6-2.9 6.9 0s4.6 2.9 6.9 0 2.5-2.1 3.2-1.4'/%3E%3Cpath d='M1.5 10.4c2.3-2.9 4.6-2.9 6.9 0s4.6 2.9 6.9 0 2.5-2.1 3.2-1.4'/%3E%3C/svg%3E");
 
     /* The two voices, each with its light and its shade */
     --cyan: var(--color-cyan);
     --cyan-bright: var(--color-cyan-light);
-    --cyan-deep: #1aa9b8;
     --violet: var(--color-violet);
     --violet-bright: var(--color-violet-pale);
-    --violet-deep: #7152d6;
-    /* The badge: where the reader is, and the one step after this page */
+    /* The badge: where the reader is */
     --gold: var(--color-gold);
     --gold-bright: #f8dfa0;
     /* The two outcomes, as the terminal panels print them */
     --ok: var(--color-success);
     --bad: #ff8f9c;
 
-    /* Text in clear steps: the title and headings brightest, the lead, bold words and inline code a step below, running
-       text below that so a long page doesn't glare, secondary text and labels below that. Navigation sits a step below
-       the article, so the content comes forward. Every step reads at 15px on the night and in every well */
+    /* Text in clear steps, from the title down to labels. Navigation sits a step below the article */
     --ink-high: #f7f8ff;
     --ink-soft: var(--color-ink-soft);
     --ink-body: var(--color-muted);
     --ink-muted: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
     --ink-faint: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
-    --nav-ink: color-mix(in srgb, var(--color-muted) 40%, var(--color-faint));
-    --nav-head: var(--color-muted);
+    --nav-ink: color-mix(in srgb, var(--color-muted) 62%, var(--color-faint));
+    --nav-head: var(--color-ink);
 
-    /* The three planes. The well is darker than the night with a shade along its top edge, the night itself carries
-       the content, and the raised plane is a little lighter, frosted, lit along its top edge */
+    /* A window for code, a well for what is typed into, and the raised plane for what floats */
+    --window: linear-gradient(180deg, #0b0e2e, #060a24);
+    --window-ground: #060a24;
+    --window-shade:
+        inset 0 1px 0 rgb(190 215 255 / 0.22),
+        inset 0 0 0 1px rgb(160 190 255 / 0.07),
+        0 36px 72px -44px rgb(0 0 0 / 0.9);
     --well: #02030f;
-    --well-shade:
-        inset 0 1px 0 rgb(0 0 0 / 0.7),
-        inset 0 3px 10px rgb(0 0 0 / 0.5),
-        inset 0 -1px 0 rgb(255 255 255 / 0.035);
-    --raised: rgb(17 20 48 / 0.84);
-    --raised-blur: blur(18px);
+    --well-shade: inset 0 0 0 1px rgb(160 190 255 / 0.2), inset 0 3px 10px rgb(0 0 0 / 0.5);
+    --raised: #0d1131;
     --raised-shade:
-        inset 0 1px 0 rgb(255 255 255 / 0.12),
-        0 24px 64px -24px rgb(0 0 0 / 0.95);
+        inset 0 1px 0 rgb(190 215 255 / 0.24),
+        inset 0 0 0 1px rgb(160 190 255 / 0.1),
+        0 32px 80px -24px rgb(0 0 0 / 0.95);
 
-    /* Quiet chrome: hairlines, outlines and tints are white at a low alpha, never a hue */
-    --hair: rgb(255 255 255 / 0.22);
-    --hair-strong: rgb(255 255 255 / 0.38);
-    --tint: rgb(255 255 255 / 0.06);
+    --hair: rgb(160 190 255 / 0.16);
+    --hair-strong: rgb(160 190 255 / 0.34);
+    --tint: rgb(160 190 255 / 0.09);
+    --tint-strong: rgb(160 190 255 / 0.16);
+
+    /* A short spring that passes its goal by a hair and settles, for what opens, closes and glides */
+    --ease-settle: linear(0, 0.052, 0.172, 0.32, 0.469, 0.605, 0.72, 0.813, 0.883, 0.935, 0.97, 0.994, 1.007, 1.015, 1.017, 1.013, 1.007, 1.002, 1);
+    --speed-settle: 280ms;
 
     --accent: var(--cyan);
     --accent-bright: var(--cyan-bright);
-    --accent-deep: var(--cyan-deep);
     --accent-soft: rgb(70 227 239 / 0.12);
     --link-tone: var(--accent);
     --line: var(--hair);
-    /* Section underwater voice: sunlit upper-reef cyan for guides */
     --water-top: rgb(9 29 74);
     --water-caustic: rgb(116 232 250 / 0.24);
     --water-crest: rgb(146 240 255 / 0.2);
-    --water-ray: rgb(74 214 242 / 0.16);
-    --water-ray-core: rgb(156 242 255 / 0.18);
-    /* Text, examples and tables share the same reading column */
-    --read-w: 947px;
-    --room-gap: clamp(40px, 3.4vw, 72px);
-    /* The room stands in the site's frame, the one the header and footer keep on every page, so the sidebar starts under the
-       wordmark and the outline ends under the last header control. The reading column gives up what the frame lacks */
+    --water-ray: rgb(74 214 242 / 0.14);
+    --water-ray-core: rgb(156 242 255 / 0.15);
+    /* The room stands in the site's frame, the one the header and footer keep on every page, so the sidebar starts under
+       the wordmark and the outline ends under the last header control */
     --frame-inline: var(--site-frame-inline);
+    --room-top: 76px;
 
     background: transparent;
 }
@@ -90,15 +96,33 @@
 .docs:not([data-section="guides"]) {
     --accent: var(--violet);
     --accent-bright: var(--violet-bright);
-    --accent-deep: var(--violet-deep);
     --accent-soft: rgb(165 124 255 / 0.14);
     --link-tone: var(--color-violet-light);
-    /* Deeper pelagic violet-sapphire ocean voice for reference and codes */
+    /* The reference is dense, so its text keeps the smaller step and its types and names have a wider column */
+    --read-size: var(--type-body);
+    --read-w: 690px;
     --water-top: rgb(13 22 70);
     --water-caustic: rgb(170 176 255 / 0.22);
     --water-crest: rgb(202 192 255 / 0.19);
-    --water-ray: rgb(146 144 255 / 0.16);
-    --water-ray-core: rgb(202 194 255 / 0.18);
+    --water-ray: rgb(146 144 255 / 0.14);
+    --water-ray-core: rgb(202 194 255 / 0.15);
+}
+
+/* The light of each part of the course */
+[data-light="cyan"] {
+    --light: rgb(56 190 224 / 0.34);
+}
+
+[data-light="teal"] {
+    --light: rgb(32 176 186 / 0.36);
+}
+
+[data-light="violet"] {
+    --light: rgb(128 92 240 / 0.4);
+}
+
+[data-light="gold"] {
+    --light: rgb(214 150 62 / 0.3);
 }
 
 .docs:not([data-section="guides"]) .motion[aria-checked="true"] {
@@ -116,22 +140,22 @@
     outline-color: var(--color-violet-light);
 }
 
+/* A tool's rows are read across rather than line by line */
+.docs[data-shape="tool"] {
+    --read-w: 716px;
+}
+
 [data-tone="cyan"] {
     --tone: var(--cyan);
-    --tone-bright: var(--cyan-bright);
-    --tone-deep: var(--cyan-deep);
 }
 
 [data-tone="violet"] {
     --tone: var(--violet);
-    --tone-bright: var(--violet-bright);
-    --tone-deep: var(--violet-deep);
 }
 
-/* The night behind the reading room: one coherent sunlit ocean ceiling sending a rolling wave of angled sunbeams
-   and sweeping caustic slivers smoothly left-to-right across the water, paired with drifting motes and free-roam
-   crystal bubbles. Every moving layer animates only transform and opacity, synced to the 3600 s clock across pages,
-   and none of it follows the scroll */
+/* The night behind the reading room: sunbeams fan from the water's surface and fade before they reach most of the text,
+   and crystal bubbles rise beside it. Every moving layer animates only transform and opacity, synced to the 3600 s clock
+   across pages, and none of it follows the scroll */
 .docs-night {
     position: fixed;
     inset: 0;
@@ -141,9 +165,8 @@
     container: docs-night / size;
     pointer-events: none;
     background:
-        linear-gradient(to bottom, rgb(4 5 26 / 0) 14%, var(--color-night) 78%),
+        linear-gradient(to bottom, rgb(4 5 26 / 0) 10%, var(--color-night) 72%),
         linear-gradient(104deg, transparent 14%, color-mix(in srgb, var(--water-ray) 36%, transparent) 21%, transparent 29%),
-        linear-gradient(98deg, transparent 42%, color-mix(in srgb, var(--water-ray) 30%, transparent) 49%, transparent 57%),
         linear-gradient(91deg, transparent 68%, color-mix(in srgb, var(--water-ray) 34%, transparent) 75%, transparent 83%),
         linear-gradient(to bottom, var(--water-top), var(--color-night));
 }
@@ -180,7 +203,7 @@
         color-mix(in srgb, var(--water-ray) 38%, transparent) 78%,
         transparent 100%
     );
-    mask-image: linear-gradient(to bottom, #000 0%, #000 28%, rgb(0 0 0 / 0.48) 62%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 14%, rgb(0 0 0 / 0.36) 42%, transparent 74%);
     transform-origin: 50% 0;
     will-change: transform, opacity;
     animation-name: docs-ray;
@@ -329,68 +352,6 @@
     }
 }
 
-/* Layer 3: Small bioluminescent plankton motes drifting along diagonal cross-currents across the whole ocean */
-.docs-mote {
-    --mote-color: rgb(118 236 250 / 0.92);
-    --mote-halo: rgb(70 227 239 / 0.34);
-
-    top: auto;
-    bottom: -20px;
-    left: var(--mote-x-start);
-    width: var(--mote-size);
-    height: var(--mote-size);
-    border-radius: 50%;
-    background: radial-gradient(circle, var(--mote-color) 0%, var(--mote-halo) 46%, transparent 74%);
-    mask-image: none;
-    transform-origin: 50% 50%;
-    opacity: 0;
-    animation-name: docs-mote;
-    animation-duration: var(--mote-for);
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
-    animation-direction: normal;
-    animation-delay: calc(-1 * var(--from-start, 0s) - var(--water-t, 0ms));
-}
-
-.docs-mote[data-mote="violet"] {
-    --mote-color: rgb(196 176 255 / 0.88);
-    --mote-halo: rgb(165 124 255 / 0.32);
-}
-
-.docs-mote[data-mote="gold"] {
-    --mote-color: rgb(248 223 160 / 0.92);
-    --mote-halo: rgb(236 196 110 / 0.36);
-}
-
-@keyframes docs-mote {
-    0% {
-        opacity: 0;
-        transform: translate3d(0, 0, 0) scale(0.75);
-    }
-    14% {
-        opacity: calc(var(--mote-peak, 0.72) * 0.95);
-        transform: translate3d(calc(var(--mote-x) * 0.28), -16cqb, 0) scale(1);
-    }
-    42% {
-        opacity: calc(var(--mote-peak, 0.72) * 0.34);
-        transform: translate3d(calc(var(--mote-x) * -0.42), -46cqb, 0) scale(0.82);
-    }
-    72% {
-        opacity: var(--mote-peak, 0.78);
-        transform: translate3d(calc(var(--mote-x) * 0.82), -78cqb, 0) scale(1.08);
-    }
-    100% {
-        opacity: 0;
-        transform: translate3d(var(--mote-x), -108cqb, 0) scale(0.72);
-    }
-}
-
-@media (any-pointer: coarse) {
-    .docs-mote {
-        display: none;
-    }
-}
-
 /* Keep the bubbles in the margins and the gap beside the outline, below the header */
 .docs-bubbles {
     --clear-fade: 24px;
@@ -401,7 +362,7 @@
     pointer-events: none;
 }
 
-@container docs-night (max-width: 1399px) {
+@container docs-night (max-width: 1679px) {
     .docs-bubbles {
         display: none;
     }
@@ -418,7 +379,7 @@
 
 .docs-bubbles-inner {
     right: calc(var(--frame-inline) + var(--outline-w));
-    width: var(--room-gap);
+    width: var(--outline-gap);
     container-type: inline-size;
 }
 
@@ -432,7 +393,7 @@
     width: calc(var(--frame-inline) - var(--nav-clear));
 }
 
-@container docs-night (min-width: 1400px) {
+@container docs-night (min-width: 1680px) {
     .docs-bubbles-inner {
         display: block;
     }
@@ -584,48 +545,36 @@
     opacity: 0;
 }
 
-.docs .site-footer {
-    position: relative;
-}
-
-/* The header is the raised plane: frosted and a little lighter than the night, with a soft shadow where the article
-   passes under it. Scoped to the docs, where a page is read by scrolling under it */
+/* The header is the raised plane. Scoped to the docs, where a page is read by scrolling under it */
 body.docs .site-header::before {
     inset: 0;
-    background: var(--raised);
+    background: rgb(9 12 38 / 0.9);
     mask-image: none;
     box-shadow:
-        0 1px 0 rgb(255 255 255 / 0.06),
+        0 1px 0 rgb(190 215 255 / 0.08),
         0 18px 44px -24px rgb(0 0 0 / 0.9);
 }
 
-/* Sidebar, page and outline on wide screens */
+/* The room: the course, the page and its outline. The painted object stands above the outline and hangs into the page */
 .docs-room {
     position: relative;
     display: grid;
-    grid-template-columns: var(--side-w) minmax(0, var(--read-w)) var(--outline-w);
-    justify-content: space-between;
-    column-gap: var(--room-gap);
-    min-height: 100vh;
+    grid-template-columns: var(--side-w) minmax(0, 1fr) var(--outline-w);
+    min-height: calc(100vh / var(--page-zoom, 1));
     padding-inline: var(--frame-inline);
+    /* An object that hangs over the edge of the screen ends there. Clip, not hidden, which would keep the outline from sticking */
+    overflow-x: clip;
     font-size: var(--type-lead);
 }
 
-/* Sidebar: search, the switch between the two parts of the docs, then the part's course in its own scroll. It floats
-   at the side of the reading column, under the header, and holds still while the article changes. It is fixed rather
-   than sticky so a short page's footer never pushes it up and out of reach: the footer passes over it instead.
-   When the header hides on the way down, the sidebar rises to the top edge with it */
-
-.docs {
-    --room-top: 76px;
-}
-
-/* Set on the two floating parts themselves, not on the whole page: a change here is a change to their styles
-   alone, not a recalculation of every element under the page */
+/* The course and the outline rise to the top edge when the header hides. Set on the two parts alone, not on the page: a
+   change here is a change to their styles, not a recalculation of every element under the page */
 .docs:has(.site-header[data-hidden]) :is(.docs-side, .docs-outline) {
     --room-top: 0px;
 }
 
+/* The course: search, the switch between the two halves of the docs, then the chosen half in its own scroll. Fixed rather
+   than sticky, so a short page's footer passes over it instead of pushing it out of reach */
 .docs-side {
     position: fixed;
     top: var(--room-top);
@@ -634,15 +583,15 @@ body.docs .site-header::before {
     display: flex;
     flex-direction: column;
     width: var(--side-w);
-    /* The page zoom on wide screens scales viewport units too, so they are divided back out. Where the footer has
-       risen into view the sidebar ends above it, so nothing focused in it is ever under the footer */
+    /* The page zoom on wide screens scales viewport units too, so they are divided back out. Where the footer has risen into
+       view the course ends above it, so nothing focused in it is ever under the footer */
     height: calc(100vh / var(--page-zoom, 1) - var(--room-top) - var(--footer-cut, 0px));
-    padding-top: 28px;
+    padding-top: 24px;
     transition: top var(--speed-normal) var(--ease-fluid);
 }
 
-/* The footer rides over the floating sidebar and outline, on the night's own color, and softens where the water meets it */
 .docs .site-footer {
+    position: relative;
     z-index: 2;
     background: var(--color-night);
 }
@@ -656,58 +605,91 @@ body.docs .site-header::before {
     pointer-events: none;
 }
 
-/* A station opened before the first frame opens at once, so the course never shifts under the reader after load */
-html[data-course-settling] .course-station::details-content {
-    transition: none;
-}
-
 .side-top {
     display: flex;
     flex: none;
     gap: 8px;
 }
 
-.side-close,
-.side-open,
-.side-scrim {
+.side-grip {
     display: none;
+}
+
+/* Where the course is a sheet, the page behind it is dimmed and out of reach */
+.side-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    display: none;
+    background: rgb(2 3 14 / 0.92);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--speed-normal) var(--ease-out);
+}
+
+html[data-side-open] {
+    overflow: hidden;
+}
+
+html[data-side-open] .side-scrim {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.side-close {
+    display: none;
+    flex: none;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    color: var(--ink-soft);
+    background: var(--tint);
+    border: 0;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    cursor: pointer;
+}
+
+.side-close:hover {
+    color: var(--ink-high);
+}
+
+.side-close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .search-open {
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
     min-width: 0;
-    height: 46px;
-    padding: 0 8px 0 14px;
+    height: 48px;
+    padding: 0 8px 0 15px;
     font: inherit;
-    font-size: var(--type-small);
+    font-size: var(--type-body);
     color: var(--nav-ink);
     background: var(--well);
-    background-clip: padding-box;
-    border: 1px solid var(--hair-strong);
+    border: 0;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
     box-shadow: var(--well-shade);
     cursor: pointer;
     transition:
         color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
         box-shadow var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
-.search-open:hover {
-    color: var(--ink-high);
-    border-color: color-mix(in srgb, var(--accent) 44%, var(--hair-strong));
-    box-shadow: var(--well-shade);
+.search-open svg {
+    flex: none;
+    color: var(--accent);
 }
 
-.search-open:hover kbd {
+.search-open:hover {
     color: var(--ink-high);
-    background: rgb(255 255 255 / 0.1);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 3px 10px rgb(0 0 0 / 0.5);
 }
 
 .search-open:focus-visible {
@@ -723,7 +705,7 @@ html[data-course-settling] .course-station::details-content {
 
 .search-open kbd {
     margin-left: auto;
-    padding: 2px 7px;
+    padding: 3px 8px;
     font-family: var(--font-sans);
     font-size: var(--type-small);
     color: var(--nav-ink);
@@ -731,65 +713,83 @@ html[data-course-settling] .course-station::details-content {
     background: var(--tint);
     border-radius: var(--corner-small);
     corner-shape: squircle;
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out);
 }
 
-/* Guides or reference: two words on one hairline. The chosen part is written in white and underlined in its own
-   voice, cyan for what you do, violet for what the SDK knows */
+/* A switch: a few words in a trough and one lit plate under the chosen word, which glides to the next one. A browser
+   without anchor positioning lights the word itself */
+:is(.part-switch, .seg) {
+    position: relative;
+    isolation: isolate;
+    background: var(--well);
+    box-shadow: inset 0 0 0 1px rgb(160 190 255 / 0.12);
+}
+
 .part-switch {
     display: grid;
     flex: none;
     grid-template-columns: 1fr 1fr;
-    margin-top: 14px;
-    border-bottom: 1px solid var(--hair);
+    margin-top: 12px;
+    padding: 4px;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    anchor-scope: --part;
 }
 
 .part-tab {
-    position: relative;
-    height: 42px;
-    padding: 0 4px;
+    height: 38px;
+    padding: 0 6px;
     font: inherit;
     font-size: var(--type-small);
-    font-weight: var(--weight-medium);
+    font-weight: var(--weight-semibold);
     color: var(--nav-ink);
     background: none;
     border: 0;
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
     cursor: pointer;
     transition:
         color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
-.part-tab::after {
+.part-tab[aria-selected="true"] {
+    color: var(--ink-high);
+    anchor-name: --part;
+}
+
+.part-switch::before {
     content: "";
     position: absolute;
-    inset: auto 0 -1px;
-    height: 2px;
-    background: var(--tone);
-    opacity: 0;
-    transform: scaleX(0);
-    transform-origin: center;
+    inset-block: 4px;
+    left: anchor(--part left);
+    z-index: -1;
+    width: anchor-size(--part width);
+    background: color-mix(in srgb, var(--cyan) 26%, #0b0e2e);
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
     transition:
-        opacity var(--speed-fast) var(--ease-out),
-        transform var(--speed-normal) var(--ease-fluid);
+        left var(--speed-settle) var(--ease-settle),
+        background-color var(--speed-normal) var(--ease-out);
+}
+
+.part-switch:has([data-tone="violet"][aria-selected="true"])::before {
+    background: color-mix(in srgb, var(--violet) 34%, #0b0e2e);
+}
+
+@supports not (anchor-name: --part) {
+    .part-switch::before {
+        display: none;
+    }
+
+    .part-tab[aria-selected="true"] {
+        background: color-mix(in srgb, var(--tone) 26%, #0b0e2e);
+    }
 }
 
 .part-tab:focus-visible {
     outline: 2px solid var(--tone);
     outline-offset: -2px;
-    border-radius: var(--corner-small);
-    corner-shape: squircle;
-}
-
-.part-tab[aria-selected="true"] {
-    color: var(--ink-high);
-}
-
-.part-tab[aria-selected="true"]::after {
-    opacity: 1;
-    transform: scaleX(1);
 }
 
 /* The course scrolls on its own. Its edges fade only where more of it lies beyond */
@@ -805,21 +805,19 @@ html[data-course-settling] .course-station::details-content {
     initial-value: 0px;
 }
 
-/* It reaches a little past the rail on the left, so the bead's glow is never cut by the scroll box. The top fade
-   starts with the first pixel of scroll, so a row passing under the switch is never cut off sharp */
+/* It reaches a little past the rail on the left, so the bead's glow is never cut by the scroll box. A row cut by the top
+   edge is fully gone in the first stretch of the fade, so no half line of text shows under the switch. Longhands only: The
+   build's CSS minifier folds a following animation-timeline into an animation shorthand, which the browser then rejects */
 .course-scroll {
     position: relative;
     flex: 1;
     min-height: 0;
-    margin: 8px 0 0 -16px;
-    padding: 18px 4px 48px 16px;
+    margin: 10px 0 0 -16px;
+    padding: 12px 4px 56px 16px;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--hair-strong) transparent;
-    /* A row cut by the top edge is fully gone in the first stretch of the fade, so no half line of text shows
-       under the switch. Longhands only: The build's CSS minifier folds a following animation-timeline into an
-       animation shorthand, which the browser then rejects whole */
     mask-image: linear-gradient(to bottom, transparent calc(var(--fade-top) * 0.35), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
     animation-name: course-fade-top, course-fade-bottom;
     animation-duration: auto;
@@ -839,7 +837,7 @@ html[data-course-settling] .course-station::details-content {
 
 @keyframes course-fade-bottom {
     from {
-        --fade-bottom: 48px;
+        --fade-bottom: 56px;
     }
 
     to {
@@ -847,11 +845,11 @@ html[data-course-settling] .course-station::details-content {
     }
 }
 
-/* One part's course: stations on one signal line. The rail runs through every station ring, and pages hang beside it */
+/* One half's course: its parts on one signal line, lit from the start down to the page the reader is on */
 .course {
-    --rail-x: 10px;
-    --text-x: 36px;
-    --row-middle: 21px;
+    --rail-x: 8px;
+    --text-x: 30px;
+    --row-middle: 23px;
 
     position: relative;
     isolation: isolate;
@@ -864,10 +862,10 @@ html[data-course-settling] .course-station::details-content {
     position: absolute;
     top: var(--row-middle);
     bottom: 0;
-    left: calc(var(--rail-x) - 0.5px);
-    z-index: -1;
-    width: 1px;
-    background: linear-gradient(to bottom, var(--line), var(--line) calc(100% - 40px), transparent);
+    left: calc(var(--rail-x) - 1px);
+    z-index: -2;
+    width: 2px;
+    background: linear-gradient(to bottom, var(--hair), var(--hair) calc(100% - 40px), transparent);
 }
 
 .course nav {
@@ -876,72 +874,49 @@ html[data-course-settling] .course-station::details-content {
     gap: 2px;
 }
 
-/* A station: its ring on the rail, its name, and a caret that turns when it opens */
 .station-head {
     position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 42px;
-    padding: 0 12px 0 var(--text-x);
-    font-size: var(--type-small);
+    min-height: 46px;
+    padding: 0 10px 0 var(--text-x);
+    font-size: var(--type-body);
     font-weight: var(--weight-semibold);
-    line-height: 1.3;
+    line-height: 1.25;
+    letter-spacing: var(--tracking-snug);
     color: var(--nav-head);
     list-style: none;
     cursor: pointer;
     outline: none;
-    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .station-head::-webkit-details-marker {
     display: none;
 }
 
-.station-head::after {
-    content: "";
-    position: absolute;
-    inset: 2px 0 2px calc(var(--text-x) - 11px);
-    z-index: -1;
-    border-radius: var(--corner-medium);
-    corner-shape: squircle;
-    transition: background-color var(--speed-fast) var(--ease-out);
-}
-
-.station-head:focus-visible::after {
-    outline: 2px solid var(--tone);
-}
-
 .station-ring {
     position: absolute;
     top: 50%;
-    left: calc(var(--rail-x) - 7px);
+    left: calc(var(--rail-x) - 5px);
     z-index: 1;
-    width: 14px;
-    height: 14px;
-    margin-top: -7px;
-    background: var(--color-night);
-    border: 1.5px solid rgb(255 255 255 / 0.3);
+    width: 10px;
+    height: 10px;
+    margin-top: -5px;
+    background: color-mix(in srgb, var(--color-faint) 44%, var(--color-night));
     border-radius: 50%;
-    box-shadow: 0 0 0 3px var(--color-night);
-    transition: border-color var(--speed-fast) var(--ease-out);
+    box-shadow: 0 0 0 4px var(--color-night);
 }
 
-/* Stations the signal has passed on its way to the current page are lit in the tone, and the one it has reached
-   glows from inside */
-.course-station[data-reach="passed"] .station-ring {
-    border-color: color-mix(in srgb, var(--tone) 75%, transparent);
-    box-shadow:
-        0 0 0 3px var(--color-night),
-        0 0 8px color-mix(in srgb, var(--tone) 30%, transparent);
+/* Parts the signal has passed on its way are lit, and the one it has reached glows */
+.course-station[data-reach] .station-ring {
+    background: var(--tone);
 }
 
 .course-station[data-reach="here"] .station-ring {
-    background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--tone) 55%, var(--color-night)), color-mix(in srgb, var(--tone) 18%, var(--color-night)) 70%);
-    border-color: var(--tone);
     box-shadow:
-        0 0 0 3px var(--color-night),
-        0 0 12px color-mix(in srgb, var(--tone) 45%, transparent);
+        0 0 0 4px var(--color-night),
+        0 0 16px 4px color-mix(in srgb, var(--tone) 55%, transparent);
 }
 
 .station-caret {
@@ -949,9 +924,9 @@ html[data-course-settling] .course-station::details-content {
     width: 16px;
     height: 16px;
     margin-left: auto;
-    fill: rgb(255 255 255 / 0.45);
+    fill: var(--color-faint);
     transition:
-        rotate var(--speed-normal) var(--ease-spring),
+        rotate var(--speed-settle) var(--ease-settle),
         fill var(--speed-fast) var(--ease-out);
 }
 
@@ -963,21 +938,26 @@ html[data-course-settling] .course-station::details-content {
     block-size: 0;
     overflow: clip;
     transition:
-        block-size var(--speed-normal) var(--ease-fluid),
-        content-visibility var(--speed-normal) allow-discrete;
+        block-size var(--speed-settle) var(--ease-settle),
+        content-visibility var(--speed-settle) allow-discrete;
 }
 
 .course-station[open]::details-content {
     block-size: auto;
 }
 
-/* Pages */
+/* A station opened before the first frame opens at once, so the course never shifts under the reader after load */
+html[data-course-settling] .course-station::details-content {
+    transition: none;
+}
+
 .course-list {
     margin: 0;
-    padding: 0 0 10px;
+    padding: 0 0 14px;
     list-style: none;
 }
 
+/* Class pages hang from their category on a short thread of their own */
 .course-list.nested {
     --indent: 18px;
 
@@ -985,22 +965,20 @@ html[data-course-settling] .course-station::details-content {
     padding: 0 0 6px;
 }
 
-/* Class pages hang from their category on a short thread of their own, one or many, so the indent always has a
-   line that explains it */
 .course-list.nested::before {
     content: "";
     position: absolute;
     top: 2px;
     bottom: 10px;
-    left: calc(var(--text-x) + 3px);
-    width: 1px;
+    left: calc(var(--text-x) + 4px);
+    width: 2px;
     background: var(--hair);
 }
 
 .course-list a {
     position: relative;
     display: block;
-    padding: 7px 12px 7px calc(var(--text-x) + var(--indent, 0px));
+    padding: 8px 10px 8px calc(var(--text-x) + var(--indent, 0px));
     font-size: var(--type-small);
     line-height: 1.35;
     color: var(--nav-ink);
@@ -1010,34 +988,26 @@ html[data-course-settling] .course-station::details-content {
     transition: color var(--speed-fast) var(--ease-out);
 }
 
-.course-list a::after {
+:is(.station-head, .course-list a):focus-visible::after {
     content: "";
     position: absolute;
-    inset: 1px 0 1px calc(var(--text-x) + var(--indent, 0px) - 11px);
-    z-index: -1;
+    inset: 1px 0 1px calc(var(--text-x) + var(--indent, 0px) - 12px);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    transition: background-color var(--speed-fast) var(--ease-out);
-}
-
-.course-list a:focus-visible::after {
     outline: 2px solid var(--tone);
 }
 
-/* Pointing at a page marks its place on the rail, where the bead would go. While a slow page is on its way the mark
-   stays and breathes */
+/* A page the reader has opened before keeps a small mark on the rail. While a slow page is on its way its mark breathes */
 .course-list a::before {
     content: "";
     position: absolute;
     top: 50%;
-    left: calc(var(--rail-x) - 4.5px);
+    left: calc(var(--rail-x) - 3px);
     z-index: 1;
-    box-sizing: border-box;
-    width: 9px;
-    height: 9px;
-    margin-top: -4.5px;
-    background: var(--color-night);
-    border: 1.5px solid var(--tone);
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    background: var(--tone);
     border-radius: 50%;
     opacity: 0;
     scale: 0.5;
@@ -1046,73 +1016,68 @@ html[data-course-settling] .course-station::details-content {
         scale var(--speed-normal) var(--ease-spring);
 }
 
-.course-list a:is(:focus-visible, [data-pending])::before {
-    opacity: 1;
-    scale: 1;
+.docs .course-list a[data-visited]:not([aria-current="page"])::before {
+    opacity: 0.6;
+    scale: 0.7;
 }
 
-.course-list a[data-pending]::before {
+.docs .course-list a:is(:focus-visible, [data-pending])::before {
+    opacity: 1;
+    scale: 1.4;
+}
+
+.docs .course-list a[data-pending]::before {
     animation: course-pending 1100ms ease-in-out 200ms infinite;
 }
 
 @keyframes course-pending {
     50% {
-        background: color-mix(in srgb, var(--tone) 40%, var(--color-night));
-        box-shadow: 0 0 10px var(--tone);
+        box-shadow: 0 0 12px 3px var(--tone);
     }
 }
 
-/* The current page is written in the badge's gold, the one warm word on the page */
+/* The current page is written in the badge's gold, on a plate of its light */
 .course-list a[aria-current="page"] {
     font-weight: var(--weight-semibold);
-    color: var(--gold);
+    color: var(--gold-bright);
+    transition: color var(--speed-normal) var(--ease-out);
 }
 
 .course-list a[aria-current="page"]::before {
     display: none;
 }
 
-/* Pointing, on screens with a pointer. On touch a tapped row would otherwise stay lit */
 @media (hover: hover) {
-    .part-tab:not([aria-selected="true"]):hover {
-        color: var(--ink-high);
-    }
-
-    .station-head:hover,
+    .part-tab:not([aria-selected="true"]):hover,
     .course-list a:not([aria-current="page"]):hover {
         color: var(--ink-high);
-    }
-
-    :is(.station-head, .course-list a):hover::after {
-        background: var(--tint);
     }
 
     .station-head:hover .station-caret {
         fill: var(--ink-high);
     }
 
-    .course-list a:hover::before {
+    .docs .course-list a:not([aria-current="page"]):hover::before {
         opacity: 1;
-        scale: 1;
+        scale: 1.4;
     }
 }
 
-/* The current page anchors the bead. A closed station holding it lends its own row instead */
+/* The current page anchors the bead, its plate and the lit line. A closed part holding it lends its own row instead */
 .course-list a[aria-current="page"],
 .station-head[data-here] {
     anchor-name: --here;
 }
 
-/* The lit line from the start of the course down to the bead */
 .signal {
     position: absolute;
     top: var(--row-middle);
     bottom: anchor(--here center);
-    left: calc(var(--rail-x) - 1px);
-    width: 2px;
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--tone) 30%, transparent), var(--tone));
-    border-radius: 1px;
-    box-shadow: 0 0 10px color-mix(in srgb, var(--tone) 45%, transparent);
+    left: calc(var(--rail-x) - 1.5px);
+    z-index: -1;
+    width: 3px;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--tone) 35%, transparent), var(--tone));
+    border-radius: 2px;
     transform-origin: top;
     pointer-events: none;
 }
@@ -1120,38 +1085,77 @@ html[data-course-settling] .course-station::details-content {
 /* The bead: the one mark of the current page, the badge on the conductor's cap, gold where the signal arrives */
 .bead {
     position: absolute;
-    top: calc(anchor(--here center) - 5.5px);
-    left: calc(var(--rail-x) - 5.5px);
+    top: calc(anchor(--here center) - 6.5px);
+    left: calc(var(--rail-x) - 6.5px);
     z-index: 2;
-    width: 11px;
-    height: 11px;
+    width: 13px;
+    height: 13px;
     background: radial-gradient(circle at 38% 34%, #fff, var(--gold-bright) 35%, var(--gold) 70%, #c9962e);
     border-radius: 50%;
     box-shadow:
-        0 0 0 3px var(--color-night),
-        0 0 16px 2px rgb(236 196 110 / 0.55);
+        0 0 0 4px var(--color-night),
+        0 0 20px 4px rgb(236 196 110 / 0.5);
     pointer-events: none;
 }
 
-/* Arriving from another page of the course, the bead travels the line and the lit part follows it. The page's name
-   lights up when the bead reaches it */
-.course[data-travel="go"] .bead {
-    transition: translate 440ms var(--ease-fluid);
+.here-plate {
+    position: absolute;
+    top: calc(anchor(--here top) + 1px);
+    right: 0;
+    left: calc(var(--text-x) - 12px);
+    z-index: -1;
+    height: calc(anchor-size(--here height) - 2px);
+    background: linear-gradient(90deg, rgb(236 196 110 / 0.2), rgb(236 196 110 / 0.04));
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    pointer-events: none;
+}
+
+/* Arriving from another page of the course, the bead and its plate travel the line and the lit part follows them. The
+   page's name lights up when they reach it */
+.course[data-travel="go"] :is(.bead, .here-plate) {
+    transition: translate var(--speed-settle) var(--ease-settle);
 }
 
 .course[data-travel="go"] .signal {
-    transition: scale 440ms var(--ease-fluid);
+    transition: scale var(--speed-settle) var(--ease-settle);
 }
 
 .course[data-travel] a[aria-current="page"] {
     color: var(--nav-ink);
 }
 
-.course a[aria-current="page"] {
-    transition: color var(--speed-normal) var(--ease-out);
+/* The light under the pointer. One plate glides from row to row in the course and the outline, see docs-client.ts */
+.glide {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: var(--glide-left, 0px);
+    z-index: -1;
+    background: var(--tint);
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--speed-fast) var(--ease-out);
 }
 
-/* Switching parts by hand brings the other course in softly */
+.glide[data-on] {
+    opacity: 1;
+}
+
+.glide[data-on="moving"] {
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-fast) var(--ease-fluid),
+        height var(--speed-fast) var(--ease-fluid);
+}
+
+.course .glide {
+    --glide-left: calc(var(--text-x) - 12px);
+}
+
+/* Switching halves by hand brings the other course in softly */
 .course[data-switched] {
     animation: course-in var(--speed-normal) var(--ease-fluid) both;
 }
@@ -1165,12 +1169,51 @@ html[data-course-settling] .course-station::details-content {
 
 /* The page */
 
-/* The sidebar and the outline float, so the page takes its own column by name */
 .docs-main {
     position: relative;
+    grid-row: 1;
     grid-column: 2;
     min-width: 0;
-    padding: 128px 0 96px;
+    padding: var(--main-top) var(--outline-gap) 88px var(--room-gap);
+}
+
+.docs-article {
+    max-width: var(--read-w);
+    container: article / inline-size;
+}
+
+/* A painted object, never smaller than it was painted to be seen. Its light lies behind it, painted once */
+.painted {
+    position: relative;
+    display: block;
+    pointer-events: none;
+    user-select: none;
+}
+
+.painted::before {
+    content: "";
+    position: absolute;
+    inset: -46%;
+    z-index: -1;
+    background: radial-gradient(closest-side, var(--light, transparent), transparent);
+}
+
+.painted img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    object-fit: contain;
+}
+
+/* The page's own object stands above the outline and hangs over the edge of the reading column, behind the words */
+.docs-object {
+    grid-row: 1;
+    grid-column: 3;
+    align-self: start;
+    justify-self: end;
+    width: var(--object);
+    /* Into the margin beside the frame, so it stays clear of the words */
+    margin: var(--object-top) -44px 0 0;
 }
 
 .crumbs {
@@ -1208,9 +1251,47 @@ html[data-course-settling] .course-station::details-content {
     text-decoration: none;
 }
 
+.docs-title {
+    margin: 0;
+    font-size: clamp(40px, min(5vw, 9.4svh / var(--page-zoom, 1)), 72px);
+    font-weight: var(--weight-poster);
+    line-height: 1;
+    letter-spacing: var(--tracking-poster);
+    color: var(--ink-high);
+    text-wrap: balance;
+}
+
+.docs-title[data-step="medium"] {
+    font-size: clamp(38px, min(4.6vw, 8.8svh / var(--page-zoom, 1)), 66px);
+}
+
+.docs-title[data-step="long"] {
+    font-size: clamp(36px, min(4vw, 7.8svh / var(--page-zoom, 1)), 58px);
+}
+
+/* The name of a class or an interface, in the code's own typeface, as large as its line allows */
+.docs-title.is-code {
+    font-family: var(--font-mono);
+    font-size: clamp(30px, 100cqi / (var(--length) * 0.57), 60px);
+    font-weight: var(--weight-semibold);
+    line-height: 1.1;
+    letter-spacing: -0.05em;
+    overflow-wrap: anywhere;
+}
+
+.docs-lead {
+    margin: 22px 0 0;
+    font-size: clamp(19px, min(1.75vw, 3.4svh / var(--page-zoom, 1)), 25px);
+    font-weight: var(--weight-regular);
+    line-height: 1.45;
+    letter-spacing: var(--tracking-snug);
+    color: var(--ink-soft);
+    text-wrap: pretty;
+}
+
 /* Copying the page as Markdown stays quiet under the lead. It's a tool, not part of the reading */
 .docs-copy-page {
-    margin: 10px 0 0;
+    margin: 20px 0 0;
 }
 
 .docs-copy-markdown {
@@ -1304,49 +1385,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     animation: copy-ring 440ms var(--ease-fluid) 1;
 }
 
-/* The title is the largest and brightest thing on the page. Its size and its light are its whole focus */
-.docs-title {
-    margin: 0;
-    font-size: var(--type-display);
-    font-weight: var(--weight-semibold);
-    line-height: 1.1;
-    letter-spacing: var(--tracking-tight);
-    color: var(--ink-high);
-    text-wrap: balance;
-}
-
-/* The title with the page's icon at the end of its line, held clear of a long title */
-.docs-heading.has-icon {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 24px;
-}
-
-.docs-heading .docs-title {
-    min-width: 0;
-}
-
-.docs-icon {
-    flex: none;
-    width: clamp(56px, 5vw, 80px);
-    height: clamp(56px, 5vw, 80px);
-    object-fit: contain;
-    filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.5));
-}
-
-.docs-lead {
-    margin: 18px 0 0;
-    font-size: var(--type-lead);
-    line-height: 1.55;
-    color: var(--ink-soft);
-    text-wrap: pretty;
-}
-
 .docs-prose {
-    margin-top: 44px;
-    font-size: var(--type-body);
-    line-height: 1.7;
+    margin-top: 56px;
+    font-size: var(--read-size);
+    line-height: 1.68;
     color: var(--ink-body);
 }
 
@@ -1354,13 +1396,9 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     margin-top: 0;
 }
 
-.docs-article {
-    container: article / inline-size;
-}
-
 /* A clear pause between paragraphs, well over the gap between their lines, so each reads as one step */
 .docs-prose :is(p, ul, ol, table, details, blockquote) {
-    margin: 0 0 1.4em;
+    margin: 0 0 1.35em;
 }
 
 .docs-prose p {
@@ -1368,42 +1406,90 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose :is(h2, h3, h4) {
+    position: relative;
     color: var(--ink-high);
-    font-weight: var(--weight-semibold);
     text-wrap: balance;
     scroll-margin-top: 104px;
 }
 
+/* A section starts the way the page did: large, tight and with a clear breath before it */
 .docs-prose h2 {
-    position: relative;
-    margin: 2.4em 0 0.6em;
-    font-size: var(--type-heading);
-    line-height: 1.2;
-    letter-spacing: var(--tracking-snug);
+    margin: 2.5em 0 0.62em;
+    font-size: clamp(30px, min(2.9vw, 5.6svh / var(--page-zoom, 1)), 44px);
+    font-weight: var(--weight-poster);
+    line-height: 1.06;
+    letter-spacing: -0.034em;
+}
+
+.docs .docs-prose > h2::after {
+    content: none;
 }
 
 .docs-prose h3 {
-    margin: 2em 0 0.5em;
-    font-size: var(--type-title);
-    line-height: 1.3;
-    letter-spacing: var(--tracking-snug);
+    margin: 2.1em 0 0.6em;
+    font-size: clamp(23px, 1.85vw, 28px);
+    font-weight: var(--weight-display);
+    line-height: 1.18;
+    letter-spacing: var(--tracking-tight);
+}
+
+.docs-prose h2 + h3 {
+    margin-top: 1.2em;
 }
 
 .docs-prose h4 {
-    margin: 1.6em 0 0.4em;
+    margin: 1.7em 0 0.5em;
     font-size: var(--type-lead);
+    font-weight: var(--weight-semibold);
     line-height: 1.35;
+}
+
+/* The link to a section hangs in the margin of its heading. docs-client.ts adds it to a guide's headings */
+.head-mark {
+    position: absolute;
+    top: 0;
+    right: 100%;
+    padding-right: 0.32em;
+    font-family: var(--font-sans);
+    font-weight: var(--weight-regular);
+    opacity: 0;
+    transition: opacity var(--speed-fast) var(--ease-out);
+}
+
+.docs-prose a.head-mark {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+:is(h2, h3):hover > .head-mark,
+.head-mark:focus-visible {
+    opacity: 1;
+}
+
+@media (hover: none), (max-width: 899px) {
+    .head-mark {
+        display: none;
+    }
+}
+
+/* The heading a link led to lights up once, so the eye finds it */
+.docs:not([data-still]) .docs-prose :is(h2, h3, h4):target {
+    animation: heading-found 1400ms var(--ease-out) 1;
+}
+
+@keyframes heading-found {
+    from {
+        color: var(--accent-bright);
+    }
 }
 
 .docs-prose strong {
     font-weight: var(--weight-semibold);
-    color: var(--ink-soft);
+    color: var(--ink-high);
 }
 
-/* A link keeps its part's hue, a little quieter than the pure accent beside the softer text, and its full line, which
-   is what tells it apart from that text */
 .docs-prose a {
-    color: color-mix(in srgb, var(--link-tone) 72%, var(--ink-body));
+    color: color-mix(in srgb, var(--link-tone) 80%, var(--ink-body));
     text-decoration: underline;
     text-decoration-thickness: 1.5px;
     text-decoration-color: color-mix(in srgb, var(--accent) 50%, transparent);
@@ -1420,8 +1506,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     text-decoration-color: currentColor;
 }
 
-/* The guide sections behind a list, under it as a quiet row of short names, so the list's lines lead and the row is
-   read as places to go. Each name stays whole on its line. The links keep a thin line and take their hue on hover */
+/* The guide sections behind a list, under it as a quiet row of short names, so the list's lines lead */
 .docs-prose .explained {
     font-size: var(--type-small);
     line-height: 1.75;
@@ -1435,9 +1520,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 /* Inline code holds together: a span that fits on a line moves to the next line whole, and one longer than a line
-   wraps only at the seams the build marks with <wbr>, such as before a dot or at a camelCase hump. A wrapped span
-   leaves room at the line's end for the comma or period after it. Breaking inside a word part stays as the last
-   resort for a part wider than the whole column */
+   wraps only at the seams the build marks with <wbr>, such as before a dot or at a camelCase hump. Breaking inside a word
+   part stays as the last resort for a part wider than the whole column */
 .docs-prose :not(pre, .cmd-chip, a) > code,
 .docs-prose a > code {
     display: inline;
@@ -1456,8 +1540,8 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     background: var(--tint);
 }
 
-/* In running text the room is taken from the paragraph's width. Flex items and table cells size to their content, so
-   they keep the span's own width */
+/* A wrapped span leaves room at the line's end for the comma or period after it. Flex items and table cells size to their
+   content, so they keep the span's own width */
 .docs-prose :is(p, li) > code {
     max-width: calc(100% - 0.4em);
 }
@@ -1466,7 +1550,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     max-width: none;
 }
 
-/* A code pill inside a link never gets sliced by an underline: the pill keeps a crisp bottom highlight that brightens on hover */
 .docs-prose a:has(> code:only-child) {
     text-decoration: none;
 }
@@ -1486,12 +1569,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     box-shadow: inset 0 -1.5px 0 currentColor;
 }
 
-/* Lists carry the conductor's two waves instead of bullets, and a sequence of steps carries its numbers. Both
-   marks are drawn by the list itself, since the page's base styles leave lists without the browser's markers, and
-   both hang in the same gutter, so every indent has a visible mark that explains it */
+/* Lists carry the conductor's two waves, and a sequence of steps carries its numbers, large enough to count by */
 .docs-prose ul,
 .docs-prose ol {
-    padding-left: 32px;
+    padding-left: 36px;
     list-style: none;
 }
 
@@ -1502,16 +1583,18 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 .docs-prose ul > li::before {
     content: "";
     position: absolute;
-    top: 0.6em;
-    left: -30px;
-    width: 16px;
-    height: 11px;
-    background: var(--ink-faint);
+    top: 0.52em;
+    left: -34px;
+    width: 19px;
+    height: 13px;
+    background: var(--accent);
     mask: var(--wave) center / contain no-repeat;
+    opacity: 0.8;
 }
 
 .docs-prose ol {
     counter-reset: step;
+    padding-left: 48px;
 }
 
 .docs-prose ol > li {
@@ -1519,94 +1602,57 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose ol > li::before {
-    content: counter(step) ".";
+    content: counter(step);
     position: absolute;
-    top: 0;
-    right: calc(100% + 10px);
-    font-weight: var(--weight-semibold);
+    top: 0.02em;
+    left: -48px;
+    min-width: 30px;
+    font-size: 1.32em;
+    font-weight: var(--weight-poster);
     font-variant-numeric: tabular-nums;
-    color: var(--ink-muted);
+    line-height: 1.28;
+    color: var(--accent);
     white-space: nowrap;
 }
 
 .docs-prose li + li {
-    margin-top: 0.45em;
+    margin-top: 0.62em;
+}
+
+.docs-prose ol > li + li {
+    margin-top: 0.85em;
 }
 
 .docs-prose li > :is(ul, ol) {
-    margin: 0.45em 0 0;
+    margin: 0.62em 0 0;
 }
 
-/* The changelog reads as separate changes: each stands apart from the next, a line that introduces a list reads as its
-   heading, and a written line's label such as Affected or Migration starts it in a brighter step. The commit is a quiet tag:
-   beside the change on wide screens, otherwise after its first line */
-.changelog > ul > li + li {
-    margin-top: 1.6em;
-}
+/* A note stands in its own light: a lit bar and a wash that fades into the night. A note that opens with a bold word, such as
+   Tip or Warning, is one of the three kinds and takes the kind's color */
+.docs-prose :is(blockquote, .note) {
+    --note: var(--accent);
 
-.changelog li > p:has(+ :is(ul, ol)) {
-    font-weight: var(--weight-semibold);
-    color: var(--ink-soft);
-}
-
-.changelog .change-label {
-    font-weight: var(--weight-semibold);
-    color: var(--ink-soft);
-}
-
-/* The tag is 20 px tall, and a touch takes 44: its clear layer reaches 12 px above and below it. After a line the tag's margins hold
-   that room in its own line, so the layer never covers the line above or below, which may hold links of their own */
-.docs-prose.changelog a.change-commit {
     position: relative;
-    display: inline-block;
-    margin: 12px 0 12px 8px;
-    padding: 1px 6px;
-    font-family: var(--font-mono);
-    font-size: var(--type-micro);
-    font-weight: var(--weight-regular);
-    line-height: 1.5;
-    color: var(--ink-body);
-    white-space: nowrap;
-    vertical-align: 1px;
-    text-decoration: none;
-    background: var(--tint);
-    border-radius: var(--corner-small);
+    margin: 1.7em 0;
+    padding: 18px 24px 19px 30px;
+    color: var(--ink-soft);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--note) 15%, transparent), color-mix(in srgb, var(--note) 3%, transparent) 72%, transparent);
+    border-radius: var(--corner-medium);
     corner-shape: squircle;
 }
 
-.docs-prose.changelog a.change-commit::after {
-    position: absolute;
-    inset: -12px -4px;
+.docs-prose :is(blockquote, .note)::before {
     content: "";
+    position: absolute;
+    inset: 12px auto 12px 10px;
+    width: 4px;
+    background: var(--note);
+    border-radius: 2px;
+    box-shadow: 0 0 18px color-mix(in srgb, var(--note) 70%, transparent);
 }
 
-.docs-prose.changelog a.change-commit:hover {
-    color: var(--ink-high);
-}
-
-@container article (min-width: 760px) {
-    .docs-prose.changelog > ul {
-        padding-right: 96px;
-    }
-
-    .docs-prose.changelog a.change-commit {
-        position: absolute;
-        top: 0.35em;
-        left: calc(100% + 24px);
-        margin: 0;
-    }
-}
-
-/* A note: a rule on its left and its text on the night, no box. A note that opens with a bold word, such as Tip
-   or Warning, is one of the three kinds, and the rule and the word take the kind's meaning color */
-.docs-prose blockquote,
-.docs-prose .note {
-    --note: var(--ink-faint);
-
-    margin-left: 0;
-    padding: 2px 0 2px 18px;
-    color: var(--ink-body);
-    border-left: 3px solid var(--note);
+.docs-prose :is(blockquote, .note) > :last-child {
+    margin-bottom: 0;
 }
 
 .docs-prose :is(blockquote, .note) > :first-child > strong:first-child {
@@ -1626,7 +1672,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose hr {
-    margin: 2.4em 0;
+    margin: 3em 0;
     border: 0;
     border-top: 1px solid var(--line);
 }
@@ -1636,9 +1682,11 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     height: auto;
 }
 
+/* A table is read along its rows: the first cell names the row and is its brightest */
 .docs-prose table {
     display: block;
-    max-width: 100%;
+    max-width: none;
+    margin: 1.7em calc(-1 * var(--bleed)) 2em 0;
     overflow-x: auto;
     font-size: var(--type-body);
     line-height: 1.5;
@@ -1648,53 +1696,71 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose :is(th, td) {
-    padding: 10px 16px 10px 0;
+    padding: 14px 28px 14px 0;
     text-align: left;
     vertical-align: top;
     border-bottom: 1px solid var(--line);
 }
 
 .docs-prose th {
+    padding-block: 8px 12px;
+    font-size: var(--type-small);
     font-weight: var(--weight-semibold);
-    color: var(--ink-high);
+    color: var(--accent-bright);
     white-space: nowrap;
     border-bottom-color: var(--hair-strong);
 }
 
+.docs-prose td:first-child {
+    color: var(--ink-high);
+}
+
+.docs-prose tr:last-child > td {
+    border-bottom-color: transparent;
+}
+
+@media (hover: hover) {
+    .docs-prose tbody tr {
+        transition: background-color var(--speed-fast) var(--ease-out);
+    }
+
+    .docs-prose tbody tr:hover {
+        background: linear-gradient(90deg, transparent, var(--tint) 12%, var(--tint) 88%, transparent);
+    }
+}
+
 /* Entries: a table whose cells hold sentences, rebuilt by scripts/docs/remark-entries.mjs. Each entry gives its term
-   a line of its own, then its parts in the table's column order, so one entry reads like every other and the reader
-   takes in one thing at a time. Hairlines and space keep entries apart, never boxes */
+   a line of its own, then its parts in the table's column order, so the reader takes in one thing at a time */
 .docs-prose .entries {
-    margin: 1.5em 0 1.9em;
+    margin: 1.5em 0 2.2em;
 }
 
 .entry {
-    padding: 22px 0 24px;
+    position: relative;
+    padding: 26px 0 28px;
     scroll-margin-top: 96px;
 }
 
-/* A line only between two entries, so an entry is never framed by two */
 .entry + .entry {
     border-top: 1px solid var(--hair);
 }
 
 .entry-term {
-    margin: 0 0 12px;
+    margin: 0 0 14px;
     font-size: var(--type-lead);
-    line-height: 1.6;
+    line-height: 1.5;
     color: var(--ink-muted);
 }
 
-/* A term's code may be wrapped in its peek mark. The term is the entry's name, so it is the brightest thing in it */
 .docs-prose .entry-term > code,
 .docs-prose .entry-term > a.peek > code {
-    font-size: var(--type-body);
+    font-size: var(--type-lead);
     font-weight: var(--weight-semibold);
     color: var(--ink-high);
 }
 
-/* A record code reads as the console prints it, in brackets after the category, so the reader recognizes their log
-   line. The brackets are drawn, never copied, indexed or read aloud */
+/* A record code reads as the console prints it, in brackets after the category. The brackets are drawn, never copied,
+   indexed or read aloud */
 .docs-prose .entry-term > code.record::before,
 .docs-prose .entry-term > code.record::after,
 .docs-prose .entry-term > a.peek > code.record::before,
@@ -1767,8 +1833,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     color: var(--ink-faint);
 }
 
-/* The two voices of the site: what the SDK reports in violet, what the reader does in cyan. Each label is written
-   in its voice's light so the eye finds the answer it came for */
+/* The two voices of the site: what the SDK reports in violet, what the reader does in cyan */
 .entry-part[data-voice="sdk"] > .entry-label {
     color: var(--violet-bright);
 }
@@ -1777,7 +1842,6 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     color: var(--cyan-bright);
 }
 
-/* With room, the labels stand in a quiet column of their own and the parts line up beside them */
 @container article (min-width: 620px) {
     .entry-part:has(> .entry-label) {
         display: grid;
@@ -1791,17 +1855,26 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     }
 }
 
-/* A linked entry, or one holding a linked code, is marked by a rule in the part's hue, like the current entry of
-   the outline */
-.entry:target,
-.entry:has(:target) {
-    margin-left: -18px;
-    padding-left: 15px;
-    border-left: 3px solid var(--accent);
+/* A linked entry, or one holding a linked code, stands in the part's light */
+.entry:is(:target, :has(:target))::before,
+.ref-row:target::before {
+    content: "";
+    position: absolute;
+    inset: 8px -18px 8px -22px;
+    z-index: -1;
+    background: linear-gradient(90deg, var(--accent) 0 4px, color-mix(in srgb, var(--accent) 14%, transparent) 4px, transparent 78%);
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
 }
 
-/* The link mark of an entry, a heading or a row shows the focus ring the rest of the page uses */
+.entries,
+.ref-list {
+    position: relative;
+    isolation: isolate;
+}
+
 .docs-prose .entry-mark:focus-visible,
+.head-mark:focus-visible,
 .ref-mark:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -1810,10 +1883,10 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     opacity: 1;
 }
 
-/* Questions and side notes fold away on the night. The question is a row with a chevron in the part's hue, folds
-   that follow each other are parted by a hairline, and the open answer lines up with the question's text */
+/* Questions and side notes fold away. The question is a row with a cross that turns into a line, and the open answer lines up
+   with the question's words */
 .docs-prose details {
-    --fold-indent: 24px;
+    --fold-indent: 44px;
 }
 
 .docs-prose details:has(+ details) {
@@ -1828,20 +1901,19 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     margin-left: var(--fold-indent);
 }
 
-/* While the site moves, a fold opens and closes smoothly */
-.docs:not([data-still]) :is(.docs-prose details, .toc-fold) {
+.docs:not([data-still]) .docs-prose details {
     interpolate-size: allow-keywords;
 }
 
-.docs:not([data-still]) :is(.docs-prose details, .toc-fold)::details-content {
+.docs:not([data-still]) .docs-prose details::details-content {
     height: 0;
     overflow: clip;
     transition:
-        height var(--speed-normal) var(--ease-fluid),
-        content-visibility var(--speed-normal) allow-discrete;
+        height var(--speed-settle) var(--ease-settle),
+        content-visibility var(--speed-settle) allow-discrete;
 }
 
-.docs:not([data-still]) :is(.docs-prose details[open], .toc-fold[open])::details-content {
+.docs:not([data-still]) .docs-prose details[open]::details-content {
     height: auto;
 }
 
@@ -1850,28 +1922,25 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 }
 
 .docs-prose details[open] {
-    padding-bottom: 16px;
+    padding-bottom: 20px;
 }
 
 .docs-prose summary {
-    display: flex;
-    gap: 12px;
-    align-items: baseline;
-    padding: 12px 8px;
+    position: relative;
+    padding: 15px 12px 15px var(--fold-indent);
     font-weight: var(--weight-semibold);
+    line-height: 1.4;
     color: var(--ink-high);
     list-style: none;
     cursor: pointer;
-    border-radius: var(--corner-small);
+    border-radius: var(--corner-medium);
     corner-shape: squircle;
     transition:
-        color var(--speed-fast) var(--ease-out),
         background-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .docs-prose summary:hover {
-    color: #ffffff;
     background: var(--tint);
 }
 
@@ -1881,43 +1950,54 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
 
 .docs-prose summary:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline-offset: -2px;
 }
 
-.docs-prose summary::before {
+.docs-prose summary::before,
+.docs-prose summary::after {
     content: "";
-    flex: none;
-    width: 8px;
-    height: 8px;
-    margin-left: 2px;
-    border-right: 2px solid var(--accent);
-    border-bottom: 2px solid var(--accent);
-    transform: translateY(-3px) rotate(-45deg);
-    transition:
-        transform var(--speed-normal) var(--ease-spring),
-        border-color var(--speed-fast) var(--ease-out);
+    position: absolute;
+    top: calc(15px + 0.7em - 1.25px);
+    left: 12px;
+    width: 16px;
+    height: 2.5px;
+    background: var(--accent);
+    border-radius: 2px;
+    transition: rotate var(--speed-settle) var(--ease-settle);
 }
 
-.docs-prose summary:hover::before {
-    border-color: var(--accent-bright);
+.docs-prose summary::after {
+    rotate: 90deg;
 }
 
-.docs-prose details[open] > summary::before {
-    transform: translateY(-4px) rotate(45deg);
+.docs-prose details[open] > summary::after {
+    rotate: 180deg;
 }
 
 /* Code */
 
-/* A code block is one well cut into the night: no frame around it and no strip across its top. The file name, the
-   language tabs and the copy button sit inside the well's top edge, on the same ground as the code */
+/* Code stands in a window: lighter than the night, lit along its upper edge, with depth under it. Its bar holds what it is,
+   the languages on the left as the tabs of the file and what can be done with it on the right */
 .code-frame {
     position: relative;
-    margin: 1.4em 0;
+    margin: 1.7em calc(-1 * var(--bleed)) 1.9em 0;
     overflow: hidden;
-    background: var(--well);
-    border-radius: var(--corner-medium);
+    background: var(--window);
+    border-radius: var(--corner-large);
     corner-shape: squircle;
-    box-shadow: var(--well-shade);
+    box-shadow: var(--window-shade);
+    transition: box-shadow var(--speed-normal) var(--ease-out);
+}
+
+/* The copied window answers with its edge */
+.code-frame:has([data-copied]) {
+    box-shadow:
+        var(--window-shade),
+        inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.docs-prose :is(li, .entry, details, .ref-nested) .code-frame {
+    margin-right: 0;
 }
 
 .code-bar {
@@ -1925,9 +2005,15 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px 10px;
-    min-height: 44px;
-    padding: 8px 8px 0 22px;
+    gap: 6px 8px;
+    min-height: 54px;
+    padding: 8px 10px 8px 22px;
+    box-shadow: inset 0 -1px 0 rgb(160 190 255 / 0.09);
+}
+
+.code-bar > .seg {
+    margin-right: auto;
+    margin-left: -12px;
 }
 
 .code-file {
@@ -1935,7 +2021,16 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     margin-right: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
-    color: var(--ink-muted);
+    font-weight: var(--weight-medium);
+    color: var(--ink-soft);
+}
+
+.code-file:has(+ .seg) {
+    margin-right: 0;
+}
+
+.code-file + .seg {
+    margin-left: 6px;
 }
 
 .code-file > [data-lang-variant] {
@@ -1958,48 +2053,50 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     flex: 1;
 }
 
-/* Quiet secondary action to launch a runnable guide snippet in the offline browser Playground */
+/* Runs the example in the browser Playground */
 .docs-prose a.code-playground {
     position: relative;
     display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 6px;
-    min-height: 34px;
-    padding: 0 10px;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 12px;
     font-size: var(--type-small);
     font-weight: var(--weight-medium);
     line-height: 1;
     color: var(--ink-soft);
     white-space: nowrap;
     text-decoration: none;
-    background: rgb(255 255 255 / 0.04);
-    border: 1px solid rgb(255 255 255 / 0.14);
+    background: var(--tint);
     border-radius: var(--corner-small);
     corner-shape: squircle;
     transition:
         color var(--speed-fast) var(--ease-out),
         background-color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .docs-prose a.code-playground::after {
     content: "";
     position: absolute;
-    inset: -5px 0;
+    inset: -4px 0;
 }
 
 .docs-prose a.code-playground .icon-play {
     flex: none;
     color: var(--accent);
+    transition: transform var(--speed-normal) var(--ease-spring);
 }
 
 @media (hover: hover) {
     .docs-prose a.code-playground:hover {
         color: var(--ink-high);
-        background: var(--tint);
-        border-color: color-mix(in srgb, var(--accent) 48%, var(--hair-strong));
+        background: var(--tint-strong);
+    }
+
+    .docs:not([data-still]) .docs-prose a.code-playground:hover .icon-play {
+        transform: scale(1.18);
     }
 }
 
@@ -2009,38 +2106,32 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     outline-offset: 2px;
 }
 
+.docs .code-frame .copy-button {
+    width: 38px;
+    height: 38px;
+}
+
 .code-corner {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 10px;
+    right: 10px;
     z-index: 1;
 }
 
-/* Over a long first line the button keeps the well's own ground behind it */
-.code-corner .copy-button {
-    background: var(--well);
-    box-shadow: 0 0 0 6px var(--well);
-}
-
-.code-corner .copy-button:hover {
-    background: rgb(255 255 255 / 0.08);
-}
-
-/* The code in its well. The well's shade is drawn once by the frame, so the pre adds no edge of its own. A line
-   longer than the well wraps at a seam and its continuation hangs in by three characters, so the eye still reads one
+/* A line longer than its window wraps at a seam and its continuation hangs in by three characters, so the eye still reads one
    statement per line and nothing scrolls sideways. Copying reads the text, which the wrapping leaves whole */
 .docs .code-frame pre.astro-code,
 .docs .docs-prose pre.astro-code,
 .docs .ref pre.astro-code {
     margin: 0;
-    padding: 18px 22px;
+    padding: 18px 22px 22px;
     overflow-x: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
-    line-height: 1.7;
+    line-height: 1.72;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    background: var(--well) !important;
+    background: none !important;
     border: 0;
     border-radius: 0;
     box-shadow: none;
@@ -2049,11 +2140,47 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     scrollbar-color: var(--hair-strong) transparent;
 }
 
-.code-frame.has-bar pre.astro-code {
-    padding-top: 12px;
+/* A window without a bar names its language beside the copy button, where a first line never reaches */
+.code-frame:not(.has-bar) pre[data-language]::before {
+    content: var(--language, none);
+    position: absolute;
+    top: 18px;
+    right: 58px;
+    font-family: var(--font-sans);
+    font-size: var(--type-small);
+    line-height: 1.5;
+    color: var(--color-faint);
 }
 
-/* A long block shows its start, and the rest is a press away. The rest stays findable: the browser's own find opens it */
+pre:is([data-language="sh"], [data-language="bash"], [data-language="shell"]) {
+    --language: "Terminal" / "";
+}
+
+pre[data-language="json"] {
+    --language: "JSON" / "";
+}
+
+pre:is([data-language="ts"], [data-language="typescript"]) {
+    --language: "TypeScript" / "";
+}
+
+pre:is([data-language="js"], [data-language="javascript"]) {
+    --language: "JavaScript" / "";
+}
+
+pre:is([data-language="yaml"], [data-language="yml"]) {
+    --language: "YAML" / "";
+}
+
+pre[data-language="log"] {
+    --language: "Log" / "";
+}
+
+pre:is([data-language="docker"], [data-language="dockerfile"]) {
+    --language: "Dockerfile" / "";
+}
+
+/* A long block shows its start, and the rest is a press away. The browser's own find opens it too */
 .code-rest {
     display: block;
 }
@@ -2065,26 +2192,20 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     justify-content: center;
     gap: 8px;
     width: 100%;
-    min-height: 48px;
+    min-height: 54px;
     padding: 0 16px;
     font: inherit;
     font-size: var(--type-small);
-    font-weight: var(--weight-medium);
-    color: var(--accent);
+    font-weight: var(--weight-semibold);
+    color: var(--accent-bright);
     cursor: pointer;
-    background: var(--well);
+    background: var(--window-ground);
     border: 0;
-    border-top: 1px solid var(--hair);
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out);
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 .code-more:hover {
-    color: var(--accent-bright);
-    background: color-mix(in srgb, var(--accent) 8%, var(--well));
-    border-top-color: color-mix(in srgb, var(--accent) 44%, var(--hair));
+    color: var(--ink-high);
 }
 
 .code-more:focus-visible {
@@ -2099,26 +2220,33 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     right: 0;
     bottom: 100%;
     left: 0;
-    height: 72px;
+    height: 96px;
     pointer-events: none;
-    background: linear-gradient(to bottom, transparent, var(--well));
-    transition: opacity var(--speed-slow) var(--ease-out);
+    background: linear-gradient(to bottom, transparent, var(--window-ground));
+    transition: opacity var(--speed-normal) var(--ease-out);
 }
 
 .code-more[aria-expanded="true"]::before {
     opacity: 0;
 }
 
-.docs[data-still] .code-more::before {
-    transition: none;
-}
-
 .code-more::after {
     content: "↓" / "";
+    transition: translate var(--speed-normal) var(--ease-spring);
 }
 
 .code-more[aria-expanded="true"]::after {
     content: "↑" / "";
+}
+
+@media (hover: hover) {
+    .docs:not([data-still]) .code-more:hover::after {
+        translate: 0 3px;
+    }
+
+    .docs:not([data-still]) .code-more[aria-expanded="true"]:hover::after {
+        translate: 0 -3px;
+    }
 }
 
 /* The turned part of a long line hangs past the line's own indent, which the build marks on each line */
@@ -2129,40 +2257,18 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     text-indent: calc(-1 * (var(--indent, 0ch) + 3ch));
 }
 
-/* A phone column would wrap almost every line, which breaks the shape of the code, so there the code scrolls */
+/* The first line ends clear of the copy button and the language */
+.code-frame:not(.has-bar) pre.astro-code .line:first-child {
+    width: calc(100% - 118px);
+}
+
+/* A phone column would wrap almost every line, which breaks the shape of the code, so there the code scrolls. It fades out
+   where it goes on, and a block that fits has no scroll timeline, so it never fades */
 @container article (max-width: 639.98px) {
-    .entry:target,
-    .entry:has(:target) {
-        margin-left: -10px;
-        padding-left: 7px;
-    }
-
-    .docs-prose table {
-        font-size: var(--type-small);
-    }
-
-    .docs-prose th {
-        white-space: normal;
-    }
-
     .docs .code-frame pre.astro-code,
     .docs .docs-prose pre.astro-code,
     .docs .ref pre.astro-code {
         white-space: pre;
-    }
-
-    .docs pre.astro-code .line {
-        display: inline;
-        width: auto;
-        padding-left: 0;
-        text-indent: 0;
-    }
-
-    /* Code that runs past the right edge fades out there, so the reader sees it goes on, and the left edge fades once
-       it has scrolled. A block that fits has no scroll timeline, so it never fades */
-    .docs .code-frame pre.astro-code,
-    .docs .docs-prose pre.astro-code,
-    .docs .ref pre.astro-code {
         mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
         animation-name: code-fade-start, code-fade-end;
         animation-duration: auto;
@@ -2172,6 +2278,29 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
         animation-range:
             0 16px,
             calc(100% - 40px) 100%;
+    }
+
+    .docs pre.astro-code .line {
+        display: inline;
+        width: auto;
+        padding-left: 0;
+        text-indent: 0;
+    }
+
+    .code-frame:not(.has-bar) pre[data-language]::before {
+        content: none;
+    }
+
+    .code-frame:not(.has-bar) pre.astro-code {
+        padding-right: 56px;
+    }
+
+    .docs-prose table {
+        font-size: var(--type-small);
+    }
+
+    .docs-prose th {
+        white-space: normal;
     }
 }
 
@@ -2203,23 +2332,175 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     }
 }
 
-/* A bare pre outside a frame is a well of its own. A pre inside a frame, in one of its language variants, is not */
+/* A bare pre outside a frame is a window of its own */
 .docs .docs-prose > pre.astro-code,
 .docs .ref :not(.code-frame, .code-variant) > pre.astro-code {
     margin: 18px 0 24px;
+    background: var(--window) !important;
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--window-shade);
+}
+
+/* The small switches: the package manager and the code language */
+.seg {
+    display: inline-flex;
+    flex: none;
+    gap: 2px;
+    padding: 3px;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    box-shadow: var(--well-shade);
+    anchor-scope: --chosen;
 }
 
-/* Without a bar the copy button floats over the corner, so the first line wraps before it and a scrolling line ends
-   clear of it */
-.code-frame:not(.has-bar) pre.astro-code {
-    padding-right: 56px;
+.seg button {
+    position: relative;
+    height: 32px;
+    padding: 0 11px;
+    font: inherit;
+    font-size: var(--type-small);
+    font-weight: var(--weight-medium);
+    line-height: 1;
+    color: var(--ink-muted);
+    background: none;
+    border: 0;
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    cursor: pointer;
+    transition:
+        color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
 }
 
-.code-frame:not(.has-bar) pre.astro-code .line:first-child {
-    width: calc(100% - 40px);
+.seg button:hover {
+    color: var(--ink-high);
+}
+
+.seg button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.seg button[aria-pressed="true"] {
+    color: var(--ink-high);
+    anchor-name: --chosen;
+}
+
+.seg::before {
+    content: "";
+    position: absolute;
+    inset-block: 3px;
+    left: anchor(--chosen left);
+    z-index: -1;
+    width: anchor-size(--chosen width);
+    background: color-mix(in srgb, var(--accent) 24%, #0b0e2e);
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+    transition:
+        left var(--speed-settle) var(--ease-settle),
+        width var(--speed-settle) var(--ease-settle);
+}
+
+@supports not (anchor-name: --chosen) {
+    .seg::before {
+        display: none;
+    }
+
+    .seg button[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--accent) 24%, #0b0e2e);
+    }
+}
+
+/* A command is a window of one line, with its package managers above it */
+.cmd-block {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    margin: 1.6em 0 1.8em;
+}
+
+.docs .cmd-chip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    width: 100%;
+    min-height: 58px;
+    padding: 10px 10px 10px 22px;
+    background: var(--window);
+    border: 0;
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--window-shade);
+    transition: box-shadow var(--speed-normal) var(--ease-out);
+}
+
+.docs .cmd-chip:has([data-copied]) {
+    box-shadow:
+        var(--window-shade),
+        inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.docs .cmd-chip > code {
+    grid-area: 1 / 1;
+    min-width: 0;
+    overflow-x: auto;
+    font-size: var(--type-body);
+    text-overflow: clip;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
+}
+
+.docs .cmd-chip > .copy-button {
+    grid-area: 1 / 2;
+    width: 38px;
+    height: 38px;
+    margin-block: -4px;
+}
+
+@media (max-width: 599px) {
+    .docs .cmd-chip {
+        padding-left: 16px;
+    }
+
+    .docs .cmd-chip > code {
+        overflow-x: visible;
+        font-size: var(--type-small);
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+}
+
+/* Fingers need room: on a touch screen the switches and the breadcrumb links grow to 44px */
+@media (hover: none) and (pointer: coarse) {
+    .seg button {
+        height: 40px;
+        padding: 0 13px;
+    }
+
+    .docs-prose a.code-playground {
+        min-height: 40px;
+    }
+
+    .crumbs a {
+        padding: 12px 0;
+    }
+
+    .search-open kbd,
+    .search-keys {
+        display: none;
+    }
+}
+
+/* Only the chosen package manager and language show. The head script sets the choice before the first paint */
+html:not([data-pm]) [data-pm-variant]:not([data-pm-variant="npm"]),
+html[data-pm="pnpm"] [data-pm-variant]:not([data-pm-variant="pnpm"]),
+html[data-pm="bun"] [data-pm-variant]:not([data-pm-variant="bun"]),
+html:not([data-lang="ts"]) [data-lang-variant="ts"],
+html[data-lang="ts"] [data-lang-variant="js"] {
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
 }
 
 /* Which published version the docs show: one menu with the version on screen, the way a reader expects to find it */
@@ -2244,7 +2525,7 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     background: var(--well);
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    box-shadow: inset 0 0 0 1px var(--hair);
+    box-shadow: inset 0 0 0 1px rgb(160 190 255 / 0.12);
 }
 
 .version-menu summary:has(:is(.version-deprecated, .version-removed, .version-nightly-ahead, .version-matches-stable)),
@@ -2536,12 +2817,12 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     margin: 0;
 }
 
-/* The Fluxer commit this version was checked against, a quiet line under the version. The commit opens on GitHub, and a
+/* The Fluxer commit this version was checked against, a quiet line at the foot of the course. The commit opens on GitHub, and a
    clear layer gives its short name a whole touch target without spacing the line out */
 .fluxer-pin {
     flex: none;
-    margin: 10px 0 0;
-    padding: 0 14px;
+    margin: 0;
+    padding: 10px 0 16px calc(var(--text-x, 30px));
     font-size: var(--type-small);
     line-height: 1.4;
     color: var(--nav-ink);
@@ -2590,238 +2871,32 @@ html:not([data-still]) .docs-copy-markdown[data-copied] {
     border-top: 1px solid var(--hair);
 }
 
-/* Switches for the package manager and the code language: a few words in a row, the chosen one written in white
-   and underlined in the part's hue */
-.seg {
-    display: inline-flex;
-    flex: none;
-    gap: 2px;
-}
-
-.seg button {
-    position: relative;
-    height: 32px;
-    padding: 0 7px;
-    font: inherit;
-    font-size: var(--type-small);
-    font-weight: var(--weight-medium);
-    line-height: 1;
-    color: var(--ink-muted);
-    background: none;
-    border: 0;
-    border-radius: var(--corner-small);
-    corner-shape: squircle;
-    cursor: pointer;
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
-        scale var(--speed-fast) var(--ease-spring);
-}
-
-.seg button::after {
-    content: "";
-    position: absolute;
-    inset: auto 7px 3px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--accent);
-    opacity: 0;
-    transform: scaleX(0);
-    transform-origin: center;
-    transition:
-        opacity var(--speed-fast) var(--ease-out),
-        transform var(--speed-normal) var(--ease-fluid);
-}
-
-.seg button:hover {
-    color: var(--ink-high);
-    background: var(--tint);
-}
-
-.seg button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-}
-
-.seg button[aria-pressed="true"] {
-    color: var(--ink-high);
-}
-
-.seg button[aria-pressed="true"]::after {
-    opacity: 1;
-    transform: scaleX(1);
-}
-
-/* A command chip in the docs is a well like the code, not the homepage's glass */
-.docs .cmd-chip {
-    display: inline-grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    background: var(--well);
-    border: 0;
-    border-radius: var(--corner-medium);
-    corner-shape: squircle;
-    box-shadow: var(--well-shade);
-}
-
-.docs .cmd-chip > code {
-    grid-area: 1 / 1;
-    min-width: 0;
-    overflow-x: auto;
-    text-overflow: clip;
-    scrollbar-width: thin;
-    scrollbar-color: var(--hair-strong) transparent;
-}
-
-.docs .cmd-chip > .copy-button {
-    grid-area: 1 / 2;
-}
-
-@media (max-width: 599px) {
-    .docs .cmd-chip > code {
-        overflow-x: visible;
-        white-space: normal;
-        overflow-wrap: break-word;
-    }
-}
-
-/* Fingers need room: on a touch screen the switches and the breadcrumb links grow to 44px */
-@media (hover: none) and (pointer: coarse) {
-    .seg button {
-        height: 44px;
-        padding: 0 10px;
-    }
-
-    .seg button::after {
-        inset: auto 10px 8px;
-    }
-
-    .docs-prose a.code-playground {
-        min-height: 44px;
-        padding: 0 12px;
-    }
-
-    .crumbs a {
-        padding: 12px 0;
-    }
-
-    .search-open kbd,
-    .search-keys {
-        display: none;
-    }
-}
-
-/* A command with its package manager forms */
-.cmd-block {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px 14px;
-    margin: 1.3em 0;
-}
-
-.cmd-block .cmd-chip {
-    min-width: 0;
-}
-
-/* Only the chosen package manager and language show. The head script sets the choice before the first paint */
-html:not([data-pm]) [data-pm-variant]:not([data-pm-variant="npm"]),
-html[data-pm="pnpm"] [data-pm-variant]:not([data-pm-variant="pnpm"]),
-html[data-pm="bun"] [data-pm-variant]:not([data-pm-variant="bun"]),
-html:not([data-lang="ts"]) [data-lang-variant="ts"],
-html[data-lang="ts"] [data-lang-variant="js"] {
-    visibility: hidden;
-    pointer-events: none;
-    user-select: none;
-}
-
-/* Previous and next page: two raised plates at the end of the page, one main choice each, the next page's title in the part's hue */
+/* The end of a page is the start of the next: a guide turns into the next one, named at poster size with its own object in its
+   own light. The way back stays a line above it */
 .pager {
+    grid-row: 2;
+    grid-column: 2 / -1;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    margin-top: 72px;
+    gap: 18px;
+    min-width: 0;
+    padding: 0 0 clamp(72px, 9vw, 128px) var(--room-gap);
 }
 
 .pager-link {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-height: 44px;
-    padding: 20px 24px 22px;
+    position: relative;
+    color: var(--ink-high);
     text-decoration: none;
-    background: var(--raised);
     border-radius: var(--corner-large);
     corner-shape: squircle;
-    box-shadow:
-        inset 0 0 0 1px var(--hair),
-        var(--raised-shade);
-    transition:
-        box-shadow var(--speed-normal) var(--ease-out),
-        transform var(--speed-normal) var(--ease-out),
-        scale var(--speed-fast) var(--ease-spring);
-}
-
-@media (hover: hover) {
-    .pager-link:hover {
-        transform: translateY(-2px);
-        box-shadow:
-            inset 0 0 0 1px var(--accent),
-            0 10px 30px -16px color-mix(in srgb, var(--accent) 45%, transparent),
-            var(--raised-shade);
-    }
-
-    .pager-link:hover .pager-dir {
-        color: var(--ink-soft);
-    }
-
-    .pager-link.next:hover .pager-dir::after {
-        transform: translateX(3px);
-    }
-
-    .pager-link:not(.next):hover .pager-dir::before {
-        transform: translateX(-3px);
-    }
-
-    .pager-link:hover .pager-title {
-        color: var(--accent-bright);
-    }
-}
-
-.pager-link:focus-visible {
-    transform: translateY(-2px);
-    box-shadow:
-        inset 0 0 0 1px var(--accent),
-        0 10px 30px -16px color-mix(in srgb, var(--accent) 45%, transparent),
-        var(--raised-shade);
-}
-
-.pager-link.next {
-    grid-column: 2;
-    text-align: right;
-}
-
-@media (min-width: 641px) {
-    .pager-link.next:only-child {
-        grid-column: 2;
-    }
 }
 
 .pager-dir {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-size: var(--type-small);
+    font-weight: var(--weight-medium);
     color: var(--ink-muted);
-    transition: color var(--speed-fast) var(--ease-out);
-}
-
-.pager-link.next .pager-dir {
-    justify-content: flex-end;
-}
-
-.pager-link:focus-visible .pager-dir {
-    color: var(--ink-soft);
 }
 
 .pager-link.next .pager-dir::after {
@@ -2834,47 +2909,164 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     transition: transform var(--speed-normal) var(--ease-spring);
 }
 
-.pager-link.next:focus-visible .pager-dir::after {
-    transform: translateX(3px);
-}
-
-.pager-link:not(.next):focus-visible .pager-dir::before {
-    transform: translateX(-3px);
-}
-
 .pager-title {
     font-size: var(--type-lead);
-    font-weight: var(--weight-medium);
-    color: var(--ink-high);
+    font-weight: var(--weight-semibold);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
     transition: color var(--speed-fast) var(--ease-out);
 }
 
-.pager-link.next .pager-title {
-    color: var(--accent);
+.pager-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
 }
 
-.pager-link:focus-visible .pager-title {
+@media (hover: hover) {
+    .pager-link:hover .pager-title {
+        color: var(--accent-bright);
+    }
+
+    .docs:not([data-still]) .pager-link.next:hover .pager-dir::after {
+        transform: translateX(6px);
+    }
+
+    .docs:not([data-still]) .pager-link:not(.next):hover .pager-dir::before {
+        transform: translateX(-6px);
+    }
+}
+
+/* The reference is looked up rather than read through, so its two neighbors stay small, side by side */
+.pager:not([data-turns]) {
+    grid-column: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-right: var(--outline-gap);
+}
+
+.pager:not([data-turns]) .pager-link {
+    display: grid;
+    align-content: center;
+    gap: 5px;
+    min-height: 92px;
+    padding: 18px 22px 20px;
+    background: var(--window);
+    box-shadow: var(--window-shade);
+}
+
+.pager:not([data-turns]) .pager-next {
+    grid-column: 2;
+    display: grid;
+}
+
+.pager:not([data-turns]) .pager-link.next {
+    text-align: right;
+}
+
+.pager:not([data-turns]) .pager-link.next .pager-dir {
+    justify-content: flex-end;
+}
+
+.pager[data-turns] .pager-link.prev {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-self: start;
+    gap: 2px 12px;
+    min-height: 44px;
+    padding: 10px 12px 10px 0;
+}
+
+.pager[data-turns] .pager-link.prev .pager-title {
+    font-size: var(--type-body);
+    color: var(--ink-soft);
+}
+
+/* The whole turn answers a press: the link's own layer covers it, while its name stays the page's name */
+.pager[data-turns] .pager-next {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--object);
+    grid-template-rows: 1fr auto;
+    column-gap: 24px;
+    min-height: calc(var(--object) + 48px);
+}
+
+.pager[data-turns] .pager-link.next {
+    position: static;
+    grid-column: 1;
+    align-self: end;
+    /* A title this tall reaches past its own line, so its box leaves it room */
+    padding-block: 8px 22px;
+}
+
+.pager[data-turns] .pager-link.next::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+}
+
+.pager[data-turns] .next .pager-dir {
+    padding-bottom: 14px;
+    font-size: var(--type-title);
     color: var(--accent-bright);
 }
 
-/* Outline. It floats at the side of the reading column and follows the header: when the header hides on the way
-   down the outline and the sidebar rise to the top edge. It is its own part of a page transition, like the sidebar,
-   so it holds still while the page changes and its entries are simply the next page's. Its own scroll stays its
-   own: at its end the wheel does not go on to scroll the page, which would move the mark it was just reading */
+.pager[data-turns] .next .pager-title {
+    display: block;
+    font-size: clamp(38px, min(4.9vw, 9svh / var(--page-zoom, 1)), 76px);
+    font-weight: var(--weight-poster);
+    line-height: 1;
+    letter-spacing: var(--tracking-poster);
+    text-wrap: balance;
+}
+
+.pager-about {
+    grid-column: 1;
+    max-width: 48ch;
+    min-height: calc(var(--object) * 0.36);
+    margin: 0;
+    font-size: var(--type-lead);
+    line-height: 1.5;
+    color: var(--ink-body);
+    text-wrap: pretty;
+}
+
+.pager-object {
+    grid-row: 1 / -1;
+    grid-column: 2;
+    align-self: center;
+    z-index: -1;
+    transition: transform var(--speed-settle) var(--ease-settle);
+}
+
+@media (hover: hover) {
+    .docs:not([data-still]) .pager-next:hover .pager-object {
+        transform: translate(-14px, -6px) rotate(-4deg);
+    }
+}
+
+/* Outline. Below the painted object, then at the side of the reading column all the way down. The line beside it is the page:
+   What has been read is lit, and a bright mark glides to the section the reader is in */
+.outline-rail {
+    grid-row: 1;
+    grid-column: 3;
+    padding-top: calc(var(--object-top) + var(--object) + 4px);
+}
 
 .docs-outline {
-    position: fixed;
+    position: sticky;
     top: var(--room-top);
-    right: var(--frame-inline);
-    width: var(--outline-w);
-    max-height: calc(100vh / var(--page-zoom, 1) - var(--room-top) - var(--footer-cut, 0px));
-    padding: 56px 0 48px;
+    max-height: calc(100vh / var(--page-zoom, 1) - var(--room-top));
+    padding: 20px 0 48px;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--hair-strong) transparent;
-    /* Like the course, the outline fades at the edges where more of it lies beyond. Longhands only: The build's
-       CSS minifier folds a following animation-timeline into an animation shorthand, which the browser rejects */
+    /* Longhands only: The build's CSS minifier folds a following animation-timeline into an animation shorthand, which the
+       browser rejects */
     mask-image: linear-gradient(to bottom, transparent calc(var(--fade-top) * 0.35), #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
     animation-name: course-fade-top, course-fade-bottom;
     animation-duration: auto;
@@ -2887,35 +3079,36 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     transition: top var(--speed-normal) var(--ease-fluid);
 }
 
+/* A page that opens with a name instead of an object starts its outline beside that name */
+.docs-room:not(:has(> .docs-object)) > .outline-rail {
+    padding-top: calc(var(--main-top) - 24px);
+}
+
 .outline-title {
-    margin: 0 0 12px;
-    font-size: var(--type-small);
+    margin: 0 0 14px;
+    font-size: var(--type-body);
     font-weight: var(--weight-semibold);
     color: var(--nav-head);
 }
 
 .toc-list {
+    position: relative;
+    isolation: isolate;
     margin: 0;
     padding: 0;
     list-style: none;
-    border-left: 1px solid var(--hair);
 }
 
 .toc-list a {
     display: block;
-    margin-left: -1.5px;
-    padding: 5px 0 5px 16px;
+    padding: 6px 8px 6px 18px;
     font-size: var(--type-small);
-    font-weight: var(--weight-regular);
-    line-height: 1.4;
+    line-height: 1.38;
     color: var(--nav-ink);
     text-decoration: none;
-    border-left: 2px solid transparent;
-    border-radius: 0 var(--corner-small) var(--corner-small) 0;
+    border-radius: var(--corner-small);
     corner-shape: squircle;
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        border-left-color var(--speed-fast) var(--ease-out);
+    transition: color var(--speed-fast) var(--ease-out);
 }
 
 /* A part of a name, such as .directMessages, moves to the next line whole. See identifierHtml in code-breaks.mjs */
@@ -2924,6 +3117,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .toc-list li[data-depth="3"] a {
+    padding-right: 0;
     padding-left: 30px;
 }
 
@@ -2936,24 +3130,273 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     outline-offset: -2px;
 }
 
-/* The heading under the reader is written in white, with a mark in the part's hue on the line */
 .toc-list a[aria-current] {
+    font-weight: var(--weight-medium);
     color: var(--ink-high);
-    border-left-color: var(--accent);
 }
 
-.toc-fold {
+/* The line, what of it has been read and the mark. docs-client.ts moves the last two by transform */
+.docs .docs-outline .toc-list.toc-list::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--hair);
+    border-radius: 2px;
+    transform: none;
+    animation: none;
+}
+
+.toc-read,
+.toc-mark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 3px;
+    border-radius: 2px;
+    transform-origin: 50% 0;
+    pointer-events: none;
+}
+
+.toc-read {
+    height: 100%;
+    background: color-mix(in srgb, var(--accent) 42%, transparent);
+    transform: scaleY(0);
+}
+
+.toc-mark {
+    height: 100px;
+    background: var(--accent-bright);
+    transform: scaleY(0);
+}
+
+.docs-outline[data-placed] :is(.toc-read, .toc-mark) {
+    transition: transform var(--speed-normal) var(--ease-fluid);
+}
+
+.toc-list .glide {
+    --glide-left: 9px;
+}
+
+/* A long outline can be narrowed by typing */
+.toc-find {
+    display: block;
+    margin: 0 0 14px;
+}
+
+.toc-find input {
+    width: 100%;
+    height: 40px;
+    padding: 0 13px;
+    font: inherit;
+    font-size: var(--type-small);
+    color: var(--ink-high);
+    background: var(--well);
+    border: 0;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    box-shadow: var(--well-shade);
+}
+
+.toc-find input::placeholder {
+    color: var(--nav-ink);
+}
+
+.toc-find input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.toc-list li[data-filtered] {
     display: none;
 }
 
-/* Search. The dialog is the raised plane above the dimmed page: frosted, a little lighter than the night, with a
-   hairline of light along its top edge and a deep shade under it */
+/* The dock. On a narrow screen the menu, the outline and search stand where a thumb is, on one bar over the page. A line along
+   its upper edge fills as the page is read */
+.dock {
+    position: fixed;
+    right: var(--site-margin);
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    z-index: 30;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    width: min(340px, calc(100vw / var(--page-zoom, 1) - 2 * var(--site-margin)));
+    padding: 6px;
+    background: var(--raised);
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--raised-shade);
+    transition: translate var(--speed-normal) var(--ease-fluid);
+}
+
+.dock .toc-fold {
+    flex: 1;
+}
+
+.dock :is(.side-open, .dock-search, summary) {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 48px;
+    font: inherit;
+    font-size: var(--type-small);
+    font-weight: var(--weight-medium);
+    color: var(--ink-high);
+    background: none;
+    border: 0;
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    cursor: pointer;
+    transition:
+        background-color var(--speed-fast) var(--ease-out),
+        scale var(--speed-fast) var(--ease-spring);
+}
+
+.dock .side-open {
+    padding: 0 16px 0 14px;
+    white-space: nowrap;
+    background: var(--tint-strong);
+}
+
+.dock .dock-search {
+    justify-content: center;
+    width: 52px;
+    color: var(--accent-bright);
+}
+
+.dock :is(.side-open, .dock-search, summary):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+@media (hover: hover) {
+    .dock :is(.dock-search, summary):hover {
+        background: var(--tint);
+    }
+}
+
+.toc-fold {
+    min-width: 0;
+}
+
+.dock .toc-fold summary {
+    position: relative;
+    padding: 0 34px 0 14px;
+    list-style: none;
+    white-space: nowrap;
+}
+
+.toc-fold summary::-webkit-details-marker {
+    display: none;
+}
+
+.toc-fold summary > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* While reading, the bar names the section on screen in place of the list's name */
+.toc-now:empty,
+.toc-fold-label:has(+ .toc-now:not(:empty)) {
+    display: none;
+}
+
+.toc-fold summary::after {
+    content: "";
+    position: absolute;
+    top: calc(50% - 2px);
+    right: 16px;
+    width: 8px;
+    height: 8px;
+    border-top: 2px solid var(--accent);
+    border-left: 2px solid var(--accent);
+    transform: rotate(45deg);
+    transition: transform var(--speed-settle) var(--ease-settle);
+}
+
+.toc-fold[open] summary::after {
+    transform: translateY(-3px) rotate(225deg);
+}
+
+/* The list rises from the bar */
+.dock .toc-fold::details-content {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+    left: 0;
+    max-height: min(62svh / var(--page-zoom, 1), 560px);
+    padding: 12px 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--raised);
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--raised-shade);
+    opacity: 0;
+    transform: translateY(14px);
+    transition:
+        opacity var(--speed-fast) var(--ease-out),
+        transform var(--speed-settle) var(--ease-settle),
+        content-visibility var(--speed-fast) allow-discrete;
+}
+
+.dock .toc-fold[open]::details-content {
+    opacity: 1;
+    transform: none;
+}
+
+@starting-style {
+    .dock .toc-fold[open]::details-content {
+        opacity: 0;
+        transform: translateY(14px);
+    }
+}
+
+.dock-read {
+    position: absolute;
+    inset: 0 14px auto;
+    height: 2px;
+    background: var(--accent);
+    border-radius: 2px;
+    transform: scaleX(0);
+    transform-origin: 0 50%;
+    animation-name: dock-read;
+    animation-duration: auto;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(root);
+    pointer-events: none;
+}
+
+@keyframes dock-read {
+    to {
+        transform: scaleX(1);
+    }
+}
+
+.docs-outline[hidden],
+.toc-fold[hidden] {
+    display: none;
+}
+
+/* The footer ends above the dock */
+@media (max-width: 1279px) {
+    .docs {
+        padding-bottom: calc(82px + env(safe-area-inset-bottom));
+    }
+}
+
+/* Search: a palette above the dimmed page. It opens at once, answers while the reader types, and one lit plate moves through the
+   results with the arrow keys and the pointer */
 
 .search-dialog {
-    width: min(680px, calc(100vw - 32px));
     /* The page zoom on wide screens also scales viewport units, so they are divided back out to fit the window */
-    max-height: min(640px, calc(100vh / var(--page-zoom, 1) - 96px));
-    margin: calc(11vh / var(--page-zoom, 1)) auto auto;
+    width: min(780px, calc(100vw / var(--page-zoom, 1) - 32px));
+    max-height: min(720px, calc(100vh / var(--page-zoom, 1) - 96px));
+    margin: calc(9vh / var(--page-zoom, 1)) auto auto;
     padding: 0;
     overflow: hidden;
     color: var(--color-ink);
@@ -2963,11 +3406,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     border-radius: var(--corner-large);
     corner-shape: squircle;
     box-shadow: var(--raised-shade);
-    backdrop-filter: var(--raised-blur);
     opacity: 1;
     transform: none;
     transition:
-        opacity var(--speed-fast) var(--ease-out),
+        opacity var(--speed-press) var(--ease-out),
         transform var(--speed-normal) var(--ease-fluid);
 }
 
@@ -2979,13 +3421,12 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 @starting-style {
     .search-dialog[open] {
         opacity: 0;
-        transform: scale(0.96) translateY(-8px);
+        transform: scale(0.97) translateY(-10px);
     }
 }
 
 .search-dialog::backdrop {
-    background: rgb(2 3 14 / 0.66);
-    backdrop-filter: blur(3px);
+    background: rgb(2 3 14 / 0.78);
     opacity: 1;
     transition: opacity var(--speed-fast) var(--ease-out);
 }
@@ -2998,8 +3439,8 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 .search-spinner {
     flex: none;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     border: 2px solid rgb(255 255 255 / 0.16);
     border-top-color: var(--accent);
     border-radius: 50%;
@@ -3016,24 +3457,16 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 12px;
-    height: 62px;
-    padding: 0 12px 0 18px;
-    color: var(--ink-muted);
-    border-bottom: 1px solid var(--hair);
-    transition:
-        color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
-        box-shadow var(--speed-fast) var(--ease-out);
-}
-
-.search-field:focus-within {
-    color: var(--tone, var(--accent));
+    gap: 14px;
+    height: 76px;
+    padding: 0 16px 0 24px;
+    color: var(--accent);
+    box-shadow: inset 0 -1px 0 var(--hair);
+    transition: box-shadow var(--speed-fast) var(--ease-out);
 }
 
 .search-field:has(input:focus-visible) {
-    border-bottom-color: var(--tone, var(--accent));
-    box-shadow: inset 0 -2px 0 var(--tone, var(--accent));
+    box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .search-field input {
@@ -3041,13 +3474,15 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     min-width: 0;
     height: 100%;
     font: inherit;
-    font-size: var(--type-lead);
+    font-size: var(--type-title);
+    letter-spacing: var(--tracking-snug);
     color: var(--color-ink);
     background: none;
     border: 0;
     outline: none;
 }
 
+/* The field's own line shows the focus. High contrast modes draw this outline instead */
 .search-field input:focus-visible {
     outline: 2px solid transparent;
     outline-offset: -2px;
@@ -3089,7 +3524,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .search-close {
-    padding: 4px 9px;
+    padding: 6px 11px;
     font: inherit;
     font-size: var(--type-small);
     color: var(--ink-muted);
@@ -3106,19 +3541,21 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 .search-close:hover {
     color: var(--ink-high);
-    background: rgb(255 255 255 / 0.13);
+    background: var(--tint-strong);
 }
 
+/* Before the first letter: where the reader was, then what is looked up most */
 .search-empty {
     display: grid;
-    gap: 12px;
-    padding: 16px 20px 18px;
+    gap: 14px;
+    padding: 20px 24px 22px;
+    overflow-y: auto;
 }
 
 .search-empty-label {
     margin: 0;
     font-size: var(--type-small);
-    font-weight: var(--weight-medium);
+    font-weight: var(--weight-semibold);
     color: var(--ink-muted);
 }
 
@@ -3130,27 +3567,24 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 
 .search-pick {
     min-height: 44px;
-    padding: 0 14px;
+    padding: 0 18px;
     font: inherit;
-    font-size: var(--type-small);
+    font-size: var(--type-body);
     font-weight: var(--weight-medium);
     color: var(--ink-soft);
     background: var(--tint);
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: var(--corner-medium);
-    corner-shape: squircle;
+    border: 0;
+    border-radius: var(--corner-round);
     cursor: pointer;
     transition:
         color var(--speed-fast) var(--ease-out),
         background-color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-pick:hover {
     color: var(--ink-high);
-    background: rgb(255 255 255 / 0.11);
-    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    background: var(--tint-strong);
 }
 
 .search-pick:focus-visible {
@@ -3159,38 +3593,103 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .search-keys {
+    flex: none;
     margin: 0;
+    padding: 12px 24px 14px;
     font-size: var(--type-small);
     color: var(--ink-faint);
+    box-shadow: inset 0 1px 0 var(--hair);
 }
 
 .search-results {
+    position: relative;
+    isolation: isolate;
     margin: 0;
-    padding: 8px;
+    padding: 10px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     list-style: none;
+    scrollbar-width: thin;
+    scrollbar-color: var(--hair-strong) transparent;
+    anchor-scope: --hit;
 }
 
 .search-results:empty {
     display: none;
 }
 
+.search-recent {
+    margin: 0 -14px 6px;
+    padding: 0;
+    overflow: visible;
+}
+
 .search-results a {
-    display: block;
-    padding: 12px 14px;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: 14px;
+    padding: 13px 14px 14px;
     color: inherit;
     text-decoration: none;
     border-radius: var(--corner-medium);
     corner-shape: squircle;
-    transition:
-        background-color var(--speed-press) var(--ease-out),
-        box-shadow var(--speed-press) var(--ease-out);
 }
 
-/* The chosen result is marked on its left edge in the tone, like the current entry of the outline */
 .search-results a[aria-selected="true"] {
-    background: var(--tint);
-    box-shadow: inset 2px 0 0 var(--tone, var(--accent));
+    anchor-name: --hit;
+}
+
+/* The lit plate under the chosen result */
+.search-results::before {
+    content: "";
+    position: absolute;
+    top: anchor(--hit top);
+    left: anchor(--hit left);
+    z-index: -1;
+    width: anchor-size(--hit width);
+    height: anchor-size(--hit height);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 24%, transparent), color-mix(in srgb, var(--accent) 9%, transparent));
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+    transition:
+        top var(--speed-fast) var(--ease-fluid),
+        height var(--speed-fast) var(--ease-fluid);
+}
+
+.search-results:not(:has(a[aria-selected="true"]))::before {
+    content: none;
+}
+
+@supports not (anchor-name: --hit) {
+    .search-results::before {
+        content: none;
+    }
+
+    .search-results a[aria-selected="true"] {
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+}
+
+/* What kind of page a result is, as a mark in its voice: guides in cyan, reference in violet and codes in gold */
+.search-hit-mark {
+    width: 24px;
+    height: 24px;
+    margin-top: 1px;
+    fill: currentColor;
+}
+
+[data-kind="guide"] > .search-hit-mark {
+    color: var(--cyan);
+}
+
+[data-kind="reference"] > .search-hit-mark {
+    color: var(--color-violet-light);
+}
+
+[data-kind="codes"] > .search-hit-mark {
+    color: var(--gold);
 }
 
 /* Where a title and its group don't fit side by side, the group moves under the title rather than squeezing it */
@@ -3205,18 +3704,18 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 .search-hit-title {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: var(--type-body);
+    font-size: var(--type-lead);
     font-weight: var(--weight-semibold);
+    line-height: 1.3;
+    letter-spacing: var(--tracking-snug);
     color: var(--ink-high);
 }
 
 .search-hit-section {
     font-weight: var(--weight-regular);
-    color: var(--ink-muted);
+    color: var(--ink-body);
 }
 
-/* The group says which part a result comes from, in that part's voice: guides in cyan, reference and codes in
-   violet */
 .search-hit-group {
     flex: none;
     font-size: var(--type-small);
@@ -3227,42 +3726,84 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     color: var(--cyan);
 }
 
-.search-hit-group[data-kind="reference"],
+.search-hit-group[data-kind="reference"] {
+    color: var(--color-violet-light);
+}
+
 .search-hit-group[data-kind="codes"] {
-    color: var(--violet-bright);
+    color: var(--gold);
 }
 
 .search-hit-excerpt {
-    display: block;
-    margin-top: 4px;
+    display: -webkit-box;
+    overflow: hidden;
+    margin-top: 3px;
     font-size: var(--type-body);
-    line-height: 1.5;
+    line-height: 1.45;
     color: var(--ink-muted);
     overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
 }
 
 .search-hit-excerpt mark {
     font-weight: var(--weight-semibold);
-    color: var(--tone-bright, var(--accent-bright));
+    color: var(--ink-high);
     background: none;
 }
 
-/* A phone reads each result top to bottom in one order: where it comes from, its title, then the quieter excerpt, with
-   a faint line between results. The dialog takes the screen's height, so more results show at once */
+/* The key that opens the chosen result, shown on it */
+.search-hit-enter {
+    align-self: center;
+    width: 20px;
+    height: 20px;
+    fill: var(--ink-soft);
+    opacity: 0;
+    transition: opacity var(--speed-press) var(--ease-out);
+}
+
+a[aria-selected="true"] > .search-hit-enter {
+    opacity: 1;
+}
+
+/* A phone reads each result top to bottom in one order: where it comes from, its title, then the quieter excerpt. The palette
+   takes the screen's height, so more results show at once */
 @media (max-width: 599px) {
     .search-dialog {
-        max-height: calc(100svh - 32px);
-        margin-top: 16px;
+        max-height: calc(100svh - 24px);
+        margin-top: 12px;
+        width: calc(100vw - 24px);
     }
 
-    .search-results li + li {
-        border-top: 1px solid var(--tint);
+    .search-field {
+        gap: 10px;
+        height: 64px;
+        padding: 0 12px 0 16px;
+    }
+
+    .search-field input {
+        font-size: var(--type-lead);
+    }
+
+    .search-results {
+        padding: 6px;
+    }
+
+    .search-results a {
+        grid-template-columns: 24px minmax(0, 1fr);
+        column-gap: 12px;
+        padding: 12px 10px;
+    }
+
+    .search-hit-enter {
+        display: none;
     }
 
     .search-hit-head {
         flex-direction: column;
         align-items: flex-start;
-        gap: 2px;
+        gap: 1px;
     }
 
     .search-hit-group {
@@ -3272,12 +3813,20 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     .search-hit-excerpt {
         font-size: var(--type-small);
     }
+
+    .search-empty {
+        padding: 16px;
+    }
+
+    .search-recent {
+        margin-inline: -10px;
+    }
 }
 
 .search-status {
     margin: 0;
-    padding: 16px 22px 18px;
-    font-size: var(--type-small);
+    padding: 20px 24px 22px;
+    font-size: var(--type-body);
     color: var(--ink-muted);
 }
 
@@ -3299,7 +3848,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     align-items: center;
     gap: 8px 12px;
     margin: 0;
-    padding: 12px 22px 4px;
+    padding: 14px 24px 4px;
     font-size: var(--type-small);
     color: var(--ink-muted);
 }
@@ -3314,15 +3863,13 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     line-clamp: 2;
 }
 
-/* The query as search read it, which may differ from the typed one by a single letter */
 .search-note strong {
     font-weight: var(--weight-medium);
     color: var(--ink-high);
 }
 
-/* With no results under it, the note ends the dialog, so its button keeps the same room below as above */
 .search-notes:has(+ .search-results:empty) .search-note {
-    padding-bottom: 12px;
+    padding-bottom: 14px;
 }
 
 .search-retry,
@@ -3331,27 +3878,23 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     padding: 0 16px;
     font: inherit;
     font-size: var(--type-small);
+    font-weight: var(--weight-medium);
     color: var(--ink-high);
     background: var(--tint);
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--corner-small);
     corner-shape: squircle;
     cursor: pointer;
     transition:
-        color var(--speed-fast) var(--ease-out),
         background-color var(--speed-fast) var(--ease-out),
-        border-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-retry:hover,
 .search-again:hover {
-    color: #ffffff;
-    background: rgb(255 255 255 / 0.13);
-    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    background: var(--tint-strong);
 }
 
-/* The note's button keeps to one line inside the dialog */
 .search-again {
     max-width: 100%;
     overflow: hidden;
@@ -3359,292 +3902,262 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     white-space: nowrap;
 }
 
-/* Two columns: the outline folds into the top of the page */
-@media (max-width: 1279px) {
-    .docs-room {
-        grid-template-columns: var(--side-w) minmax(0, var(--read-w));
-    }
+/* Screens */
 
-    .docs-outline {
-        display: none;
-    }
-
-    .toc-fold {
-        display: block;
-        margin-bottom: 36px;
-        border-bottom: 1px solid var(--hair);
-    }
-
-    /* The same chevron as the folds in the prose, in place of the browser's own marker */
-    .toc-fold summary {
-        display: flex;
-        gap: 12px;
-        align-items: center;
-        padding: 12px 8px;
-        font-size: var(--type-small);
-        font-weight: var(--weight-semibold);
-        color: var(--ink-high);
-        list-style: none;
-        cursor: pointer;
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
-    }
-
-    .toc-fold summary:hover {
-        color: #ffffff;
-        background: var(--tint);
-    }
-
-    .toc-fold summary:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-
-    .toc-fold summary::-webkit-details-marker {
-        display: none;
-    }
-
-    .toc-fold summary::before {
-        content: "";
-        flex: none;
-        width: 8px;
-        height: 8px;
-        margin-left: 2px;
-        border-right: 2px solid var(--accent);
-        border-bottom: 2px solid var(--accent);
-        transform: rotate(-45deg);
-        transition:
-            transform var(--speed-normal) var(--ease-spring),
-            border-color var(--speed-fast) var(--ease-out);
-    }
-
-    .toc-fold summary:hover::before {
-        border-color: var(--accent-bright);
-    }
-
-    .toc-fold[open] > summary::before {
-        transform: rotate(45deg);
-    }
-
-    .toc-fold .toc-list {
-        margin: 2px 0 16px 24px;
+/* The course and the outline draw in between a laptop and a wide screen, so the reading column keeps its width */
+@media (min-width: 1280px) and (max-width: 1679px) {
+    .docs {
+        --room-gap: 52px;
+        --outline-gap: 44px;
+        --outline-w: 244px;
+        --side-w: 256px;
     }
 }
 
-.docs-outline[hidden],
-.toc-fold[hidden] {
-    display: none;
+@media (min-width: 1680px) {
+    .docs {
+        --side-w: 312px;
+        --outline-w: 280px;
+        --room-gap: 76px;
+        --outline-gap: 64px;
+        --main-top: 172px;
+        --object-top: 92px;
+        --object: clamp(240px, min(22vw, 40svh / var(--page-zoom, 1)), 400px);
+    }
 }
 
-/* Laptops have little height, so the page starts closer to the header and its rhythm tightens. More of the content
-   shows in the first view, at the same text sizes */
+@media (min-width: 1280px) {
+    .docs {
+        --bleed: clamp(0px, calc(var(--room-w) - var(--side-w) - var(--room-gap) - var(--read-w) - var(--outline-gap) - var(--outline-w)), 148px);
+    }
+}
+
 @media (max-width: 1440px), (max-height: 820px) {
     .docs {
         --room-top: 62px;
     }
 }
 
-@media (min-width: 900px) and (max-width: 1440px), (min-width: 900px) and (max-height: 920px) {
-    .docs-main {
-        padding: 86px 0 64px;
+/* A screen of little height: the page starts closer to the header */
+@media (min-width: 900px) and (max-height: 820px) {
+    .docs {
+        --main-top: 112px;
+        --object-top: 70px;
     }
 
-    .docs-side,
-    .docs-outline {
+    .docs-side {
         padding-top: 18px;
     }
 
-    .crumbs {
-        margin-bottom: 12px;
-    }
-
-    .docs-title {
-        font-size: var(--type-display);
-    }
-
-    .docs-lead {
-        margin-top: 10px;
-    }
-
     .docs-prose {
-        margin-top: 26px;
+        margin-top: 40px;
+    }
+}
+
+/* Without room for the outline it moves into the dock, and the object stands behind the title's last words */
+@media (max-width: 1279px) {
+    .docs {
+        --room-gap: 40px;
+        --outline-gap: 0px;
+        --object: clamp(140px, min(20vw, 30svh / var(--page-zoom, 1)), 230px);
     }
 
-    .docs-prose h2 {
-        margin-top: 1.65em;
+    .docs-room {
+        grid-template-columns: var(--side-w) minmax(0, 1fr);
     }
+
+    .outline-rail {
+        display: none;
+    }
+
+    .docs-object {
+        grid-column: 2;
+        margin-right: calc(-0.5 * var(--site-margin));
+    }
+
+    .docs-article {
+        max-width: none;
+    }
+
+    /* The object stands over the title's end. The title only meets its lower edge, which is dark, so every letter stays clear */
+    .docs-room:has(> .docs-object) .docs-main {
+        padding-top: calc(var(--object-top) + var(--object) * 0.92);
+    }
+
+    .pager:not([data-turns]) {
+        padding-right: 0;
+    }
+
+    .dock {
+        display: flex;
+    }
+
 }
 
 @media (min-width: 900px) and (max-width: 1279px) {
     .docs {
-        --side-w: 256px;
-        --room-gap: 32px;
+        --side-w: 248px;
+    }
+
+    .docs:not([data-shape="start"]) .dock :is(.side-open, .dock-search) {
+        display: none;
+    }
+
+    .docs:not([data-shape="start"]) .dock:not(:has(.toc-fold:not([hidden]))) {
+        display: none;
     }
 }
 
-/* Between a laptop and a wide screen the sidebar and the outline draw in, so the reading column and its code keep
-   most of their width. Wide screens give them a little more room, so their long names wrap less */
-@media (min-width: 1280px) and (max-width: 1679px) {
-    .docs {
-        --side-w: 260px;
-        /* Wide enough for most of the reference's type names, such as AttachmentDownloadOptions, to stand whole */
-        --outline-w: 240px;
-        --room-gap: 32px;
-    }
-}
-
-@media (min-width: 1680px) {
-    .docs {
-        --side-w: 320px;
-        --outline-w: 280px;
-    }
-}
-
-/* One column: the sidebar becomes a sheet behind the Docs menu button */
+/* One column. The course becomes a sheet that rises from the dock */
 @media (max-width: 899px) {
+    .docs {
+        --room-gap: 0px;
+        --object-top: 62px;
+        --main-top: 92px;
+        --object: clamp(132px, min(46vw, 26svh), 240px);
+        --read-size: var(--type-body);
+    }
+
     .docs-room {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .docs-main {
+    .docs-main,
+    .docs-object,
+    .pager,
+    .pager:not([data-turns]) {
         grid-column: 1;
+    }
+
+    .docs-main {
+        padding-bottom: 56px;
+    }
+
+    .docs-object {
+        margin-right: -26px;
+    }
+
+    /* The way back stands at the top, beside the object */
+    .docs-room:has(> .docs-object) .crumbs {
+        position: absolute;
+        top: calc(var(--object-top) + 12px);
+        left: 0;
+        max-width: 54%;
+        gap: 0;
+        margin: 0;
+    }
+
+    .docs-prose {
+        margin-top: 36px;
+    }
+
+    .docs-prose h2 {
+        margin-top: 2.2em;
+    }
+
+    .docs-prose ol {
+        padding-left: 40px;
+    }
+
+    .docs-prose ol > li::before {
+        left: -40px;
+    }
+
+    .dock {
+        inset-inline: 12px;
+        width: auto;
+        max-width: 520px;
+        margin-inline: auto;
     }
 
     .docs-side {
         position: fixed;
-        inset: 0 auto 0 0;
+        inset: auto 0 0;
         z-index: 40;
-        width: min(360px, 90vw);
-        height: 100%;
-        padding: 20px 10px 0 18px;
+        width: 100%;
+        max-width: 640px;
+        height: min(90svh, 860px);
+        margin-inline: auto;
+        padding: 30px 14px 0 18px;
         visibility: hidden;
         background: var(--raised);
-        box-shadow:
-            inset -1px 0 0 rgb(255 255 255 / 0.08),
-            24px 0 64px -24px rgb(0 0 0 / 0.95);
-        backdrop-filter: var(--raised-blur);
-        transform: translateX(-102%);
+        border-radius: var(--corner-large) var(--corner-large) 0 0;
+        corner-shape: squircle;
+        box-shadow: var(--raised-shade);
+        transform: translateY(102%);
         transition:
-            transform var(--speed-normal) var(--ease-in),
-            visibility 0s linear var(--speed-normal);
+            transform var(--speed-fast) var(--ease-in),
+            visibility 0s linear var(--speed-fast);
     }
 
     .docs-side[data-open] {
         visibility: visible;
-        transform: none;
-        transition: transform var(--speed-slow) var(--ease-fluid);
+        transform: translateY(var(--sheet-pull, 0px));
+        transition: transform var(--speed-settle) var(--ease-fluid);
     }
 
-    /* The page recedes behind the open sheet, darker and softer than behind search, so its controls beside the sheet
-       read as out of reach rather than as part of the menu */
-    .side-scrim {
-        position: fixed;
-        inset: 0;
-        z-index: 39;
+    .docs-side[data-pulling] {
+        transition: none;
+    }
+
+    /* The hold at the sheet's upper edge. Pulling it down puts the sheet away */
+    .side-grip {
+        position: absolute;
+        inset: 0 0 auto;
         display: block;
-        background: rgb(2 3 14 / 0.86);
-        backdrop-filter: blur(6px);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity var(--speed-normal) var(--ease-out);
+        height: 30px;
+        cursor: grab;
+        touch-action: none;
     }
 
-    html[data-side-open] {
-        overflow: hidden;
+    .side-grip::before {
+        content: "";
+        position: absolute;
+        top: 11px;
+        left: calc(50% - 24px);
+        width: 48px;
+        height: 5px;
+        background: rgb(160 190 255 / 0.4);
+        border-radius: var(--corner-round);
     }
 
-    html[data-side-open] .side-scrim {
-        opacity: 1;
-        pointer-events: auto;
+    .course {
+        --color-night: var(--raised);
+    }
+
+    .side-scrim {
+        display: block;
     }
 
     .side-close {
         display: grid;
-        flex: none;
-        place-items: center;
-        width: 46px;
-        height: 46px;
-        color: var(--ink-muted);
-        background: none;
-        border: 1px solid var(--hair-strong);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
-        cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
     }
 
-    .side-close:hover {
-        color: var(--ink-high);
-        background: var(--tint);
-        border-color: color-mix(in srgb, var(--accent) 55%, var(--hair-strong));
+    /* The chapter turn: the object over the words, hanging off the right edge */
+    .pager {
+        padding-left: 0;
     }
 
-    /* The menu button is a quiet outline the width of the column, over the outline fold's row */
-    .side-open {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        height: 48px;
-        margin-bottom: 12px;
-        padding: 0 16px;
-        font: inherit;
-        font-size: var(--type-small);
-        color: var(--ink-high);
-        background: none;
-        border: 1px solid var(--hair-strong);
-        border-radius: var(--corner-medium);
-        corner-shape: squircle;
-        cursor: pointer;
-        transition:
-            background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out),
-            scale var(--speed-fast) var(--ease-spring);
+    .pager[data-turns] .pager-next {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto;
+        min-height: 0;
     }
 
-    .side-open:hover {
-        background: var(--tint);
-        border-color: color-mix(in srgb, var(--accent) 55%, var(--hair-strong));
+    .pager-object {
+        grid-row: 1;
+        grid-column: 1;
+        justify-self: end;
+        width: min(56vw, 280px);
+        margin: 0 -26px -8px 0;
     }
 
-    .side-open:hover svg {
-        color: var(--ink-high);
+    .pager-about {
+        min-height: 0;
     }
 
-    .side-open:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-    }
-
-    .side-open svg {
-        color: var(--ink-muted);
-        transition: color var(--speed-fast) var(--ease-out);
-    }
-
-    .docs-main {
-        padding: 78px 0 56px;
-    }
-
-    .toc-fold {
-        margin-bottom: 18px;
-    }
-}
-
-/* Beside the title the icon took a quarter of a phone's column, and a title of a few words broke into three short lines. On a
-   phone held upright the icon stands above the title, which has the whole column */
-@media (max-width: 480px) {
-    .docs-heading.has-icon {
-        flex-direction: column-reverse;
-        align-items: flex-start;
-        gap: 12px;
+    .pager[data-turns] .next .pager-dir {
+        padding-bottom: 8px;
     }
 }
 
@@ -3653,27 +4166,33 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         --room-top: 58px;
     }
 
-    .docs-main {
-        padding-top: 72px;
-    }
-
-    .docs-title {
-        font-size: var(--type-display);
-    }
-
-    .docs-lead {
-        margin-top: 12px;
-    }
-
-    .docs-prose {
-        margin-top: 28px;
-    }
-
     .docs-prose details {
-        --fold-indent: 0px;
+        --fold-indent: 38px;
     }
 
-    .code-frame pre.astro-code {
+    .docs-prose details > :not(summary) {
+        margin-left: 0;
+    }
+
+    .docs-prose summary {
+        padding-right: 4px;
+        padding-left: 34px;
+    }
+
+    .docs-prose summary::before,
+    .docs-prose summary::after {
+        left: 4px;
+    }
+
+    .code-frame {
+        margin-inline: -8px;
+    }
+
+    .docs-prose :is(li, .entry, details, .ref-nested) .code-frame {
+        margin-left: 0;
+    }
+
+    .docs .code-frame pre.astro-code {
         padding-inline: 16px;
     }
 
@@ -3681,19 +4200,184 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         padding-left: 16px;
     }
 
-    .pager {
+    .code-bar > .seg {
+        margin-left: -8px;
+    }
+
+    .pager:not([data-turns]) {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .pager-link.next {
+    .pager:not([data-turns]) .pager-next {
         grid-column: 1;
     }
 }
 
-/* Moving between docs pages. The browser's own page transitions went blank for their whole length about one time in three, so a
-   page simply replaces the last. Inside the sidebar the bead travels to the new page while the article arrives along the course:
-   from below when the reader moves on, from above when they go back. CourseState sets data-arrive for the length of the arrival */
-/* While the next page is on its way the one being left recedes, so the wait reads as a move already under way */
+/* On the narrowest phones the bar's words keep their room and the menu goes without its picture */
+@media (max-width: 379px) {
+    .dock .side-open {
+        padding: 0 12px;
+    }
+
+    .dock .side-open svg {
+        display: none;
+    }
+
+    .dock .dock-search {
+        width: 44px;
+    }
+
+    .dock .toc-fold summary {
+        padding: 0 28px 0 8px;
+    }
+
+    .toc-fold summary::after {
+        right: 12px;
+    }
+}
+
+/* A phone on its side: the title takes the whole height it can, so the object steps back beside it, and the dock leaves with the
+   header while the reader moves down */
+@media (max-width: 1000px) and (max-height: 480px) {
+    .docs {
+        --object: min(38svh, 150px);
+        --object-top: 60px;
+        --main-top: 74px;
+    }
+
+    .docs-room:has(> .docs-object) .docs-main {
+        padding-top: 78px;
+    }
+
+    .docs-heading {
+        padding-right: calc(var(--object) * 0.8);
+    }
+
+    .docs:has(.site-header[data-hidden]) .dock:not(:has(.toc-fold[open], :focus-visible)) {
+        translate: 0 calc(100% + 24px + env(safe-area-inset-bottom));
+    }
+
+}
+
+/* The sheet on such a screen keeps search and the switch on one line, so the course has the height */
+@media (max-width: 899px) and (max-height: 480px) {
+    .docs-side {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: 10px;
+        max-width: 760px;
+        height: calc(100svh - 8px);
+        padding-top: 26px;
+    }
+
+    .docs-side:has(.version-menu) {
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+    }
+
+    .docs-side > :is(.version-menu, .course-scroll) {
+        grid-column: 1 / -1;
+    }
+
+    .docs-side > .side-top {
+        grid-row: 1;
+        grid-column: 1;
+    }
+
+    .docs-side > .part-switch {
+        grid-row: 1;
+        grid-column: 2;
+        margin: 0;
+    }
+
+    .docs-side > .fluxer-pin {
+        grid-column: 1 / -1;
+        padding-block: 4px 8px;
+    }
+}
+
+/* The start page is a map as wide as the site's frame. Its course is a sheet on every screen, and the dock keeps it, the page's
+   places and search at hand */
+.docs[data-shape="start"] {
+    padding-bottom: calc(82px + env(safe-area-inset-bottom));
+    --bleed: 0px;
+    --read-size: var(--type-lead);
+}
+
+.docs[data-shape="start"] .docs-room {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.docs[data-shape="start"] :is(.docs-main, .pager) {
+    grid-column: 1;
+    padding: 0 0 clamp(96px, 12vw, 180px);
+}
+
+.docs[data-shape="start"] .docs-article {
+    max-width: none;
+}
+
+.docs[data-shape="start"] .docs-prose {
+    margin-top: 0;
+}
+
+.docs[data-shape="start"] :is(.outline-rail, .docs-bubbles) {
+    display: none;
+}
+
+.docs[data-shape="start"] .dock {
+    right: 0;
+    left: 0;
+    display: flex;
+    width: min(500px, calc(100vw / var(--page-zoom, 1) - 24px));
+    margin-inline: auto;
+}
+
+@media (max-width: 899px) {
+    .docs[data-shape="start"] {
+        --read-size: var(--type-body);
+    }
+}
+
+@media (min-width: 900px) {
+    .docs[data-shape="start"] .docs-side {
+        inset: 0 auto 0 0;
+        z-index: 40;
+        width: calc(var(--frame-inline) + 340px);
+        max-width: 90vw;
+        height: 100%;
+        padding: 24px 22px 0 var(--frame-inline);
+        visibility: hidden;
+        background: var(--raised);
+        box-shadow: var(--raised-shade);
+        transform: translateX(-102%);
+        transition:
+            transform var(--speed-fast) var(--ease-in),
+            visibility 0s linear var(--speed-fast);
+    }
+
+    .docs[data-shape="start"] .docs-side[data-open] {
+        visibility: visible;
+        transform: none;
+        transition: transform var(--speed-settle) var(--ease-fluid);
+    }
+
+    .docs[data-shape="start"] .course {
+        --color-night: var(--raised);
+    }
+
+    .docs[data-shape="start"] .side-scrim {
+        display: block;
+    }
+
+    .docs[data-shape="start"] .side-close {
+        display: grid;
+    }
+}
+
+/* Moving between docs pages. A page simply replaces the last: the bead travels to the new page in the course while the article
+   arrives along it, from below when the reader moves on and from above when they go back. While the next page is on its way the
+   one being left recedes. CourseState sets data-arrive for the length of the arrival */
 .docs-main {
     transition: opacity var(--speed-normal) var(--ease-out);
 }
@@ -3707,15 +4391,19 @@ html[data-navigating="held"] .docs-main {
 }
 
 html[data-arrive="forward"] {
-    --arrive-from: 20px;
+    --arrive-from: 18px;
 }
 
 html[data-arrive="back"] {
-    --arrive-from: -20px;
+    --arrive-from: -18px;
 }
 
 html[data-arrive] .docs-article {
-    animation: docs-arrive 300ms var(--ease-fluid) both;
+    animation: docs-arrive var(--speed-settle) var(--ease-fluid) both;
+}
+
+html[data-arrive] .docs-object {
+    animation: docs-object-arrives var(--speed-settle) var(--ease-settle) both;
 }
 
 /* The words are readable from the first frame, so the column is never empty between two pages */
@@ -3726,68 +4414,62 @@ html[data-arrive] .docs-article {
     }
 }
 
-/* In Still nothing slides: the sidebar and the outline take their place under the header at once, the phone's menu
-   sheet and its scrim appear and leave at once, a station opens at once, and the mark of a page on its way holds
-   still. The body carries the state from before the first paint, set by the night's inline script */
-.docs[data-still] .docs-side,
-.docs[data-still] .docs-side[data-open],
-.docs[data-still] .docs-outline,
-.docs[data-still] .docs-main,
-.docs[data-still] .side-scrim,
-.docs[data-still] .station-caret,
-.docs[data-still] .course-station::details-content,
-.docs[data-still] .course[data-travel="go"] .bead,
-.docs[data-still] .course[data-travel="go"] .signal,
-.docs[data-still] .docs-prose summary::before,
-.docs[data-still] .toc-fold summary::before,
-.docs[data-still] .part-tab::after,
-.docs[data-still] .seg button::after,
-.docs[data-still] .pager-link,
-.docs[data-still] .pager-dir::before,
-.docs[data-still] .pager-dir::after,
-.docs[data-still] .docs-copy-markdown svg,
-.docs[data-still] .docs-copy-markdown .copy-label > span,
-.docs[data-still] .docs-prose a.code-playground,
-.docs[data-still] .version-menu::details-content,
-.docs[data-still] .search-field,
-.docs[data-still] .search-results a,
-html[data-still] .docs-main,
-html[data-still] .docs-prose summary::before,
-html[data-still] .toc-fold summary::before,
-html[data-still] .part-tab::after,
-html[data-still] .seg button::after,
-html[data-still] .pager-link,
-html[data-still] .pager-dir::before,
-html[data-still] .pager-dir::after,
-html[data-still] .docs-copy-markdown svg,
-html[data-still] .docs-copy-markdown .copy-label > span,
-html[data-still] .docs-prose a.code-playground,
-html[data-still] .version-menu::details-content,
-html[data-still] .search-dialog,
+@keyframes docs-object-arrives {
+    from {
+        opacity: 0.3;
+        transform: translateX(24px) rotate(5deg) scale(0.94);
+    }
+}
+
+/* In Still nothing glides: every mark, sheet, fold and page takes its place at once. The body carries the state from before the
+   first paint, set by the night's inline script */
+html[data-still]
+    :is(
+        .docs-side,
+        .docs-side[data-open],
+        .docs-outline,
+        .docs-main,
+        .dock,
+        .side-scrim,
+        .station-caret,
+        .glide,
+        .bead,
+        .here-plate,
+        .signal,
+        .toc-read,
+        .toc-mark,
+        .code-frame,
+        .cmd-chip,
+        .pager-object,
+        .docs-copy-markdown svg,
+        .docs-copy-markdown .copy-label > span,
+        .docs-prose a.code-playground,
+        .search-dialog,
+        .search-field,
+        .search-hit-enter
+    ),
 html[data-still] .search-dialog::backdrop,
-html[data-still] .search-field,
-html[data-still] .search-results a {
+html[data-still] .course-station::details-content,
+html[data-still] .version-menu::details-content,
+html[data-still] .dock .toc-fold::details-content,
+html[data-still] .toc-fold summary::after,
+html[data-still] .docs-prose summary::before,
+html[data-still] .docs-prose summary::after,
+html[data-still] .part-switch::before,
+html[data-still] .seg::before,
+html[data-still] .search-results::before,
+html[data-still] .code-more::before,
+html[data-still] .code-more::after,
+html[data-still] .pager-dir::before,
+html[data-still] .pager-dir::after {
     transition: none;
 }
 
-.docs[data-still] .pager-link:is(:hover, :focus-visible),
-html[data-still] .pager-link:is(:hover, :focus-visible),
-.docs[data-still] .pager-link:is(:hover, :focus-visible) .pager-dir::before,
-.docs[data-still] .pager-link:is(:hover, :focus-visible) .pager-dir::after,
-html[data-still] .pager-link:is(:hover, :focus-visible) .pager-dir::before,
-html[data-still] .pager-link:is(:hover, :focus-visible) .pager-dir::after,
-html[data-still] .search-dialog {
-    transform: none;
+html[data-still] :is(.course-list a[data-pending]::before, .course[data-switched], .course-scroll, .docs-outline, .search-spinner, .dock-read) {
+    animation: none;
 }
 
-.docs[data-still] .course-list a[data-pending]::before,
-.docs[data-still] .course[data-switched],
-.docs[data-still] .course-scroll,
-.docs[data-still] .docs-outline,
-.docs[data-still] .search-spinner,
-html[data-still] .course-scroll,
-html[data-still] .docs-outline,
-html[data-still] .search-spinner {
+html[data-still] .course-list a[data-pending]::before {
     animation: none;
 }
 
@@ -3801,43 +4483,135 @@ html[data-still] .search-spinner {
         padding-block: 10px;
     }
 
-    .part-tab,
-    .station-head {
+    .course-list a {
+        font-size: var(--type-body);
+    }
+
+    .part-tab {
         min-height: 44px;
     }
 
-    /* The tab keeps its after layer for its underline */
-    .seg button::before {
+    .toc-find input {
+        height: 44px;
+    }
+
+    /* The switch keeps its before layer for its plate */
+    .seg button::after {
         content: "";
         position: absolute;
         inset: -6px 0;
     }
 }
 
-/* A phone on its side: the page starts close under the header, so its words show in the first view */
-@media (max-width: 899px) and (max-height: 480px) {
-    .docs-main {
-        padding-top: 66px;
+/* The changelog. Each release is one stretch of the page, and its number stays at the top while its changes pass */
+.release {
+    position: relative;
+}
+
+
+.docs-prose .release > h2 {
+    position: relative;
+    z-index: 2;
+    margin: 0;
+    padding: 12px 0;
+    font-size: clamp(36px, min(4vw, 7.6svh / var(--page-zoom, 1)), 58px);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--ink-high);
+    scroll-margin-top: 84px;
+}
+
+/* A browser that tells when the number is held at the top gives it a plate there, so the changes never show through it */
+@supports (container-type: scroll-state) {
+    .docs-prose .release > h2 {
+        container: release-number / scroll-state;
+        position: sticky;
+        top: calc(var(--room-top) + 8px);
     }
 
-    .side-open {
-        float: left;
-        width: calc(50% - 4px);
-        margin-bottom: 8px;
+    /* Set on the numbers themselves. As a value of the whole changelog it would restyle every element of the longest page */
+    .docs:has(.site-header[data-hidden]) .release > h2 {
+        top: 8px;
     }
 
-    .toc-fold {
-        margin-bottom: 8px;
-        margin-left: calc(50% + 4px);
+    .docs-prose .release > h2::before {
+        content: "";
+        position: absolute;
+        inset: 0 -20px;
+        z-index: -1;
+        background: var(--raised);
+        border-radius: var(--corner-large);
+        corner-shape: squircle;
+        box-shadow: var(--raised-shade);
+        opacity: 0;
+        transition: opacity var(--speed-fast) var(--ease-out);
     }
 
-    .toc-fold[open] {
-        clear: both;
-        margin-left: 0;
+    @container release-number scroll-state(stuck: top) {
+        .docs-prose .release > h2::before {
+            opacity: 1;
+        }
     }
+}
 
-    .side-open + *:not(.toc-fold),
-    .toc-fold + * {
-        clear: both;
-    }
+.docs-prose .release + .release {
+    margin-top: 132px;
+}
+
+.docs-prose .release > h3 {
+    margin: 34px 0 20px;
+    font-size: var(--type-title);
+    color: var(--accent-bright);
+    scroll-margin-top: 160px;
+}
+
+.docs-prose .release > h3 ~ h3 {
+    margin-top: 64px;
+}
+
+/* The changes read as separate things: each stands apart from the next, a line that introduces a list reads as its heading, and a
+   written line's label such as Affected or Migration starts it in a brighter step */
+.release > ul > li + li {
+    margin-top: 2.1em;
+}
+
+.changelog li > p:has(+ :is(ul, ol)) {
+    font-weight: var(--weight-semibold);
+    color: var(--ink-soft);
+}
+
+.changelog .change-label {
+    font-weight: var(--weight-semibold);
+    color: var(--ink-high);
+}
+
+/* The commit is a quiet tag, 20 px tall with a clear layer that takes a touch of 44. After a line the tag's margins hold that room in
+   its own line, so the layer never covers the line above or below, which may hold links of their own */
+.docs-prose.changelog a.change-commit {
+    position: relative;
+    display: inline-block;
+    margin: 12px 0 12px 8px;
+    padding: 1px 7px;
+    font-family: var(--font-mono);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-regular);
+    line-height: 1.5;
+    letter-spacing: 0;
+    color: var(--ink-body);
+    white-space: nowrap;
+    vertical-align: 1px;
+    text-decoration: none;
+    background: var(--tint);
+    border-radius: var(--corner-small);
+    corner-shape: squircle;
+}
+
+.docs-prose.changelog a.change-commit::after {
+    position: absolute;
+    inset: -12px -4px;
+    content: "";
+}
+
+.docs-prose.changelog a.change-commit:hover {
+    color: var(--ink-high);
 }

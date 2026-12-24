@@ -65,8 +65,9 @@ export function createDocsHelpers(ctx) {
             null,
             { timeout: 30000 },
         )
-        // A phone keeps the button in its closed menu, and the shortcut opens the same dialog
-        const button = page.locator(".search-open:visible")
+        // The start page has a field of its own for it. A phone keeps the course's button in its closed menu, and the shortcut opens
+        // the same dialog
+        const button = page.locator(".search-open:visible, .start-field:visible")
         if (await button.count()) await button.first().click()
         else await page.keyboard.press("Control+k")
     }
@@ -446,7 +447,7 @@ export function docsSearchTasks(ctx, openPage, openSearch, wide) {
                     await page.keyboard.press("Escape")
                     const after = await page.evaluate(() => ({
                         open: Boolean(document.querySelector("dialog[open]")),
-                        back: document.activeElement?.matches(".search-open"),
+                        back: document.activeElement?.matches(".search-open, .start-field"),
                     }))
                     if (after.open) report("Escape in search doesn't close it", "/docs/")
                     else if (!after.back)
@@ -455,7 +456,7 @@ export function docsSearchTasks(ctx, openPage, openSearch, wide) {
                     // Clearing the query and typing the last answered one again shows no nothing found before its results arrive, and an Enter
                     // pressed meanwhile opens its first result. Typing and Enter happen in one turn of the page, so the results can't come first
                     if (!(await page.locator(".search-dialog[open]").count())) {
-                        const button = page.locator(".search-open:visible")
+                        const button = page.locator(".search-open:visible, .start-field:visible")
                         if (await button.count()) await button.first().click()
                         else await page.keyboard.press("Control+k")
                         await page.waitForSelector(".search-dialog[open]", { timeout: 15000 })
