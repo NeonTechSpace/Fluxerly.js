@@ -13,7 +13,6 @@ import {
     accessSync,
     closeSync,
     existsSync,
-    fchmodSync,
     fstatSync,
     lstatSync,
     mkdirSync,
@@ -31,6 +30,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { endWithSignal, onStopSignals, slowStopNoticeMs, stopGraceMs, type StopSignal } from "./cli-exit.js"
 import { createCliErrorWriter, createCliTheme, stripAnsi, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import {
     errorCodes,
@@ -145,6 +145,8 @@ export interface TriageTraceResult {
     readonly output: string
     readonly truncated: boolean
     readonly errorMessage?: string | undefined
+    /** The signal that asked triage itself to stop while the command ran */
+    readonly stoppedBy?: StopSignal | undefined
 }
 
 export interface DetectedSdkCode {
@@ -322,6 +324,10 @@ const maxLogReadBytes = 262_144
 const maxLogExcerptChars = 16_000
 const maxTraceCaptureChars = 256_000
 const defaultTraceTimeoutMs = 30_000
+// A bot that --run starts may use its whole shutdown drain and then still has to close its connection
+const traceStopGraceMs = stopGraceMs + 2_000
+// Output can still arrive for a moment after the command ends
+const traceOutputDrainMs = 50
 const maxTraceRawLineChars = 262_144
 const maxTraceRawBufferChars = 1_048_576
 
@@ -846,9 +852,18 @@ function readRedactedStreamTail(
     })
 }
 
-function validateOutputPath(
-    filePath: string,
-): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+function existingOutputFile(filePath: string) {
+    return {
+        ok: false,
+        message: `Failed to write the triage brief because ${filePath} already exists`,
+        hint: "Choose a new filename",
+    } as const
+}
+
+type OutputCheck =
+    { readonly ok: true } | { readonly ok: false; readonly message: string; readonly hint?: string | undefined }
+
+function validateOutputPath(filePath: string): OutputCheck {
     const absPath = resolve(filePath)
     if (isSensitiveLogFile(filePath) || isSensitiveLogFile(absPath))
         return {
@@ -872,6 +887,7 @@ function validateOutputPath(
                 ok: false,
                 message: `Refusing to write "${filePath}" with --out because it is not a regular file`,
             }
+        return existingOutputFile(filePath)
     } catch (error) {
         const errCode = (error as NodeJS.ErrnoException).code
         if (errCode !== "ENOENT") {
@@ -1350,6 +1366,7 @@ function defaultRunTraceCommand(
         readonly timeoutMs: number
         readonly homedir?: string | undefined
         readonly secrets?: readonly string[] | undefined
+        readonly onSlowStop?: (() => void) | undefined
     },
 ): Promise<TriageTraceResult> {
     return new Promise((resolveTrace) => {
@@ -1371,12 +1388,17 @@ function defaultRunTraceCommand(
             detached: process.platform !== "win32",
             stdio: ["ignore", "pipe", "pipe"],
         })
+        const groupAlive = () => process.platform !== "win32" && child.pid !== undefined && processGroupAlive(child.pid)
         let completedMasked = ""
         let completedRaw = ""
         let truncated = false
         let timedOut = false
         let settled = false
-        let killTimer: ReturnType<typeof setTimeout> | undefined
+        let stopping = false
+        let stoppedBy: StopSignal | undefined
+        let exited: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | undefined
+        let stopPoll: ReturnType<typeof setInterval> | undefined
+        let stopNotice: ReturnType<typeof setTimeout> | undefined
         let exitDrainTimer: ReturnType<typeof setTimeout> | undefined
 
         interface StreamBufferState {
@@ -1447,12 +1469,12 @@ function defaultRunTraceCommand(
         const finish = (exitCode: number | null, signal: NodeJS.Signals | null, errorMessage?: string) => {
             if (settled) return
             settled = true
+            removeSignalHandlers()
             clearTimeout(timer)
-            if (killTimer !== undefined) clearTimeout(killTimer)
+            if (stopPoll !== undefined) clearInterval(stopPoll)
+            if (stopNotice !== undefined) clearTimeout(stopNotice)
             if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer)
-            if (process.platform !== "win32" && child.pid !== undefined && processGroupAlive(child.pid)) {
-                terminateTraceProcessTree(child, "SIGKILL")
-            }
+            if (groupAlive()) terminateTraceProcessTree(child, "SIGKILL")
             const stdoutRest = stdoutState.decoder.end()
             if (stdoutRest.length > 0) appendText(stdoutState, stdoutRest)
             const stderrRest = stderrState.decoder.end()
@@ -1471,33 +1493,51 @@ function defaultRunTraceCommand(
                 output,
                 truncated: truncated || combined.length > maxTraceCaptureChars,
                 errorMessage,
+                ...(stoppedBy === undefined ? {} : { stoppedBy }),
             })
         }
+        const kill = (code: number | null = null, signal: NodeJS.Signals | null = "SIGKILL") => {
+            terminateTraceProcessTree(child, "SIGKILL")
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+            finish(code, signal)
+        }
+        const killAfterDrain = (code: number | null, signal: NodeJS.Signals | null) => {
+            exitDrainTimer ??= setTimeout(() => kill(code, signal), traceOutputDrainMs)
+        }
+        // The shell can end before the bot it started, so stopping waits for the whole process group
+        const stopTree = () => {
+            if (stopping) return
+            stopping = true
+            clearTimeout(timer)
+            terminateTraceProcessTree(child, "SIGTERM")
+            const deadline = Date.now() + traceStopGraceMs
+            stopPoll = setInterval(() => {
+                if (exited !== undefined && !groupAlive()) killAfterDrain(exited.code, exited.signal)
+                else if (Date.now() >= deadline) kill()
+            }, 25)
+        }
+        const removeSignalHandlers = onStopSignals(["SIGINT", "SIGTERM", "SIGHUP"], {
+            stop: (signal) => {
+                stoppedBy = signal
+                stopNotice = setTimeout(() => options.onSlowStop?.(), slowStopNoticeMs)
+                stopTree()
+            },
+            force: () => kill(),
+        })
         const timer = setTimeout(() => {
             timedOut = true
-            terminateTraceProcessTree(child, "SIGTERM")
-            killTimer = setTimeout(() => {
-                terminateTraceProcessTree(child, "SIGKILL")
-                child.stdout?.destroy()
-                child.stderr?.destroy()
-                finish(null, "SIGKILL")
-            }, 500)
-            killTimer.unref()
+            stopTree()
         }, options.timeoutMs)
         timer.unref()
         child.once("error", (error) => finish(null, null, maskedMessage(error) || "Failed to execute command"))
         child.once("exit", (code, signal) => {
-            if (settled || timedOut) return
-            clearTimeout(timer)
-            exitDrainTimer = setTimeout(() => {
-                terminateTraceProcessTree(child, "SIGKILL")
-                child.stdout?.destroy()
-                child.stderr?.destroy()
-                finish(code, signal)
-            }, 50)
-            exitDrainTimer.unref()
+            exited = { code, signal }
+            if (!stopping) killAfterDrain(code, signal)
         })
-        child.once("close", (code, signal) => finish(code, signal))
+        child.once("close", (code, signal) => {
+            if (!stopping || !groupAlive()) finish(code, signal)
+        })
     })
 }
 
@@ -1798,55 +1838,20 @@ function sanitizeDoctorChecks(
     }))
 }
 
-function writeTriageBriefFile(
-    filePath: string,
-    content: string,
-    platform: NodeJS.Platform,
-): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+function writeTriageBriefFile(filePath: string, content: string): OutputCheck {
     const recheck = validateOutputPath(filePath)
     if (!recheck.ok) return recheck
-    let fd: number | undefined
     try {
         mkdirSync(dirname(filePath), { recursive: true })
-        if (process.platform === "win32") {
-            writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 })
-            return { ok: true }
-        }
-        const flags =
-            fsConstants.O_WRONLY |
-            fsConstants.O_CREAT |
-            fsConstants.O_TRUNC |
-            (fsConstants.O_NOFOLLOW ?? 0) |
-            (fsConstants.O_NONBLOCK ?? 0)
-        fd = openSync(filePath, flags, 0o600)
-        if (!fstatSync(fd).isFile()) {
-            return {
-                ok: false,
-                message: `Refusing to write "${filePath}" with --out because it is not a regular file`,
-            }
-        }
-        writeFileSync(fd, content, "utf8")
-        if (platform !== "win32") {
-            try {
-                fchmodSync(fd, 0o600)
-            } catch {
-                // allow-silent: Existing file permissions remain best-effort on filesystems without POSIX modes
-            }
-        }
+        // The exclusive flag refuses a file or link created since the check
+        writeFileSync(filePath, content, { encoding: "utf8", flag: "wx", mode: 0o600 })
         return { ok: true }
     } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return existingOutputFile(filePath)
         const detail = maskedMessage(error)
         return {
             ok: false,
             message: `Could not write triage brief to "${filePath}"${detail ? ` (${detail})` : ""}`,
-        }
-    } finally {
-        if (fd !== undefined) {
-            try {
-                closeSync(fd)
-            } catch {
-                // allow-silent: Closing an already-failed descriptor cannot change the write result
-            }
         }
     }
 }
@@ -2044,8 +2049,19 @@ function defaultSpawnSession(request: TriageSpawnRequest): Promise<number> {
             shell: request.shell,
             ...(request.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         })
-        child.once("error", rejectExit)
-        child.once("exit", (code, signal) => resolveExit(code ?? (signal === null ? 0 : 1)))
+        // The agent shares the terminal and decides what Ctrl+C means, so triage stays until the agent ends
+        const leaveToAgent = () => {
+            // allow-silent: The agent receives the same key press
+        }
+        process.on("SIGINT", leaveToAgent)
+        child.once("error", (error) => {
+            process.off("SIGINT", leaveToAgent)
+            rejectExit(error)
+        })
+        child.once("exit", (code, signal) => {
+            process.off("SIGINT", leaveToAgent)
+            resolveExit(code ?? (signal === null ? 0 : 1))
+        })
     })
 }
 
@@ -2305,7 +2321,16 @@ async function captureOptionalTrace(options: {
         cwd: targetProject,
         env: traceEnv,
         timeoutMs: effectiveTimeoutMs,
-        ...(traceRunner === defaultRunTraceCommand ? { homedir: home, secrets } : {}),
+        ...(traceRunner === defaultRunTraceCommand
+            ? {
+                  homedir: home,
+                  secrets,
+                  onSlowStop: () =>
+                      environment.errorOutput.write(
+                          "Waiting for the command to stop. Press Ctrl+C again to end it now\n",
+                      ),
+              }
+            : {}),
     })
     const result: TriageTraceResult =
         rawResult.durationMs === undefined
@@ -2454,13 +2479,12 @@ function handleDirectOutputMode(options: {
     readonly resolvedOut: string | undefined
     readonly packageRoot: string
     readonly contextInput: TriageContextRenderInput
-    readonly platform: NodeJS.Platform
     readonly home: string
     readonly theme: CliTheme
     readonly output: NodeJS.WritableStream
-    readonly writeError: (message: string) => void
+    readonly writeError: (message: string, hint?: string) => void
 }): 0 | 1 | undefined {
-    const { triageOptions, resolvedOut, packageRoot, contextInput, platform, home, theme, output, writeError } = options
+    const { triageOptions, resolvedOut, packageRoot, contextInput, home, theme, output, writeError } = options
     if (triageOptions.json) {
         output.write(`${JSON.stringify(buildTriageJsonEnvelope(contextInput), null, 2)}\n`)
         return 0
@@ -2471,9 +2495,9 @@ function handleDirectOutputMode(options: {
     }
     if (resolvedOut === undefined) return undefined
     const brief = `${readBundledPlaybook(packageRoot)}\n\n---\n\n${formatTriageContext(contextInput)}`
-    const written = writeTriageBriefFile(resolvedOut, brief, platform)
+    const written = writeTriageBriefFile(resolvedOut, brief)
     if (!written.ok) {
-        writeError(written.message)
+        writeError(written.message, written.hint)
         return 1
     }
     const displayOut = redactHomePath(resolvedOut, home)
@@ -2625,7 +2649,7 @@ export async function runTriage(
     if (resolvedOut !== undefined) {
         const outCheck = validateOutputPath(resolvedOut)
         if (!outCheck.ok) {
-            writeError(outCheck.message)
+            writeError(outCheck.message, outCheck.hint)
             return 1
         }
     }
@@ -2685,6 +2709,11 @@ export async function runTriage(
         theme,
     })
 
+    if (trace?.result.stoppedBy !== undefined) {
+        writeError("The triage command was interrupted and stopped the command it ran")
+        endWithSignal(trace.result.stoppedBy)
+    }
+
     const contextInput: TriageContextRenderInput = {
         facts,
         extraFacts,
@@ -2710,7 +2739,6 @@ export async function runTriage(
         resolvedOut,
         packageRoot: environment.packageRoot,
         contextInput,
-        platform,
         home,
         theme,
         output: environment.output,

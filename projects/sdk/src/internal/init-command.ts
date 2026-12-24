@@ -398,6 +398,8 @@ async function pickFromMenu<T extends string>(options: {
             input.on("keypress", onKeypress)
             input.once("end", onEnd)
             output.on?.("resize", onResize)
+            // An earlier menu paused the input, and adding a key listener does not resume it
+            input.resume()
         })
         const answer = picked === null ? "" : ` ${theme.cyan(menuChoices[picked]!.label)}`
         output.write(`\x1b[${totalLines}A\x1b[0J${heading}${answer}\n`)
@@ -557,9 +559,19 @@ function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager
     return `Detected ${labels}. Link Fluxerly agent rules with: ${managers[manager].cli} agents --target ${targetFlag}`
 }
 
+/** The command that enters a folder, quoted when a shell would split or expand the path */
+function enterFolder(dir: string, platform: NodeJS.Platform): string {
+    if (/^[\w./:@+-]+$/.test(dir) || (platform === "win32" && /^[\w./\\:@+-]+$/.test(dir))) return `cd ${dir}`
+    return platform === "win32" ? `cd "${dir}"` : `cd '${dir.replaceAll("'", String.raw`'\''`)}'`
+}
+
 function nextSteps(
     manager: PackageManager,
-    { template, example }: { readonly template: StarterTemplate; readonly example: StarterExample },
+    {
+        template,
+        example,
+        folder,
+    }: { readonly template: StarterTemplate; readonly example: StarterExample; readonly folder?: string | undefined },
     theme: CliTheme,
     install?: readonly (readonly string[])[],
 ) {
@@ -581,6 +593,7 @@ function nextSteps(
             ? `\n   With WELCOME_ROLE_ID, add ${cmd("--permissions ManageRoles")} to the invite command`
             : ""
     const steps = [
+        ...(folder === undefined ? [] : [`Open the project folder: ${cmd(folder)}`]),
         ...(install
             ? [[`Install ${installed[template]}:`, ...install.map((args) => `   ${cmd(args.join(" "))}`)].join("\n")]
             : []),
@@ -719,10 +732,15 @@ export async function runInit(
     if (agentToolNote !== undefined) printWarn(agentToolNote)
     const nodeWarning = unsupportedNodeWarning(environment.nodeVersion)
 
+    const folder =
+        parsed.dir === undefined || targetProject === resolve(project)
+            ? undefined
+            : enterFolder(parsed.dir, platform ?? process.platform)
+    const starter = { template, example, folder }
     const commands = installCommands(manager, template, release)
     if (!parsed.install) {
         if (nodeWarning !== undefined) printWarn(nodeWarning)
-        print(nextSteps(manager, { template, example }, theme, commands))
+        print(nextSteps(manager, starter, theme, commands))
         return 0
     }
     print(
@@ -737,10 +755,10 @@ export async function runInit(
             `Installing with ${manager} failed or ${manager} could not start. The written files are kept, and the next steps include the install. Pass --pm npm|pnpm|bun to use another manager or --no-install to skip installing`,
         )
         if (nodeWarning !== undefined) printWarn(nodeWarning)
-        print(nextSteps(manager, { template, example }, theme, commands))
+        print(nextSteps(manager, starter, theme, commands))
         return 1
     }
     if (nodeWarning !== undefined) printWarn(nodeWarning)
-    print(nextSteps(manager, { template, example }, theme))
+    print(nextSteps(manager, starter, theme))
     return 0
 }

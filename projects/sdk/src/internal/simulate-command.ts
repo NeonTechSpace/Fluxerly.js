@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { endWithSignal, onStopSignals, type StopSignal } from "./cli-exit.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { createSimulatedEffectClock } from "./simulation-clock.js"
 import { SimulationReport } from "./simulate-report.js"
@@ -2186,7 +2187,13 @@ async function runInteractiveLoop(
     context: SessionContext,
     state: SessionState,
     input: NodeJS.ReadableStream & { readonly isTTY?: boolean },
-    onReadline: (rl: ReturnType<typeof createInterface> | undefined) => void,
+    {
+        onReadline,
+        onInterrupt,
+    }: {
+        readonly onReadline: (rl: ReturnType<typeof createInterface> | undefined) => void
+        readonly onInterrupt: () => void
+    },
 ): Promise<void> {
     const interactive = input.isTTY === true && context.output.isTTY === true
     const rl = createInterface({
@@ -2195,33 +2202,32 @@ async function runInteractiveLoop(
         terminal: interactive,
     })
     onReadline(rl)
+    let closed = false
+    let running = false
+    rl.once("close", () => {
+        closed = true
+    })
+    // A terminal prompt reads Ctrl+C as a key, so no signal arrives. It ends an idle session and interrupts a running step
+    if (interactive) rl.on("SIGINT", () => (running ? onInterrupt() : rl.close()))
+    const prompt = () => {
+        if (!interactive || closed) return
+        rl.setPrompt(
+            context.theme.capabilities.color === "none"
+                ? `fluxerly [${state.persona}]> `
+                : `${context.theme.cyan("fluxerly")} ${context.theme.muted(`[${state.persona}]`)}> `,
+        )
+        rl.prompt()
+    }
     try {
-        if (!interactive) {
-            for await (const line of rl) {
-                if (context.signal.aborted) break
-                const outcome = await raceAbort(executeLine(context, state, line), context.signal)
-                if (outcome === "quit" || outcome === "aborted") break
-            }
-            return
-        }
-        let closed = false
-        rl.once("close", () => {
-            closed = true
-        })
-        while (!closed && !context.signal.aborted) {
-            const promptText =
-                context.theme.capabilities.color === "none"
-                    ? `fluxerly [${state.persona}]> `
-                    : `${context.theme.cyan("fluxerly")} ${context.theme.muted(`[${state.persona}]`)}> `
-            let answer: string
-            try {
-                answer = await rl.question(promptText)
-            } catch {
-                // allow-silent: Closing stdin or Ctrl+C rejects pending question and ends the REPL cleanly
-                break
-            }
-            const outcome = await raceAbort(executeLine(context, state, answer), context.signal)
+        prompt()
+        // Iterating keeps the lines typed or pasted while a step runs, which rl.question would drop
+        for await (const line of rl) {
+            if (context.signal.aborted) break
+            running = true
+            const outcome = await raceAbort(executeLine(context, state, line), context.signal)
+            running = false
             if (outcome === "quit" || outcome === "aborted") break
+            prompt()
         }
     } finally {
         onReadline(undefined)
@@ -2353,12 +2359,21 @@ async function runSession(
 
     const interrupt = new AbortController()
     let activeReadline: ReturnType<typeof createInterface> | undefined
+    const force = (signal: StopSignal) => {
+        removeSignalHandlers()
+        endWithSignal(signal)
+    }
     const onSigint = () => {
         if (interrupt.signal.aborted) return
         interrupt.abort()
         activeReadline?.close()
     }
-    process.on("SIGINT", onSigint)
+    let ending = false
+    const removeSignalHandlers = onStopSignals(["SIGINT"], {
+        // Once the session ends, only the bot's own teardown is left to interrupt
+        stop: (signal) => (ending ? force(signal) : onSigint()),
+        force,
+    })
 
     using reloader = createBotReloader(resolvedEntry, undefined, targetDir)
     const context: SessionContext = {
@@ -2411,8 +2426,11 @@ async function runSession(
                 if (outcome === "quit" || outcome === "aborted") break
             }
         } else {
-            await runInteractiveLoop(context, state, input, (rl) => {
-                activeReadline = rl
+            await runInteractiveLoop(context, state, input, {
+                onReadline: (rl) => {
+                    activeReadline = rl
+                },
+                onInterrupt: onSigint,
             })
         }
         if (interrupt.signal.aborted && (parsed.strict || parsed.json)) writeError("Simulation interrupted")
@@ -2422,13 +2440,17 @@ async function runSession(
         }
         return 0
     } finally {
-        process.off("SIGINT", onSigint)
+        ending = true
         activeReadline?.close()
         if (state.activeFault !== undefined) {
             state.activeFault.route.remove()
             state.activeFault = undefined
         }
-        await state.bot.shutdown()
+        try {
+            await state.bot.shutdown()
+        } finally {
+            removeSignalHandlers()
+        }
         collectPermissionViolations(context, state.bot.world)
     }
 }

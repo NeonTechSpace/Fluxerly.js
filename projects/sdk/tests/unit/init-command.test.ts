@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process"
 import {
     existsSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
     readFileSync,
+    realpathSync,
     rmSync,
     symlinkSync,
     writeFileSync,
@@ -12,7 +14,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { afterEach, expect, test } from "vitest"
+import { afterEach, expect, test, vi } from "vitest"
 import { permissionBits } from "../../src/helpers.js"
 import { nodeEngineRange } from "../../src/internal/node-support.js"
 import { starterSettings } from "../../src/internal/starter-data.js"
@@ -298,7 +300,7 @@ afterEach(() => {
 async function init(
     args: readonly string[],
     userAgent?: string,
-    { failAt = -1, existing = {} as Record<string, string> } = {},
+    { failAt = -1, existing = {} as Record<string, string>, platform = process.platform } = {},
 ) {
     const project = mkdtempSync(join(tmpdir(), "fluxerly-init-"))
     directories.push(project)
@@ -313,6 +315,7 @@ async function init(
         project,
         packageRoot: sdk,
         userAgent,
+        platform,
         run: async (command, commandArgs, cwd) => {
             commands.push({ command, args: commandArgs, cwd })
             return commands.length - 1 !== failAt
@@ -506,6 +509,29 @@ test("cancelling init reports a capitalized message and writes nothing", async (
     expect(readdirSync(project)).toEqual([])
 })
 
+test("both menus read their keys when init shows one after the other", async () => {
+    const project = mkdtempSync(join(tmpdir(), "fluxerly-init-menus-"))
+    directories.push(project)
+    const terminal = menuTerminal()
+    const running = runInit(["--no-install"], {
+        input: terminal.input,
+        output: terminal.output,
+        errorOutput: streams(false).output,
+        project,
+        packageRoot: sdk,
+        userAgent: undefined,
+        env: {},
+        platform: "linux",
+    })
+    terminal.input.write("\r")
+    await vi.waitFor(() => expect(terminal.printed()).toContain("small-bot"))
+    terminal.input.write("\x1b[B\r")
+    await expect(running).resolves.toBe(0)
+    expect(readFileSync(join(project, "bot.js"), "utf8")).toBe(
+        readFileSync(join(sdk, "examples/small-bot/bot.js"), "utf8"),
+    )
+})
+
 test.each([
     [0, true],
     [3, false],
@@ -523,6 +549,28 @@ test("positional [dir] creates the target folder, scaffolds into it and runs ins
         expect.arrayContaining(["package.json", "tsconfig.json", "bot.ts", "bot.test.ts"]),
     )
     expect(commands.every((command) => command.cwd === target)).toBe(true)
+})
+
+/** The first command of the next steps when it enters a folder */
+const enterCommand = (printed: string) => /^1\. .*: (cd .+)$/m.exec(printed)?.[1]
+
+test.skipIf(process.platform === "win32").each(["nested/my-bot", "my bot", "it's $HOME `x`"])(
+    "the next steps first enter the new folder %s",
+    async (dir) => {
+        for (const args of [[dir, "--no-install"], [`--dir=${dir}`]]) {
+            const { project, printed } = await init(args)
+            const command = enterCommand(printed)
+            expect(command).toBeDefined()
+            const entered = execFileSync("sh", ["-c", `${command} && pwd -P`], { cwd: project, encoding: "utf8" })
+            expect(entered.trimEnd()).toBe(realpathSync(join(project, dir)))
+        }
+    },
+)
+
+test("the next steps quote a folder for Windows shells and skip the step for the current folder", async () => {
+    expect(enterCommand((await init(["my bot"], undefined, { platform: "win32" })).printed)).toBe('cd "my bot"')
+    expect(enterCommand((await init([])).printed)).toBeUndefined()
+    expect(enterCommand((await init(["."])).printed)).toBeUndefined()
 })
 
 test("combining positional [dir] with --dir or extra positionals fails without writing files", async () => {

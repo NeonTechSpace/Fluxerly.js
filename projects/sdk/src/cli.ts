@@ -227,7 +227,7 @@ const commands: readonly CommandMetadata[] = [
             },
             {
                 flag: "--out <file>",
-                description: "Writes the redacted Markdown triage brief to a file without starting an agent",
+                description: "Writes the redacted Markdown triage brief to a new file without starting an agent",
             },
             {
                 flag: "--json",
@@ -351,9 +351,10 @@ async function writeCliError(
     stream: NodeJS.WritableStream & CliStreamLike,
     message: string,
     options: { readonly env?: Readonly<Record<string, string | undefined>>; readonly platform?: NodeJS.Platform },
+    hint?: string,
 ): Promise<void> {
     const { createCliErrorWriter } = await import("./internal/cli-theme.js")
-    createCliErrorWriter(stream, options)(message)
+    createCliErrorWriter(stream, options)(message, hint)
 }
 
 /** Injectable streams, paths and environment values for testing or embedding `runCli` */
@@ -513,4 +514,16 @@ function isDirectExecution(): boolean {
     }
 }
 
-if (isDirectExecution()) process.exitCode = await runCli(process.argv.slice(2))
+// These subcommands run a bot file, which can leave work open that would keep the process running
+const botFileCommands: ReadonlySet<string | undefined> = new Set<CliCommandName>(["audit", "simulate", "dev"])
+
+if (isDirectExecution()) {
+    const argv = process.argv.slice(2)
+    process.exitCode = await runCli(argv)
+    if (botFileCommands.has(argv[0])) {
+        const { endLeftoverWork } = await import("./internal/cli-exit.js")
+        await endLeftoverWork((message, hint) =>
+            writeCliError(process.stderr, message, { env: process.env, platform: process.platform }, hint),
+        )
+    }
+}

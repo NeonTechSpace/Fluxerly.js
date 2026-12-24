@@ -126,6 +126,8 @@ Save one message or command per line in `session.sim`. Empty lines and lines sta
 
 Check the recorded channel access. The requester and moderator should see the ticket. The outsider should have no access. An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
 
+The command waits for the bot's `teardown` before it exits. A timer, server or connection pool that is still open afterwards holds the exit for up to 5 seconds, so close them in `teardown`
+
 Both `--export` and `:export` refuse to overwrite existing files. The exported test imports the bot and repeats its setup, including `simulateWorld`, `configureSimulate` and REST fixtures. It checks recorded effects such as reply destinations, channel access and role changes. Review those expectations before keeping the test. A recording can reproduce a bug just as easily as the intended behavior
 
 In strict mode, a one-shot HTTP fault can explain one matching failure in the step where it fired. The check still fails for a separate handler error or when multiple requests return the same failure status and the cause is ambiguous. A simulated HTTP 500 after a write can leave delivery unknown. Strict mode and the exported test reject an unconfirmed write even when the fault was intentional
@@ -168,6 +170,8 @@ Switch personas and channels, simulate a member joining, add or remove a reactio
 
 Saving the bot or a local helper reloads the code. The community state survives edits unless the initial world settings change. If a world factory reads a changed value from an imported file, use Reset to apply the new starting state. Export a `node:test` file first. A reset reloads the files, starts a new world and clears the recording
 
+Press Ctrl+C to stop the Playground. It gives a running action up to 5 seconds to finish, and a second Ctrl+C ends it at once
+
 Available options:
 
 - `[entry]`: Path to the bot module exporting named `bot` or a default export (auto-detects `bot.ts`, `bot.js` or project entry files)
@@ -207,11 +211,11 @@ Available options:
 - `--model <id>`: Passes a model identifier through to the chosen coding-agent CLI
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--log <file|->`: Attaches the last 16 KB of a local log file or standard input (`-`), stripping ANSI codes, redacting secrets and refusing credential files
-- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output
+- `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown. A second Ctrl+C ends them at once
 - `--timeout <duration>`: Sets the timeout for `--run` (for example `45s`, `60000` or `2m`, default 30 seconds)
 - `--debug <categories>`: Overrides `FLUXERLY_DEBUG` categories used by `--run`
 - `--print`: Prints the triage playbook and redacted context without launching an agent
-- `--out <file>`: Writes the redacted Markdown triage brief to a file (mode `0600` on POSIX, refusing credential-like targets) without launching an agent
+- `--out <file>`: Writes the redacted Markdown triage brief to a new file (mode `0600` on POSIX, refusing existing files and credential-like targets) without launching an agent
 - `--json`: Prints structured JSON triage facts, doctor checks and detected SDK codes
 
 For manual diagnosis steps without an agent, see [troubleshooting](/docs/troubleshooting/)

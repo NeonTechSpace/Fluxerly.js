@@ -14,6 +14,7 @@ import { permissionBits } from "#sdk/helpers"
 import { describeError } from "#sdk/error-tools"
 import type { LogRecord } from "#sdk/logging"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { endWithSignal, onStopSignals, settlesWithin, slowStopNoticeMs, stopGraceMs } from "./cli-exit.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { devTokenHeader, renderDevHtml } from "./dev-html.js"
 import {
@@ -1893,6 +1894,9 @@ export async function runDevCommand(
     const close = (): Promise<void> => {
         closedPromise ??= (async () => {
             shutdownController.abort()
+            const slowStopNotice = setTimeout(() => {
+                output.write("Waiting for the bot's running work to finish. Press Ctrl+C again to stop now\n")
+            }, slowStopNoticeMs)
             if (debounceTimer !== undefined) {
                 clearTimeout(debounceTimer)
                 debounceTimer = undefined
@@ -1906,31 +1910,40 @@ export async function runDevCommand(
                 server.close(() => resolveClose())
                 server.closeAllConnections?.()
             })
-            let pendingQueue: Promise<unknown>
-            do {
-                pendingQueue = operationQueue
-                await pendingQueue
-            } while (operationQueue !== pendingQueue)
+            const drainQueue = async () => {
+                let pendingQueue: Promise<unknown>
+                do {
+                    pendingQueue = operationQueue
+                    await pendingQueue
+                } while (operationQueue !== pendingQueue)
+            }
+            // A stuck handler never leaves the queue, so the bot stops underneath it once the wait is over
+            await settlesWithin(drainQueue(), stopGraceMs)
             if (state.activeFault !== undefined) {
                 state.activeFault.route.remove()
                 state.activeFault = undefined
             }
-            await state.bot.shutdown().catch(() => {
-                // allow-silent: Teardown errors do not override clean dev server shutdown
-            })
+            // Teardown errors do not override clean dev server shutdown
+            await settlesWithin(state.bot.shutdown(), stopGraceMs)
+            clearTimeout(slowStopNotice)
             resolveDone()
         })()
         return closedPromise
     }
 
-    const onSignal = () => {
+    const stop = () => {
         void close()
     }
-    process.on("SIGINT", onSignal)
-    process.on("SIGTERM", onSignal)
+    const removeSignalHandlers = onStopSignals(["SIGINT", "SIGTERM"], {
+        stop,
+        force: (signal) => {
+            removeSignalHandlers()
+            endWithSignal(signal)
+        },
+    })
     if (environment.signal !== undefined) {
         if (environment.signal.aborted) void close()
-        else environment.signal.addEventListener("abort", onSignal, { once: true })
+        else environment.signal.addEventListener("abort", stop, { once: true })
     }
 
     if (!plain) {
@@ -1966,9 +1979,8 @@ export async function runDevCommand(
         await done
         return 0
     } finally {
-        process.off("SIGINT", onSignal)
-        process.off("SIGTERM", onSignal)
-        environment.signal?.removeEventListener("abort", onSignal)
+        removeSignalHandlers()
+        environment.signal?.removeEventListener("abort", stop)
         await close()
     }
 }

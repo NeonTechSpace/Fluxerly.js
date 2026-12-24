@@ -29,6 +29,7 @@ const processTests = [
     "tests/resources/cache/resource-cache-runtime.test.ts",
     "tests/resources/pagination/pagination-runtime.test.ts",
     "tests/perf/**/*.test.ts",
+    "tests/unit/cli-process.test.ts",
     "tests/unit/init-command.test.ts",
     "tests/unit/starter-project.test.ts",
     "tests/unit/triage-command.test.ts",

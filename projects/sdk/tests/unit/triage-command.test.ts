@@ -1451,6 +1451,22 @@ describe("fluxerly triage execution modes", () => {
         expect(readFileSync(existingRegular, "utf8")).toBe("keep-me\n")
         if (process.platform !== "win32") expect(statSync(existingRegular).mode & 0o777).toBe(0o644)
 
+        // --out keeps an existing file and refuses it before --run starts anything, and also keeps one created meanwhile
+        const lateFile = join(project, "late.md")
+        const traced: string[] = []
+        const runTraceCommand = async (command: string) => {
+            traced.push(command)
+            writeFileSync(lateFile, "keep-me\n")
+            return { command, exitCode: 0, signal: null, timedOut: false, output: "", truncated: false }
+        }
+        for (const target of [existingRegular, lateFile]) {
+            const res = await invokeTriage(["--out", target, "--run", "node bot.js"], { project, runTraceCommand })
+            expect(res.code, target).toBe(1)
+            expect(res.stderr, target).toContain("already exists")
+            expect(readFileSync(target, "utf8"), target).toBe("keep-me\n")
+        }
+        expect(traced).toHaveLength(1)
+
         const sshDir = join(project, ".ssh")
         mkdirSync(sshDir, { recursive: true })
         const sshAlias = join(project, "safe-alias")

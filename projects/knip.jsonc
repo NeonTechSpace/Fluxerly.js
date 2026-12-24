@@ -52,8 +52,9 @@
             ],
             // Process and contract checks import the built SDK, which does not exist yet when lint runs before the build
             "ignoreUnresolved": ["^(\\.\\./)+dist/"],
-            // Lint tools are workspace-root devDependencies shared by every project
-            "ignoreBinaries": ["oxlint", "knip", "cspell"],
+            // Lint tools are workspace-root devDependencies shared by every project. The CLI process tests open a
+            // pseudo-terminal with the script command of util-linux
+            "ignoreBinaries": ["oxlint", "knip", "cspell", "script"],
             // The Effect diagnostics plugin that tsconfig.json names is built into @effect/tsgo
             "ignoreDependencies": ["@effect/language-service"],
             "ignore": [
