@@ -16,7 +16,7 @@ The homepage:
 
 Every page:
 
-- No picture ever lies over words, at rest or on the way. The `scenes` check looks at every painted picture at every stop of the scroll, at the words inside the demos and at the whole way the closing coins rise. A page whose words end lower than its neighbors keeps 84 px free above the footer, which those coins need
+- No picture ever lies over words, at rest or on the way. The `scenes` check looks at every painted picture at every stop of the scroll, at the words inside the demos and at the whole way the closing coins rise. Every page keeps 84 px free under its last words, which those coins need
 - Something to touch that explains its subject
 - The docs as the calm part, where reading comes first and motion only confirms what the reader did
 - The Motion and Still modes with the wave switch in the header, and a first visit that learns about it
