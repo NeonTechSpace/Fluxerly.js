@@ -21,7 +21,9 @@ import type {
     TestWorldChannelOverwrite,
 } from "./types.js"
 
-const allPermissionBits = (1n << 64n) - 1n
+export const allPermissionBits = (1n << 64n) - 1n
+/** Bits Fluxer stores. It silently drops any other bit a caller sends */
+const knownPermissionBits = Object.values(Permissions).reduce((mask, bit) => mask | bit, 0n)
 const decimalBitfieldPattern = /^(0|[1-9][0-9]{0,19})$/
 const parsedPermissionBitsCache = new Map<string, bigint>()
 const maxParsedPermissionBitsCache = 512
@@ -39,6 +41,25 @@ const orderedPermissionEntries = Object.freeze(
         Object.freeze([name, bit] as const),
     ),
 )
+
+/** A refusal in Fluxer's error shape. A route throws it at the check that failed, and the world answers with it */
+export class WorldRefusal extends Error {
+    /** The capability violation behind a refused write, when a declaration was missing */
+    violation: TestWorldCapabilityViolation | undefined
+
+    constructor(
+        readonly status: 400 | 403 | 404,
+        readonly code: string,
+        readonly errors?: readonly { readonly path: string; readonly code: string; readonly message: string }[],
+    ) {
+        super(code)
+    }
+
+    /** An invalid field of a request, which Fluxer reports as INVALID_FORM_BODY with the reason on the field */
+    static field(path: string, code: string): WorldRefusal {
+        return new WorldRefusal(400, "INVALID_FORM_BODY", [{ path, code, message: code }])
+    }
+}
 
 /** Convert a permission bitfield to sorted known Fluxer permission names */
 function permissionNamesForBits(bits: bigint): readonly string[] {
@@ -110,6 +131,85 @@ export function readWireOverwrites(channel: WireChannel): readonly WirePermissio
         }
     }
     return result
+}
+
+/** Read permission bits from a request body as Fluxer stores them */
+export function requestedBits(value: unknown): bigint {
+    const bits = typeof value === "string" || typeof value === "bigint" ? parseWorldPermissionBits(value, 0n) : 0n
+    return bits & knownPermissionBits
+}
+
+/**
+ * Read one overwrite of a channel request. The community ID always names its everyone role, and an entry whose kind
+ * does not match its target is refused unless the channel already holds it
+ */
+export function readRequestedOverwrite(
+    input: { readonly id: string; readonly type: unknown; readonly allow: unknown; readonly deny: unknown },
+    target: {
+        readonly guildId: string
+        readonly roles: ReadonlyMap<string, WireRole>
+        readonly path: string
+        /** The entry stored for this target. Leave it out when creating a channel, where only a member entry is checked */
+        readonly existing?: WirePermissionOverwrite | undefined
+        readonly creating?: boolean
+    },
+): WirePermissionOverwrite {
+    const { guildId, roles, path, existing, creating = false } = target
+    const type: 0 | 1 = input.id === guildId || input.type !== 1 ? 0 : 1
+    const allowed = existing?.type === type || (creating && type === 0)
+    if (!allowed && !overwriteApplies({ id: input.id, type }, roles)) throw WorldRefusal.field(path, "INVALID_ROLE_ID")
+    return Object.freeze({
+        id: input.id,
+        type,
+        allow: requestedBits(input.allow).toString(),
+        deny: requestedBits(input.deny).toString(),
+    })
+}
+
+/** Whether a role entry names a current role, or a member entry names something else */
+function overwriteApplies(entry: Pick<WirePermissionOverwrite, "id" | "type">, roles: ReadonlyMap<string, WireRole>) {
+    return (entry.type === 0) === roles.has(entry.id)
+}
+
+/**
+ * Permission bits a change of overwrites newly gives someone: Bits it starts to allow and bits it stops denying.
+ * Fluxer refuses the change when the actor lacks any of them in the channel, whichever route makes it
+ */
+export function overwriteGrants(
+    before: readonly WirePermissionOverwrite[],
+    after: readonly WirePermissionOverwrite[],
+    roles: ReadonlyMap<string, WireRole>,
+): bigint {
+    let granted = 0n
+    for (const id of new Set([...before, ...after].map((entry) => entry.id))) {
+        const old = before.find((entry) => entry.id === id)
+        const next = after.find((entry) => entry.id === id)
+        const [oldAllow, oldDeny] = [requestedBits(old?.allow), requestedBits(old?.deny)]
+        const [allow, deny] = [requestedBits(next?.allow), requestedBits(next?.deny)]
+        granted |=
+            old && next && old.type !== next.type
+                ? allow | (overwriteApplies(old, roles) ? oldDeny : 0n)
+                : (allow & ~oldAllow) | (oldDeny & ~deny)
+    }
+    return granted
+}
+
+export function sameOverwrites(
+    left: readonly WirePermissionOverwrite[],
+    right: readonly WirePermissionOverwrite[],
+): boolean {
+    return (
+        left.length === right.length &&
+        left.every((entry) =>
+            right.some(
+                (other) =>
+                    other.id === entry.id &&
+                    other.type === entry.type &&
+                    other.allow === entry.allow &&
+                    other.deny === entry.deny,
+            ),
+        )
+    )
 }
 
 function toDecodedGuild(guild: WireGuild): Guild {

@@ -277,7 +277,8 @@ describe("TestWorld stateful CRUD routes and synthetic audit logs", () => {
             expect(world.messages.get(target.id)?.content).toBe(target.content)
             expect(world.reactions(target.id)).toHaveLength(0)
         }
-        expect([...world.messages.keys()]).toEqual([msg1.value.id, reply.id])
+        const written = [...world.messages.values()].filter((message) => message.type === 0).map(({ id }) => id)
+        expect(written).toEqual([msg1.value.id, reply.id])
         expect(test.failures()).toEqual([])
     })
 })
@@ -361,14 +362,15 @@ describe("TestWorld permissions, role hierarchy, personas and capability enforce
         await using api = createDefaultTestClient({ world })
         const { messages } = api.client
         const previous = await settle(messages.send(world.channel.id, "before removal"))
-        const assertBlocked = async (target: { channelId: string; id: string }) => {
-            expect(await expectErr(messages.fetch(target))).toMatchObject({ status: 403 })
-            expect(await expectErr(messages.fetchHistory(target.channelId))).toMatchObject({ status: 403 })
-            expect(await expectErr(messages.send(target.channelId, "blocked"))).toMatchObject({ status: 403 })
+        const assertBlocked = async (target: { channelId: string; id: string }, status: number) => {
+            expect(await expectErr(messages.fetch(target))).toMatchObject({ status })
+            expect(await expectErr(messages.fetchHistory(target.channelId))).toMatchObject({ status })
+            expect(await expectErr(messages.send(target.channelId, "blocked"))).toMatchObject({ status })
         }
-        await assertBlocked({ channelId: "200", id: "101" })
+        // Fluxer calls a hidden channel unknown, and refuses a bot that is no longer in the community
+        await assertBlocked({ channelId: "200", id: "101" }, 404)
         world.members.delete(world.botUser.id)
-        await assertBlocked(previous)
+        await assertBlocked(previous, 403)
         expect(world.messages.size).toBe(2)
     })
 
@@ -605,7 +607,7 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         expect(retained).toEqual(gated.value)
     })
 
-    test("reaction writes dispatch only when the stored user or emoji changes", async () => {
+    test("reaction writes dispatch only for a changed user, while clearing an emoji always reports it", async () => {
         const world = createTestWorld({ syncGateway: true, botPermissions: Permissions.ManageMessages })
         await using test = createDefaultTestClient({ world })
         const seen: string[] = []
@@ -628,7 +630,7 @@ describe("TestWorld syncGateway, default op-8 member chunks, snapshot() and bot.
         for (let i = 0; i < 2; i++) expect((await client.messages.removeReaction(msg, "👍")).isOk()).toBe(true)
         expect((await client.messages.clearReaction(msg, "👍")).isOk()).toBe(true)
         await test.idle()
-        expect(seen).toEqual(["add", "remove"])
+        expect(seen).toEqual(["add", "remove", "clear"])
     })
 
     test.each(["oldest", "newest"])(

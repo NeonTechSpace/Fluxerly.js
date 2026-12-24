@@ -435,7 +435,9 @@ export interface TestSayOptions extends TestWaitOptions {
     /**
      * Wire fields that replace the defaults of the delivered MESSAGE_CREATE payload, as in fixtures.message.
      * By default the message comes from the fixture set's human author in its default channel and community, or from
-     * the selected world persona when persona is set
+     * the selected world persona when persona is set. With an attached world, the mention fields come from the text as
+     * on Fluxer, and everyone counts only when the persona has Mention Everyone. A message_reference makes the message
+     * a reply to a stored one. Mention fields, type and referenced_message set here replace those results
      */
     readonly message?: WireOverrides<WireMessage>
     /**
@@ -939,7 +941,8 @@ export interface TestWorldInstallOptions {
     /**
      * Whether the world installs stateful POST and PATCH handlers for /channels/:id/messages that store sent and
      * edited messages in world.messages and merge partial PATCH edits, default true.
-     * Set to false to leave POST and PATCH message sends to the transport's automatic echo replies
+     * Set to false to leave POST and PATCH message sends to the transport's automatic echo replies. The world then
+     * cannot tell which messages exist, so deletions and reactions accept any message ID
      */
     readonly statefulMessages?: boolean
     /** Optional callback invoked synchronously whenever a world route handles a request */
@@ -987,10 +990,12 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
     /** Built-in persona overrides or additional custom personas keyed by persona name */
     readonly personas?: Readonly<Record<string, TestWorldPersonaConfig>>
     /**
-     * Check permissions and role hierarchy on guarded REST operations against current roles, overwrites and
-     * memberships. Defaults to true. Denied operations return HTTP 403 MISSING_PERMISSIONS and message operations
-     * in a missing channel return HTTP 404 UNKNOWN_CHANNEL. Set to false for an explicitly permissive fixture.
-     * Custom REST responses are independent of these checks
+     * Check permissions, role hierarchy, timeouts and thread locks on REST operations against current roles,
+     * overwrites and memberships. Defaults to true. Errors follow Fluxer: A missing permission returns HTTP 403
+     * MISSING_PERMISSIONS, a timed-out bot gets HTTP 403 COMMUNICATION_DISABLED, and a channel that is missing or
+     * hidden from the bot returns HTTP 404 UNKNOWN_CHANNEL. Without Read Message History, a message is unknown and
+     * history is empty. Set to false for an explicitly permissive fixture. State still matters then, so a deleted
+     * message stays unknown and a category refuses messages. Custom REST responses are independent of these checks
      */
     readonly enforcePermissions?: boolean
     /**
@@ -1002,7 +1007,8 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
     /**
      * When true and attached to a test client or bot, emit GUILD_CREATE after ready() and dispatch gateway events
      * such as CHANNEL_UPDATE, GUILD_MEMBER_UPDATE and MESSAGE_DELETE when stateful REST routes mutate world state.
-     * Default false
+     * With permission checks on, events of channels the bot cannot see are left out, and losing sight of a channel
+     * arrives as CHANNEL_DELETE. Default false
      */
     readonly syncGateway?: boolean
 }
@@ -1012,6 +1018,7 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
  * messages, bans, pins, audit logs, stateful messages, reaction tracking and default permission checks. Capability
  * checks and gateway synchronization are optional. Attach to a test client through the world option or install its
  * REST routes manually with install()
+ * Pins, new threads and renamed threads also store the notice Fluxer posts in the channel, in the bot's name.
  * Sent polls start empty and finalize immediately on an explicit close. The fixture clock does not advance their
  * expiry. Add SELF_ASSIGNABLE_ROLES to guild features to simulate enrollment for editing role sections.
  * Add SELF_ASSIGNABLE_ROLES_ENABLED to enable member choices. Register custom REST responses for account experiments
@@ -1049,7 +1056,10 @@ export interface TestWorld {
     readonly members: Map<string, WireMember>
     /** Seeded user accounts across all communities, keyed by user ID */
     readonly users: Map<string, WireUser>
-    /** Stateful message store keyed by message ID, updated by seeded messages, sends, edits and deletes */
+    /**
+     * Stateful message store keyed by message ID, updated by seeded messages, sends, edits and deletes. Entries leave
+     * out what Fluxer adds when a message is read, such as reactions, the reply target and a started thread
+     */
     readonly messages: Map<string, WireMessage>
     /** Seeded primary community bans, keyed by banned user ID */
     readonly bans: Map<string, TestWorldBan>

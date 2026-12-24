@@ -11,7 +11,8 @@ import { normalizeText } from "../text-normalize.js"
 import { platformHttpTransport } from "../transport/index.js"
 import { createFixtures, fixtureTimestamp, type Fixtures, type WireUser } from "./fixtures.js"
 import type { DryRunTransport, DryRunTransportOptions, TestRequest, TestRequestFile, TestResponse } from "./types.js"
-import { echoedEmbeds, groupDmResponse } from "./world.js"
+import { echoedEmbeds } from "./world-messages.js"
+import { groupDmResponse } from "./world.js"
 
 const readMethods = new Set(["GET", "HEAD"])
 const nullBodyStatuses = new Set([204, 205, 304])

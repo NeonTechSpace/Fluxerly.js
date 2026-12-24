@@ -401,7 +401,8 @@ describe.each(modes)("%s test client", (mode) => {
     })
 
     test.each(["automatic", "world"])("%s message replies validate decimal colors on raw REST writes", async (kind) => {
-        const world = kind === "world" ? defaultTesting.createTestWorld() : undefined
+        const forum = { id: "200", type: 15, name: "posts" }
+        const world = kind === "world" ? defaultTesting.createTestWorld({ channels: [forum] }) : undefined
         const { test: api } = await open(mode, world ? { world } : {})
         const { rest } = api.client
         const params = { channel_id: world?.channel.id ?? api.fixtures.ids.channel }
@@ -428,7 +429,7 @@ describe.each(modes)("%s test client", (mode) => {
             await expect(
                 settle(
                     rest.call("POST /channels/{channel_id}/threads", {
-                        params,
+                        params: { channel_id: forum.id },
                         body: { name: "Post", message: { embeds: [{ color: "-1" }] } },
                     }),
                 ),

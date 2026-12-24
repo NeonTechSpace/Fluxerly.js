@@ -46,7 +46,8 @@ import type {
     TestWorldOptions,
 } from "./types.js"
 import { timedWait, waitTimeout } from "./wait.js"
-import { attachWorldClock, createTestWorld, isTestWorld, parseTestReactionEmoji, testWorldOptionKeys } from "./world.js"
+import { parseTestReactionEmoji } from "./world-messages.js"
+import { attachWorldClock, createTestWorld, describePersonaMessage, isTestWorld, testWorldOptionKeys } from "./world.js"
 
 const defaultHeartbeatIntervalMs = 41_250
 /** Consecutive quiet event loop turns after which idle treats the client as settled */
@@ -213,6 +214,13 @@ function checkMemberOption(member: unknown): WireMember | undefined {
 function stripMessageMemberFields(member: WireMember): Omit<WireMember, "guild_id" | "user"> {
     const { guild_id: _, user: __, ...rest } = member
     return rest
+}
+
+/** The wire fields a test sets itself, leaving out ones it set to undefined */
+function definedFields(overrides: TestSayOptions["message"]): Partial<WireMessage> {
+    return Object.fromEntries(
+        Object.entries(overrides ?? {}).filter(([key, value]) => key !== "content" && value !== undefined),
+    )
 }
 
 function firstDefined<T>(values: readonly (T | undefined)[]): T | undefined {
@@ -1312,11 +1320,12 @@ export class TestHarness {
             ...overrides,
             content: normalizedContent,
         })
-        if (built.guild_id === undefined) {
-            const { guild_id: _, ...dmMessage } = built
+        const described = { ...built, ...describePersonaMessage(this.world!, built), ...definedFields(overrides) }
+        if (described.guild_id === undefined) {
+            const { guild_id: _, ...dmMessage } = described
             return dmMessage
         }
-        return built
+        return described
     }
 
     /**

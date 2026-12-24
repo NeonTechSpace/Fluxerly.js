@@ -430,6 +430,59 @@ export interface WireMessage {
     readonly nicks?: Readonly<Record<string, string>>
     /** Whether the message mentions here, which only MESSAGE_CREATE carries and Fluxer sends only as true */
     readonly mention_here?: boolean
+    /** What a reply (type 0) or forward (type 1) points at. A notice about a channel or thread names no message */
+    readonly message_reference?: {
+        /** ID of the channel holding the referenced message */
+        readonly channel_id: string
+        /** ID of the referenced message */
+        readonly message_id?: string | null
+        /** Community of the referenced message, omitted for direct messages */
+        readonly guild_id?: string | null
+        /** Reference type, 0 for a reply and 1 for a forward. Omitted means a reply */
+        readonly type?: number
+    } | null
+    /**
+     * The message replied to, or null once it is gone. Fluxer omits the field on a message that is not a reply, and a
+     * nested message carries neither its own reply target nor reactions
+     */
+    readonly referenced_message?: WireMessage | null
+    /** Copies of forwarded messages */
+    readonly message_snapshots?: readonly unknown[] | null
+    /** Reaction totals of a REST read. Fluxer omits the field without reactions, and gateway events never carry it */
+    readonly reactions?:
+        | readonly {
+              /** Emoji of this total */
+              readonly emoji: {
+                  /** Unicode character or custom emoji name */
+                  readonly name: string
+                  /** Custom emoji snowflake ID, null or omitted for a Unicode emoji */
+                  readonly id?: string | null
+                  /** Whether a custom emoji is animated */
+                  readonly animated?: boolean | null
+              }
+              /** Number of accounts that reacted with the emoji */
+              readonly count: number
+              /** Whether the bot is one of them */
+              readonly me?: boolean | null
+          }[]
+        | null
+    /** The nonce of a send, which only the response to it and its MESSAGE_CREATE carry */
+    readonly nonce?: string | null
+    /** Mentioned channels that everyone in the community can see */
+    readonly mention_channels?:
+        | readonly {
+              /** Channel ID */
+              readonly id: string
+              /** Channel name */
+              readonly name: string
+              /** Channel type */
+              readonly type: number
+          }[]
+        | null
+    /** Accounts the text names without mentioning them, such as in an embed */
+    readonly users?: readonly WireUser[] | null
+    /** The thread started from this message, which REST reads carry while it exists */
+    readonly thread?: WireThread
 }
 
 /**

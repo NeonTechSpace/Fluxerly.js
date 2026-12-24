@@ -15,7 +15,7 @@ import { validateGatewayMessage } from "../message.js"
 import { normalizeText } from "../text-normalize.js"
 import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
-import { echoedEmbeds } from "./world.js"
+import { echoedEmbeds } from "./world-messages.js"
 import type {
     TestHold,
     TestRequest,

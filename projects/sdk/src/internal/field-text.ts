@@ -7,7 +7,7 @@
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
-import { normalizeText } from "./text-normalize.js"
+import { normalizeChannelName, normalizeText } from "./text-normalize.js"
 
 export { normalizeText } from "./text-normalize.js"
 // Request-only rules from Fluxer schema primitives at 70e1ce682ac1da6502ea08253296aa4727330ce8
@@ -31,18 +31,7 @@ export function memberNickname(value: unknown): value is string {
 
 export function channelName(value: unknown): value is string {
     if (typeof value !== "string" || value.length > 10_000) return false
-    // GeneralChannelNameType removes these invisible ranges, strips stray leading, trailing and whitespace-adjacent
-    // zero-width joiners and non-joiners while keeping inner join controls, and retains variation selectors and lone surrogates
-    // (fluxer_common/js/fluxer-schema/src/primitives/ChannelValidators.ts:64-69, 92-110 and fluxer_common/js/fluxer-schema/src/primitives/SchemaPrimitives.ts:193-237)
-    const normalized = normalizeText(value)
-        .replace(
-            // oxlint-disable-next-line no-control-regex -- removes each provider-listed code point individually
-            /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2060\ufeff\u200e\u200f\u202a-\u202e\u2066-\u2069\u00ad\u180e\ufffe\uffff\u{e0000}-\u{e007f}]/gu,
-            "",
-        )
-        .replace(/(?<![^\s\u200c\u200d])[\u200c\u200d]|[\u200c\u200d](?![^\s\u200c\u200d])/gu, "")
-        .replace(/[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, " ")
-        .trim()
+    const normalized = normalizeChannelName(value)
     return normalized.length >= 1 && normalized.length <= 100
 }
 

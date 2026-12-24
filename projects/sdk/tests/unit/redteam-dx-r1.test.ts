@@ -742,7 +742,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
         expect(() => emojiTest.react("100", 'bad"emoji')).toThrow(ConfigurationError)
         expect(() => emojiTest.react("100", "bad'emoji")).toThrow(ConfigurationError)
 
-        // (d) DELETE pin updates last_pin_timestamp to newest remaining pin or null, and emits CHANNEL_PINS_UPDATE for DM
+        // (d) An unpin emits CHANNEL_PINS_UPDATE for a DM and keeps the latest pin time, which Fluxer never moves back
         const pinWorld = createTestWorld({ syncGateway: true })
         await using pinTest = createDefaultTestClient({ world: pinWorld })
         await pinTest.ready()
@@ -761,12 +761,12 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
             await pinTest.client.messages.unpin(m1.value)
             await pinTest.idle()
             const dmPinUpdates = pinEvents.filter((e) => e.channelId === dmChannel.id)
-            expect(dmPinUpdates.length).toBeGreaterThanOrEqual(4)
-            expect(dmPinUpdates.at(-2)?.lastPinTimestamp).toBe(dmPinUpdates.at(0)?.lastPinTimestamp)
-            expect(dmPinUpdates.at(-1)?.lastPinTimestamp).toBeNull()
+            const [first, second, ...unpins] = dmPinUpdates.map((event) => event.lastPinTimestamp)
+            expect(Date.parse(second!)).toBeGreaterThan(Date.parse(first!))
+            expect(unpins).toEqual([second, second])
         }
 
-        // (e) PUT/DELETE channel permissions require ViewChannel | ManageRoles
+        // (e) PUT/DELETE channel permissions require ManageRoles
         const permWorld = createTestWorld({
             enforcePermissions: true,
             botPermissions: Permissions.ViewChannel,
@@ -828,7 +828,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
             expect(page.value.map((guild) => guild.id)).toEqual(expected)
         }
 
-        // (h) Ban audit reason precedence: body.reason wins over X-Audit-Log-Reason in both world and harness
+        // (h) A ban stores the reason of its body, while X-Audit-Log-Reason names the audit entry, as on Fluxer
         const banWorld = createTestWorld({ botPermissions: Permissions.BanMembers })
         await using banTest = createDefaultTestBot({
             world: banWorld,
@@ -840,7 +840,7 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
                             client.members.ban(
                                 { guildId: banWorld.guild.id, userId: banWorld.personas.member.user.id },
                                 { reason: "body reason wins" },
-                                { auditReason: "header reason loses" },
+                                { auditReason: "header reason names the entry" },
                             ),
                     },
                 },
@@ -848,7 +848,8 @@ describe("Task 6: TestWorld parity/safety, TestHarness replay timeout and TestRe
         })
         await banTest.ready()
         const banTurn = await banTest.turn("!ban", { persona: "moderator" })
-        expect(banWorld.auditLogs.at(-1)?.reason).toBe("body reason wins")
+        expect(banWorld.bans.get(banWorld.personas.member.user.id)?.reason).toBe("body reason wins")
+        expect(banWorld.auditLogs.at(-1)?.reason).toBe("header reason names the entry")
         expect(banTurn.bans.at(-1)?.reason).toBe("body reason wins")
 
         // (i) syncGateway: true emits MESSAGE_CREATE, MESSAGE_UPDATE, MESSAGE_REACTION_* for bot REST writes
