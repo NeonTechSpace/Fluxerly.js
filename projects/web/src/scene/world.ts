@@ -94,6 +94,10 @@ export interface Pose {
     notice: number
     pointerX: number
     pointerY: number
+    // Where the water was pressed last, in hero pixels, and how many scene seconds ago
+    touchX: number
+    touchY: number
+    touchFor: number
 }
 
 // The pose the Still frame shows and the live scene starts from
@@ -118,6 +122,9 @@ export const restPose: Readonly<Pose> = {
     notice: 0,
     pointerX: 0,
     pointerY: 0,
+    touchX: 0,
+    touchY: 0,
+    touchFor: Infinity,
 }
 
 export interface World {
@@ -173,10 +180,17 @@ const softwareReflectionScale = 0.45
 const softwareMaxReflectionPixels = 100_000
 
 const yieldTask = () => new Promise<void>((done) => window.setTimeout(done, 0))
-// The ring a message leaves on the water under the conductor: its radius as shares of the conductor
-// width as it starts and as it fades
+// The ring a message leaves on the water under the conductor, as the ceiling shows it from below: its radius as shares of the
+// conductor width as it starts and as it fades
 const ringFrom = 0.12
 const ringTo = 1.3
+// From above it runs as a wave over the whole water toward the viewer. Its front is steered by where it is on the screen, down to
+// this share of the water, since an even pace on the water itself would hang at the horizon for most of the way. A press sends out a
+// smaller one, which runs for this share of its distance from the viewer
+const waveReach = 0.86
+const waveSeconds = 3.4
+const touchReach = 0.6
+const touchSeconds = 2.8
 
 const smoothstep = (edge0: number, edge1: number, x: number) => {
     const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
@@ -348,6 +362,8 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const pulseAlong = new Float32Array([-1, -1, -1])
     const pulseStrength = new Float32Array(3)
     const ring = new Float32Array(4)
+    const wave = new Float32Array(4)
+    const touch = new Float32Array(4)
 
     // GPU programs and meshes (allocated during load() or lazily on demand)
     let skyProg: GLProgram | null = null
@@ -836,7 +852,8 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         uniform2f(gl, waterProg, "uTexel", waterTexelX, waterTexelY)
         uniform1f(gl, waterProg, "uDip", dip)
         uniform1f(gl, waterProg, "uSubmerge", waterBreak)
-        uniform4f(gl, waterProg, "uRing", ring[0]!, ring[1]!, ring[2]!, ring[3]!)
+        uniform4f(gl, waterProg, "uRing", wave[0]!, wave[1]!, wave[2]!, wave[3]!)
+        uniform4f(gl, waterProg, "uTouch", touch[0]!, touch[1]!, touch[2]!, touch[3]!)
         waterMesh.draw()
     }
 
@@ -1148,6 +1165,27 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
                 ring[3] = (1 - p) ** 1.6 * Math.min(1, p / 0.035)
             } else {
                 ring[3] = 0
+            }
+            const sent = since / waveSeconds
+            wave[3] = 0
+            if (sent >= 0 && sent < 1) {
+                const start = waterCamY + 2
+                const front = start + Math.max(0, waterBand * waveReach - start) * sent ** 1.25
+                wave[0] = twinX
+                wave[1] = -focal
+                wave[2] = box.width * ringFrom * Math.min(1, sent * 6) + focal * (1 - waterCamY / front)
+                wave[3] = (1 - sent ** 2.4) * Math.min(1, sent / 0.03)
+            }
+            // The place on the water under the pressed pixel: the further below the horizon, the closer to the viewer
+            const below = pose.touchY - (layout.horizon - lift)
+            const pressed = pose.touchFor / touchSeconds
+            touch[3] = 0
+            if (pressed >= 0 && pressed < 1 && below > 3) {
+                const away = (focal * waterCamY) / below
+                touch[0] = pose.shiftX + ((pose.touchX - layout.width / 2) * away) / focal
+                touch[1] = -away
+                touch[2] = away * touchReach * (1 - (1 - pressed) ** 1.8)
+                touch[3] = 1.15 * (1 - pressed) ** 1.2 * Math.min(1, pressed / 0.03)
             }
         }
 

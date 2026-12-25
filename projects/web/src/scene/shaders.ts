@@ -650,9 +650,10 @@ export const waterShader = {
         uniform float uDip;
         // Continuous optical surface-break factor (0 -> 1) so ripples dissolve the mirror smoothly into liquid light
         uniform float uSubmerge;
-        // The ring a message leaves under the conductor: its center on the water, its radius in world
-        // units, and its strength
+        // The wave a message sends out from under the conductor, and the one a press on the water starts: its center on the
+        // water, how far its front has run in world units, and its strength
         uniform vec4 uRing;
+        uniform vec4 uTouch;
         varying vec4 vUv;
         varying vec3 vWorld;
 
@@ -690,6 +691,20 @@ export const waterShader = {
             return slope;
         }
 
+        // A wave running out over the water as rings: which way and how steeply it tips the water in xy, and how high it stands in z.
+        // The front is the highest, and the rings behind it stand closer together and lower the further back they are. Measured on
+        // the water itself, so it opens in perspective and sweeps toward the viewer. Never finer than the pixels can hold
+        vec3 ringWave(vec2 p, vec4 ring, float footprint) {
+            vec2 out2 = p - ring.xy;
+            float away = max(length(out2), 0.001);
+            float wide = max(9.0 + ring.z * 0.09, footprint * 3.0);
+            float behind = (ring.z - away) / wide;
+            if (behind < -0.8 || behind > 5.5) return vec3(0.0);
+            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.58);
+            float turn = 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0));
+            return vec3(out2 / away * sin(turn) * envelope, cos(turn) * envelope) * ring.w;
+        }
+
         void main() {
             vec2 pixel = vec2(gl_FragCoord.x, uSize.y * uPixelRatio - gl_FragCoord.y) / uPixelRatio;
             float below = max(pixel.y - uHorizon, 0.0);
@@ -700,18 +715,15 @@ export const waterShader = {
             vec2 ripple = rippleSlope(vWorld.xz, uTime, footprint);
             vec2 swell = swellSlope(vWorld.xz, uTime, footprint);
 
-            // Contact ring: one soft ring spreading on the water under the conductor when a message
-            // arrives. Measured on the water itself, so it opens in perspective. Crest leading outward,
-            // trough behind it, never thinner than the pixels can hold
-            // A second, fainter ring follows inside the first, as water answers a touch
-            float ring = 0.0;
+            vec3 wave = vec3(0.0);
+            float splash = 0.0;
             if (uRing.w > 0.0) {
-                float width = max(10.0 + uRing.z * 0.1, footprint * 1.6);
-                float away = distance(vWorld.xz, uRing.xy);
-                float x = (away - uRing.z) / width;
-                float inner = (away - uRing.z * 0.6) / (width * 0.8);
-                ring = 2.33 * (x * exp(-x * x) + 0.5 * inner * exp(-inner * inner)) * uRing.w;
+                wave += ringWave(vWorld.xz, uRing, footprint);
+                // Where the message goes in, the water lights up for a moment
+                vec2 from = vWorld.xz - uRing.xy;
+                splash = exp(-dot(from, from) / (400.0 + uRing.z * uRing.z * 0.5)) * exp(-uRing.z * 0.011) * uRing.w;
             }
+            if (uTouch.w > 0.0) wave += ringWave(vWorld.xz, uTouch, footprint);
 
             // Physical Fresnel reflection: mirrors brightly at grazing angles near the horizon, then dissolves
             // organically along moving wave troughs and crests into translucent dark ocean depth (zero hard cutoff)
@@ -730,7 +742,7 @@ export const waterShader = {
             if (mirror > 0.001) {
                 vec2 bend = ripple + swell * 0.6;
                 float rippleSpread = mix(0.038, 0.095, smoothstep(0.16, 0.84, depth)) + surfBreak * 0.14;
-                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + ring * 0.02);
+                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread + wave.x * 0.012, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + wave.y * 0.03 + wave.z * 0.012);
                 float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth)) + surfBreak * 2.8;
                 vec2 step1 = vec2(0.0, uTexel.y * 2.251735 * blurScale);
                 vec2 step2 = vec2(0.0, uTexel.y * 5.270798 * blurScale);
@@ -770,7 +782,7 @@ export const waterShader = {
 
             // Light path: the horizon key light reaches toward the viewer on facets tipped just right,
             // so the ripples break it into a column of glitter
-            vec2 slope = ripple + swell;
+            vec2 slope = ripple + swell + wave.xy * 0.055;
             vec2 need = vec2((pixel.x - keyX * uSize.x) * 0.5, below * 0.3) / uFocal;
             vec2 miss = (slope - need) / 0.036;
             float glitter = exp(-dot(miss, miss));
@@ -795,9 +807,15 @@ export const waterShader = {
                 }
             }
 
-            // The ring's crest catches the key light, its trough falls a little darker
-            color += vec3(0.55, 0.93, 1.0) * max(ring, 0.0) * 0.52;
-            color *= 1.0 - 0.3 * max(-ring, 0.0);
+            // The side of each ring that faces the light over the horizon catches it, broken up by the small ripples running across it.
+            // Its other side and its troughs fall darker, which is what makes a wave of it
+            float lit = max(wave.y, 0.0);
+            float broken = 0.72 + 0.28 * clamp(ripple.y * 26.0, -1.0, 1.0);
+            float near = 1.0 - smoothstep(0.7, 1.0, depth) * 0.6;
+            vec3 waveLight = mix(vec3(0.5, 0.95, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.7);
+            color += waveLight * (lit * lit * 1.15 * broken + pow(max(wave.z, 0.0), 3.0) * 0.44) * near;
+            color *= 1.0 - 0.34 * clamp(-wave.y * 0.7 - wave.z * 0.45, 0.0, 1.0);
+            color += vec3(0.6, 0.97, 1.0) * splash * 0.6;
 
             // Smooth handoff into Night's dark midnight ocean column (rgb(4 7 23) -> rgb(6 12 34)),
             // keeping live ocean swells alive right up to the dive crossing so scroll-up never shows a dead void
