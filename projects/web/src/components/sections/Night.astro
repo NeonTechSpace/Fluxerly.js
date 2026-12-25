@@ -279,6 +279,18 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
         }
         // The line runs from the npm coin at the horizon through every station to the last one
         const reveal = night.querySelector<HTMLElement>("[data-thread-reveal]")
+        const hold = reveal?.querySelector<HTMLElement>(".thread-hold")
+        // How deep the train has drawn the line. Without the train it is as deep as the scroll says
+        let drawnTo: number | undefined
+        const drawTo = (depth: number | undefined) => {
+            if (!reveal || !hold) return
+            drawnTo = depth
+            reveal.toggleAttribute("data-driven", depth !== undefined)
+            const edge = depth === undefined ? "" : `${(depth / zoom).toFixed(1)}px`
+            reveal.style.transform = edge && `translate3d(0, calc(${edge} - var(--thread-window)), 0)`
+            hold.style.transform = edge && `translate3d(0, calc(var(--thread-window) - ${edge}), 0)`
+            reach()
+        }
         const svg = night.querySelector<SVGSVGElement>("[data-thread]")
         const line = night.querySelector<SVGPathElement>("[data-thread-line]")
         const glow = night.querySelector<SVGPathElement>("[data-thread-glow]")
@@ -568,6 +580,7 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
                     total,
                     zoom,
                     reach: Math.abs(stations[0]?.offsetLeft ?? 0),
+                    drawTo,
                     pointAt: (along) => pointAt(along) as [number, number],
                     lengthTo: (y) => Math.min(total, reachIndex(y) * tableStep),
                     stations: stations.flatMap((station, index) => {
@@ -785,7 +798,7 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
             if (!built) return
             const scrollY = scrollTop
             const still = night.hasAttribute("data-still")
-            const depth = still ? Infinity : scrollY + viewport * readingLine - nightTop
+            const depth = still ? Infinity : (drawnTo ?? scrollY + viewport * readingLine - nightTop)
             drawnLength = still ? total : Math.min(total, reachIndex(depth) * tableStep)
             stationGroups.forEach((station, index) => {
                 const on = points[index].y <= depth
@@ -2112,6 +2125,13 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
         animation-name: thread-stay;
         animation-timeline: scroll(root);
         animation-range: 0px var(--follow);
+    }
+
+    /* Where the train rides the line, its nose is the line's end, and it moves the window */
+    .thread-reveal[data-driven],
+    .thread-reveal[data-driven] .thread-hold {
+        animation: none;
+        will-change: transform;
     }
 
     /* The window's lower edge sits on the reading line: the reading line's depth in the night, less the

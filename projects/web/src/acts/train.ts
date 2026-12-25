@@ -1,4 +1,4 @@
-// The conductor's train on the homepage's signal line. The engine keeps to the end of the line the reader has drawn, a wagon
+// The conductor's train on the homepage's signal line. The engine follows the reader and draws the line up to its nose, a wagon
 // joins as the train's end passes each station, and at the last one the whole load goes into the parcel. Everything follows
 // from where the engine is, so going back up the page plays it backwards
 import { lightest } from "../lib/art"
@@ -12,8 +12,12 @@ const halfWide = 22
 const air = 11
 // A smaller train is also a shorter one, or it would stand beside the words like a wall
 const shortTrain = 4
-// Its cruising speed, in the night's own pixels a second
-const calm = 1100
+// Its fastest, in widths of the screen a second. The line crosses about three quarters of one between two sections
+const calm = 0.95
+// The line's end may trail the reading line by this share of the screen's height, which keeps it in sight however fast the reader goes
+// down. On the way up the page carries it down with it, and it may leave the screen there and no further
+const trails = 0.5
+const leads = 0.5
 // The engine stops this far before the install command
 const buffer = 12
 
@@ -46,10 +50,12 @@ export function mount(driver: HTMLElement) {
     let unloaded = false
     let unloadTimer = 0
 
-    const aim = () => {
-        const { total, zoom } = line!
-        const depth = window.scrollY + window.innerHeight * readingLine - nightTop
-        return Math.min(total, depth > 0 ? line!.lengthTo(depth) : 0) - (noseLength * scale + buffer) * zoom
+    // From the engine's middle to the end of the line, which is right before its nose
+    const ahead = () => (noseLength * scale + buffer) * line!.zoom
+    // Where the engine stands when the line is drawn down to the reading line, or to `off` screens from it
+    const aim = (off = 0) => {
+        const depth = window.scrollY + window.innerHeight * (readingLine + off) - nightTop
+        return Math.min(line!.total, depth > 0 ? line!.lengthTo(depth) : 0) - ahead()
     }
 
     // The load hops into the parcel one after another. Each lands, and the parcel takes the bump
@@ -141,22 +147,32 @@ export function mount(driver: HTMLElement) {
         return settled
     }
 
+    // The line ends at the engine's nose
+    const drawLine = () => line!.drawTo(line!.pointAt(Math.min(line!.total, Math.max(0, ride.at + ahead())))[1])
+
     const step = (now: number) => {
         frame = 0
         if (!line) return
         // The load is fetched once the train moves, which it doesn't on the first screen
         for (const picture of pictures.splice(0)) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
         const goal = aim()
-        // It travels a swing across the page calmly instead of keeping up with the wheel. Only when it is left a screen or more behind,
-        // such as after a jump to the end, does it hurry
-        const behind = Math.abs(goal - ride.at) - window.innerHeight * 1.5
-        const rests = follow(ride, goal, last ? (now - last) / 1000 : 0.016, 46, calm * line.zoom + Math.max(0, behind) * 2.4)
+        const rests = follow(ride, goal, last ? (now - last) / 1000 : 0.016, 46, calm * window.innerWidth)
+        ride.at = Math.min(aim(leads), Math.max(aim(-trails), ride.at))
+        drawLine()
         const closed = draw()
         last = rests ? 0 : now
         if (!rests || !closed) frame = requestAnimationFrame(step)
     }
     const wake = () => {
-        if (!frame && line && !document.documentElement.dataset.heroGliding) frame = requestAnimationFrame(step)
+        if (frame || !line) return
+        // The dive from the hero into the night is one smooth move of its own, which the line keeps up with by itself
+        if (document.documentElement.dataset.heroGliding) {
+            line.drawTo(undefined)
+            ride.at = aim()
+            ride.speed = 0
+            return
+        }
+        frame = requestAnimationFrame(step)
     }
 
     const unfollow = followLine((next) => {
@@ -172,6 +188,7 @@ export function mount(driver: HTMLElement) {
         else if (Math.abs(aim() - ride.at) > 1) ride.at = Math.min(next.total, share * next.total)
         train.dataset.running = ""
         for (const { element, along } of next.halts) if (ride.at >= along) passed.add(element)
+        drawLine()
         draw()
         wake()
     })
@@ -183,6 +200,7 @@ export function mount(driver: HTMLElement) {
         ended.abort()
         unfollow()
         cancelAnimationFrame(frame)
+        line?.drawTo(undefined)
         reload()
         delete train.dataset.running
         for (const car of [engine, ...cars]) {

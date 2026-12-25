@@ -14,6 +14,11 @@ export interface Line {
     /** The numbered stations in order, and the painted halts between them */
     readonly stations: readonly { readonly section: HTMLElement; readonly along: number }[]
     readonly halts: readonly { readonly element: HTMLElement; readonly along: number }[]
+    /**
+     * Draws the line down to a depth in the night, with everything that waits for it, or hands it back to the scroll. What rides at its
+     * end decides where that end is. Two things that each follow the scroll in their own way drift apart
+     */
+    drawTo(depth: number | undefined): void
 }
 
 let current: Line | undefined
