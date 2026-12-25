@@ -112,10 +112,12 @@ const items: ToolItem[] = [
         border-bottom: 1px solid var(--color-divider);
     }
 
+    /* As tall as its object, since it turns around its own middle when it jumps out of the box */
     .tool {
         --tool: 104px;
 
         flex: none;
+        align-self: flex-start;
         width: var(--tool);
     }
 
