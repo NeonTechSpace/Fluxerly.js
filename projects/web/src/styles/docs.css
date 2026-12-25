@@ -4041,7 +4041,6 @@ a[aria-selected="true"] > .search-hit-enter {
    stands beside it, so the title is near the top */
 @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
     .docs {
-        --side-w: clamp(196px, 28vw, 240px);
         --room-gap: 28px;
         --object-top: 66px;
         --object: clamp(96px, 15svh, 132px);
