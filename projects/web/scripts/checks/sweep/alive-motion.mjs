@@ -175,19 +175,23 @@ function pageInteractionTasks(ctx, screen) {
                         () =>
                             new Promise((done) => {
                                 const engine = document.querySelector("[data-engine]")
-                                const place = engine.getBoundingClientRect().top
+                                const night = document.querySelector("[data-night]")
                                 const until = performance.now() + 15000
-                                let slid = 0
+                                let astray = 0
                                 let joined = false
                                 // Told by the page itself, since on a slow machine the whole way can fit between two frames
                                 let started = false
                                 window.addEventListener("fluxerly:hero-glide", () => (started ||= document.documentElement.dataset.heroGliding === "up"))
                                 const look = () => {
                                     const up = document.documentElement.dataset.heroGliding === "up"
-                                    if ((started && !up) || performance.now() > until) return done({ slid: Math.round(slid), joined, started })
+                                    if ((started && !up) || performance.now() > until) return done({ astray: Math.round(astray), joined, started })
                                     if (up) {
                                         joined ||= engine.dataset.joined !== undefined
-                                        if (Number(getComputedStyle(engine).opacity) > 0.05) slid = Math.max(slid, Math.abs(engine.getBoundingClientRect().top - place))
+                                        // The page has just moved on in this frame, and hears of its scroll only in the next one
+                                        window.dispatchEvent(new Event("scroll"))
+                                        // The line ends at 0.72 of the screen's height, or where it starts once that is further down
+                                        const end = Math.max(innerHeight * 0.72, night.getBoundingClientRect().top)
+                                        if (Number(getComputedStyle(engine).opacity) > 0.05) astray = Math.max(astray, engine.getBoundingClientRect().top - end)
                                     }
                                     requestAnimationFrame(look)
                                 }
@@ -195,9 +199,9 @@ function pageInteractionTasks(ctx, screen) {
                             }),
                     )
                     await page.mouse.wheel(0, -120)
-                    const { slid, joined, started } = await kept
+                    const { astray, joined, started } = await kept
                     if (!started) return report("a scroll up from below the hero doesn't lead back to it", "/")
-                    if (joined || slid > 60) report(`the train doesn't leave with the line on the way up to the hero, it slides ${slid} px over the screen`, "/")
+                    if (joined || astray > 40) report(`the train doesn't leave with the line on the way up to the hero, it ${joined ? "stays" : `stands ${astray} px below the line's end`}`, "/")
                 } finally {
                     await context.close()
                 }
