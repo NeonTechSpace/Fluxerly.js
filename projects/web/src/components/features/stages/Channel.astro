@@ -128,7 +128,7 @@ import Icon from "../../Icon.astro"
     }
 
     /* On a phone the radio is smaller and its empty margins reach under both sides, so what is said stands beside it whole */
-    @media (max-width: 699px) {
+    @media (max-width: 699px), (horizontal-viewport-segments: 2) {
         .channel {
             --wide: min(calc(46 * var(--w)), 290px);
 

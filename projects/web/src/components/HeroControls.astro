@@ -142,6 +142,7 @@ import { links } from "../lib/links"
     }
 
     .waves {
+        flex: none;
         width: 1.15em;
         height: 0.8em;
         fill: none;
@@ -307,10 +308,28 @@ import { links } from "../lib/links"
         transform: none;
     }
 
-    @media (max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5) {
+    @media (max-width: 619px), (max-height: 480px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5) {
         .controls {
             flex-wrap: wrap;
             justify-content: center;
+        }
+    }
+
+    /* Beside the conductor on a foldable's inner screen, all three on one line */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+        .controls {
+            gap: 8px;
+        }
+
+        .control,
+        .primary {
+            gap: 9px;
+            padding-inline: clamp(12px, calc(3cqw - 7px), 18px);
+            font-size: var(--type-small);
+        }
+
+        .github {
+            padding-inline: 0;
         }
     }
 

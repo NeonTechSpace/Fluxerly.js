@@ -1,0 +1,342 @@
+/* A fold between the left and the right half of the screen, as on a foldable held like an open book or a phone of two screens. The
+   sections say which half each part belongs to, and these rules put it there: The words on one half, and the picture, the code or
+   the working example on the other. global.css names the fold's edges. The halves win over a section's own columns, which is what the
+   importance is for, so no section needs a second set of columns for a fold */
+
+@media (min-width: 620px) and (horizontal-viewport-segments: 2) {
+    [data-halves],
+    .split,
+    .step .plate {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+        column-gap: calc(2 * var(--fold-clear)) !important;
+    }
+
+    [data-half="left"],
+    .split > .intro,
+    .split[data-side="right"] > .body,
+    .step .plate > .words,
+    .step[data-layout="bench"] .plate > .shown {
+        grid-column: 1 !important;
+    }
+
+    [data-half="right"],
+    [data-halves] > .keepsake,
+    .split > .body,
+    .split[data-side="right"] > .intro,
+    .step .plate > .shown,
+    .step[data-layout="bench"] .plate > .words {
+        grid-column: 2 !important;
+    }
+
+    /* Between the note and the chart is the fold */
+    .maker .keepsake {
+        display: none !important;
+    }
+
+    /* The feature pages open with the title and the words on the left and the object whole on the right */
+    .opening {
+        display: grid !important;
+        grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr) !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+        column-gap: calc(2 * var(--fold-clear)) !important;
+        min-height: min(82svh, 620px);
+    }
+
+    .opening .poster {
+        display: block !important;
+        grid-row: 2 !important;
+        grid-column: 1 !important;
+        justify-self: start !important;
+        white-space: normal !important;
+    }
+
+    .opening .poster .line {
+        display: inline !important;
+        padding: 0 !important;
+        margin: 0 !important;
+    }
+
+    .opening .about {
+        display: flex !important;
+        margin-top: 22px;
+        grid-row: 3 !important;
+        grid-column: 1 !important;
+        align-self: start !important;
+    }
+
+    .opening .about > * {
+        align-self: flex-start !important;
+    }
+
+    .opening .subject {
+        --object: min(calc(42 * var(--w)), calc(62 * var(--h)), 460px) !important;
+
+        grid-row: 1 / -1 !important;
+        grid-column: 2 !important;
+        align-self: center !important;
+        justify-self: center !important;
+        margin: 0 !important;
+    }
+
+    /* Every step reads the same way here, whatever it does on a wide screen */
+    .step .plate > .words,
+    .step .passages {
+        display: block !important;
+    }
+
+    .step .plate > .shown {
+        display: grid !important;
+        grid-row: 1 !important;
+        margin: 0;
+    }
+
+    .step .plate > .words {
+        grid-row: 1 !important;
+    }
+
+    .step .step-title {
+        justify-self: start !important;
+        text-align: start !important;
+    }
+
+    .step .passages > * {
+        margin-top: 22px !important;
+        padding-top: 0 !important;
+        text-align: start !important;
+    }
+
+    .step .deeper {
+        margin-top: 18px !important;
+    }
+
+    .step .keeps {
+        position: static !important;
+        margin-top: 24px !important;
+    }
+
+    .step .strand {
+        display: none;
+    }
+
+    .step .shown .code {
+        --code-pad: 14px;
+    }
+
+    .step .shown .code .ln {
+        --hang: calc(var(--indent) / 2 + 2ch);
+    }
+
+    .step .shown .code .ln-in {
+        display: inline-block;
+        width: calc(var(--indent) / 2);
+        overflow: hidden;
+        vertical-align: bottom;
+    }
+
+    /* A model with its picture on the right and everything that is said and pressed on the left */
+    .feature-demo,
+    .line,
+    .limit {
+        grid-template-rows: none !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+        column-gap: calc(2 * var(--fold-clear)) !important;
+    }
+
+    :is(.feature-demo, .line, .limit) > * {
+        grid-row: auto !important;
+        grid-column: 1 !important;
+    }
+
+    .feature-demo:not(:has(> .stage)) > .outcomes,
+    .feature-demo > .stage,
+    .line > .parts,
+    .line > .answer,
+    .limit > .gate {
+        grid-column: 2 !important;
+    }
+
+    .feature-demo > .stage,
+    .limit > .gate {
+        --w: 0.48vw;
+
+        grid-row: 1 / span 4 !important;
+        align-self: center;
+    }
+
+    .feature-demo:not(:has(> .stage)) > .outcomes {
+        grid-row: 1 / span 3 !important;
+        align-self: center;
+    }
+
+    .line > .parts {
+        grid-row: 1 / span 2 !important;
+        align-self: end;
+    }
+
+    .line > .answer {
+        grid-row: 3 / span 2 !important;
+    }
+
+    .onward .chapter .next-title {
+        max-width: calc(var(--fold-left) - var(--frame-inline) - 14px) !important;
+    }
+
+    .onward .next-object {
+        right: calc((50% - var(--fold-clear) - var(--object)) / 2) !important;
+    }
+
+    .onward .others {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+        column-gap: calc(2 * var(--fold-clear)) !important;
+    }
+}
+
+/* The footer's names on the left half and what belongs to them on the right one */
+@media (min-width: 620px) and (horizontal-viewport-segments: 2) {
+    footer.site-footer > :is(.row, .features, .fine) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: calc(2 * var(--fold-clear));
+        align-items: start;
+    }
+
+    footer.site-footer .features-label {
+        padding: 10px 0;
+        border: 0;
+    }
+}
+
+/* The header's links stay together on the right half, and its menu keeps an even number of pages to each side of the fold */
+@media (min-width: 740px) and (max-width: 899px) and (horizontal-viewport-segments: 2) {
+    .site-header .nav {
+        gap: 12px;
+    }
+}
+
+@media (min-width: 740px) and (horizontal-viewport-segments: 2) {
+    .site-header [data-discover-trigger] ~ .panel ul {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        column-gap: calc(2 * var(--fold-clear) - 12px);
+    }
+}
+
+@media (min-width: 620px) and (vertical-viewport-segments: 2) {
+    .site-header [data-discover-trigger] ~ .panel {
+        max-height: calc(var(--fold-top) - 68px);
+        padding-block: 10px;
+    }
+
+    .site-header [data-discover-trigger] ~ .panel ul {
+        row-gap: 2px;
+    }
+
+    .site-header [data-discover-trigger] ~ .panel ul a {
+        --object: clamp(54px, calc((var(--fold-top) - 220px) / 2), 84px);
+
+        padding-block: 6px;
+    }
+}
+
+/* The docs: the course on the left half and the page on the right one, with search and the page's outline over the page */
+@media (min-width: 900px) and (horizontal-viewport-segments: 2), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) and (horizontal-viewport-segments: 2) {
+    .docs:not([data-shape="start"]) {
+        --side-w: calc(var(--fold-left) - var(--site-margin) - 14px);
+        --room-gap: calc(var(--fold-right) - var(--fold-left) + 28px);
+    }
+
+    .dock {
+        width: min(340px, calc(100vw - var(--fold-right) - 14px - var(--site-margin)));
+    }
+
+    dialog.search-dialog {
+        width: calc(100vw - var(--fold-right) - 24px);
+        margin-right: 12px;
+    }
+
+    /* The start page: the course's parts in columns on either side of the fold, and each place's words across from its object */
+    .start :is(.start-sky, .ways, .places[data-pair], .way-first, .place) {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: calc(2 * var(--fold-clear));
+    }
+
+    .start .start-title {
+        white-space: normal;
+    }
+
+    .start .directory {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        columns: 2;
+        column-gap: calc(2 * var(--fold-clear));
+    }
+
+    .start .places:not([data-pair]) .place > :is(.place-title, .place-words) {
+        grid-column: 1;
+    }
+
+    .start .places:not([data-pair]) .place > .place-object {
+        grid-column: 2;
+    }
+
+    .start .places:not([data-pair]) .place[data-side="left"] > :is(.place-title, .place-words) {
+        grid-column: 2;
+    }
+
+    .start .places:not([data-pair]) .place[data-side="left"] > .place-object {
+        grid-column: 1;
+    }
+
+    .start .places[data-pair] .place {
+        grid-template-columns: minmax(0, 1fr) clamp(120px, 14vw, 180px);
+        column-gap: 16px;
+    }
+
+    .docs[data-shape="start"] :is(.pager, .fluxer-pin-note) {
+        padding-right: calc(50% + var(--fold-clear));
+    }
+
+    .start :is(.way-steps ol, .stops) {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+}
+
+/* On a half as narrow as a phone an object beside a title is no larger than one there */
+@media (min-width: 620px) and (max-width: 739px) and (horizontal-viewport-segments: 2) {
+    .start .ways .start-way,
+    .start .places[data-pair] .place {
+        grid-template-columns: minmax(0, 1fr) 92px;
+        column-gap: 10px;
+    }
+}
+
+/* Where the tower of discs stands beside its steps it takes the left half to itself */
+@media (min-width: 900px) and (horizontal-viewport-segments: 2) {
+    .tower .stand {
+        width: calc(var(--fold-left) - var(--frame-inline) - 14px) !important;
+    }
+
+    .step[data-layout="layer"] .plate {
+        margin-left: 0;
+    }
+
+    .step[data-layout="layer"] .plate > .words {
+        grid-column: 2 !important;
+    }
+
+    .step[data-layout="layer"] .plate > .shown {
+        grid-row: 2 !important;
+    }
+}
+
+/* A fold across a phone that stands like a laptop. The menu of the docs fills the lower half, where the thumbs are, and search stays in
+   the upper one, over the keyboard */
+@media (vertical-viewport-segments: 2) and (max-width: 899px) and (min-height: 600px) {
+    .docs-side[data-open] {
+        max-width: none;
+        height: calc(100svh - var(--fold-bottom) - 8px);
+    }
+
+    dialog.search-dialog {
+        max-height: calc(var(--fold-top) - 20px);
+        margin-top: 10px;
+    }
+}

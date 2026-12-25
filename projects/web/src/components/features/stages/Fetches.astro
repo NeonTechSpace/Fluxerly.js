@@ -207,7 +207,7 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
     }
 
     /* From top to bottom on a phone, each place a row of its own */
-    @media (max-width: 799px) {
+    @media (max-width: 799px), (horizontal-viewport-segments: 2) {
         .story {
             grid-template-columns: minmax(0, 1fr);
             justify-items: stretch;

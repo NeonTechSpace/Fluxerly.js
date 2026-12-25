@@ -11,10 +11,9 @@ import PaintedObject from "./PaintedObject.astro"
 
 interface Props {
     title: string
-    description: string
 }
 
-const { title, description } = Astro.props
+const { title } = Astro.props
 const [intro = "", ...sections] = (await Astro.slots.render("default")).split(/(?=<h2\b)/)
 
 // What a line of a list names, up to its first colon outside a tag, and what it says about it
@@ -124,7 +123,6 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     <header class="start-sky" data-turns>
         <div class="start-words">
             <h1 class="start-title">{title}</h1>
-            <p class="start-lead">{description}</p>
             <div class="start-search" data-pagefind-ignore>
                 <button class="start-field" type="button" aria-haspopup="dialog" data-search-open>
                     <svg viewBox="0 0 256 256" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
@@ -236,14 +234,6 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         text-wrap: balance;
     }
 
-    .docs-prose .start-lead {
-        max-width: 36em;
-        margin: clamp(12px, 1.8svh, 20px) 0 0;
-        font-size: clamp(18px, 1.5vw, 22px);
-        line-height: 1.4;
-        letter-spacing: var(--tracking-snug);
-        color: var(--ink-soft);
-    }
 
     .start-search {
         max-width: 700px;
@@ -667,7 +657,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         }
     }
 
-    @media (min-width: 900px) {
+    @media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         .start-sky {
             grid-template-columns: minmax(0, 1fr) clamp(240px, min(27vw, 40svh / var(--page-zoom, 1)), 460px);
             column-gap: 24px;
@@ -871,7 +861,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         }
     }
 
-    @media (max-width: 899px) {
+    @media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
         .start-sky {
             padding: 0;
         }
@@ -895,23 +885,6 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         .start-searches {
             gap: 0 20px;
             padding-left: 4px;
-        }
-
-        /* The parts flow into as many columns as fit, two on a phone, so all of them are in sight and none leaves a hole */
-        .directory {
-            display: block;
-            columns: 3 128px;
-            column-gap: 20px;
-        }
-
-        .directory-column {
-            display: contents;
-        }
-
-        .directory .directory-part {
-            margin: 0;
-            padding-bottom: 22px;
-            break-inside: avoid;
         }
 
         /* A number beside its step instead of over it */
@@ -947,6 +920,25 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         .place-title {
             z-index: 1;
             padding-bottom: 14px;
+        }
+    }
+
+    /* The parts flow into as many columns as fit, two on a phone, so all of them are in sight and none leaves a hole */
+    @media (max-width: 899px) {
+        .directory {
+            display: block;
+            columns: 3 128px;
+            column-gap: 20px;
+        }
+
+        .directory-column {
+            display: contents;
+        }
+
+        .directory .directory-part {
+            margin: 0;
+            padding-bottom: 22px;
+            break-inside: avoid;
         }
     }
 

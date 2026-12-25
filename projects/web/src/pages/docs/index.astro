@@ -26,7 +26,7 @@ const toc = headings.filter((heading): heading is typeof heading & { depth: TocI
     current="/docs/"
     toc={toc.map((heading) => ({ depth: heading.depth, text: titleCase(heading.text), id: heading.slug }))}
 >
-    <Start title={titleCase(entry.data.title)} description={description}>
+    <Start title={titleCase(entry.data.title)}>
         <Content />
     </Start>
     {

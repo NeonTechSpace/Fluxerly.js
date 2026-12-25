@@ -256,13 +256,13 @@ function createFakeBrowser(browserIndex, records, { cutAtWidth = -1, failAtWidth
     }
 }
 
-test("planScreenGroups partitions all 64 screens by device kind and balances oversized groups across lanes", () => {
+test("planScreenGroups partitions all 66 screens by device kind and balances oversized groups across lanes", () => {
     for (const concurrency of [1, 4, 6]) {
         const groups = planScreenGroups(screens, concurrency)
         const flattened = groups.flat()
         assert.equal(flattened.length, screens.length)
         assert.deepEqual(new Set(flattened.map((screen) => screen.name)), new Set(screens.map((screen) => screen.name)))
-        assert.ok(groups.length <= Math.max(4, concurrency))
+        assert.ok(groups.length <= Math.max(5, concurrency))
         assert.ok(groups.length < screens.length / 8)
         for (const group of groups) {
             assert.ok(group.length > 0)
@@ -270,18 +270,18 @@ test("planScreenGroups partitions all 64 screens by device kind and balances ove
             assert.ok(group.every((screen) => deviceKind(screen) === expectedKind))
         }
     }
-    // At 6 lanes, the two 26-screen device kinds split so no single lane carries all 26 screens
+    // At 6 lanes, a device kind of more than 20 screens splits where that evens the lanes out, so none carries a third of them
     const balanced = planScreenGroups(screens, 6)
     assert.equal(balanced.length, 6)
-    assert.ok(Math.max(...balanced.map((group) => group.length)) <= 13)
+    assert.ok(Math.max(...balanced.map((group) => group.length)) < screens.length / 3)
 })
 
-test("checkScreensInMenu reuses one page per device-kind chunk, resets state cleanly and checks all 64 screens", async () => {
+test("checkScreensInMenu reuses one page per device-kind chunk, resets state cleanly and checks all 66 screens", async () => {
     const records = []
     const browsers = [createFakeBrowser(0, records), createFakeBrowser(1, records)]
     const problems = await checkScreensInMenu({ browsers, siteUrl: "http://127.0.0.1:4321", concurrency: 6 })
     assert.deepEqual(problems, [])
-    // 6 reused contexts instead of 64 cold contexts and navigations
+    // 6 reused contexts instead of 66 cold contexts and navigations
     assert.equal(records.length, 6)
     assert.ok(records.every((record) => record.closed))
     assert.deepEqual(new Set(records.map((record) => record.browserIndex)), new Set([0, 1]))

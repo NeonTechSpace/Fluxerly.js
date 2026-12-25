@@ -848,7 +848,7 @@ html[data-still] .ref a.go-link {
 .tool-pills {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 0 24px;
 }
 
 .tool-pill {
@@ -856,31 +856,31 @@ html[data-still] .ref a.go-link {
     align-items: center;
     gap: 8px;
     min-height: 40px;
-    padding: 0 15px;
+    padding: 0;
     font: inherit;
     font-size: var(--type-small);
     font-weight: var(--weight-medium);
-    color: var(--ink-soft);
+    color: var(--ink-body);
     white-space: nowrap;
-    background: var(--tint);
+    background: linear-gradient(var(--under, transparent) 0 0) 50% calc(100% - 5px) / 100% 2px no-repeat;
     border: 0;
-    border-radius: var(--corner-round);
     cursor: pointer;
     transition:
         color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
         opacity var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .tool-pill:hover {
+    --under: var(--hair-strong);
+
     color: var(--ink-high);
-    background: var(--tint-strong);
 }
 
 .tool-pill[aria-pressed="true"] {
-    color: var(--color-night);
-    background: var(--accent-bright);
+    --under: var(--accent-bright);
+
+    color: var(--ink-high);
 }
 
 /* How many results a filter would show for what is typed now */

@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { concurrencyOverride, parallelLanes, parsePositiveInt, runBounded } from "../../../scripts/concurrency.mjs"
 import { publicBuildConcurrency } from "../docs/build-public.mjs"
-import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "./lib.mjs"
+import { courseBesidePage, experienceKey, launchBrowser, screens, serveSite, tourKey } from "./lib.mjs"
 
 // The public site built from made-up published versions, with the two things a real one needs from a Pages host read from its own files:
 // each version's pages, links and search stay in that version, only the newest is open to search engines, and old addresses redirect.
@@ -28,7 +28,7 @@ function runNode(args, env = process.env) {
     })
 }
 
-export const deviceKind = (screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}|${screen.width <= 899}`
+export const deviceKind = (screen) => `${Boolean(screen.touch)}|${screen.dpr ?? 1}|${courseBesidePage(screen)}`
 export const pixelArea = (screen) => screen.width * screen.height * (screen.dpr ?? 1) ** 2
 
 function sumPixelArea(group) {

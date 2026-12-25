@@ -2,7 +2,6 @@
 title: Where do I…?
 navTitle: Where do I…?
 description: Find the guide or API for a common bot task
-showDescription: false
 ---
 
 ## Start

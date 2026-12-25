@@ -52,10 +52,9 @@ const partsOf = (code: string, step: number) => {
 
 <section class="grows" id="grows" aria-labelledby="grows-title" data-accent="cyan">
     <!-- The violet light of the conductor's galaxy, far behind the balloon, out in the right margin -->
-    <div class="page-grid">
-        <div class="intro" data-rise>
+    <div class="page-grid" data-halves>
+        <div class="intro" data-half="left" data-rise>
             <h2 class="section-title" id="grows-title"><span class="station" data-station="grows" aria-hidden="true"></span><span class="keep">From One File</span> <span class="keep">to a <span class="hi">Full Application</span></span></h2>
-            <p class="lead">The same SDK at three sizes. Each step keeps everything from the one before it</p>
             <!-- Lights one part of the program in all three steps. The styles do it, so it works without script -->
             <fieldset class="follow">
                 <legend>Follow One Part</legend>
@@ -68,12 +67,12 @@ const partsOf = (code: string, step: number) => {
         <div class="columns" data-rise>
             {
                 columns.map((column, index) => (
-                    <article class="column" style={`--step: ${index}`}>
-                        <div class="step">
+                    <article class="column" data-halves style={`--step: ${index}`}>
+                        <div class="step" data-half="left">
                             <h3>{column.title}</h3>
                             <p class="text" set:html={column.text} />
                         </div>
-                        <div class="panel glass">
+                        <div class="panel glass" data-half="right">
                             <div class="panel-head">{column.filename}</div>
                             <CodeBlock code={column.code} label={`${column.title}, ${column.filename}`} parts={partsOf(column.code, index)} />
                         </div>
@@ -105,8 +104,8 @@ const partsOf = (code: string, step: number) => {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
-        margin: 26px 0 0;
+        gap: 4px 24px;
+        margin: 22px 0 0;
         padding: 0;
         border: 0;
     }
@@ -123,29 +122,27 @@ const partsOf = (code: string, step: number) => {
         position: relative;
         display: inline-flex;
         align-items: center;
+        justify-content: center;
+        min-width: 28px;
         min-height: 44px;
-        padding-inline: 16px;
         font-size: var(--type-body);
         font-weight: var(--weight-medium);
         color: rgb(195 200 230 / 0.84);
-        border: 1px solid rgb(160 190 255 / 0.28);
-        border-radius: var(--corner-round);
         cursor: pointer;
-        transition:
-            color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
-            border-color var(--speed-fast) var(--ease-out);
+        background: linear-gradient(var(--under, transparent) 0 0) 50% calc(100% - 7px) / 100% 2px no-repeat;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .follow-part:hover {
+        --under: rgb(160 190 255 / 0.5);
+
         color: var(--color-ink);
-        border-color: rgb(160 190 255 / 0.5);
     }
 
     .follow-part:has(input:checked) {
+        --under: var(--color-cyan);
+
         color: var(--color-ink);
-        background: rgb(70 227 239 / 0.16);
-        border-color: rgb(70 227 239 / 0.62);
     }
 
     .follow-part:has(input:focus-visible) {
@@ -322,6 +319,31 @@ const partsOf = (code: string, step: number) => {
         .column {
             grid-template-rows: auto;
             grid-row: auto;
+        }
+    }
+
+    /* On a foldable's inner screen a step's name and its words stand side by side over the code, which keeps the whole width */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+        .step {
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+            column-gap: 28px;
+            align-items: baseline;
+        }
+
+        .text {
+            margin: 0;
+        }
+    }
+
+    /* Beside its code, on one half of a folded screen, a step has the width for one column */
+    @media (horizontal-viewport-segments: 2) {
+        .step {
+            display: block;
+        }
+
+        .text {
+            margin-top: 12px;
         }
     }
 </style>

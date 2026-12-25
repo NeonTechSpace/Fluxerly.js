@@ -74,18 +74,18 @@ const items: Item[] = [
 <section class="already" id="already-there" aria-labelledby="already-title" data-accent="violet">
     <!-- The cyan crescent of the conductor's face, far out in the left margin -->
     <Depth name="crescent-cyan" side="left" top="38%" width={150} depth={0.9} />
-    <div class="page-grid">
-        <div class="intro" data-rise>
+    <div class="page-grid" data-halves>
+        <div class="intro" data-half="left" data-rise>
             <h2 class="section-title" id="already-title"><span class="station" data-station="already-there" aria-hidden="true"></span><span class="keep">The Usual Bot Parts,</span> <span class="hi">Already Built</span></h2>
         </div>
         <ol class="stops">
             {
                 items.map((item, index) => (
-                    <li class="stop" data-halt-row>
-                        <div class="place">
+                    <li class="stop" data-halt-row data-halves>
+                        <div class="place" data-half={index % 2 ? "right" : "left"}>
                             <Companion name={item.icon} alt="" size={250} small="min(52vw, 26vh)" toy halt={index % 2 === 0} />
                         </div>
-                        <div class="content" data-rise>
+                        <div class="content" data-half={index % 2 ? "left" : "right"} data-rise>
                             <h3>{item.title}</h3>
                             <p class="text" set:html={item.text} />
                             <div class="row">
@@ -292,7 +292,7 @@ const items: Item[] = [
     }
 
     /* On a phone the object stands over its words */
-    @media (max-width: 699px) {
+    @media (max-width: 619px), (max-width: 699px) and (max-height: 599px), (max-width: 699px) and (max-aspect-ratio: 6999/10000) {
         .place :global(.companion) {
             --companion-cap: min(26vh, 52vw);
         }

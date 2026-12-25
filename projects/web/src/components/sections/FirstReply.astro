@@ -5,10 +5,9 @@ import { guide, links } from "../../lib/links"
 ---
 
 <section class="first-reply" id="first-reply" aria-labelledby="first-reply-title" data-accent="cyan">
-    <div class="page-grid">
-        <div class="intro" data-rise>
+    <div class="page-grid" data-halves>
+        <div class="intro" data-half="left" data-rise>
             <h2 class="section-title" id="first-reply-title"><span class="station" data-station="first-reply" aria-hidden="true"></span>Your <span class="hi">First Reply</span></h2>
-            <p class="lead">This is the whole bot in one file. Send <code class="inline-code">!ping</code> and watch the handler answer</p>
             <div class="actions">
                 <a class="prose-link go-link" href={links.playground}>
                     Open in Playground
@@ -51,7 +50,7 @@ import { guide, links } from "../../lib/links"
         margin-top: clamp(48px, 3.8vw, 72px);
     }
 
-    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         :global(html:not([data-still])) .first-reply {
             scroll-margin-top: calc(var(--drowned-band, 0px) + clamp(20px, 2vw, 32px));
         }

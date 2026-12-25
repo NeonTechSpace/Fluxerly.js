@@ -1,5 +1,6 @@
 import { featurePages } from "../../../src/lib/links.ts"
-import { chunkScreens, paintCovers, paintedRows, routes, screenPixelArea, watchLine, wordLines } from "./runtime.mjs"
+import { foldPage } from "../lib.mjs"
+import { calm, chunkScreens, paintCovers, paintedRows, routes, screenPixelArea, watchLine, wordLines } from "./runtime.mjs"
 
 // Runs in the page. Every rule here is one a reader would notice on that screen
 export function auditLayout(touch) {
@@ -171,7 +172,8 @@ export function auditLayout(touch) {
         const lowest = Math.max(...controls.map((control) => control.bottom))
         if (title.top < box(header).bottom - 6) problems.push("hero: title under the header")
         if (mascot.top < box(header).bottom - 34) problems.push("hero: hat under the header")
-        if (lowest > box(hero.querySelector("[data-waterline] .coin")).top - 4 && npm.left < controls[0].right)
+        const coin = hero.querySelector("[data-waterline] .coin")
+        if (lowest > (shown(coin) ? box(coin) : npm).top - 4 && npm.left < controls[0].right)
             problems.push("hero: buttons touch the npm row")
         if (words.some((rect) => touching(mascot, rect, 8))) problems.push("hero: mascot over the words")
         if (lowest > height) problems.push("hero: buttons below the first screen")
@@ -428,6 +430,76 @@ export function auditLayout(touch) {
     return [...new Set(problems)]
 }
 
+// Runs in the page of a folded screen. A fold down the screen runs through the whole page, so no words, controls or pictures of any
+// section may cross it. A fold across it is only passed by what scrolls, so there the first screens count: The hero and the
+// Playground's two views
+export function auditFold({ runs, at, mask }) {
+    const problems = new Set()
+    const band = { from: at - 3, to: at + mask + 3 }
+    const crosses = (rect) => (runs === "down" ? rect.left < band.from && rect.right > band.to : rect.top < band.from && rect.bottom > band.to) || (mask > 0 && (runs === "down" ? rect.left < band.to - 3 && rect.right > band.from + 3 : rect.top < band.to - 3 && rect.bottom > band.from + 3))
+    const named = (element) => `${element.closest("section, header, footer, aside, main")?.id || element.closest("section, header, footer, aside, main")?.className?.toString().split(" ")[0] || "page"}: ${element.textContent.trim().slice(0, 30) || element.className?.toString().split(" ")[0] || element.tagName.toLowerCase()}`
+    const shown = (element) => element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !element.closest(".skip-link, .sr-only, [aria-hidden=true], [inert]")
+    if (runs === "across") {
+        for (const element of document.querySelectorAll("[data-hero] :is(h1, .tagline, .subline, .control, .coin, .chip, [data-mascot]), .pg-split > .pg-pane")) {
+            if (element.checkVisibility({ visibilityProperty: true }) && crosses(element.getBoundingClientRect())) problems.add(`lies on the fold: ${named(element)}`)
+        }
+        return [...problems]
+    }
+    // What runs out of its own box, such as a long line of code, is cut there and never reaches the fold
+    const within = (rect, element) => {
+        const cut = element.closest("pre, .code, .cm-scroller, .pg-editor-pane, .crumbs")?.getBoundingClientRect()
+        return cut ? { left: Math.max(rect.left, cut.left), right: Math.min(rect.right, cut.right), top: rect.top, bottom: rect.bottom } : rect
+    }
+    const range = document.createRange()
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+        const element = walker.currentNode.parentElement
+        if (!walker.currentNode.data.trim() || !element || !shown(element)) continue
+        range.selectNodeContents(walker.currentNode)
+        if ([...range.getClientRects()].some((rect) => rect.width > 2 && crosses(within(rect, element)))) problems.add(`words on the fold: ${named(element)}`)
+    }
+    for (const element of document.querySelectorAll("button, input, select, .control, .cmd-chip, .companion .whole, [data-mascot], .code-panel, .code-frame, .pg-pane")) {
+        if ((element.matches("[data-mascot]") || shown(element)) && crosses(element.getBoundingClientRect())) problems.add(`lies on the fold: ${named(element)}`)
+    }
+    return [...problems]
+}
+
+// Opening a phone in the middle of a page lays it out again in columns, and closing it stacks them. The reader stays on the same words
+// and the page never loads again. In both modes, since pinned columns only exist while things move
+async function checkPlaceKept(ctx, route, mode) {
+    const { context, page } = await ctx.openPage({ width: 344, height: 882, touch: true }, mode, { webgl: false, blankImages: true })
+    const where = `opening and closing a foldable ${mode} ${route}`
+    try {
+        await page.goto(ctx.site.url + route, { waitUntil: "load" })
+        await page.evaluate(() => document.fonts.ready.then(() => {}))
+        await page.waitForFunction(() => !document.querySelector("astro-island[ssr]:not([client=visible])"), null, { timeout: 30000 })
+        for (const share of [0.32, 0.55, 0.78]) {
+            await page.evaluate((share) => window.scrollTo({ top: document.documentElement.scrollHeight * share, behavior: "instant" }), share)
+            // The place is noted once the page has come to rest
+            await page.waitForTimeout(700)
+            await page.evaluate(() => {
+                const middle = innerHeight * 0.45
+                const words = [...document.querySelectorAll("main :is(h2, h3, p, li)")].filter((element) => element.checkVisibility({ visibilityProperty: true }) && element.textContent.trim().length > 8 && element.getBoundingClientRect().top > 60 && element.getBoundingClientRect().top < innerHeight * 0.8 && !element.closest("[aria-hidden=true], [inert], .docs-side"))
+                window.readerAt = words.sort((a, b) => Math.abs(a.getBoundingClientRect().top - middle) - Math.abs(b.getBoundingClientRect().top - middle))[0]
+                window.readerFrom = window.readerAt?.getBoundingClientRect().top
+            })
+            if (!(await page.evaluate(() => Boolean(window.readerAt)))) continue
+            for (const [width, height] of [[690, 829], [344, 882]]) {
+                await page.setViewportSize({ width, height })
+                await page.waitForTimeout(700)
+                const { top, bottom, from, words } = await page.evaluate(() => {
+                    const { top, bottom } = window.readerAt.getBoundingClientRect()
+                    return { top, bottom, from: window.readerFrom, words: window.readerAt.textContent.trim().slice(0, 30) }
+                })
+                // What the reader was on is still on the screen when the phone is open, and exactly where it was once it is closed
+                if (width > 344 ? bottom < 0 || top > height : Math.abs(top - from) > 40) ctx.report(`the reader's place moved: ${JSON.stringify(words)} from ${Math.round(from)} to ${Math.round(top)} at ${width}x${height}`, where)
+            }
+        }
+    } finally {
+        await context.close()
+    }
+}
+
 const demoRoutes = featurePages.map(({ slug }) => `/${slug}/`)
 const isDemoScreen = (screen) => screen.name === "phone-390" || screen.name === "desktop-1920"
 
@@ -531,7 +603,7 @@ function layoutJobs(covered, sizes) {
 }
 
 export function registerLayoutPart(ctx) {
-    const { sizes, covers, report, inParallel, part, openPage } = ctx
+    const { sizes, folded, covers, report, inParallel, part, openPage } = ctx
     const extraRoutes = demoRoutes.filter((route) => !routes.includes(route))
 
     part("layout", [...routes, ...extraRoutes], async () => {
@@ -541,12 +613,21 @@ export function registerLayoutPart(ctx) {
             ...layoutJobs(extraRoutes.filter(covers), sizes),
         ].sort((a, b) => b.cost - a.cost)
         const painted = await paintedRows()
-        await inParallel(jobs, async ({ batch, screens }) => {
+        const audits = async (page) => {
+            await page.addInitScript({ content: `window.__paintedRows = ${JSON.stringify(painted)}; window.__paintCovers = ${paintCovers.toString()}; window.__wordLines = ${wordLines.toString()}` })
+            await page.addInitScript(watchLine)
+            await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
+        }
+        const foldedJobs = folded.flatMap((screen) =>
+            batchLayoutRoutes([...routes, ...extraRoutes].filter(covers)).map((batch) => ({ screen, batch: batch.routes })),
+        )
+        const placeJobs = sizes.some((screen) => screen.name.startsWith("fold-"))
+            ? ["/", "/commands/", "/docs/commands/"].filter(covers).flatMap((route) => [[route, "still"], [route, "immersive"]])
+            : []
+        const flat = inParallel(jobs, async ({ batch, screens }) => {
             const { context, page } = await openPage(screens[0], "still", { webgl: false, blankImages: true })
             try {
-                await page.addInitScript({ content: `window.__paintedRows = ${JSON.stringify(painted)}; window.__paintCovers = ${paintCovers.toString()}; window.__wordLines = ${wordLines.toString()}` })
-                await page.addInitScript(watchLine)
-                await page.addInitScript({ content: `window.__auditLayout = ${auditLayout.toString()}` })
+                await audits(page)
                 for (let routeIndex = 0; routeIndex < batch.length; routeIndex++) {
                     const route = batch[routeIndex]
                     if (routeIndex > 0)
@@ -593,5 +674,29 @@ export function registerLayoutPart(ctx) {
                 await context.close()
             }
         })
+        // A folded screen keeps one page for all its routes, since a new size through Playwright would flatten it
+        const bent = inParallel(foldedJobs, async ({ screen, batch }) => {
+            const { context, page } = await openPage(screen, "still", { webgl: false, blankImages: true })
+            try {
+                await audits(page)
+                await page.addInitScript({ content: `window.__auditFold = ${auditFold.toString()}` })
+                await foldPage(page, screen)
+                for (const route of batch) {
+                    await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    await page.evaluate(() => document.fonts.ready.then(() => {}))
+                    await page.waitForFunction(() => !document.querySelector("astro-island[ssr]:not([client=visible])"), null, { timeout: 30000 })
+                    await page.waitForFunction(() => !window.lineDue, null, { timeout: 30000 })
+                    await calm(page)
+                    const known = await page.evaluate((runs) => matchMedia(runs === "down" ? "(horizontal-viewport-segments: 2)" : "(vertical-viewport-segments: 2)").matches, screen.fold.runs)
+                    if (!known) report("the browser didn't report the fold", `${screen.name} ${route}`)
+                    const problems = await page.evaluate((fold) => [...window.__auditLayout(true), ...window.__auditFold(fold)], screen.fold)
+                    for (const problem of problems) report(problem, `${screen.name} ${route}`)
+                }
+            } finally {
+                await context.close()
+            }
+        })
+        const kept = inParallel(placeJobs, ([route, mode]) => checkPlaceKept(ctx, route, mode))
+        await Promise.all([flat, bent, kept])
     })
 }

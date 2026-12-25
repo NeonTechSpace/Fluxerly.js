@@ -8,7 +8,6 @@ import { lights, objectOf } from "./chapters"
 
 interface Props {
     slug: FeatureSlug
-    summary: string
     accent: "cyan" | "violet"
     alt: string
     cue: { href: string; label: string }
@@ -16,7 +15,7 @@ interface Props {
     links?: string
 }
 
-const { slug, summary, accent, alt, cue, links } = Astro.props
+const { slug, accent, alt, cue, links } = Astro.props
 // The widest each object stands in its composition below, in CSS pixels, so the browser takes the file that fits
 const stands: Readonly<Record<FeatureSlug, number>> = {
     "first-reply": 600,
@@ -38,7 +37,6 @@ const stands: Readonly<Record<FeatureSlug, number>> = {
         <Companion toy name={objectOf(slug)} {alt} size={stands[slug]} small="min(73vw, 470px)" eager />
     </div>
     <div class="about">
-        <p class="statement">{summary}</p>
         {links && <div class="ways" set:html={links} />}
         <a class="cue" href={cue.href}>
             <span class="cue-mark"><ArrowDownIcon size={22} weight="bold" aria-hidden="true" /></span>
@@ -206,6 +204,52 @@ const stands: Readonly<Record<FeatureSlug, number>> = {
 
         .opening[data-page="testing"] .subject {
             margin-top: 0;
+        }
+    }
+
+    /* A foldable's inner screen has the width for the object beside the words, and the first scene begins under them */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+        .opening {
+            --light: 76% 60%;
+
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: center;
+            gap: 22px 20px;
+            padding-top: 92px;
+        }
+
+        .poster {
+            grid-column: 1 / -1;
+        }
+
+        .about {
+            grid-row: 2;
+            grid-column: 1;
+        }
+
+        .subject,
+        .opening[data-page="testing"] .subject {
+            --object: min(calc(50 * var(--w)), calc(48 * var(--h)), 430px);
+
+            grid-row: 2;
+            grid-column: 2;
+            align-self: center;
+            justify-self: center;
+            margin: 0;
+        }
+
+        /* These lean in from the left, as they do on a wide screen */
+        .opening:is([data-page="raw"], [data-page="cli"], [data-page="effect"]) {
+            --light: 26% 60%;
+        }
+
+        .opening:is([data-page="raw"], [data-page="cli"], [data-page="effect"]) .about {
+            grid-column: 2;
+        }
+
+        .opening:is([data-page="raw"], [data-page="cli"], [data-page="effect"]) .subject {
+            grid-column: 1;
         }
     }
 
@@ -504,9 +548,6 @@ const stands: Readonly<Record<FeatureSlug, number>> = {
             align-self: stretch;
         }
 
-        .opening[data-page="production"] .statement {
-            grid-column: 1 / span 3;
-        }
 
         .opening[data-page="production"] .cue {
             grid-column: 10 / -1;

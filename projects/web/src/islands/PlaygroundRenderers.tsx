@@ -688,7 +688,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                 <div className="pg-gateway-stage">
                     <StageObject key={presetIcon} name={presetIcon} still={still} visible={channelVisible} />
                     <div className="pg-stage-copy">
-                        <h2 className="pg-stage-title">{presetLabel ? `Try ${presetLabel}` : "Sandbox Ready"}</h2>
+                        <h2 className="pg-stage-title">{presetLabel ?? "Sandbox Ready"}</h2>
                         {presetGuide && <p className="pg-stage-prompt">{presetGuide}</p>}
                     </div>
                     {onJoin && (

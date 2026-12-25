@@ -1,7 +1,7 @@
 import { defineDemo } from "./types.ts"
 
 export default defineDemo({
-    title: "Try the First Reply",
+    title: "The First Reply",
     first: { label: "Bot Prefix", options: ["!", "?"] },
     second: { label: "Incoming Message", options: ["!ping", "?ping"] },
     resolve(prefix, message) {
@@ -17,7 +17,7 @@ export default defineDemo({
             tone: "info",
             heading: "No Reply",
             output: `Member  ${message}\nBot     (silent)`,
-            explanation: `The bot only listens for commands starting with ${prefix} here. Send ${prefix}ping to run the command`,
+            explanation: `The bot only listens for commands starting with ${prefix} here`,
         }
     },
 })

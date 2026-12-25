@@ -69,12 +69,6 @@ async function guideTitles(): Promise<Map<string, string>> {
     return guideTitlesPromise
 }
 
-/** What a guide gives, in its own description, by the guide's address */
-export async function guideDescription(href: string): Promise<string | undefined> {
-    const slug = href.replace(/^\/docs\/|\/$/g, "")
-    return (await getCollection("guides")).find((entry) => entry.id === slug)?.data.description
-}
-
 // The guide groups in inventory order, titled by each guide's navTitle
 export async function guideNav(current: string): Promise<NavGroup[]> {
     const titles = await guideTitles()

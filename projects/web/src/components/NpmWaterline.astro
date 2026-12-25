@@ -484,8 +484,6 @@ const npmMark =
         margin: 0;
         padding: 2px;
         border: 0;
-        background: rgb(255 255 255 / 0.04);
-        border-radius: var(--corner-round);
     }
 
     .menu-divider {
@@ -505,24 +503,22 @@ const npmMark =
         font-weight: var(--weight-medium);
         line-height: 1;
         color: rgb(195 200 230 / 0.78);
-        background: none;
+        background: linear-gradient(var(--under, transparent) 0 0) 50% 100% / calc(100% - 24px) 2px no-repeat;
         border: 0;
-        border-radius: var(--corner-round);
         cursor: pointer;
         transition:
             color var(--speed-fast) var(--ease-out),
-            background-color var(--speed-fast) var(--ease-out),
             scale var(--speed-fast) var(--ease-spring);
     }
 
     .option:hover {
         color: var(--color-ink);
-        background: rgb(195 200 230 / 0.1);
     }
 
     .option:has(input:checked) {
-        color: #06101a;
-        background: linear-gradient(180deg, var(--color-cyan-light), var(--color-cyan));
+        --under: var(--color-cyan);
+
+        color: var(--color-ink);
     }
 
     .option:has(input:focus-visible) {
@@ -589,7 +585,29 @@ const npmMark =
         }
     }
 
-    @media (max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5) {
+    /* On a foldable's inner screen the menu has no room beside the chip, so it opens under it, over the water */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+        .menu {
+            left: auto;
+            right: 0;
+            bottom: auto;
+            top: calc(100% + 6px);
+            transform-origin: top right;
+        }
+
+        .menu[hidden] {
+            transform: translateY(-6px) scale(0.97);
+        }
+
+        @starting-style {
+            .menu {
+                opacity: 0;
+                transform: translateY(-6px) scale(0.97);
+            }
+        }
+    }
+
+    @media (max-width: 619px), (max-height: 480px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5) {
         /* The coin stays beside the chip, never alone on its own row */
         .row {
             position: relative;
@@ -706,6 +724,39 @@ const npmMark =
 
         .menu[data-side] .option {
             padding-inline: 7px;
+        }
+    }
+
+    /* Beside a fold the row ends before it, and the command turns onto a second line where the half is narrow */
+    @media (min-width: 620px) and (max-width: 1000px) and (min-height: 481px) and (horizontal-viewport-segments: 2) {
+        .row {
+            top: auto;
+            bottom: calc(100% - var(--horizon) - 1px);
+            max-width: calc(var(--fold-left) - var(--frame-inline) - 14px);
+        }
+
+        .chip {
+            height: auto;
+            min-height: var(--coin);
+            padding-block: 7px;
+        }
+
+        code {
+            min-width: 0;
+            line-height: 1.25;
+            white-space: normal;
+        }
+
+        .tool-button {
+            flex: none;
+        }
+    }
+
+    /* A half as narrow as a phone gives the coin's room to the command */
+    @media (min-width: 620px) and (max-width: 739px) and (min-height: 481px) and (horizontal-viewport-segments: 2) {
+        .coin,
+        .reflection {
+            display: none;
         }
     }
 

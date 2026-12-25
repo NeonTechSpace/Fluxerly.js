@@ -119,7 +119,7 @@ const templates: Template[] = ["ts", "js", "effect"]
     .choices {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 4px 26px;
     }
 
     label {
@@ -140,26 +140,28 @@ const templates: Template[] = ["ts", "js", "effect"]
         display: flex;
         align-items: center;
         justify-content: center;
-        min-width: 56px;
-        min-height: 52px;
-        padding: 8px 22px;
+        min-width: 32px;
+        min-height: 48px;
+        padding: 8px 2px;
         font-size: var(--type-lead);
         font-weight: var(--weight-semibold);
-        color: var(--color-ink-soft);
-        background: rgb(160 190 255 / 0.1);
-        border-radius: var(--corner-round);
-        transition:
-            background-color var(--speed-fast) var(--ease-out),
-            color var(--speed-fast) var(--ease-out);
+        color: var(--color-muted);
+        cursor: pointer;
+        /* The line under a choice, drawn as wide as the word. The chosen one's is lit */
+        background: linear-gradient(var(--under, rgb(160 190 255 / 0.24)) 0 0) 50% calc(100% - 5px) / 100% 2px no-repeat;
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     input:hover + span {
-        background: rgb(160 190 255 / 0.18);
+        --under: rgb(160 190 255 / 0.6);
+
+        color: var(--color-ink);
     }
 
     input:checked + span {
-        color: var(--color-night);
-        background: var(--accent);
+        --under: var(--accent);
+
+        color: var(--color-ink);
     }
 
     input:focus-visible + span {
@@ -345,7 +347,7 @@ const templates: Template[] = ["ts", "js", "effect"]
         }
     }
 
-    @media (min-width: 900px) {
+    @media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         .feature-demo {
             grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
         }

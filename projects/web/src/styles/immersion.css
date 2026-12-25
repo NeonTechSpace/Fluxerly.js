@@ -51,7 +51,7 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
 @supports (animation-timeline: scroll()) {
     /* Leaving the hero: the words lift away and the conductor sinks toward its reflection, so scrolling reads as going
        under the water into space. Only where the hero stands wide */
-    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         html:not([data-still]) [data-hero] .stage > .copy {
             animation-name: hero-words-leave;
             animation-duration: auto;

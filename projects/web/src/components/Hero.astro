@@ -146,7 +146,7 @@ const place = (b: ArtBox) =>
                     {
                         const prev = document.currentScript.previousElementSibling
                         const mascot = prev?.matches?.("[data-mascot]") ? prev : prev?.querySelector?.("[data-mascot]")
-                        const stacked = matchMedia("(max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5)").matches
+                        const stacked = matchMedia("(max-width: 619px), (max-height: 480px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5)").matches
                         const releaseIcons = () => {
                             delete document.documentElement.dataset.iconsHeld
                             if (!stacked) {
@@ -205,7 +205,7 @@ const place = (b: ArtBox) =>
         <div class="copy">
             <h1 id="hero-title" class="wordmark" data-hero-text>Fluxerly<span class="js">.js</span></h1>
             <p class="tagline" data-hero-text>From your first reply to <a class="dream" href="#neonflux">the bot of your dreams</a></p>
-            <p class="subline" data-hero-text><span class="subline-intro">Fluxerly.js (</span>FluxerlyJS<span class="subline-intro">)</span> is a Fluxer bot SDK<span class="subline-languages"> for JavaScript, TypeScript and Effect</span><span class="subline-rest">. Test offline and scale with sharding</span></p>
+            <p class="subline" data-hero-text><span class="subline-intro">Fluxerly.js (</span>FluxerlyJS<span class="subline-intro">)</span> is a Fluxer bot SDK<span class="subline-languages"> for JavaScript, TypeScript and Effect</span></p>
             <HeroControls />
         </div>
 
@@ -419,7 +419,7 @@ const place = (b: ArtBox) =>
     }
 
     /* Stacked layouts with a centered conductor keep the same wide glow behind it as the scene, see src/scene/layout.ts */
-    @media (max-width: 899px) and (min-height: 481px), (max-aspect-ratio: 4/5) and (min-height: 481px) {
+    @media (max-width: 619px) and (min-height: 481px), (max-width: 899px) and (min-height: 481px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5) {
         .sky {
             background:
                 radial-gradient(max(36cqw, 64cqh) 38cqh at 50% 30%, rgb(150 118 255 / 0.17), rgb(110 105 235 / 0.06) 45%, transparent 76%),
@@ -616,7 +616,7 @@ const place = (b: ArtBox) =>
 
     /* Keep the sky copy and waterline bar on warm compositor layers on wide Motion viewports (and during glides)
        so waking them or releasing translate3d at rest never triggers a layer drop or font-AA snap */
-    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         :global(html:not([data-still])) .stage > .copy,
         :global(html:not([data-still])) .stage > :global([data-waterline]) {
             will-change: transform, opacity;
@@ -701,8 +701,10 @@ const place = (b: ArtBox) =>
         /* On the frame's edge under the header's wordmark, and never into the conductor's columns. The wordmark
            stands on the conductor's eye line, and rises above it when a short screen would push the controls into
            the npm row */
+        --copy-top: min(var(--eye), calc(var(--horizon) - var(--wm) - var(--below)));
+
         left: var(--frame-inline);
-        top: min(var(--eye), calc(var(--horizon) - var(--wm) - var(--below)));
+        top: var(--copy-top);
         width: min(calc(6 * var(--col) + 5 * var(--g)), calc(var(--c-left) - var(--frame-inline) - var(--g)));
     }
 
@@ -766,9 +768,38 @@ const place = (b: ArtBox) =>
         text-wrap: pretty;
     }
 
+    /* The nearly square inner screen of a foldable: the words on the left, the conductor large on the right and the lake under
+       both. A twelfth of this width is too narrow a step for either, so the conductor takes two fifths and the words the rest */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+        .stage {
+            --horizon: 66cqh;
+            --eye: 40cqh;
+            --c-span: 40cqw;
+            --c-left: calc(100cqw - var(--m) - var(--c-span) + (var(--c-span) - var(--c-w)) / 2);
+        }
+
+        .copy {
+            --wm: clamp(56px, min(9.8cqw, 9.6cqh), 84px);
+            --below: 246px;
+
+            width: calc(var(--c-left) - var(--frame-inline) - var(--g));
+        }
+
+        .tagline {
+            margin-top: calc(var(--wm) * 0.22);
+            font-size: var(--type-lead);
+        }
+
+        .subline {
+            max-width: 23em;
+            font-size: var(--type-body);
+            line-height: 1.4;
+        }
+    }
+
     /* Phones: the conductor over the words. The hero is as tall as what it holds, so the first section
        follows the install row with no empty water between them */
-    @media (max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5) {
+    @media (max-width: 619px), (max-height: 480px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5) {
         .hero {
             height: auto;
             min-height: 0;
@@ -848,9 +879,6 @@ const place = (b: ArtBox) =>
             line-height: 1.4;
         }
 
-        .subline-rest {
-            display: none;
-        }
     }
 
     /* The parts sit closer on these screens, so that line fits and the water under the install row keeps room for its
@@ -879,7 +907,7 @@ const place = (b: ArtBox) =>
     }
 
     /* Under 700px of height the conductor gives a little too, and the water under the install row is only the menu's room */
-    @media (max-width: 899px) and (max-height: 700px) and (min-height: 481px) {
+    @media (max-width: 619px) and (max-height: 700px) and (min-height: 481px), (max-width: 899px) and (max-height: 599px) and (min-height: 481px) {
         .stage {
             padding-bottom: 48px;
         }
@@ -919,7 +947,7 @@ const place = (b: ArtBox) =>
             color: var(--color-muted);
         }
 
-        .subline-intro, .subline-languages, .subline-rest {
+        .subline-intro, .subline-languages {
             display: none;
         }
     }
@@ -988,6 +1016,105 @@ const place = (b: ArtBox) =>
         .controls-wrap,
         .stage :global(.controls-wrap) {
             margin-top: 8px;
+        }
+    }
+
+    /* A fold between the left and the right half: the words keep to one and the conductor to the other */
+    @media (min-width: 620px) and (min-height: 481px) and (horizontal-viewport-segments: 2) {
+        .stage {
+            --c-span: calc(100cqw - var(--fold-right) - 2 * var(--m));
+            --c-left: calc(var(--fold-right) + (100cqw - var(--fold-right) - var(--c-w)) / 2);
+        }
+
+        .copy {
+            width: calc(var(--fold-left) - var(--frame-inline) - 14px);
+        }
+    }
+
+    /* A half as narrow as a phone wraps the words once more, and the command as well */
+    @media (min-width: 620px) and (max-width: 739px) and (min-height: 481px) and (horizontal-viewport-segments: 2) {
+        .copy {
+            --below: 292px;
+        }
+    }
+
+    /* A phone on its side, folded like a small book */
+    @media (max-height: 480px) and (horizontal-viewport-segments: 2) {
+        .stage {
+            grid-template-columns: calc(var(--fold-left) - 34px) minmax(0, 1fr);
+            column-gap: calc(var(--fold-right) - var(--fold-left) + 28px);
+        }
+
+        .conductor-slot {
+            justify-self: center;
+        }
+    }
+
+    /* Half open on the table like a laptop: the fold is the lake's surface. The sky with the conductor and the name stands upright
+       in the upper half, and the water lies flat in the lower one with everything there is to press, where both thumbs are */
+    @media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) and (vertical-viewport-segments: 2) {
+        .stage {
+            --horizon: var(--fold-bottom);
+            --c-clear: 68px;
+            --eye: calc(var(--c-clear) + var(--eye-line) * (var(--fold-top) - var(--c-clear) - 18px));
+        }
+
+        .copy {
+            --wm: clamp(48px, calc(var(--fold-top) * 0.17), 72px);
+            --copy-top: max(calc(74px + var(--wm) * 0.75), calc(var(--fold-top) / 2 + 11px));
+        }
+
+        .copy :global(.controls-wrap) {
+            position: absolute;
+            top: calc(var(--fold-bottom) - var(--copy-top) + 64px);
+            left: 0;
+            width: calc(100cqw - 2 * var(--frame-inline));
+            margin: 0;
+        }
+
+        .copy :global(.controls) {
+            --ctl-h: 54px;
+
+            justify-content: center;
+            gap: 14px;
+        }
+
+        .copy :global(.control) {
+            font-size: var(--type-body);
+        }
+
+        .stage :global([data-waterline]) {
+            top: calc(var(--fold-bottom) + 156px);
+            right: 0;
+            left: 0;
+            width: fit-content;
+            margin-inline: auto;
+        }
+    }
+
+    /* The same on a narrow folding phone or on two screens one over the other: the conductor has the upper one to himself */
+    @media (vertical-viewport-segments: 2) and (max-width: 619px) and (min-height: 700px), (vertical-viewport-segments: 2) and (max-aspect-ratio: 6999/10000) and (min-height: 700px) {
+        .stage {
+            display: grid;
+            grid-template-rows: calc(var(--fold-bottom) - 72px) auto auto;
+            align-content: start;
+            justify-items: center;
+            row-gap: 0;
+            padding-top: 72px;
+        }
+
+        .conductor-slot {
+            align-self: center;
+            width: min(60vw, calc((var(--fold-top) - 100px) / 1.435));
+            margin-bottom: calc(var(--fold-bottom) - var(--fold-top));
+        }
+
+        .copy {
+            padding-top: 26px;
+        }
+
+        .stage :global([data-waterline]) {
+            margin-top: min(28px, 2svh);
         }
     }
 </style>

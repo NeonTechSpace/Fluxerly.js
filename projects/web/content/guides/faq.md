@@ -2,7 +2,6 @@
 title: Frequently asked questions
 navTitle: FAQ
 description: Short answers to common questions about the SDK
-showDescription: false
 ---
 
 ## Why does loading the SDK fail with a require error?

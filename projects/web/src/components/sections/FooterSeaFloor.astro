@@ -1208,4 +1208,15 @@ const bubbles = columns.map((x, index) => ({
     :global(.docs) .ending {
         display: none;
     }
+
+    /* His face never lies in a fold: he rises in the middle of the right half, and his light with him */
+    @media (min-width: 620px) and (horizontal-viewport-segments: 2) {
+        .conductor {
+            left: calc((var(--fold-right) + 100vw) / 2);
+        }
+
+        .beams-canvas {
+            translate: 25% 0;
+        }
+    }
 </style>

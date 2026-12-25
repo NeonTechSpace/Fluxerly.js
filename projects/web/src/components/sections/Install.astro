@@ -4,12 +4,12 @@ import Companion from "./Companion.astro"
 ---
 
 <section class="install" id="install" aria-labelledby="install-title" data-accent="cyan">
-    <div class="page-grid">
-        <div class="intro" data-rise>
+    <div class="page-grid" data-halves>
+        <div class="intro" data-half="left" data-rise>
             <h2 class="section-title" id="install-title"><span class="station" data-station="install" aria-hidden="true"></span><span class="hi">Install</span> It</h2>
         </div>
         <!-- The commands under their heading, so the line runs down the page's edge and plugs into the first one -->
-        <div class="picker" data-rise>
+        <div class="picker" data-half="left" data-rise>
             <InstallPicker client:visible />
         </div>
         <!-- The last station. The SDK's parcel rests here, beside the end of the line -->

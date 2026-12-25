@@ -96,7 +96,7 @@
     })
     // A window that grows past the sheet's width shows the sidebar in the page, so the sheet ends and the page is back in reach
     // The start page has its course in the sheet on every screen
-    matchMedia("(max-width: 899px)").addEventListener("change", (event) => {
+    matchMedia("(max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000)").addEventListener("change", (event) => {
         if (!event.matches && document.querySelector("body:not([data-shape='start']) [data-side][data-open]")) setSide(false)
     })
     // Escape that search already used to close its dialog, or the version menu to close itself, leaves the sheet open. On the

@@ -70,7 +70,7 @@ test("a command is found where the code answers it, and nothing else is", () => 
     assert.ok(heard && events.slice(heard.from, heard.to).startsWith("messageCreate"))
 })
 
-test("every screen gets exactly one of the narrow and the tall layout, or neither when it is wide", () => {
+test("every screen gets at most one of the narrow and the tall layout, and two views side by side only with room for them", () => {
     const matches = (query: string, width: number, height: number) =>
         query.split(",").some((part) =>
             part.split(" and ").every((feature) => {
@@ -86,10 +86,13 @@ test("every screen gets exactly one of the narrow and the tall layout, or neithe
             const narrow = matches(narrowViewportQuery, width, height)
             const tall = matches(tallQuery, width, height)
             assert.ok(!(narrow && tall), `${width}x${height} is both narrow and tall`)
-            if (width <= 1080) assert.ok(narrow || tall, `${width}x${height} has no room for two views side by side`)
+            if (width < 740 || (width <= 1080 && height < 560)) assert.ok(narrow || tall, `${width}x${height} has no room for two views side by side`)
             if (narrow) assert.ok(!matches(wideTriPaneQuery, width, height), `${width}x${height} is narrow with three views`)
         }
     }
+    // The inner screens of foldables show two views, held either way
+    for (const [width, height] of [[640, 820], [690, 829], [701, 841], [768, 1076], [884, 1104]] as const) assert.ok(matches(tallQuery, width, height), `${width}x${height} stacks its two views`)
+    for (const [width, height] of [[829, 690], [841, 701], [859, 800], [904, 580]] as const) assert.ok(!matches(tallQuery, width, height) && !matches(narrowViewportQuery, width, height), `${width}x${height} shows two views side by side`)
     assert.ok(matches(tallQuery, 820, 1180) && matches(narrowViewportQuery, 390, 844) && matches(wideTriPaneQuery, 1920, 1080))
     assert.equal(tallChannelPct(40, 30), 50)
 })

@@ -343,8 +343,8 @@ export default function FirstReply() {
     const litLine = lit ? targetLine : -1
 
     return (
-        <div className="fr" ref={rootRef} data-still={still || undefined}>
-            <div className="fr-chat">
+        <div className="fr" data-halves="" ref={rootRef} data-still={still || undefined} data-fresh={messages.length === 0 || undefined}>
+            <div className="fr-chat" data-half="left">
                 <div className="fr-window glass" ref={windowRef}>
                     <div className="fr-window-head">
                         <span className="fr-hash" aria-hidden="true">
@@ -445,7 +445,7 @@ export default function FirstReply() {
                 )}
             </svg>
 
-            <div className="fr-code glass">
+            <div className="fr-code glass" data-half="right">
                 <div className="fr-code-head">
                     <div className="fr-tabs" role="tablist" aria-label="Language">
                         {starterSamples.map((item, index) => (
@@ -502,7 +502,7 @@ export default function FirstReply() {
                 </div>
             </div>
 
-            <div className="fr-chips">
+            <div className="fr-chips" data-half="left">
                 <CommandChip commands={initCommands} active={pm} />
                 <CommandChip variants={runCommands} activeIndex={Math.max(0, runCommands.indexOf(`node --env-file=.env ${sample.filename}`))} />
             </div>

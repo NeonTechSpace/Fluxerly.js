@@ -65,7 +65,6 @@ const items: ToolItem[] = [
     <div class="split" data-side="right">
         <div class="intro" data-rise>
             <h2 class="section-title" id="tools-title"><span class="station" data-station="tools" aria-hidden="true"></span>Tools That Come <span class="hi">with the SDK</span></h2>
-            <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
             <Companion toy class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} small="min(26vw, 160px)" />
         </div>
         <ul class="body items" data-rise>
@@ -163,7 +162,7 @@ const items: ToolItem[] = [
         }
     }
 
-    @media (max-width: 599px) {
+    @media (max-width: 599px), (max-width: 1000px) and (horizontal-viewport-segments: 2) {
         .item {
             display: grid;
             grid-template-columns: 64px minmax(0, 1fr);

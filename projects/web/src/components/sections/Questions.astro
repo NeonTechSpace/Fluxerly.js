@@ -112,7 +112,7 @@ const questions: Question[] = [
             <div class="body list" data-rise>
                 {groups.map((group) => (
                     <div class="group">
-                    <h3 class="group-title">{group.title}</h3>
+                    <h3 class="sr-only">{group.title}</h3>
                     {group.ids.map((id) => questions.find((question) => question.id === id)!).map((item) => (
                         <details class="item" name="question" id={`question-${item.id}`}>
                             <summary>
@@ -233,14 +233,13 @@ const questions: Question[] = [
         margin-top: 36px;
     }
 
-    .group-title {
-        margin: 0;
-        padding: 0 16px 10px;
-        font-size: var(--type-small);
-        font-weight: var(--weight-semibold);
-        letter-spacing: var(--tracking-wide);
-        color: var(--accent, var(--color-violet));
-        border-bottom: 1px solid var(--color-divider);
+    /* The two groups part by the room between them. Their names are for a screen reader's list of headings */
+    .group + .group {
+        margin-top: 44px;
+    }
+
+    .group .item:nth-of-type(1) {
+        border-top: 1px solid var(--color-divider);
     }
 
     /* The rows reach a little past the column on both sides, so an open row's highlight has room around its text

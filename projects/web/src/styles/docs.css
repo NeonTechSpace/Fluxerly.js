@@ -2992,7 +2992,6 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     isolation: isolate;
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--object);
-    grid-template-rows: 1fr auto;
     column-gap: 24px;
     min-height: calc(var(--object) + 48px);
 }
@@ -3028,16 +3027,6 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     text-wrap: balance;
 }
 
-.pager-about {
-    grid-column: 1;
-    max-width: 48ch;
-    min-height: calc(var(--object) * 0.36);
-    margin: 0;
-    font-size: var(--type-lead);
-    line-height: 1.5;
-    color: var(--ink-body);
-    text-wrap: pretty;
-}
 
 .pager-object {
     grid-row: 1 / -1;
@@ -3605,29 +3594,26 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 .search-picks {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 0 26px;
 }
 
 .search-pick {
     min-height: 44px;
-    padding: 0 18px;
+    padding: 0;
     font: inherit;
     font-size: var(--type-body);
     font-weight: var(--weight-medium);
     color: var(--ink-soft);
-    background: var(--tint);
+    background: none;
     border: 0;
-    border-radius: var(--corner-round);
     cursor: pointer;
     transition:
         color var(--speed-fast) var(--ease-out),
-        background-color var(--speed-fast) var(--ease-out),
         scale var(--speed-fast) var(--ease-spring);
 }
 
 .search-pick:hover {
-    color: var(--ink-high);
-    background: var(--tint-strong);
+    color: var(--accent-bright);
 }
 
 .search-pick:focus-visible {
@@ -3982,7 +3968,7 @@ a[aria-selected="true"] > .search-hit-enter {
 }
 
 /* A screen of little height: the page starts closer to the header */
-@media (min-width: 900px) and (max-height: 820px) {
+@media (min-width: 900px) and (max-height: 820px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) and (max-height: 820px) {
     .docs {
         --main-top: 96px;
         --object-top: 68px;
@@ -4037,7 +4023,7 @@ a[aria-selected="true"] > .search-hit-enter {
 
 }
 
-@media (min-width: 900px) and (max-width: 1279px) {
+@media (min-width: 900px) and (max-width: 1279px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
     .docs {
         --side-w: 248px;
     }
@@ -4051,8 +4037,44 @@ a[aria-selected="true"] > .search-hit-enter {
     }
 }
 
+/* A foldable's inner screen holds the course beside the page as well. It is narrower there, the object is small, and the way back
+   stands beside it, so the title is near the top */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+    .docs {
+        --side-w: clamp(196px, 28vw, 240px);
+        --room-gap: 28px;
+        --object-top: 66px;
+        --object: clamp(96px, 15svh, 132px);
+        --read-size: var(--type-body);
+    }
+
+    .docs-object {
+        margin-right: -8px;
+    }
+
+    .docs-room:has(> .docs-object) .docs-main:has(.crumbs) {
+        padding-top: calc(var(--object-top) + 10px);
+    }
+
+    .docs-room:has(> .docs-object) .crumbs {
+        align-content: flex-start;
+        align-items: flex-start;
+        max-width: calc(100% - var(--object));
+        min-height: calc(var(--object) - 14px);
+        margin: 0;
+    }
+
+    .docs-side .search-open kbd {
+        display: none;
+    }
+
+    .docs-side .part-tab {
+        padding: 0 2px;
+    }
+}
+
 /* One column. The course becomes a sheet that rises from the dock */
-@media (max-width: 899px) {
+@media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
     .docs {
         --room-gap: 0px;
         --object-top: 62px;
@@ -4215,9 +4237,6 @@ a[aria-selected="true"] > .search-hit-enter {
         margin: 0 -26px -8px 0;
     }
 
-    .pager-about {
-        min-height: 0;
-    }
 
     .pager[data-turns] .next .pager-dir {
         padding-bottom: 8px;
@@ -4421,7 +4440,7 @@ a[aria-selected="true"] > .search-hit-enter {
 }
 
 /* On a wide screen the directory shows the whole course and the header leads back to it, so no bar floats over the page */
-@media (min-width: 900px) {
+@media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
     .docs[data-shape="start"] {
         padding-bottom: 0;
     }
@@ -4431,13 +4450,13 @@ a[aria-selected="true"] > .search-hit-enter {
     }
 }
 
-@media (max-width: 899px) {
+@media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
     .docs[data-shape="start"] {
         --read-size: var(--type-body);
     }
 }
 
-@media (min-width: 900px) {
+@media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
     .docs[data-shape="start"] .docs-side {
         inset: 0 auto 0 0;
         z-index: 40;
@@ -4517,6 +4536,11 @@ html[data-arrive] .docs-object {
         opacity: 0.3;
         transform: translateX(24px) rotate(5deg) scale(0.94);
     }
+}
+
+/* Opening or closing a foldable turns the course from a sheet into a column and back, which is a new layout and no movement */
+html[data-refold] :is(.docs-side, .side-scrim, .dock) {
+    transition: none;
 }
 
 /* In Still nothing glides: every mark, sheet, fold and page takes its place at once. The body carries the state from before the

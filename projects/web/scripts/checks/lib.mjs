@@ -156,6 +156,8 @@ export const screens = [
     { name: "fold-8-ultra-main", width: 859, height: 800, touch: true, quick: true, dpr: 2.625 },
     { name: "fold-8-ultra-main-sideways", width: 800, height: 859, touch: true, dpr: 2.625 },
     { name: "fold-8-ultra-cover", width: 411, height: 846, touch: true, dpr: 2.625 },
+    { name: "fold-inner-690", width: 690, height: 829, touch: true },
+    { name: "fold-inner-884", width: 884, height: 1104, touch: true },
     { name: "fold-open", width: 704, height: 840, touch: true, quick: true },
     { name: "fold-open-sideways", width: 933, height: 640, touch: true },
     { name: "fold-tall-open", width: 750, height: 750, touch: true },
@@ -199,3 +201,28 @@ export const screens = [
     { name: "upright-1440", width: 1440, height: 2400 },
     { name: "upright-2160", width: 2160, height: 3700 },
 ]
+
+// Foldables held half open and a phone of two screens, which tell the browser where their fold is. The layout check reads every page on
+// them, and nothing a reader needs may lie on the fold. It runs down the screen or across it, and a hinge between two screens is as
+// wide as its mask
+export const foldedScreens = [
+    { name: "folded-two-screens", width: 1114, height: 705, touch: true, fold: { runs: "down", at: 540, mask: 34 } },
+    { name: "folded-book", width: 690, height: 829, touch: true, quick: true, fold: { runs: "down", at: 345, mask: 0 } },
+    { name: "folded-laptop", width: 829, height: 690, touch: true, fold: { runs: "across", at: 345, mask: 0 } },
+]
+
+/** Folds a page's screen, which only the browser's own protocol can. A resize through Playwright flattens it again */
+export async function foldPage(page, { width, height, dpr = 1, fold }) {
+    const session = await page.context().newCDPSession(page)
+    await session.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: dpr,
+        mobile: true,
+        displayFeature: { orientation: fold.runs === "down" ? "vertical" : "horizontal", offset: fold.at, maskLength: fold.mask },
+        devicePosture: { type: fold.mask ? "continuous" : "folded" },
+    })
+}
+
+// Where the docs' course stands beside the page. Everywhere else it is a sheet behind a button. docs.css has the same sizes
+export const courseBesidePage = ({ width, height }) => width >= 900 || (width >= 620 && height >= 600 && width / height >= 0.7)

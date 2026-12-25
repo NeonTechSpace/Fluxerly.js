@@ -275,6 +275,25 @@
     transform: translateX(2px);
 }
 
+/* The channel is empty until something is sent, so the waves on Send set out a few times on their own */
+html:not([data-still]) .fr[data-fresh] .fr-send:not([data-busy], :disabled) .fr-send-waves {
+    animation: fr-send-sets-out 2.6s var(--ease-fluid) 1.2s 5;
+}
+
+@keyframes fr-send-sets-out {
+    0%,
+    60%,
+    100% {
+        transform: none;
+    }
+    22% {
+        transform: translateX(6px);
+    }
+    40% {
+        transform: translateX(-1px);
+    }
+}
+
 .fr-send:disabled:not([data-busy]) {
     opacity: 0.5;
     cursor: default;
@@ -588,7 +607,7 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
     transform: none;
 }
 
-@media (max-width: 899px) {
+@media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
     .fr {
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: none;

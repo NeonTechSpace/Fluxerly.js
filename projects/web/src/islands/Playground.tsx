@@ -2861,16 +2861,14 @@ export default function Playground({
               ? "Booting isolated sandbox runtime"
               : runError
                 ? "Fix code error above to reconnect"
-                : "Export a defineBot config and click Run to chat"
+                : "The bot is not running"
         : !destination.readable
           ? "No channel access"
           : !destination.writable
             ? "Read-only channel"
             : narrowViewport
               ? "Message"
-              : quickMessages[0]
-                ? `Send a message (try ${quickMessages[0]})`
-                : "Send a message"
+              : "Send a message"
 
     const shareButtonText =
         shareStatus === "copied"
@@ -3466,7 +3464,7 @@ export default function Playground({
                             </details>
                         </>
                     ) : (
-                        <p>Try a message or server action to share this session or download its tests</p>
+                        <p>Nothing sent yet</p>
                     )}
                     {replayReport?.failed && (
                         <div role="status" data-failed={replayReport.failed}>

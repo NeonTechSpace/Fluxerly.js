@@ -2,6 +2,10 @@
 title: "Build a Fluxer bot"
 navTitle: "Overview"
 description: "Try a Fluxerly.js (FluxerlyJS) bot without a token, test channel access and download a working project in JavaScript, TypeScript or Effect"
+search:
+    - FluxerlyJS
+    - Fluxerly.js
+    - Fluxerly
 ---
 
 The Playground runs in a browser. Local projects use ES modules and a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements)

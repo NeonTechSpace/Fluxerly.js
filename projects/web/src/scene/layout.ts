@@ -34,7 +34,10 @@ export interface HeroLayout {
     centeredConductor: boolean
 }
 
-export const stackedQuery = "(max-width: 899px), (max-height: 480px), (max-aspect-ratio: 4/5)"
+// Everything but the wide composition: phones, short windows and upright tablets and monitors. The nearly square inner screen of a
+// foldable, from 620 px wide and 600 px tall, stands wide like a desktop. Hero.astro and the hero's controls repeat this query
+export const stackedQuery =
+    "(max-width: 619px), (max-height: 480px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000), (min-width: 900px) and (max-aspect-ratio: 4/5)"
 // Hero.astro's CSS sky has the same media query
 export const centeredConductorQuery = "(max-width: 899px) and (min-height: 481px), (max-aspect-ratio: 4/5) and (min-height: 481px)"
 

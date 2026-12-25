@@ -98,11 +98,11 @@ test("browser count auto-scales above 1 for multi-core SwiftShader and stays 1 w
 })
 
 // Catches: Screen chunking dropping a screen, mixing touch/dpr device kinds or regressing back to 35-screen serial chunks
-test("chunkScreens preserves all 64 screens in balanced device-kind chunks", () => {
-    assert.equal(screens.length, 64)
+test("chunkScreens preserves all 66 screens in balanced device-kind chunks", () => {
+    assert.equal(screens.length, 66)
     const chunks = chunkScreens(screens, 9)
     const flattened = chunks.flat()
-    assert.equal(flattened.length, 64)
+    assert.equal(flattened.length, 66)
     assert.deepEqual(flattened.map((screen) => screen.name).sort(), screens.map((screen) => screen.name).sort())
     for (const chunk of chunks) {
         assert.ok(chunk.length >= 1 && chunk.length <= 9, `unexpected chunk size ${chunk.length}`)
@@ -136,6 +136,7 @@ test("all sweep groups stay registered in parallel with WebGL disabled on non-We
     const stubCtx = {
         quick: false,
         sizes: screens,
+        folded: [],
         builtPages: ["/", "/docs/", "/commands/", "/404.html"],
         covers: () => true,
         report: () => {},
@@ -294,7 +295,7 @@ test("serveSite serves repeated static reads from its in-memory buffer cache and
 })
 
 // Catches: Naive sequential slicing packing all 4K/ultrawide screens into one trailing bucket instead of LPT pixel-area balancing
-test("chunkScreens LPT bin-packing keeps per-group pixel-area skew under 1.8 across all 64 screens", () => {
+test("chunkScreens LPT bin-packing keeps per-group pixel-area skew under 1.8 across all 66 screens", () => {
     const chunks = chunkScreens(screens, 9)
     const areasByKind = new Map()
     for (const chunk of chunks) {
@@ -310,7 +311,7 @@ test("chunkScreens LPT bin-packing keeps per-group pixel-area skew under 1.8 acr
         const skew = Math.max(...areas) / Math.min(...areas)
         assert.ok(skew < 1.8, `pixel-area skew for ${key} was ${skew.toFixed(2)}, expected < 1.8`)
     }
-    assert.ok(checkedGroups >= 2, "expected at least two multi-chunk device-kind groups across 64 screens")
+    assert.ok(checkedGroups >= 2, "expected at least two multi-chunk device-kind groups across 66 screens")
 
     // Synthetic monotonically growing viewports where sequential slicing produces >5x skew
     const synthetic = Array.from({ length: 18 }, (_, index) => ({

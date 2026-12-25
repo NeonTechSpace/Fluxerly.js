@@ -879,13 +879,11 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
     align-items: center;
     gap: 6px;
     min-height: 28px;
-    padding: 0 10px;
+    padding: 0;
     font-size: var(--type-small);
     font-weight: var(--weight-semibold);
     color: var(--pg-alarm);
     white-space: nowrap;
-    background: rgb(226 80 95 / 0.18);
-    border-radius: var(--corner-round);
     cursor: pointer;
 }
 
@@ -1800,7 +1798,8 @@ button.pg-stop:hover .pg-stop-text {
     font-variant-numeric: tabular-nums;
     color: var(--color-ink);
     background: rgb(160 190 255 / 0.14);
-    border-radius: var(--corner-round);
+    border-radius: var(--corner-medium);
+    corner-shape: squircle;
     cursor: pointer;
     transition: background-color var(--speed-fast) var(--ease-out);
 }
@@ -2831,7 +2830,7 @@ button.pg-stop:hover .pg-stop-text {
 }
 
 /* An upright screen: the code above, what it does below it, the inspector beside the channel where there is room */
-@media (min-width: 700px) and (min-height: 960px) and (max-aspect-ratio: 799/1000) {
+@media (min-width: 700px) and (min-height: 960px) and (max-aspect-ratio: 799/1000), (min-width: 620px) and (max-width: 899px) and (min-height: 780px) and (max-aspect-ratio: 9/10) {
     .pg {
         --pg-screen: calc(min(100svh, 2700px) / var(--page-zoom, 1) - var(--pg-top, 76px));
     }
@@ -2889,7 +2888,7 @@ button.pg-stop:hover .pg-stop-text {
 }
 
 /* One view at a time */
-@media (max-width: 699px), (max-width: 1080px) and (max-height: 959px), (max-width: 1080px) and (min-aspect-ratio: 7991/10000) {
+@media (max-width: 619px), (max-width: 1080px) and (max-height: 559px), (max-width: 739px) and (max-height: 779px), (max-width: 739px) and (min-aspect-ratio: 9001/10000) {
     /* A phone's own screen, whatever the browser's bars do, so nothing jumps while they come and go */
     .pg {
         --pg-screen: calc(min(100svh, 1000px) - var(--pg-top, 58px));
@@ -3134,6 +3133,98 @@ button.pg-stop:hover .pg-stop-text {
 
     .pg-quick-bar {
         padding: 0;
+    }
+}
+
+/* A foldable's inner screen shows two views, so the bar over them is one row. The site's header above says where this is */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+    .pg-head {
+        display: flex;
+        gap: 4px 8px;
+        min-height: 58px;
+        padding-bottom: 2px;
+    }
+
+    .pg-head .page-title {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .pg-actions {
+        display: flex;
+    }
+
+    .pg-status-pill {
+        order: -1;
+        margin: 0 6px 0 0;
+    }
+
+    .pg-library {
+        margin: 0;
+    }
+
+    .pg-library-btn {
+        width: auto;
+        min-width: 210px;
+    }
+}
+
+/* Under the code the channel is wide and low, so what its Events button opens has two columns and stays on the screen */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 780px) and (max-aspect-ratio: 9/10), (min-width: 620px) and (min-height: 600px) and (vertical-viewport-segments: 2) {
+    .pg-events-panel:not([hidden]) {
+        display: block;
+        columns: 2;
+        column-gap: 12px;
+        width: 510px;
+    }
+
+    .pg-events-panel > button {
+        width: 100%;
+        break-inside: avoid;
+    }
+
+    .pg-events-name {
+        break-after: avoid;
+    }
+
+    /* What goes wrong stands apart from what happens */
+    .pg-events-panel > .pg-events-name:last-of-type {
+        padding-top: 4px;
+        break-before: column;
+    }
+}
+
+/* A fold between the left and the right half: the code on one and what it does on the other. The fold is where they part, so there is
+   nothing to pull */
+@media (min-width: 620px) and (min-height: 560px) and (horizontal-viewport-segments: 2) {
+    .pg .pg-split:not([data-layout="single"], [data-layout="tri"]) {
+        grid-template-rows: minmax(0, 1fr) !important;
+        grid-template-columns: calc(var(--fold-left) - var(--pg-pad) - 6px) calc(var(--fold-right) - var(--fold-left) + 12px) minmax(0, 1fr) !important;
+    }
+
+    .pg-events-panel:not([hidden]) {
+        display: grid;
+        width: 290px;
+    }
+
+    .pg-split-handle {
+        visibility: hidden;
+    }
+}
+
+/* A fold across a phone that stands like a laptop: the code upright in the upper half, and the channel with its commands and its line
+   to type into flat in the lower one. The last 48 px of the screen are the row under both */
+@media (min-width: 620px) and (min-height: 600px) and (vertical-viewport-segments: 2) {
+    .pg .pg-split:not([data-layout="single"], [data-layout="tri"]) {
+        grid-template-rows: minmax(0, 1fr) calc(var(--fold-bottom) - var(--fold-top) + 10px) calc(100svh - var(--fold-bottom) - 53px) !important;
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+
+    .pg-split-handle {
+        visibility: hidden;
     }
 }
 

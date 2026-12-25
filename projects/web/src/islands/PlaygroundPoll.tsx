@@ -21,15 +21,11 @@ export function PlaygroundPoll({ poll, persona, disabled, onVote }: PollProps) {
           : poll.dm !== (persona === "dm")
             ? poll.dm ? "Switch to DM to vote" : "Choose a community persona to vote"
             : undefined
-    const hint = multiple ? "Choose one or more" : selected.length ? "Pick another to switch" : "Choose one"
 
     return (
         <div className="pg-poll" role="group" aria-label={question.text}>
             <strong>{question.text}</strong>
-            <span className="pg-poll-note">
-                {notice ?? hint}
-                {!notice && selected.length > 0 && " · Tap again to undo"}
-            </span>
+            {notice && <span className="pg-poll-note">{notice}</span>}
             {answers.map(({ answer_id: id, poll_media: { text, emoji } }) => {
                 const active = selected.includes(id)
                 const count = counts && (counts.find((entry) => entry.id === id)?.count ?? 0)

@@ -43,7 +43,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
     {
         !plain && (
             <nav class="features" aria-label="Features">
-                <span class="features-label">Features</span>
                 <div class="features-links">
                     {footerFeatures.map((feature) => (
                         <a href={`/${feature.slug}/`}>{feature.label}</a>
@@ -96,15 +95,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         border-top: 1px solid rgb(160 190 255 / 0.1);
     }
 
-    .features-label {
-        font-size: var(--type-small);
-        font-weight: var(--weight-semibold);
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--color-cyan);
-        padding-right: 18px;
-        border-right: 1px solid rgb(160 190 255 / 0.18);
-    }
 
     .features-links {
         display: flex;
@@ -214,10 +204,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
             gap: 6px;
         }
 
-        .features-label {
-            padding-right: 0;
-            border-right: 0;
-        }
     }
 
     @media (max-width: 899px), (any-pointer: coarse) {

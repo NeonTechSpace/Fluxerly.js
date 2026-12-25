@@ -12,7 +12,7 @@ import {
     wideInspectorSplitStorageKey,
     wideSplitStorageKey,
 } from "../../../src/lib/playground-layout.ts"
-import { experienceKey, launchBrowser, screens, serveSite, tourKey } from "../lib.mjs"
+import { experienceKey, foldedScreens, launchBrowser, screens, serveSite, tourKey } from "../lib.mjs"
 import { checkCompleteBots, checkPlaygroundTour, checkRuntimeRetry } from "./playground-bots.mjs"
 
 // Every check part, longest first, so the long ones start first instead of finishing alone at the end. A misspelled name
@@ -378,7 +378,7 @@ export function registerPlaygroundPart(ctx) {
 
     const firstPaint = async (width, height, pref, panes, split) => {
         // An upright screen has the code above, so its share is a height, and only a single view hides the choice of layouts
-        const tall = width >= 700 && height >= 960 && width / height < 0.8
+        const tall = (width >= 700 && height >= 960 && width / height < 0.8) || (width >= 620 && width <= 899 && height >= 780 && width / height <= 0.9)
         const along = tall && panes > 1 ? 3 : 2
         const where = `first paint ${width}x${height} preference ${pref} /playground/`
         const noJs = pref === "no-js"
@@ -431,7 +431,7 @@ export function registerPlaygroundPart(ctx) {
             await settle(page)
             const after = await snapshot(page)
             if (!after.ready || after.overflow || after.handles !== panes - 1 || await page.locator(".pg-tri-preview").count() ||
-                after.pressed !== (width > 1080 || tall ? String(panes) : undefined) ||
+                after.pressed !== (width > 1080 || tall || (width >= 740 && height >= 560) ? String(panes) : undefined) ||
                 JSON.stringify(before.colors) !== JSON.stringify(after.colors))
                 report(`Wrong layout after hydration: ${JSON.stringify(after)}`, where)
             for (const [label, box] of Object.entries(before.boxes)) {
@@ -1273,6 +1273,9 @@ export function registerPlaygroundPart(ctx) {
                 () => firstPaint(1920, 1080, "3", 3, 34),
                 () => firstPaint(390, 844, "2", 1, 100),
                 () => firstPaint(820, 1180, "3", 2, 62),
+                // A foldable's inner screen, held upright and turned
+                () => firstPaint(690, 829, "2", 2, 62),
+                () => firstPaint(829, 690, "2", 2, 62),
                 () => firstPaint(1200, 1800, "3", 3, 62),
                 () => firstPaint(1200, 1800, "1", 1, 100),
                 () => firstPaint(1440, 900, "blocked", 2, 54),
@@ -1290,7 +1293,8 @@ export function createSweepRuntime({ quick, only, changed, base }) {
     // SCREENS=phone-390,laptop-1440 looks at only those, for a problem that a full run found there
     const named = process.env.SCREENS?.split(",")
     const sizes = screens.filter((screen) => (named ? named.includes(screen.name) : !quick || screen.quick))
-    if (sizes.length === 0) throw new Error(`No screen is named ${process.env.SCREENS}`)
+    const folded = foldedScreens.filter((screen) => (named ? named.includes(screen.name) : !quick || screen.quick))
+    if (sizes.length === 0 && folded.length === 0) throw new Error(`No screen is named ${process.env.SCREENS}`)
     // Every built page, and the missing page's own file
     const builtPages = [
         ...globSync("**/index.html", { cwd: resolve("dist") }).map((file) => {
@@ -1504,6 +1508,7 @@ export function createSweepRuntime({ quick, only, changed, base }) {
     const runtime = {
         quick,
         sizes,
+        folded,
         builtPages,
         covers,
         report,

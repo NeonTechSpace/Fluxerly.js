@@ -20,8 +20,8 @@ const summary = summaryOf(history, view.total, view.word)
 ---
 
 <section class="maker" id="why" aria-labelledby="why-title" data-accent="gold">
-    <div class="page-grid">
-        <div class="note" data-rise>
+    <div class="page-grid" data-halves>
+        <div class="note" data-half="left" data-rise>
             <h2 class="section-title" id="why-title"><span class="station" data-station="why" aria-hidden="true"></span>Why <span class="hi">Fluxerly</span> <span class="keep">Was Built</span></h2>
             <p class="lead">I build software both as my job and for the love of it. I had wanted to make my own bot SDK for a while, and at some point I stopped playing with the thought and started doing it</p>
             <p class="lead">
@@ -55,7 +55,7 @@ const summary = summaryOf(history, view.total, view.word)
         <!-- The mark of it all, between the why and how far it has come -->
         <Companion toy class="keepsake" name="star-drop" alt="A glass water drop holding a star above two waves, the Fluxerly mark" size={150} small="108px" />
 
-        <figure class="downloads glass" data-rise data-downloads data-points={JSON.stringify(view.readings)}>
+        <figure class="downloads glass" data-half="right" data-rise data-downloads data-points={JSON.stringify(view.readings)}>
             <figcaption>
                 <span class="total"><span class="count" data-total>{view.total}</span> <span data-total-word>{view.word}</span></span>
                 <span class="caption">
@@ -743,7 +743,7 @@ const summary = summaryOf(history, view.total, view.word)
     }
 
     /* On a phone the note comes first with the mark beside its heading, the downloads under it */
-    @media (max-width: 899px) {
+    @media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
         .note,
         .downloads {
             grid-column: 1 / -1;

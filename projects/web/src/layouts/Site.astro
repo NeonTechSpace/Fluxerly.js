@@ -71,8 +71,10 @@ const { title = homeTitle, description = homeDescription, noindex, graph, plainF
         </main>
         <SiteFooter plain={plainFooter} />
         <script>
+            import { keepPlace } from "../lib/keep-place"
             import { startActs, whenSettled } from "../lib/motion/acts"
             whenSettled(() => startActs())
+            keepPlace()
         </script>
     </body>
 </html>

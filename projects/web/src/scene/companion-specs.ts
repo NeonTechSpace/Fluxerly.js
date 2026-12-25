@@ -39,6 +39,8 @@ const ribbon = (layout: HeroLayout, x: number) => {
 const gap = (layout: HeroLayout, t: number) => between(layout.text.right, layout.conductor.left, t)
 const gapWider = (layout: HeroLayout, share: number) => layout.conductor.left - layout.text.right > layout.height * share
 const beyond = (layout: HeroLayout, t: number) => between(layout.conductor.left + layout.conductor.width, layout.width, t)
+// A foldable's inner screen leaves only a sliver there, which would cut an icon at the edge of the screen
+const beyondHolds = (layout: HeroLayout, share: number) => layout.width - layout.conductor.left - layout.conductor.width > layout.height * share
 
 export const specs: Spec[] = [
     {
@@ -47,8 +49,8 @@ export const specs: Spec[] = [
         depth: "near",
         size: 0.15,
         place: (l) => [between(l.text.left, l.text.right, 0.69), l.height * 0.172],
-        // Above the wordmark or clear beside it
-        fits: (l) => l.title.top > l.height * 0.25 + 12 || between(l.text.left, l.text.right, 0.69) - l.height * 0.075 > l.title.right + 12,
+        // Above the wordmark or clear beside it, where the sky is high enough for the line under it as well
+        fits: (l) => l.title.top > l.height * 0.25 + 12 || (between(l.text.left, l.text.right, 0.69) - l.height * 0.075 > l.title.right + 12 && between(l.text.left, l.text.right, 0.69) + l.height * 0.075 < l.conductor.left && l.horizon > l.height * 0.55),
         path: [32, 15, 38, 27],
         bob: [6, 7.2],
         tilt: [-12, 3.5, 13],
@@ -97,7 +99,8 @@ export const specs: Spec[] = [
         depth: "mid",
         size: 0.08,
         place: (l) => [gap(l, 0.78), l.horizon - l.height * 0.06],
-        fits: (l) => gapWider(l, 0.16),
+        // Where the npm row on the water doesn't reach under it
+        fits: (l) => l.width >= 900 && gapWider(l, 0.16),
         path: [18, 4, 47, 29],
         bob: [4, 6.8],
         tilt: [5, 2.5, 12],
@@ -109,6 +112,7 @@ export const specs: Spec[] = [
         depth: "near",
         size: 0.135,
         place: (l) => [beyond(l, 0.52), l.height * 0.235],
+        fits: (l) => beyondHolds(l, 0.11),
         path: [22, 17, 44, 31],
         bob: [7, 6.4],
         tilt: [8, 4, 11],
@@ -120,6 +124,7 @@ export const specs: Spec[] = [
         depth: "mid",
         size: 0.095,
         place: (l) => [beyond(l, 0.6), l.horizon - l.height * 0.05],
+        fits: (l) => beyondHolds(l, 0.11),
         path: [13, 4, 52, 36],
         bob: [4, 7.6],
         tilt: [0, 3, 8.7],

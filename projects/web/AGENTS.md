@@ -46,6 +46,7 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 
 - Titles, headings, nav and buttons are in Title Case, from `src/lib/title-case.ts`. Sentences are not
 - No line that describes the page, the demo or the example itself, repeats the heading, button, code or picture beside it, or tells an internal detail. A line stays when a reader would get stuck, lose data or misread the result without it. The same goes for the guides
+- No small label above a title, and no sentence under one that sums the page up. A choice, tab or filter is a word with a line under the chosen one, and a state is plain text with a dot. Fully round is for switches, avatars, dots, round icon buttons and the painted objects, and for the hero's glass buttons
 - One main button per view
 - Touch targets are 44 px. Use a clear layer around a control where it can't grow
 - One icon library, Phosphor. The painted icons are art with a meaning, placed where the meaning fits
@@ -53,6 +54,13 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 - Avoid hard numbers that drift, such as test totals
 - A failure tells the reader in plain words and logs the real reason. Nothing fails silently
 - Every screen in `scripts/checks/lib.mjs` must work, portrait and landscape, phones to ultrawide
+
+## Foldables
+
+- The nearly square inner screen of a foldable, from 620 px wide and 600 px tall, stands wide like a desktop: the lake, two columns, the docs' course at the side and the Playground's two views. One query names it, `(min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10)`, and `stackedQuery` in [layout.ts](/projects/web/src/scene/layout.ts), the queries in [playground-layout.ts](/projects/web/src/lib/playground-layout.ts) and [docs-sheet.js](/projects/web/src/lib/docs-sheet.js) follow it
+- Where the browser reports a fold, nothing a reader needs lies on it. A section puts `data-halves` on its grid and `data-half="left"` or `data-half="right"` on its parts, and [folds.css](/projects/web/src/styles/folds.css) does the rest. A phone that stands like a laptop has the fold as the lake's surface and everything to press below it
+- Opening or closing the phone keeps the reader's place ([keep-place.ts](/projects/web/src/lib/keep-place.ts)) and whatever was typed
+- A fold is emulated with `foldPage` in [lib.mjs](/projects/web/scripts/checks/lib.mjs), and a resize or screenshot through Playwright flattens it again. The `layout` check reads every page on the screens in `foldedScreens`
 
 ## Before finishing
 

@@ -7,7 +7,7 @@ This guide covers the website, SDK documentation authoring, local checks, publis
 Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) before adding prose
 
 - Edit caller-visible member behavior in public SDK source comments
-- Edit handwritten guides in `projects/web/content/guides/`. The [meta.json](/projects/web/content/guides/meta.json) file owns sidebar groups and order, while each guide's Markdown front matter owns `title` (page heading), short `navTitle` (sidebar label), `description` and optional `search` keywords. Docs search reads `navTitle` and `search` words alongside `title`, so `search` needs no copy of `navTitle`
+- Edit handwritten guides in `projects/web/content/guides/`. The [meta.json](/projects/web/content/guides/meta.json) file owns sidebar groups and order, while each guide's Markdown front matter owns `title` (page heading), short `navTitle` (sidebar label), `description` (for search results and link previews, the page doesn't show it) and optional `search` keywords. Docs search reads `navTitle` and `search` words alongside `title`, so `search` needs no copy of `navTitle`
 - Edit the site under `projects/web/src/`, with shared values at the top of `src/styles/global.css`
 - Author release fragments through Changesets, which owns the SDK changelog that the site renders at `/docs/changelog/`
 - Edit the generated error and log codes page through its entries in `projects/sdk/src/internal/code-catalogue.ts`. Logging an uncatalogued code fails the SDK type check
@@ -15,7 +15,7 @@ Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) 
 
 ### Adding a guide
 
-1. Create `projects/web/content/guides/<slug>.md` with front matter (`title`, short `navTitle`, `description` and optional `search` keywords). The description also shows under the title. Set `showDescription: false` when it only says what the page is
+1. Create `projects/web/content/guides/<slug>.md` with front matter (`title`, short `navTitle`, `description` and optional `search` keywords). The description is for search results, link previews and file lists. The page doesn't show it, so its first paragraph starts with what the reader needs
 2. Add `<slug>` to its group in [meta.json](/projects/web/content/guides/meta.json), and add it to `GuideSlug` in [links.ts](/projects/web/src/lib/links.ts) when Astro pages link to it through `guide()`
 3. Run `pnpm --filter fluxerly-docs check:ui --changed` from [projects/](/projects/) to verify rendering, search and links
 

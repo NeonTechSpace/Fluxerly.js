@@ -1,11 +1,12 @@
 // Shared storage keys, viewport breakpoints and clamped preference parsers for the Playground pane layout
 export type PanePref = "1" | "2" | "3"
 
-// An upright tablet or monitor: The code stands above what it does, across the whole width
-export const tallQuery = "(min-width: 700px) and (min-height: 960px) and (max-aspect-ratio: 799/1000)"
-// A phone, or a tablet with no room for two views: One view at a time. Exactly the screens up to 1080 px that aren't tall
+// An upright tablet or monitor, or a foldable held upright: The code stands above what it does, across the whole width
+export const tallQuery =
+    "(min-width: 700px) and (min-height: 960px) and (max-aspect-ratio: 799/1000), (min-width: 620px) and (max-width: 899px) and (min-height: 780px) and (max-aspect-ratio: 9/10)"
+// A phone, or a window with no room for two views: One view at a time. A foldable's inner screen has the room, from 740 px side by side
 export const narrowViewportQuery =
-    "(max-width: 699px), (max-width: 1080px) and (max-height: 959px), (max-width: 1080px) and (min-aspect-ratio: 7991/10000)"
+    "(max-width: 619px), (max-width: 1080px) and (max-height: 559px), (max-width: 739px) and (max-height: 779px), (max-width: 739px) and (min-aspect-ratio: 9001/10000)"
 // Room for the inspector beside the channel, side by side with the code or below it. playground.css repeats these three
 export const wideTriPaneQuery =
     "(min-width: 1600px) and (min-aspect-ratio: 7991/10000), (min-width: 1000px) and (min-height: 1200px) and (max-aspect-ratio: 799/1000)"

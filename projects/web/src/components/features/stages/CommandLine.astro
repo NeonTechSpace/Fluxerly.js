@@ -241,33 +241,33 @@ const first = readLine(offered[0])
     .offers {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 4px 30px;
     }
 
     .offer {
         min-height: 48px;
-        padding: 10px 20px;
+        padding: 10px 0;
         overflow-wrap: anywhere;
         font-family: var(--font-mono);
         font-size: var(--type-small);
         text-align: left;
-        color: var(--color-ink-soft);
+        color: var(--color-muted);
         cursor: pointer;
-        background: rgb(160 190 255 / 0.1);
+        background: linear-gradient(var(--under, rgb(160 190 255 / 0.24)) 0 0) 50% calc(100% - 7px) / 100% 2px no-repeat;
         border: 0;
-        border-radius: var(--corner-round);
-        transition:
-            background-color var(--speed-fast) var(--ease-out),
-            color var(--speed-fast) var(--ease-out);
+        transition: color var(--speed-fast) var(--ease-out);
     }
 
     .offer:hover {
-        background: rgb(160 190 255 / 0.18);
+        --under: rgb(160 190 255 / 0.6);
+
+        color: var(--color-ink);
     }
 
     .offer[aria-pressed="true"] {
-        color: var(--color-night);
-        background: var(--color-cyan);
+        --under: var(--color-cyan);
+
+        color: var(--color-ink);
     }
 
     /* Without script the first example stands alone, with its parts and its reply */
@@ -281,7 +281,7 @@ const first = readLine(offered[0])
         transition: none;
     }
 
-    @media (min-width: 900px) {
+    @media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         .line {
             grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
             column-gap: clamp(28px, calc(5 * var(--w)), 96px);

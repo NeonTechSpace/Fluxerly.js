@@ -22,7 +22,7 @@ import { completeDescription, docsPageTitle, openingParagraphs } from "../lib/do
 import PaintedObject from "../components/docs/PaintedObject.astro"
 import { docsIcons, iconSrc, type IconName } from "../lib/art"
 import { aliasKey } from "../lib/docs-search"
-import { docsCourse, guideDescription, guideGroup, type NavItem, type TocItem } from "../lib/docs-nav"
+import { docsCourse, guideGroup, type NavItem, type TocItem } from "../lib/docs-nav"
 import { docsLight, docsObject } from "../lib/docs-openings"
 import { docsTitleQualifier } from "../lib/docs-titles"
 import { endpoints } from "../lib/endpoints"
@@ -95,7 +95,6 @@ const indexIcon = docsIcons[slug] ?? (section === "reference" ? docsIcons.api : 
 // A guide ends in the next one as a large turn of the page. The reference is looked up rather than read through, so there
 // the two neighbors stay small
 const turns = section === "guides"
-const nextAbout = turns && next ? await guideDescription(next.href) : undefined
 // A long title takes a smaller step, so it stays at two or three lines
 const titleStep = title.length > 38 ? "long" : title.length > 24 ? "medium" : undefined
 // Long enough that finding an entry takes reading, so it gets a filter
@@ -749,7 +748,6 @@ const graph =
                                     <span class="pager-dir">Next</span>
                                     <span class="pager-title">{next.title}</span>
                                 </a>
-                                {nextAbout && <p class="pager-about">{nextAbout}</p>}
                                 {turns && <PaintedObject class="pager-object" name={docsObject(next.href) ?? "star-drop"} />}
                             </div>
                         )}
@@ -763,7 +761,9 @@ const graph =
         <script>
             import "../lib/docs-client"
             import "../lib/docs-peek"
+            import { keepPlace } from "../lib/keep-place"
             import { startActs, whenSettled } from "../lib/motion/acts"
+            keepPlace()
             // Only the start page has an act
             if (document.querySelector("[data-act]")) whenSettled(() => startActs())
         </script>

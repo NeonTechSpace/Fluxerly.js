@@ -193,17 +193,14 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 }
 
 .step .path[data-kind="set"] {
-    gap: 10px;
+    gap: 8px 1.6em;
 }
 
 .step .path[data-kind="set"] li {
-    padding: 0.45em 0.9em;
     font-family: var(--font-mono);
     font-size: clamp(17px, min(calc(1.6 * var(--w)), calc(3.2 * var(--h))), 27px);
     letter-spacing: 0;
     color: var(--color-ink);
-    background: rgb(160 190 255 / 0.1);
-    border-radius: var(--corner-round);
 }
 
 .step .path[data-kind="set"] li::after {
@@ -549,6 +546,46 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
     .step[data-layout="fiber"] .words {
         grid-column: 3;
         grid-row: 1;
+    }
+}
+
+/* A foldable's inner screen: a step's name on the left and its words beside it, over the code, which keeps the whole width */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+    .step .words {
+        display: grid;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        column-gap: 28px;
+    }
+
+    .step .passages {
+        grid-row: 1 / span 3;
+        grid-column: 2;
+    }
+
+    .step .passages > :first-child {
+        margin-top: 0;
+    }
+
+    /* A long one turns onto a second line here, and its arrow stays with the last word */
+    .step .deeper {
+        display: inline-block;
+        justify-self: start;
+        align-self: start;
+        padding-block: 8px;
+        text-wrap: balance;
+    }
+
+    .step .deeper svg {
+        display: inline;
+        margin-left: 4px;
+        vertical-align: -3px;
+    }
+
+    .step .keeps {
+        --keep: 150px;
+
+        grid-column: 1;
     }
 }
 

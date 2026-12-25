@@ -30,7 +30,7 @@ const links = Astro.slots.has("links") ? await Astro.slots.render("links") : und
     graph={featurePageGraph({ title: page.title, description: page.seoDescription, path: `/${page.slug}/` })}
 >
     <Sea stops={Object.entries(stops).map(([id, label]) => ({ id, label }))}>
-        <Opening {slug} summary={page.summary} accent={page.accent} alt={companionAlt} cue={{ href: `#${cue}`, label: stops[cue]! }} {links}>
+        <Opening {slug} accent={page.accent} alt={companionAlt} cue={{ href: `#${cue}`, label: stops[cue]! }} {links}>
             <slot name="title" />
         </Opening>
         <slot />

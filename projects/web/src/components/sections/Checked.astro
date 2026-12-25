@@ -138,7 +138,8 @@ const items: Item[] = [
     }
 
 
-    @media (max-width: 599px) {
+    /* The object beside the title and the words under both, on a phone and wherever a foldable leaves the list as narrow */
+    @media (max-width: 599px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10), (max-width: 1000px) and (horizontal-viewport-segments: 2) {
         .item {
             display: grid;
             grid-template-columns: minmax(0, 1fr) 84px;

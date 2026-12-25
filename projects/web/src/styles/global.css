@@ -1,6 +1,7 @@
 @import "@fontsource-variable/outfit";
 @import "./immersion.css";
 @import "./scenes.css";
+@import "./folds.css";
 
 /* Compact preflight reset in a low-priority layer so every unlayered component and docs rule overrides it cleanly */
 @layer base {
@@ -315,6 +316,26 @@
     }
 }
 
+/* A foldable held half open, or a phone of two screens, tells the browser where its fold is. Nothing a reader needs lies on it.
+   These name its two edges and the room from its middle to where words may start. Everything that uses them stands in a query for
+   the fold, so no other screen ever sees them. The sections' halves are in folds.css, and the hero, the docs and the Playground
+   place their own */
+@media (horizontal-viewport-segments: 2) {
+    :root {
+        --fold-left: env(viewport-segment-right 0 0, 50vw);
+        --fold-right: env(viewport-segment-left 1 0, 50vw);
+        --fold-clear: calc((var(--fold-right) - var(--fold-left)) / 2 + 14px);
+    }
+}
+
+/* The same for a fold that lies across, on a phone that stands on the table like a laptop */
+@media (vertical-viewport-segments: 2) {
+    :root {
+        --fold-top: env(viewport-segment-bottom 0 0, 50vh);
+        --fold-bottom: env(viewport-segment-top 0 1, 50vh);
+    }
+}
+
 /* Wide screens without operating system scaling get the page scaled up as a whole, so the type stays
    readable without browser zoom. Checked in Chromium, the only target until the site is ready */
 :root {
@@ -326,7 +347,7 @@
 /* Wide Motion screens with scroll-timeline support frame a calm overhead drowned-ocean band above Your First Reply.
    Still mode and stacked layouts keep 0px */
 @supports (animation-timeline: scroll()) {
-    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
         html:not([data-still]) {
             --drowned-band: clamp(
                 calc(260px / var(--page-zoom, 1)),
@@ -336,7 +357,7 @@
         }
     }
 
-    @media (min-width: 900px) and (min-height: 481px) and (max-height: 980px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (max-height: 980px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) and (max-height: 980px) {
         html:not([data-still]) {
             --drowned-band: clamp(
                 calc(180px / var(--page-zoom, 1)),
@@ -346,7 +367,7 @@
         }
     }
 
-    @media (min-width: 900px) and (min-height: 481px) and (max-height: 780px) and (min-aspect-ratio: 4/5) {
+    @media (min-width: 900px) and (min-height: 481px) and (max-height: 780px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) and (max-height: 780px) {
         html:not([data-still]) {
             --drowned-band: clamp(
                 calc(116px / var(--page-zoom, 1)),
@@ -660,7 +681,7 @@ section[data-accent="violet"] {
     --companion-cap: max(150px, 24vh);
 }
 
-@media (max-width: 899px) {
+@media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
     :root {
         --companion-cap: min(160px, 34vw);
     }
@@ -699,6 +720,25 @@ section[data-accent="violet"] {
         grid-column: 2;
         grid-row: 1;
         margin: 0;
+    }
+}
+
+/* A foldable's inner screen has the width for both, side by side, with a third of it for the heading that stays in view */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+    :root {
+        --type-display: clamp(27px, 4.1vw, 34px);
+    }
+
+    .split > .body {
+        grid-column: 5 / -1;
+    }
+
+    .split[data-side="right"] > .body {
+        grid-column: 1 / span 8;
+    }
+
+    .split > .intro > .keepsake {
+        margin-top: 24px;
     }
 }
 
@@ -1172,8 +1212,26 @@ section[id] {
     white-space: nowrap;
 }
 
-/* On a phone a long command breaks onto a second line instead of being cut off */
-@media (max-width: 599px) {
+/* Code that shares a foldable's inner screen with something beside it has a phone's width, and gets the same */
+@media (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
+    [data-half] .code {
+        --code-pad: 14px;
+    }
+
+    [data-half] .code .ln {
+        --hang: calc(var(--indent) / 2 + 2ch);
+    }
+
+    [data-half] .code .ln-in {
+        display: inline-block;
+        width: calc(var(--indent) / 2);
+        overflow: hidden;
+        vertical-align: bottom;
+    }
+}
+
+/* On a phone a long command breaks onto a second line instead of being cut off, and so it does beside something else on a foldable */
+@media (max-width: 599px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10), (horizontal-viewport-segments: 2) {
     .cmd-chip code {
         white-space: normal;
         overflow-wrap: break-word;

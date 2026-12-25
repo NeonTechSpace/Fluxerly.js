@@ -2,7 +2,6 @@
 title: Glossary
 navTitle: Glossary
 description: Short definitions of the terms used across the guides, each with a link to the guide or reference page that covers it
-showDescription: false
 search:
     - guild
     - community

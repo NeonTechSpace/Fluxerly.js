@@ -373,7 +373,7 @@ const capabilityCards: readonly {
                 <Icon class="opening-object" name="testing-flask" shown={360} small="60vw" fetchpriority="low" />
                 <div class="opening-words">
                     <p>
-                        The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
+                        The Playground runs real Fluxerly.js handlers in a simulated community
                     </p>
                 </div>
             </header>
@@ -734,7 +734,7 @@ const capabilityCards: readonly {
         letter-spacing: var(--tracking-tight);
     }
 
-    @media (max-width: 899px) {
+    @media (max-width: 619px), (max-width: 899px) and (max-height: 599px), (max-width: 899px) and (max-aspect-ratio: 6999/10000) {
         .guide-opening {
             grid-template-columns: minmax(0, 1fr);
         }
@@ -758,7 +758,9 @@ const capabilityCards: readonly {
         .opening-words {
             grid-row: 3;
         }
+    }
 
+    @media (max-width: 899px) {
         .steps {
             grid-template-columns: minmax(0, 1fr);
             gap: 48px;
@@ -780,6 +782,29 @@ const capabilityCards: readonly {
 
         .steps article:nth-child(3) {
             margin-left: 24%;
+        }
+    }
+
+    /* Around a fold: the title and what it says on the left half with the flask across from them, and as many bots and steps to each side */
+    @media (min-width: 620px) and (horizontal-viewport-segments: 2) {
+        .guide-opening,
+        .shelf,
+        .steps {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: calc(2 * var(--fold-clear));
+        }
+
+        .guide-opening .scene-title {
+            grid-column: 1;
+        }
+
+        .playground-guide h3 {
+            max-width: calc(50% - var(--fold-clear));
+        }
+
+        .steps article:nth-child(n) {
+            grid-template-columns: minmax(0, 1fr);
+            margin: 0;
         }
     }
 </style>

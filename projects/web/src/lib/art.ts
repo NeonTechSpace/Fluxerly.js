@@ -81,12 +81,14 @@ export const bowAvifSrcset: string = mascotWidths.map((width) => `${mascotArt.bo
 // instead of the largest: the room between the eye line (42% up to 700px tall, 33% up to 860px, 38% between 861 and
 // 939px, and 41.5% from 940px tall) and the 84px header clearance, divided by eyeLine * artRatio (0.831), never wider
 // than four of the twelve columns. Page zoom on wide screens is folded into both the pixel offsets and height breaks.
+// A foldable's inner screen has the eye line at 40% and gives the conductor two fifths of the width.
 // Stacked portrait and sideways-phone rules come first so upright screens never fall into the desktop branches.
 // The same list goes on the preload in Site.astro
 export const mascotSizes = [
     "(max-height: 480px) min(34vw, calc(69.7vh - 56px))",
     "(max-width: 340px) and (max-height: 600px) min(40vw, 16vh)",
     "(max-width: 359px) and (max-height: 700px) min(46vw, 19vh)",
+    "(min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) min(40vw, calc(48.1vh - 101px))",
     "(max-width: 899px) and (max-height: 700px) min(52vw, 22vh)",
     "(max-aspect-ratio: 4/5) min(52vw, 27vh)",
     "(min-width: 3200px) and (max-height: 1050px) min(calc(33.3vw - 72px), calc(50.5vh - 152px))",

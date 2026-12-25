@@ -756,7 +756,8 @@ const inPlayground = current === "/playground"
 
     /* A phone keeps one row. Discover shows its compass, GitHub its mark, and the words stay as the controls' names.
        Every control is at least 44 px tall for a finger */
-    @media (max-width: 640px) {
+    /* So does a half open foldable as narrow as this on each side of its fold, where the words would run across it */
+    @media (max-width: 640px), (max-width: 739px) and (horizontal-viewport-segments: 2) {
         .site-header {
             height: 58px;
             gap: 8px;

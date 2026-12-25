@@ -446,7 +446,11 @@ export function registerHomeParts(ctx) {
     part("scroll", ["/", "/commands/"], async (pages) => {
         // Scrolling a whole page in motion is slow, and icons pass the words the same way on neighboring sizes, so a spread will do.
         // Group wide screens by (touch, dpr) into balanced chunks so one context serves each chunk per route instead of reopening 24+ contexts
-        const wide = sizes.filter((screen) => screen.width >= 900).filter((screen, index) => quick || index % 3 === 0)
+        // A foldable's inner screen has the wide hero and two columns as well
+        const wide = [
+            ...sizes.filter((screen) => screen.width >= 900).filter((screen, index) => quick || index % 3 === 0),
+            ...sizes.filter((screen) => screen.name === "fold-inner-690"),
+        ]
         const chunks = chunkScreens(wide, 5)
         const jobs = chunks
             .flatMap((chunk) =>
@@ -511,7 +515,7 @@ export function registerHomeParts(ctx) {
                         // On wide Home screens, verify faded Hero controls drop out of hit-testing and focus while keeping h1 accessible
                         if (
                             document.querySelector("[data-hero]") &&
-                            window.matchMedia("(min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5)")
+                            window.matchMedia("(min-width: 900px) and (min-height: 481px) and (min-aspect-ratio: 4/5), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10)")
                                 .matches &&
                             CSS.supports("animation-timeline", "scroll()")
                         ) {
