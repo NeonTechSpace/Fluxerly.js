@@ -3631,7 +3631,7 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
     try {
         await harness.settle()
 
-        // Normal interactive boot keeps chat empty and surfaces the active preset guide in the empty stage
+        // Normal interactive boot keeps chat empty
         await harness.emitSandboxMessage({ type: "booted", bootMs: 12, sdkVersion: "0.1.0" })
         const initialRun = harness.postedToSandbox.find((msg) => msg.type === "run")
         assert.ok(initialRun && typeof initialRun.runId === "number")
@@ -3670,11 +3670,6 @@ test("Playground exposes dual 3-pane resizers with clamped bounds, persistence a
         )
         assert.ok(chatList, "Expected PlaygroundChatList element")
         assert.equal((chatList.props!.chat as unknown[]).length, 0, "Normal interactive boot must keep chat empty")
-        assert.equal(
-            chatList.props!.presetGuide,
-            playgroundPresets[0]!.guide,
-            "Empty channel stage must receive the active preset guide",
-        )
 
         // 3-pane mode exposes both vertical separators with keyboard resizing, clamping, End bound and aria-controls
         const getSeparators = () =>
@@ -3958,14 +3953,10 @@ test("Playground restores saved 1-pane and 2-pane preferences and ignores invali
     }
 })
 
-test("Playground names the channel without a lone tab in 1-pane mode, accurate directional copy, and restores chat scrollTop across pane and tab switches", async () => {
+test("Playground names the channel without a lone tab in 1-pane mode and restores chat scrollTop across pane and tab switches", async () => {
     const storage = new Map<string, string>([["fluxerly.playground.layout.v1", "1"]])
-    const [playgroundCjs, renderersCjs] = await Promise.all([
-        bundlePlaygroundCjs(),
-        bundleIslandCjs(join(webRoot, "src/islands/PlaygroundRenderers.tsx")),
-    ])
     const harness = mountPlaygroundHarness(
-        playgroundCjs,
+        await bundlePlaygroundCjs(),
         { stableVersion: "0.1.0" },
         { narrowMatches: false, wideMatches: false, storage },
     )
@@ -3978,21 +3969,6 @@ test("Playground names the channel without a lone tab in 1-pane mode, accurate d
             return extractText((node as { props?: { children?: unknown } }).props?.children)
         }
         return ""
-    }
-
-    const renderChatListStageTip = (chatListProps: Record<string, unknown>) => {
-        const listHooks = createReactHooksHarness({ id: "pg-chat-list", runEffects: false })
-        const renderersMod = loadIslandModule<{ PlaygroundChatList: (p: Record<string, unknown>) => unknown }>(
-            renderersCjs,
-            {
-                resolveFrom: import.meta.url,
-                mocks: { react: listHooks.react },
-            },
-        )
-        const rendered = listHooks.render(() => renderersMod.PlaygroundChatList(chatListProps))
-        const tip = findElement(rendered, (el) => el.type === "p" && el.props?.className === "pg-stage-tip")
-        assert.ok(tip, "Expected .pg-stage-tip in empty PlaygroundChatList stage")
-        return extractText(tip)
     }
 
     try {
@@ -4020,14 +3996,12 @@ test("Playground names the channel without a lone tab in 1-pane mode, accurate d
         const getRightHead = () =>
             findElement(harness.getTree(), (el) => el.type === "header" && el.props?.className === "pg-pane-head pg-right-head")!
         const getRightHeadTabs = () => findElements(getRightHead(), (el) => el.props?.role === "tab")
-        const getChatList = () =>
-            findElement(harness.getTree(), (el) => typeof el.type === "function" && Array.isArray(el.props?.chat))!
         const getChatLog = () =>
             findElement(harness.getTree(), (el) => el.type === "div" && el.props?.className === "pg-chat-log")!
         const getChannelView = () =>
             findElement(harness.getTree(), (el) => el.type === "div" && el.props?.className === "pg-channel-view")!
 
-        // 1-Pane Channel: the channel's own bar in the head, no tablist/lone tab, and "in Code" empty-stage copy
+        // 1-Pane Channel: the channel's own bar in the head, no tablist or lone tab
         ;(getMobileButtons()[1]!.props!.onClick as () => void)()
         await harness.settle()
         const singleChannelBar = findElement(getRightHead(), (el) => el.props?.className === "pg-world-bar")
@@ -4041,10 +4015,6 @@ test("Playground names the channel without a lone tab in 1-pane mode, accurate d
         )
         assert.equal(getChannelView().props?.role, undefined, "1-Pane Channel view must not carry a dangling tabpanel role")
         assert.equal(getChannelView().props?.["aria-labelledby"], undefined)
-        assert.equal(getChatList().props!.singlePane, true)
-        const singlePaneTip = renderChatListStageTip(getChatList().props!)
-        assert.match(singlePaneTip, /\bin Code\b/)
-        assert.doesNotMatch(singlePaneTip, /\bon the left\b/)
 
         // 1-Pane Inspector: keeps interactive Logs / REST / WS tablist without a hidden Channel tab
         ;(getMobileButtons()[2]!.props!.onClick as () => void)()
@@ -4173,7 +4143,7 @@ test("Playground names the channel without a lone tab in 1-pane mode, accurate d
             "Returning to Channel after a new reply arrived while hidden must scroll to the bottom",
         )
 
-        // Switch to 2-Pane mode: interactive 4-tab bar with # Channel tab and "on the left" empty-stage copy
+        // Switch to 2-Pane mode: interactive 4-tab bar with # Channel tab
         const [, twoBtn] = getLayoutButtons()
         ;(twoBtn!.props!.onClick as () => void)()
         await harness.settle()
@@ -4190,10 +4160,6 @@ test("Playground names the channel without a lone tab in 1-pane mode, accurate d
         assert.equal(getRightHeadTabs()[0]!.props?.tabIndex, 0)
         assert.equal(getChannelView().props?.role, "tabpanel")
         assert.equal(getChannelView().props?.["aria-labelledby"], "pg-test-tab-channel")
-        assert.equal(getChatList().props!.singlePane, false)
-        const twoPaneTip = renderChatListStageTip({ ...getChatList().props!, chat: [] })
-        assert.match(twoPaneTip, /\bon the left\b/)
-        assert.doesNotMatch(twoPaneTip, /\bin Code\b/)
 
         // 2-Pane Channel -> Logs -> Channel restores chat scrollTop
         harness.chatLogNode.scrollTop = 175

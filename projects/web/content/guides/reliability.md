@@ -4,7 +4,7 @@ navTitle: Reliability
 description: Report failures, retry only when it is safe, set deadlines and handle uncertain writes
 ---
 
-Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe. The [typed Results feature overview](/results/) illustrates this error model at a glance, and the [production checklist](/docs/production-checklist/) collects the pre-launch reliability gates
+Most bots need little code for reliability. The SDK reconnects on its own, keeps running when a handler fails and reports callback failures with their full cause. A handler only has to return the Result of its reply, and retry only when the SDK confirms that retrying is safe
 
 ## Return the reply's Result
 
@@ -31,7 +31,7 @@ await runBot({
 })
 ```
 
-A successful reply returns its Result and nothing else happens. A failed reply is sent again only when `errors.isRetryable` confirms that the first attempt did not post a message, so the bot never answers twice. Any remaining failure is returned, and the SDK reports it to `onError` or logs it at Error with its message and suggested fix
+A failed reply is sent again only when `errors.isRetryable` confirms that the first attempt did not post a message, so the bot never answers twice. Any remaining failure is returned, and the SDK reports it to `onError` or logs it at Error with its message and suggested fix
 
 Either return a failed Result or handle it in the handler, not both. A handler that logs a failure and then returns it reports the same failure twice
 
@@ -96,7 +96,7 @@ export async function fetchUntilCancelled(
 }
 ```
 
-The Result contains the message or a typed error. Aborting the signal produces `CancelledError`, and the five-second deadline also stops the request. Both wait for SDK cleanup before the Result arrives. A provider can still complete work it already received, so keep the controller with the operation that owns the user request
+Aborting the signal produces `CancelledError`, and the five-second deadline also stops the request. Both wait for SDK cleanup before the Result arrives. A provider can still complete work it already received, so keep the controller with the operation that owns the user request
 
 Handlers in `runBot` receive a `signal` that is aborted when the bot stops. The bound `reply` already uses it
 
@@ -131,7 +131,7 @@ export async function sendOnceAndDiagnose(
 }
 ```
 
-The helper makes one send call, returns its `Result`, and logs only local state, request counts and cache counts from [`diagnostics`](/docs/api/js-ts/client/#diagnostics). A nonce has best-effort duplicate suppression for a limited window, not durable idempotency or exactly-once delivery
+A nonce has best-effort duplicate suppression for a limited window, not durable idempotency or exactly-once delivery
 
 ## Start, recover and stop the connection in one function
 
@@ -151,7 +151,7 @@ The [`run`](/docs/api/js-ts/client/#run) method requires a disconnected client a
 
 ## Limits and retry rules
 
-The SDK applies these rules automatically. They need no configuration, but explain behavior seen in logs and diagnostics
+The SDK applies these rules automatically
 
 <details>
 <summary>Automatic request retries</summary>

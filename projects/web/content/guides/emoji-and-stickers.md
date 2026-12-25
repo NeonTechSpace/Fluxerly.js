@@ -17,7 +17,7 @@ The SDK does not turn shortcodes such as `:party:` into emoji IDs. Look up the n
 
 ## Find an emoji and use it twice
 
-Fetch a community's emoji and find the configured ID. The helper uses that emoji in a message and as a reaction to it. Add it to a bot that already has a [client](/docs/quick-start/)
+Fetch a community's emoji and find the configured ID. Add the helper to a bot that already has a [client](/docs/quick-start/)
 
 ```ts
 import { format, type Client } from "@neontechspace/fluxerly"
@@ -135,7 +135,7 @@ Batch creation with `createMany` returns separate `success` and `failed` lists, 
 
 ## Send and react with Effect
 
-The [Effect](/docs/glossary/#effect) API accepts the same reaction inputs. This function sends a reply, parses a custom emoji, then reacts to the reply. Run it inside the [Effect bot](/docs/effect-first-bot/)'s existing runtime
+The [Effect](/docs/glossary/#effect) API accepts the same reaction inputs. Run the function inside the [Effect bot](/docs/effect-first-bot/)'s existing runtime
 
 ```ts
 import { Effect } from "effect"
@@ -155,7 +155,7 @@ Each step adds its possible failures to the function's Effect type. Interrupting
 
 ## Wire it up
 
-In a `runBot` bot, a command can reply and then react to its own reply with the `client` from its context. This bot answers `!celebrate` and adds 🎉 to the answer
+In a `runBot` bot, a command can reply and then react to its own reply with the `client` from its context
 
 ```ts
 import { runBot } from "@neontechspace/fluxerly"

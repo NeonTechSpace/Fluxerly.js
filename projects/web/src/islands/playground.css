@@ -1362,16 +1362,6 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
     }
 }
 
-.pg-stage-tip {
-    margin: 6px 0 0;
-    font-size: var(--type-small);
-    color: var(--color-faint);
-}
-
-.pg-stage-tip code {
-    color: var(--color-muted);
-}
-
 /* A trip: the message, its requests, the reply and the log line on one line of light, with the message's number at its
    start. The inspector carries the same number and line */
 .pg-trip {
@@ -2441,14 +2431,6 @@ button.pg-stop:hover .pg-stop-text {
     color: var(--color-ink);
 }
 
-.pg-channel-info-body {
-    margin: 0;
-    font-size: var(--type-small);
-    line-height: 1.45;
-    color: var(--color-muted);
-    white-space: normal;
-}
-
 /* The switch between the three views, where a thumb rests */
 .pg-mobile-switcher {
     display: none;
@@ -2701,17 +2683,19 @@ button.pg-stop:hover .pg-stop-text {
 /* A short channel keeps the commands in view and lets the object stand small behind the name */
 @container log (max-height: 430px) {
     .pg-gateway-stage {
-        --object: clamp(84px, 40cqh, 150px);
+        --object: clamp(72px, 30cqh, 112px);
         --beside: calc(98% - var(--object));
+        --name: clamp(28px, 11cqh, 40px);
     }
 
+    /* The object ends level with the name, so it never reaches the commands under it */
     .pg-object {
-        margin-bottom: calc(var(--object) * -0.8);
+        margin-bottom: calc(var(--name) * -1);
     }
 
     .pg-stage-title {
         max-width: var(--beside);
-        font-size: clamp(28px, 11cqh, 40px);
+        font-size: var(--name);
     }
 
     .pg-stage-prompt {
@@ -2725,10 +2709,6 @@ button.pg-stop:hover .pg-stop-text {
     .pg-try-card {
         min-height: 52px;
         padding-block: 5px;
-    }
-
-    .pg-stage-tip {
-        display: none;
     }
 }
 

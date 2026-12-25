@@ -4,7 +4,7 @@ navTitle: Core concepts
 description: Understand clients, events, results, caches and the gateway before building further
 ---
 
-A few ideas explain most of how Fluxerly works. This page introduces each one briefly and points to the guide that covers it in depth. The [glossary](/docs/glossary/) defines the remaining terms
+A few ideas explain most of how Fluxerly works. The [glossary](/docs/glossary/) defines the remaining terms
 
 ## Gateway and REST
 
@@ -60,8 +60,6 @@ Every SDK error has a stable `code`, a readable message and often a `hint`. Prin
 ## Caches
 
 A [cache](/docs/glossary/#cache) keeps local copies of what Fluxer has sent, such as channels, members or messages. Caches are off unless enabled with the client's `cache` option, and each kind of data is switched on separately
-
-A cache lookup and a remote read look similar but behave differently:
 
 ```ts
 import { orThrow, type Client } from "@neontechspace/fluxerly"

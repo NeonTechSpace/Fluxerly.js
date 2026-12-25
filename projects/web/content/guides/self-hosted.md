@@ -76,8 +76,6 @@ export async function inspectInstance(client: Client) {
 }
 ```
 
-The resolved object exposes every service fact the SDK needs from discovery:
-
 - **Server versions (`version` and `apiCodeVersion`):** The server version string (or `null` when omitted) and the discovery code-version number (not the `/v1` API path version)
 - **Service bases (`endpoints`):** Validated bases for `apiPublic`, `gateway`, `media`, `staticCdn`, `webapp` and `invite`, plus optional instance endpoints such as `api`, `apiClient`, `apiTransport`, `uploadRelay`, `marketing`, `docs`, `admin` and `gift`
 - **Instance limits (`limits`):** Instance limit rules advertised by discovery (`version`, `traitDefinitions`, `rules` and `defaultsHash`), or `null` when omitted
@@ -90,8 +88,6 @@ A `WebhookClient` exposes the same `webhook.instance.resolve()` helper. Neither 
 The Fluxer app now warns about sign-in tokens independently of experiment assignments. When `result.modified` is true, current servers report `result.assignments.tokenSendWarning?.enabled` as `true` for everyone. Older instances can report `false` or omit the assignment. The SDK does not scan or block bot messages based on this flag
 
 ## Verify credentials and build install links
-
-Use the CLI's `--instance` flag to check a self-hosted bot token on demand or build an offline installation link for that origin
 
 Run one opt-in read-only verification against `GET /users/@me` and `GET /gateway/bot`:
 
@@ -173,8 +169,6 @@ export function createProxiedClient(webSocket: (url: string, options: WebSocketO
     })
 }
 ```
-
-Keep these rules when supplying custom transport hooks:
 
 - **Custom fetch (`transport.fetch`):** Must honor `init.signal` and never log or retain `Authorization` headers or webhook token paths
 - **Custom WebSocket (`transport.webSocket`):** Supported on bot clients only (rejected by HTTP-only webhook, OAuth and supervisor transports). Receives the validated gateway WebSocket URL with Fluxer's protocol query already attached and returns a `WebSocketLike` socket (such as a `ws` client configured with a proxy agent)

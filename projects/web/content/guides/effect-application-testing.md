@@ -57,12 +57,12 @@ export const repliesLayer = Layer.effect(
 ).pipe(Layer.provideMerge(clientLayer));
 ```
 
-The [`FluxerClient`](/docs/api/effect/fluxerclient/) service holds one native client. `FluxerClient.layerConfig` reads the token from the `FLUXER_BOT_TOKEN` environment variable through Effect `Config`, keeps it redacted and creates the client inside the Layer's scope, without connecting. Closing the application scope shuts the client down once. `BotReplies` lets the handler send replies without depending directly on SDK methods
+The [`FluxerClient`](/docs/api/effect/fluxerclient/) service holds one native client. `FluxerClient.layerConfig` reads the token from the `FLUXER_BOT_TOKEN` environment variable through Effect `Config`, keeps it redacted and creates the client inside the Layer's scope, without connecting. Closing the application scope shuts the client down once
 
 <details>
 <summary>Layer failures and other ways to build the client service</summary>
 
-A missing `FLUXER_BOT_TOKEN` fails the Layer with `ConfigError` before any client exists. A blank token or another invalid setting is misuse, so the Layer dies with `ConfigurationError`. `FluxerClient.layer(options)` takes the same settings as `createClient` without reading `Config`. Each build of a Layer creates its own client, so provide one Layer value to share it. For a `messageFields` selection, call `createClient` directly instead. The next example shows that form
+A missing `FLUXER_BOT_TOKEN` fails the Layer with `ConfigError` before any client exists. A blank token or another invalid setting is misuse, so the Layer dies with `ConfigurationError`. `FluxerClient.layer(options)` takes the same settings as `createClient` without reading `Config`. Each build of a Layer creates its own client, so provide one Layer value to share it. For a `messageFields` selection, call `createClient` directly instead
 
 </details>
 
@@ -70,7 +70,7 @@ A missing `FLUXER_BOT_TOKEN` fails the Layer with `ConfigError` before any clien
 
 A bot that needs no custom Layer assembly can use `runBot` from the Effect entry point. Its handlers can require application services, and it watches its subscriptions and connection itself. See [first Effect bot](/docs/effect-first-bot/)
 
-For full control, a worker service registers the handlers and runs the client. The worker Layer needs a client, which must stay available until the worker stops. `Layer.provideMerge` keeps both services available, and Layer memoization makes them share one client. This version creates its client service with `createClient` from a token argument
+For full control, a worker service registers the handlers and runs the client. The worker Layer needs a client, which must stay available until the worker stops. `Layer.provideMerge` keeps both services available, and Layer memoization makes them share one client
 
 ```ts
 import { Context, Effect, Layer } from "effect";
@@ -150,7 +150,7 @@ export const liveApplication = (token: string) => {
 };
 ```
 
-This example includes its own handler and client service so it can be copied alone. An application can import `handlePing` from the previous section instead, and use `FluxerClient` with `clientLayer` in place of `BotClient`
+An application can import `handlePing` from the previous section instead, and use `FluxerClient` with `clientLayer` in place of `BotClient`
 
 Run `subscription.waitForClose()` and `client.run()` together for every subscription the bot needs, stopping when either finishes. `Effect.raceFirst` stops the other operation and the surrounding scope runs cleanup
 
@@ -163,7 +163,7 @@ If a subscription closes unexpectedly without an error, report `CriticalWorkerSt
 
 ## Replace application services in a deterministic test
 
-This test supplies fake database and reply services to the unchanged handler. `TestClock` advances only the application-owned `Effect.sleep` in `handlePing`
+`TestClock` advances only the application-owned `Effect.sleep` in `handlePing`
 
 ```ts
 // bot.test.ts
@@ -207,9 +207,7 @@ test("!ping replies with the stored greeting", async () => {
 });
 ```
 
-Save it as `bot.test.ts` beside `bot.ts` and run `node --test --test-timeout=10000 --test-force-exit`. The test runs the Effect and checks the result, so a missing reply fails
-
-The test does not open a gateway or replace SDK internals. It replaces the application services used by the handler
+Save it as `bot.test.ts` beside `bot.ts` and run `node --test --test-timeout=10000 --test-force-exit`
 
 ## Test a runBot bot against an in-memory Fluxer
 

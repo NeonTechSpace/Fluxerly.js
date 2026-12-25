@@ -32,13 +32,6 @@ const typeScriptHints: readonly CodeHint[] = [
     { line: lineOf(tsCode, 'return reply("Pong!")'), text: "-> ResultAsync<Message, SendError | ...>" },
 ]
 
-// Stacked under the code so every tab keeps the same card height with zero layout shift
-const tabNotes: readonly string[] = [
-    "Runs straight in Node.js with no build step and JSDoc hints in the editor",
-    "Same zero-boilerplate code as JavaScript: Inferred Message fields, event payloads and ResultAsync errors are checked before running",
-    "Typed errors, scoped cleanup and process signals composed in one Effect program",
-]
-
 const runCommands = [...new Set(starterSamples.map((item) => `node --env-file=.env ${item.filename}`))]
 
 // One run in milliseconds, when motion is allowed. The message takes `draw` to reach the code,
@@ -360,7 +353,6 @@ export default function FirstReply() {
                         general
                     </div>
                     <ol className="fr-log" ref={logRef} aria-live="polite" aria-label="Messages">
-                        {messages.length === 0 && <li className="fr-empty">Press Send to post the message in this channel</li>}
                         {messages.map((message) => (
                             <li key={message.id} className={`fr-bubble fr-${message.from}`} data-enter={message.id >= minAnimateId ? "" : undefined}>
                                 <span className="fr-author">{message.from === "you" ? "You" : "starter bot"}</span>
@@ -420,7 +412,6 @@ export default function FirstReply() {
                         </button>
                     </form>
                 </div>
-                <p className="fr-note">This chat is a preview. The test that fluxerly init writes sends !ping and hello to the SDK's in-memory Fluxer and checks the answers</p>
             </div>
 
             <svg className="fr-signal" aria-hidden="true" focusable="false">
@@ -506,21 +497,6 @@ export default function FirstReply() {
                                     hints={index === 1 ? typeScriptHints : undefined}
                                 />
                             </pre>
-                        )
-                    })}
-                </div>
-                <div className="fr-code-foot">
-                    {tabNotes.map((note, index) => {
-                        const active = index === tab
-                        return (
-                            <p
-                                key={starterSamples[index]?.label ?? index}
-                                className="fr-code-note"
-                                data-inactive={active ? undefined : "true"}
-                                aria-hidden={active ? undefined : true}
-                            >
-                                {note}
-                            </p>
                         )
                     })}
                 </div>

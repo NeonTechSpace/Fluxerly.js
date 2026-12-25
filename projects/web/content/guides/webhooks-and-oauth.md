@@ -14,8 +14,6 @@ Store the incoming webhook ID and token in application configuration, like the b
 
 Channel-level `ViewChannel` and `ManageWebhooks` suffice for channel webhook operations, including reading an existing incoming webhook's metadata and redacted `WebhookCredentials` with `client.webhooks.fetchCredentials(id)`, while listing all webhooks across a community with `client.webhooks.fetchForGuild` requires community-level `ManageWebhooks`
 
-Pass credentials to the helper, which creates a webhook client, sends one message and closes the client again:
-
 ```ts
 import { createWebhookClient, type WebhookClientOptions } from "@neontechspace/fluxerly"
 
@@ -53,7 +51,7 @@ Webhook sends through the SDK explicitly disable notifications unless `allowedMe
 
 Webhook edits never notify anyone. Without `allowedMentions`, an edit that changes only flags keeps the stored mentions, and an edit with new text or embeds stores the user mentions in the resulting text, but no role or everyone mentions. Pass `allowedMentions` to choose them, such as `{ roles: [roleId] }` to keep a mentioned role or `AllowedMentions.none` to store none. Combining listed IDs with `everyone: true` or `"all"` fails before the edit is sent
 
-The `finally` block shuts the client down when the helper returns or throws. For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
+For repeated sends, create one client per webhook, reuse it and shut it down when sending stops, as the [last section](/docs/webhooks-and-oauth/#wire-it-up) shows
 
 <details>
 <summary>Follower webhooks and unknown kinds</summary>
@@ -270,7 +268,7 @@ For `call` and `request`, check the returned status and validate the body before
 
 ## Wire it up
 
-Create the webhook client once before starting `runBot`, use it from commands or handlers and shut it down in `finally` when the bot stops. This bot posts `!announce <text>` through the webhook for members who can manage webhooks in the webhook's channel. The permission guard checks the channel of the incoming message, so the second guard accepts the command only in that channel
+Create the webhook client once before starting `runBot`, use it from commands or handlers and shut it down in `finally` when the bot stops. The permission guard checks the channel of the incoming message, so the second guard accepts the command only in that channel
 
 ```ts
 import { createWebhookClient, guards, runBot } from "@neontechspace/fluxerly"

@@ -173,7 +173,7 @@ function splitSelectorList(selectorText) {
 
 // Unscoped rules that match exclusively below-the-fold or non-homepage elements
 const belowOnlyUnscopedSelector =
-    /(?:^|[\s>+~(])(?:\.fr(?:[^a-zA-Z0-9_-]|$)|\.fr-|\.pm-|\.night\b|\.split\b|\.page-grid\b|\.facts\b|\.glass\b|\.code(?:[^a-zA-Z0-9_-]|$)|\.tk-|\.cmd-chip\b|\.copy-button\b|\.lead\b|\.inline-code\b|\.prose-link\b|\.go-link\b|\.section-title\b|\.wave-mark\b|\.station\b|\.depth\b|\.field(?:[^a-zA-Z0-9_-]|$)|\.field-|\.motes\b|\.log-number\b|\.copy-failed\b|\.search-close\b|\.links\b|\.brand\b|\.feature-hero\b|\.docs-prose\b|\.docs-outline\b|\.course-list\b|\.ref\b|\.docs\b|\.scene\s+\.split\b|section\[id\]|section\[data-accent=|\[data-depth\]|::details-content)/
+    /(?:^|[\s>+~(])(?:\.fr(?:[^a-zA-Z0-9_-]|$)|\.fr-|\.pm-|\.night\b|\.split\b|\.page-grid\b|\.glass\b|\.code(?:[^a-zA-Z0-9_-]|$)|\.tk-|\.cmd-chip\b|\.copy-button\b|\.lead\b|\.inline-code\b|\.prose-link\b|\.go-link\b|\.section-title\b|\.wave-mark\b|\.station\b|\.depth\b|\.field(?:[^a-zA-Z0-9_-]|$)|\.field-|\.motes\b|\.log-number\b|\.copy-failed\b|\.search-close\b|\.links\b|\.brand\b|\.feature-hero\b|\.docs-prose\b|\.docs-outline\b|\.course-list\b|\.ref\b|\.docs\b|\.scene\s+\.split\b|section\[id\]|section\[data-accent=|\[data-depth\]|::details-content)/
 
 // Removes balanced :not(...) clauses so negated classes such as :root:not(:has(>.docs)) never match below-only rules
 function stripNegations(selector) {

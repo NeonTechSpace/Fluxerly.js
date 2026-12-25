@@ -51,7 +51,7 @@ const stops = {
         <div class="moving-only" slot="hands">
             <button class="act-button" type="button" data-main data-run>Run Both Reads</button>
             <button class="act-button" type="button" data-interrupt>Interrupt</button>
-            <p class="told" role="status" data-told>The time line stops where the reads ended</p>
+            <p class="told" role="status" data-told></p>
         </div>
     </FeatureDemo>
 
@@ -87,7 +87,7 @@ const stops = {
         <Strand slot="strand" shape="inner" />
         <Fragment slot="text">
             <p data-lines="7,10,12-14">With the bot connected, open a collector before asking for a name. The listener is ready for a fast reply. If time runs out first, this helper can return <code class="inline-code">undefined</code></p>
-            <p data-lines="5,16">The inner scope releases the listener when the conversation ends, even if sending the question fails. The bot can stay connected for the next conversation</p>
+            <p data-lines="5,16">The inner scope releases the listener when the conversation ends, even if sending the question fails</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Ask a question and collect the answer" code={effectCollect} />
     </Step>

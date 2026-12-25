@@ -45,7 +45,7 @@ const stops = {
     <Step id="result" title={stops.result} layout="strip" light="violet" {accent} guide={guide("core-concepts", "results")} guideLabel="Results in the Core Concepts">
         <Fragment slot="text">
             <p data-lines="6,8,11">In the default API, a reply returns a typed <code class="inline-code">Result</code>. A successful call carries the new message in <code class="inline-code">value</code>. A missing permission or network failure puts the reason in <code class="inline-code">error</code></p>
-            <p data-lines="7">The <code class="inline-code">isErr()</code> check tells TypeScript which field is available. The <code class="inline-code">orThrow</code> helper turns a failed Result into an exception</p>
+            <p data-lines="7">The <code class="inline-code">isErr()</code> check tells TypeScript which field is available</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Reply and check the Result" code={replyResult} />
     </Step>
@@ -61,7 +61,7 @@ const stops = {
     <Step id="on-error" title={stops["on-error"]} layout="strip" light="cyan" {accent} guide={guide("logging", "handle-failures-in-one-place")} guideLabel="Handle Failures in One Place">
         <Fragment slot="text">
             <p data-lines="6,10">Returning a failed Result from a handler sends the failure to <code class="inline-code">onError</code>. A thrown exception takes the same path. Without a hook, the SDK logs the failure</p>
-            <p data-lines="6">The hook receives the original error and relevant message IDs. If its queue fills, the SDK logs each extra report and counts it in <code class="inline-code">reportsDropped</code></p>
+            <p data-lines="6">The hook receives the original error and relevant message IDs</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Send every failure to one hook" code={onError} />
     </Step>

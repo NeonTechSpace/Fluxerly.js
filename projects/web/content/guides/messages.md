@@ -12,7 +12,7 @@ search:
     - message too long
 ---
 
-Start with a bot that can reply to `!ping`. Add these helpers to the [first bot example](/docs/quick-start/) and call them from a command or message [handler](/docs/glossary/#handler). They use the bot's existing `client` rather than opening another connection. The [last section](/docs/messages/#wire-it-up) shows where they plug into `runBot`
+Start with a bot that can reply to `!ping`. Add these helpers to the [first bot example](/docs/quick-start/) and call them from a command or message [handler](/docs/glossary/#handler). They use the bot's existing `client` rather than opening another connection
 
 ## Reply to a message and check what happened
 
@@ -114,8 +114,6 @@ export async function postStatus(client: Client, channelId: string) {
 }
 ```
 
-The helper posts a message, then edits it, and returns the edit's Result or the send's failure
-
 <details>
 <summary>What if the send or the edit fails?</summary>
 
@@ -147,7 +145,7 @@ With `keepCodeBlocks: true`, a piece that ends inside a code block closes the bl
 
 Without the option, the pieces join back to the exact input, which suits plain text and files. A code block that is cut that way shows as plain text, and mentions inside it work again
 
-The function returns the first failure and sends nothing after it. A `maxLength` that is too small for the backticks and some code throws a `HelperError`
+A `maxLength` that is too small for the backticks and some code throws a `HelperError`
 
 <details>
 <summary>Show text from users as code</summary>
@@ -392,7 +390,7 @@ To manage an existing group conversation, `directMessages.editGroup` updates its
 
 ## Wire it up
 
-In a `runBot` bot, each command receives a `reply` helper already bound to the incoming message. This bot answers `!schedule` with an embed and stops cleanly on Ctrl+C
+In a `runBot` bot, each command receives a `reply` helper already bound to the incoming message
 
 ```ts playground
 import { builders, runBot } from "@neontechspace/fluxerly"

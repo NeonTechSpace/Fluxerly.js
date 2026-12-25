@@ -4,11 +4,11 @@ navTitle: History & cache
 description: Read recent messages with fetchHistory and iterateHistory, search the index and use locally cached copies
 ---
 
-After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection. For a visual summary of paged history, opt-in caches and collectors, see the [data and caching feature overview](/data/)
+After the [first reply bot](/docs/quick-start/) works, read earlier messages from a channel, search them or keep recent ones in a local [cache](/docs/glossary/#cache). Reading history is a request to Fluxer and does not need the [gateway](/docs/glossary/#gateway) connection
 
 ## Scan for one message
 
-Find the first recent message that matches a rule. Add this helper to a module that already has a bot [`Client`](/docs/api/js-ts/client/)
+Add this helper to a module that already has a bot [`Client`](/docs/api/js-ts/client/)
 
 ```ts
 import type { Client, Message } from "@neontechspace/fluxerly"
@@ -25,8 +25,6 @@ export async function findRecentMessage(
     return undefined
 }
 ```
-
-The helper returns a [Result](/docs/glossary/#result) with the matching message or the failure that stopped the read. It returns `undefined` if none of the 200 newest messages match
 
 The [`iterateHistory`](/docs/api/js-ts/messages/#messages-iteratehistory) method reads newest first and requests the next page only when the loop needs it, so stopping early saves requests. The required `maxItems` bounds the scan, so older messages can remain unread. To read a single page of up to 100 messages instead, use [`fetchHistory`](/docs/api/js-ts/messages/#messages-fetchhistory), as the [last section](/docs/history-and-cache/#wire-it-up) shows
 
@@ -57,7 +55,7 @@ To search several pages, use [`iterateSearch`](/docs/api/js-ts/messages/#message
 
 ## Limit the message cache
 
-The message cache keeps recent messages in memory so they can be read without a request. It is off until configured. Create a client with a token supplied by the application
+The message cache keeps recent messages in memory so they can be read without a request. It is off until configured
 
 ```ts
 import { createClient } from "@neontechspace/fluxerly"
@@ -101,7 +99,7 @@ See [`ClientOptions.cache`](/docs/api/js-ts/options/#clientoptions-cache) and [`
 
 ## Use the cache, then fetch if needed
 
-Use a cached message when a recent copy is good enough, and fetch it from Fluxer otherwise. Pass a `MessageReference` with both `channelId` and `id`
+Pass a `MessageReference` with both `channelId` and `id`
 
 The received `message.messageReference` is a different type, `MessageContextReference`, whose `id` is optional. Check `id` before building the `MessageReference`. An [announcement-channel follow notice](/docs/announcement-channels/#find-where-a-copy-came-from) identifies only a source channel, not a message to fetch
 
@@ -115,8 +113,6 @@ export async function readCachedOrFetch(client: Client, message: MessageReferenc
     return orThrow(await client.messages.fetch(message, { timeoutMs: 5_000 }))
 }
 ```
-
-A cached copy returns immediately without a request. Otherwise the helper [fetches](/docs/api/js-ts/messages/#messages-fetch) the message with a five-second deadline, and `orThrow` throws if that fails
 
 The [`get`](/docs/api/js-ts/messages/#messages-get) method returns `undefined` when the client has no usable copy. A cached copy is a [frozen snapshot](/docs/glossary/#frozen-snapshot) of the message as it was when observed, so use `fetch` when the task needs its current state
 
@@ -148,7 +144,7 @@ Frequent misses together with many capacity evictions suggest the limits are too
 
 ## Wire it up
 
-In a `runBot` bot, cache settings sit beside the token, and commands read history through the `client` in their context. This bot answers `!recent` with the people who spoke in the channel's 20 newest messages
+In a `runBot` bot, cache settings sit beside the token, and commands read history through the `client` in their context
 
 ```ts
 import { runBot } from "@neontechspace/fluxerly"

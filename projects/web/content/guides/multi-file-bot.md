@@ -94,13 +94,11 @@ export function registerAdminCommands(router: PrefixCommandRouter): PrefixComman
 }
 ```
 
-Sending `!admin purge 5` checks the `admin` group's `guildOnly` and `ManageGuild` guards first, then the `purge` command's `ManageMessages` guard, parses `count`, and reserves the `admin` group's cooldown before `execute` runs
-
 To share one cooldown backing store across every group and command (for example a shared `commands.memoryCooldowns({ maxEntries: 50_000 })` instance or a Redis-backed store), pass `cooldownStore` at the router level in `bot.ts`. Every group and command inherits that store unless an ancestor group or the command sets its own `cooldown.store`
 
 ## Separate event handlers
 
-Keep event logic in dedicated modules so handlers stay easy to test and share dependencies cleanly. Save this as `welcome-events.ts` (or `src/events/welcome.ts`):
+Save this as `welcome-events.ts` (or `src/events/welcome.ts`):
 
 ```ts
 // welcome-events.ts

@@ -20,20 +20,6 @@ export const related: Readonly<Record<FeatureSlug, readonly [FeatureSlug, Featur
     effect: ["results", "testing", "production", "data"],
 }
 
-/** A few words for each page where another page points at it */
-export const cues: Readonly<Record<FeatureSlug, string>> = {
-    "first-reply": "One file to a live bot",
-    effect: "Typed failures and scoped cleanup",
-    results: "Expected failures without uncaught throws",
-    commands: "Typed arguments, guards and help",
-    logs: "Structured output and live counters",
-    testing: "In-memory Fluxer and test clock",
-    production: "Auto sharding, resume and supervisor",
-    data: "Paged history, caches and collectors",
-    raw: "Typed OpenAPI routes and events",
-    cli: "Init, doctor, simulator and triage",
-}
-
 /** The light a page opens in, which the page before it already ends in */
 export const lights: Readonly<Record<FeatureSlug, Light>> = {
     "first-reply": "cyan",

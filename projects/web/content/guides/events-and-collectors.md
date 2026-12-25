@@ -239,7 +239,7 @@ export async function waitForConfirmation(client: Client, message: MessageRefere
 }
 ```
 
-The helper returns `true` when the person adds ✅ within 20 seconds. It watches for new reactions, not reactions already on the message. Removing a reaction does not undo a collected one, and repeated additions are not a count of unique voters, so keep a poll's votes in application state
+The collector watches for new reactions, not reactions already on the message. Removing a reaction does not undo a collected one, and repeated additions are not a count of unique voters, so keep a poll's votes in application state
 
 For a community channel, pass its known `guildId` in the collector options so recovery is limited to that community's [shard](/docs/glossary/#shard). Do not assume a channel is private merely because an event omitted community context. See [emoji, reactions and stickers](/docs/emoji-and-stickers/) for custom community emoji markup and reaction inputs, and the [collector reference](/docs/api/js-ts/messages/#messages-collectreactions) for buffer limits and subscription ownership
 
@@ -262,8 +262,6 @@ Adding or removing an arrow turns the page, so the bot needs only Add Reactions 
 In a command, the context's `paginate(pages)` lets the command's author flip by default, and `sendHelp()` sends the help pages this way. See [help in Commands](/docs/commands/#add-help-from-the-registered-commands)
 
 ## Request forum unreads and guild subscriptions
-
-Fluxerly exposes typed gateway commands and decoded reply events for forum unread counts (opcode 28), per-community lazy subscriptions (opcode 14), per-shard readiness and gateway rate limits:
 
 - **Forum unreads (opcode 28):** Subscribe to `forumUnreads` (`FORUM_UNREADS`), then call `client.gateway.requestForumUnreads({ guildId, channelId, threads })` with 1 through 40 unique `{ threadId, ackMessageId? }` entries. Automatic `gateway.ignoredEvents: "auto"` keeps `FORUM_UNREADS` enabled, and Fluxer silently rate-limits this opcode to 5 requests per 5 seconds while capping returned counts at 25
 - **Guild subscriptions (opcode 14):** Call `client.gateway.updateSubscriptions(subscriptions)` to update Fluxer's twelve community subscription fields (`active`, `sync`, `syncNonce`, `typing`, `memberListChannels`, `memberListOps` via `MemberListOps`, `members`, `focusedChannelId`, `threads`, `threadMemberLists`, `stageAudience` and `stageWatch`). Pass `{ [channelId]: [] }` inside `memberListChannels` or `stageAudience` to unsubscribe from a channel (an empty map `{}` is rejected locally because Fluxer's server rejects it even where older docs show `{}`). The SDK validates Fluxer's bounds locally (at most 50 member-list channels per community with up to 10 ranges per channel, 1,000 members, 10 thread member lists, 1 `stageAudience` stage channel with up to 3 ranges, 2 `stageWatch` stage channels, range bounds `0 <= start <= end <= 100,000` with span `<= 99` and 16,384 encoded bytes) and routes each community to its owning shard
@@ -297,7 +295,7 @@ Every dispatch also arrives as the `raw` event, with Fluxer's field names and, o
 
 ## Wire it up
 
-In a `runBot` bot, event handlers go in `events` and receive the event and the client. In a command, `ask` already knows the channel and the command's author. This bot logs new community joins and answers `!ask`
+In a `runBot` bot, event handlers go in `events` and receive the event and the client. In a command, `ask` already knows the channel and the command's author
 
 ```ts
 import { orThrow, runBot } from "@neontechspace/fluxerly"

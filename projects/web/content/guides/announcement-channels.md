@@ -93,7 +93,7 @@ A failed send skips publication. A failed publish leaves the sent message posted
 
 Fluxer's API and flags call publishing crossposting: `MessageFlags.Crossposted` marks the source and `MessageFlags.IsCrosspost` marks each copy. Completion means Fluxer accepted publication, not that every copy has arrived. A bot that can see a following channel receives each copy as a `messageCreate` event
 
-With the native Effect API, a failed send skips publication and a failed publish logs the sent message's ID:
+With the native Effect API:
 
 ```ts
 import { Effect } from "effect"
@@ -120,7 +120,7 @@ Editing the source message updates its published copies later. Deleting the sour
 
 The [messages guide](/docs/messages/#reply-to-a-message-and-check-what-happened) explains which flags sends and edits accept
 
-If sending succeeds but publication fails, the source message stays posted, which is why the helpers log its ID. Before publishing again, fetch that message and check `MessageFlags.Crossposted`. Fluxer sets the flag before it finishes the request and clears it only when queuing the copies fails, so a failed publish can still leave the message published. Do not rerun the whole helper after an [uncertain write](/docs/reliability/), because that can send another source message
+Before publishing again after a failure, fetch the source message and check `MessageFlags.Crossposted`. Fluxer sets the flag before it finishes the request and clears it only when queuing the copies fails, so a failed publish can still leave the message published. Do not rerun the whole helper after an [uncertain write](/docs/reliability/), because that can send another source message
 
 </details>
 
@@ -224,7 +224,7 @@ export function observeAnnouncementsWithEffect(client: Client, observe: (message
 
 A published copy or follow notice can carry `message.messageReference`. This received `MessageContextReference` always has a source `channelId`, but its `id` is optional. A follow notice points only at the source channel. Check `id` before using the reference to fetch or reply to a specific message
 
-The `messages.fetchCrosspostSource` method takes the copy or notice itself, not its source reference. It returns `{ guild }`, a public snapshot of the source community. When the reference has an ID, the helper below also fetches the source message. If the bot cannot read it, the helper returns that failure
+The `messages.fetchCrosspostSource` method takes the copy or notice itself, not its source reference. It returns `{ guild }`, a public snapshot of the source community
 
 ```ts
 import type { Client, Message } from "@neontechspace/fluxerly"

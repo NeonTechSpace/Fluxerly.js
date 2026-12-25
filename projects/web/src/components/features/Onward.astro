@@ -4,7 +4,7 @@
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import Icon from "../Icon.astro"
 import { featurePages, links, type FeatureSlug } from "../../lib/links"
-import { cues, lights, objectOf, related } from "./chapters"
+import { lights, objectOf, related } from "./chapters"
 
 interface Props {
     current: FeatureSlug
@@ -15,9 +15,9 @@ const pageOf = (slug: FeatureSlug) => featurePages.find((entry) => entry.slug ==
 const [first, ...rest] = related[current]
 const next = pageOf(first)
 const others = [
-    ...rest.map((slug) => ({ href: `/${slug}/`, title: pageOf(slug).title as string, cue: cues[slug] })),
-    { href: links.playground, title: "Try the Playground", cue: "Run starter bots in your browser" },
-    { href: links.docs, title: "Read the Docs", cue: "Task guides and API reference" },
+    ...rest.map((slug) => ({ href: `/${slug}/`, title: pageOf(slug).title as string })),
+    { href: links.playground, title: "Try the Playground" },
+    { href: links.docs, title: "Read the Docs" },
 ]
 ---
 
@@ -25,7 +25,6 @@ const others = [
     <h2 class="next-label section-title" id="next-title">Next</h2>
     <a class="next-link chapter" href={`/${first}/`}>
         <span class="next-title">{next.title}</span>
-        <span class="next-summary">{cues[first]}</span>
         <span class="go"><ArrowRightIcon size={34} weight="bold" aria-hidden="true" /></span>
         <Icon class="next-object" name={objectOf(first)} shown={340} small="60vw" />
     </a>
@@ -34,7 +33,6 @@ const others = [
             <li>
                 <a class="next-link other" href={entry.href}>
                     <span class="next-title">{entry.title}</span>
-                    <span class="next-summary">{entry.cue}</span>
                 </a>
             </li>
         ))}
@@ -99,15 +97,6 @@ const others = [
         text-wrap: balance;
     }
 
-    .chapter .next-summary {
-        margin-top: clamp(18px, calc(3 * var(--h)), 34px);
-        font-size: var(--type-statement);
-        font-weight: var(--weight-medium);
-        line-height: 1.24;
-        letter-spacing: var(--tracking-tight);
-        color: var(--color-ink-soft);
-    }
-
     .go {
         display: grid;
         place-items: center;
@@ -158,9 +147,8 @@ const others = [
 
     .other {
         display: grid;
-        gap: 2px;
         align-content: center;
-        min-height: 68px;
+        min-height: 60px;
         padding-block: 8px;
         color: inherit;
         text-decoration: none;
@@ -175,12 +163,6 @@ const others = [
         color: var(--color-ink);
     }
 
-    .other .next-summary {
-        font-size: var(--type-body);
-        line-height: 1.4;
-        color: var(--color-faint);
-    }
-
     .other:is(:hover, :focus-visible) .next-title {
         color: var(--accent);
     }
@@ -188,6 +170,11 @@ const others = [
     @media (min-width: 600px) {
         .others {
             grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        /* Titles of one and of several lines begin at the same height */
+        .other {
+            align-content: start;
         }
     }
 

@@ -208,7 +208,7 @@ export function auditLayout(touch) {
     // The next page's object stands beside its title and over none of the ways onward
     for (const object of document.querySelectorAll(".onward .next-object")) {
         const painted = window.__paintedRows?.[object.getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
-        for (const text of object.closest("section").querySelectorAll("h2,.next-title,.next-summary")) {
+        for (const text of object.closest("section").querySelectorAll("h2,.next-title")) {
             if (painted && shown(text) && window.__wordLines(text).some((line) => line.width > 2 && window.__paintCovers(painted, box(object), line, 6)))
                 problems.push(`the next page's object over text: ${text.textContent.trim().slice(0, 24)}`)
         }

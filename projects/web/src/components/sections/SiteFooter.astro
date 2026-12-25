@@ -29,7 +29,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
     <div class="row">
         <div class="brand">
             <a class="name" href="/">Fluxerly<span class="js">.js</span></a>
-            <p class="tagline">A Fluxer-native bot SDK for JavaScript, TypeScript and Effect</p>
         </div>
         <nav class="links" aria-label="Footer">
             <a href={links.docs}>Docs</a>
@@ -122,9 +121,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
 
     .brand {
         display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 2px 16px;
     }
 
     /* Whose project this is not, for anyone who takes the name for Fluxer's own */
@@ -159,13 +155,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         color: var(--color-cyan-light);
     }
 
-    .tagline {
-        margin: 0;
-        font-size: var(--type-body);
-        color: rgb(195 200 230 / 0.78);
-    }
-
-    /* The org behind the SDK, quieter than the tagline. Its gold is the badge on the conductor's cap, the maker's mark */
+    /* The org behind the SDK. Its gold is the badge on the conductor's cap, the maker's mark */
     .credit {
         margin: 0;
         color: rgb(195 200 230 / 0.74);

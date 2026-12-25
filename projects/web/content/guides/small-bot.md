@@ -8,7 +8,7 @@ This bot fits in one file and combines what most bots need: Commands with an arg
 
 ## The complete bot
 
-Save this as `bot.js`, or `bot.ts` for TypeScript, in the quick start's folder. Like the JavaScript and TypeScript quick start bots, it exports its options as `bot`, so the test that `fluxerly init` writes for those starters still runs it. A project from `--template effect` needs [the Effect version](/docs/small-bot/#the-effect-version) instead, saved as `bot.ts`:
+Save this as `bot.js`, or `bot.ts` for TypeScript, in the quick start's folder. A project from `--template effect` needs [the Effect version](/docs/small-bot/#the-effect-version) instead, saved as `bot.ts`:
 
 ```ts playground
 {{example:small-bot/bot.ts}}

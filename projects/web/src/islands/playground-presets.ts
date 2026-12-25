@@ -16,7 +16,8 @@ export interface PlaygroundPreset {
     readonly example?: CompleteBot
     readonly template?: StarterTemplate
     readonly label: string
-    readonly guide: string
+    /** Only for a bot whose commands to try don't say what to do */
+    readonly guide?: string
     readonly mode: SandboxMode
     readonly filename: string
     readonly quickMessages: readonly string[]
@@ -28,7 +29,6 @@ export const playgroundPresets: readonly PlaygroundPreset[] = [
     {
         id: "commands",
         label: "Commands",
-        guide: "Pick a command to run live on the in-memory Fluxer gateway",
         mode: "default",
         filename: "bot.ts",
         quickMessages: ["!ping", "!ban <@42> 7 spam", "!ban oops", "!help"],
@@ -89,7 +89,6 @@ export default defineBot({
     {
         id: "results",
         label: "Results",
-        guide: "See Fluxerly return typed Result errors with recovery hints instead of crashing",
         mode: "default",
         filename: "results.ts",
         quickMessages: ["!announce Live on Fluxer", "!check"],
@@ -146,7 +145,6 @@ export default defineBot({
     {
         id: "resilience",
         label: "429 & Resume",
-        guide: "Inject a 429 rate limit or drop the WebSocket to watch automatic recovery",
         mode: "default",
         filename: "resilience.ts",
         quickMessages: ["!ping", "!status"],
@@ -194,7 +192,6 @@ export default defineBot({
     {
         id: "embeds",
         label: "Builders",
-        guide: "Preview validated embeds, relative timestamps and safe user mentions",
         mode: "default",
         filename: "embeds.ts",
         quickMessages: ['!release 1004.0.0 "Zero-backend browser sandbox"', "!mention <@42>"],
@@ -246,7 +243,6 @@ export default defineBot({
     {
         id: "effect",
         label: "Effect 4",
-        guide: "Run the same Fluxerly runtime on Effect 4 with typed error channels",
         mode: "effect",
         filename: "bot-effect.ts",
         quickMessages: ["!ping", '!echo "Hello Effect 4"'],
@@ -297,7 +293,6 @@ export default defineBot({
     {
         id: "guards",
         label: "Guards & Roles",
-        guide: "Test role permissions, DM scopes and per-user cooldowns across personas",
         mode: "default",
         filename: "guards.ts",
         quickMessages: ["!mod", "!owner", "!secret", "!shout Hello"],
@@ -367,7 +362,6 @@ export default defineBot({
     {
         id: "collectors",
         label: "Confirm & Pages",
-        guide: "Confirm actions and turn embed pages in place with clickable reactions",
         mode: "default",
         filename: "collectors.ts",
         quickMessages: ["!deploy", "!guide"],
@@ -493,12 +487,8 @@ const presetIcons: Readonly<Record<string, IconName>> = {
 export const presetIcon = (preset: { readonly id: string; readonly example?: string }): IconName =>
     presetIcons[preset.example ?? preset.id] ?? "testing-flask"
 
-const guides: Record<CompleteBot, string> = {
-    "small-bot": "Try !greet twice to see the cooldown, then switch to a moderator for !announce",
-    tickets: "Send !ticket as a member, switch to the new channel and send !close",
-    welcome: "Simulate a member joining to see their welcome card",
+const guides: Partial<Record<CompleteBot, string>> = {
     "reaction-roles": "React with ✅ to get the Notifications role, then remove the reaction to give it back",
-    moderation: "Try a command as a moderator and then as a member to compare permissions",
 }
 
 const prompts: Record<CompleteBot, readonly PlaygroundQuickPrompt[]> = {

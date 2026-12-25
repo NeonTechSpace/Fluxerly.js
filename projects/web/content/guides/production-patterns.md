@@ -386,8 +386,6 @@ export async function sendAndClassify(client: Client, channelId: string, content
 
 ## Expose health probes and OpenTelemetry or Prometheus metrics
 
-Wire `@neontechspace/fluxerly/health` and `@neontechspace/fluxerly/otel` into the bot's lifecycle without adding third-party telemetry dependencies:
-
 - **Health probes** created with `createHealthProbe` bind to `127.0.0.1` by default. The `/livez` endpoint (`livePath`) returns 200 until the client is `Closed`. The `/readyz` endpoint (`readyPath`) returns 200 only while event intake is open, the client and all local shards are connected, at least one shard exists and all custom checks pass. A drain makes new readiness requests return 503 immediately, even while the gateway stays connected. The probe reads fresh diagnostics after pending checks finish. The `evaluateHealth` helper computes the same frozen report for an existing HTTP server without exposing tokens, IDs or raw errors
 - **Metrics and OpenTelemetry:** The `createMetricsObserver` helper passes its synchronous `observe` callback to `createClient({ observe: metrics.observe })`, aggregates REST latency, retries, proactive and reactive rate-limit waits, gateway reconnects, resumes and handler durations with bounded `maxSeries` cardinality protection, renders Prometheus text via `toPrometheus()` and forwards observations and live diagnostics gauges to any duck-typed OpenTelemetry Meter via `bindMeter(meter)`
 
@@ -429,5 +427,3 @@ export async function startObservableBot(
     }
 }
 ```
-
-Combine these patterns with the [production checklist](/docs/production-checklist/), [deploying guide](/docs/deploying/) and [logging guide](/docs/logging/) before shipping a bot to live communities

@@ -4,7 +4,7 @@ navTitle: Commands
 description: Register prefix commands, convert arguments, add guards and cooldowns, and generate help from the same definitions
 ---
 
-A [prefix command](/docs/glossary/#prefix-command) is a message such as `!ping` or `!greet Maya`. Fluxerly's [command router](/docs/glossary/#command-router) reads the name after the configured prefix and calls the matching handler. It uses the bot's existing client and does not open another connection. The SDK has no slash commands, buttons or other interaction components, so every command is a message the bot reads, as [patterns that work differently](/docs/different-patterns/#use-prefix-commands) notes. For an overview of typed arguments, guards, cooldowns and help generation at a glance, see the [prefix commands feature overview](/commands/)
+A [prefix command](/docs/glossary/#prefix-command) is a message such as `!ping` or `!greet Maya`. Fluxerly's [command router](/docs/glossary/#command-router) reads the name after the configured prefix and calls the matching handler. It uses the bot's existing client and does not open another connection. The SDK has no slash commands, buttons or other interaction components, so every command is a message the bot reads, as [patterns that work differently](/docs/different-patterns/#use-prefix-commands) notes
 
 These examples extend [the starter bot](/docs/quick-start/). Add commands to its existing `commands.commands` object, or replace its `commands` option with an example below
 
@@ -33,7 +33,7 @@ await runBot({
 })
 ```
 
-Sending `!ping` now answers `Pong!`, and `!about` describes the bot. Returning the reply's [Result](/docs/glossary/#result) from `execute` is enough: If the reply fails, the router reports the failure with the command name without stopping other commands
+Returning the reply's [Result](/docs/glossary/#result) from `execute` is enough: If the reply fails, the router reports the failure with the command name without stopping other commands
 
 <details>
 <summary>When do command definitions fail?</summary>
@@ -51,7 +51,7 @@ The router converts the words after the command name into typed values before ru
 
 A double quote opens a span anywhere. A single quote opens one only at the start of a word and closes it unless a letter or digit follows, so an apostrophe inside a word, as in `!say don't`, stays literal, `'it's fine'` is `it's fine` and `'Yes', 'No'` is `Yes,` and `No`
 
-A word that begins with an apostrophe, such as `'twas`, opens a span, so write `\'twas`. This bot uses it to accept `!greet "Luna Wave"` and `!remind 10m Stretch`
+A word that begins with an apostrophe, such as `'twas`, opens a span, so write `\'twas`
 
 ```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"
@@ -119,7 +119,7 @@ A `member` argument produces a `{ guildId, userId }` reference in the message's 
 
 ## Check a list of IDs or mentions
 
-For a command such as `!team <@42> 57`, omit the command's `arguments` schema and pass its `args` to `commands.parseList`. This example accepts two to five different user IDs or mentions. The reply points to a mistake without repeating anyone's mention
+For a command such as `!team <@42> 57`, omit the command's `arguments` schema and pass its `args` to `commands.parseList`. The reply points to a mistake without repeating anyone's mention
 
 ```ts
 import { commands } from "@neontechspace/fluxerly"
@@ -142,8 +142,6 @@ A message that starts with the prefix but runs no command is ignored by default.
 - `CommandUnknownName` for a name that is not registered. Its `suggestion` names the closest registered command when one is similar
 - `CommandMissingSubcommand` for a group such as `admin` typed without a subcommand. Its `path` names the group
 - `CommandParserRejected` when the parser could not read the text. With `commands.parseQuoted`, its `reason` explains a quote that never closes or a backslash at the end. When the open span held a single quote followed by a letter or digit, as in `'a'b` or `'it's`, the `reason` also says that such a quote may have been meant to close the span, so a space after it or double quotes fix the input. The `reason` is absent when the text is not a command at all, such as `!` alone. Its `name` holds the command name the parser read, as typed, so a reply can say which command the mistake was for
-
-This bot answers a syntax mistake with the parser's own explanation. Without the callback, `!greet "Luna` is ignored
 
 ```ts playground
 import { commands, runBot } from "@neontechspace/fluxerly"
@@ -207,7 +205,7 @@ await runBot({
 })
 ```
 
-Here `!purge` runs only in a community, for a member with the Manage Messages permission, and at most once every 30 seconds in each channel. With `mentionPrefix`, a mention of the bot also works as a prefix
+With `mentionPrefix`, a mention of the bot also works as a prefix
 
 Try [NeonFlux's slowmode command](/docs/guilds-and-permissions/#set-slowmode-with-neonflux) to see how a bot checks both accounts' permissions before it edits a channel
 
@@ -348,7 +346,7 @@ The function runs for every rejection, so a user who keeps trying during a coold
 
 By default `runBot` runs up to eight commands at a time, and when more messages wait than the queue holds, it drops the oldest waiting message with a Warn record. The `commands` option also accepts the delivery settings of an event handler, `concurrency`, `partition`, `partitionReady`, `overflow`, `maxPendingMessages`, `maxPendingBytes` and `hungHandlerMs`, and passes them to the router unchanged
 
-Invalid values throw `ConfigurationError` when `runBot` is called. This bot runs the commands of each channel one at a time in the order they arrived, and stops instead of dropping commands when 64 messages are waiting
+Invalid values throw `ConfigurationError` when `runBot` is called. With `partition: "channel"`, the commands of each channel run one at a time in the order they arrived
 
 ```ts playground
 import { runBot } from "@neontechspace/fluxerly"
@@ -455,7 +453,7 @@ await runBot({
 })
 ```
 
-Sending `!help` lists each command with its description. Each page holds up to 2,000 characters, which fits one message. The `sendHelp` function sends a single page as a plain message, and several pages as reaction pages that the command's author flips with ◀ and ▶. The `help` function only builds the pages, for a bot that sends them its own way. A router created with `commands.create` has the same `help` method
+Each page holds up to 2,000 characters, which fits one message. The `sendHelp` function sends a single page as a plain message, and several pages as reaction pages that the command's author flips with ◀ and ▶. The `help` function only builds the pages, for a bot that sends them its own way. A router created with `commands.create` has the same `help` method
 
 To describe one command, pass its name, as in `sendHelp({ command: "ping" })`. When nothing visible matches, such as a mistyped name, a group or a hidden command, `sendHelp` sends nothing and fails with a `ConfigurationError` whose `field` is `help`. Call `help` with the same options first to answer that case, because it returns an empty list instead
 
@@ -492,11 +490,9 @@ await runBot({
 
 To keep a command out of help and out of unknown-command suggestions, for example an owner-only tool, register it with `hidden: true`. Hidden commands still run when someone types their name, so hiding does not restrict access. Protect each command that needs it with a guard
 
-For a larger bot, split command definitions by feature and attach one combined router, as [structure a multi-file bot](/docs/multi-file-bot/) shows. [Groups](/docs/api/js-ts/commands/#prefixcommandrouter) such as `admin` in `!admin inspect` organize related commands and accept their own `guard` and `cooldown` settings: Group guards run from the outermost group inward before the command's guard, and group cooldowns run outermost inward after argument conversion before the command's cooldown. Pass `group` to `help`, such as `help({ group: ["admin"] })`, to describe one group. Registering a group with `hidden: true` hides everything inside it, and selecting a hidden group throws `ConfigurationError` just like a missing one
+For a larger bot, split command definitions by feature and attach one combined router, as [structure a multi-file bot](/docs/multi-file-bot/) shows. [Groups](/docs/api/js-ts/commands/#prefixcommandrouter) such as `admin` in `!admin inspect` organize related commands and accept their own `guard` and `cooldown` settings. Pass `group` to `help`, such as `help({ group: ["admin"] })`, to describe one group. Registering a group with `hidden: true` hides everything inside it, and selecting a hidden group throws `ConfigurationError` just like a missing one
 
 ## Wire it up
-
-A complete bot places the router beside the other `runBot` options. This one adds a help command, a per-user cooldown, a larger cooldown store, its own failure hook and a hidden owner-only command
 
 ```ts playground
 import { guards, runBot } from "@neontechspace/fluxerly"
@@ -527,4 +523,4 @@ await runBot({
 })
 ```
 
-The `ownerOnly()` guard allows only the owner of the bot's application, as Fluxer reports it, so the owner's ID needs no configuration. The commands `onError` hook receives command failures instead of the client-level `onError`, and without either hook the SDK logs each failure in full. If the bot itself stops with a failure, such as a rejected token, `runBot` logs it once and sets `process.exitCode` to 1
+The commands `onError` hook receives command failures instead of the client-level `onError`, and without either hook the SDK logs each failure in full. If the bot itself stops with a failure, such as a rejected token, `runBot` logs it once and sets `process.exitCode` to 1

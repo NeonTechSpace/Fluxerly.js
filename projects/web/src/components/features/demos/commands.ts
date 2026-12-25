@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Who Can Run Each Command?",
-    intro: "Try !mod as a member, then as a moderator. Switch to !owner to check the same sender",
     first: { label: "Command", options: ["!mod", "!owner"] },
     second: { label: "Sender", options: ["Member", "Moderator", "Owner"] },
     resolve(command, sender) {

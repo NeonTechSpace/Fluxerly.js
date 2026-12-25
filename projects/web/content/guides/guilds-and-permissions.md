@@ -11,7 +11,7 @@ A [community](/docs/glossary/#guild), called a guild in the API, has its own [me
 
 ## Read a community and one member together
 
-Fetch the community and one member to show their details. Add this helper to a module that already has a bot [`Client`](/docs/api/js-ts/client/)
+Add this helper to a module that already has a bot [`Client`](/docs/api/js-ts/client/)
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -29,13 +29,11 @@ export async function readGuildMember(client: Client, guildId: string, userId: s
 }
 ```
 
-The helper returns the community and the member, or the first failed [Result](/docs/glossary/#result) if either request fails. The returned objects are [frozen snapshots](/docs/glossary/#frozen-snapshot) that do not change afterward
+The returned objects are [frozen snapshots](/docs/glossary/#frozen-snapshot) that do not change afterward
 
 A member's [`user`](/docs/api/js-ts/guilds-and-members/#guildmember-user) holds the account's display name, avatar and `flags` bitfield, which can differ from the member's nickname and avatar in this community. Test account flags with `UserFlags` (such as `Staff`, `Partner`, `BugHunter`, `FriendlyBot`, `FriendlyBotManualApproval`, `Spammer` and `ProfileHidden`)
 
 A community's [`badgeIds`](/docs/api/js-ts/guilds-and-members/#guild-badgeids) name its custom badges, and [`instance.fetchBadges`](/docs/api/js-ts/client-and-lifecycle/#instance-fetchbadges) reads their names and images (accepting an optional `version` tag to reuse Fluxer's cached catalog). Communities also carry `rulesChannelId`, `vanityUrlCode`, `nsfwLevel`, image dimensions (`bannerWidth`, `bannerHeight`, `splashWidth`, `splashHeight`, `embedSplashWidth`, `embedSplashHeight`), `features` (matched against `GuildFeatures`) and `disabledOperations`, which can be tested with `GuildDisabledOperations` (`PushNotifications`, `EveryoneMentions`, `TypingEvents`, `InstantInvites`, `SendMessage`, `Reactions` and `MemberListUpdates`) to see which actions Fluxer has temporarily paused. Calling `client.guilds.leave(guildId, { deleteMessages: true })` leaves a community while also requesting deletion of the bot's authored messages there
-
-Other account and utility reads live on neighboring namespaces:
 
 - **Users and profiles:** Call `client.users.fetchSelf()` for `SelfUser` (including private account fields when Fluxer supplies them, while `cache.users` stores only public `User` fields so snapshots never retain private data), `client.users.fetchProfile(userId, { guildId, withMutualFriends, withMutualGuilds })` for contextual `guildMember`, `mutualFriends`, `mutualGuilds` and `connectedAccounts` (`UserConnection`, with `ConnectionTypes` and `ConnectionVisibilityFlags`), and `client.users.checkTag({ username, discriminator })` to check whether a username tag is already taken
 - **Application, gifts and assets:** Call `client.application.fetch()` for `owner`, `bot` (without its token), `redirectUris` and `verifyKey`, `client.gifts.fetch(code)` to read gift metadata (`GiftDurationTypes`) without redeeming the code, and `assets` helpers `directMessageIcon`, `webhookAvatar`, `profileBadge` and `displayMemberBanner` alongside media-proxy `quality` (`AssetQualities`) and `download` options
@@ -85,7 +83,7 @@ export async function listChannels(client: Client, guildId: string) {
 }
 ```
 
-The helper returns a Result with one line for each channel the bot can see. A channel type that Fluxer adds later, which this SDK version does not know yet, arrives with `type` set to `"unknown"` and the number Fluxer sent in `rawType`. Handling the `"unknown"` case makes the `switch` complete, so TypeScript can check that every case returns a value
+The `channels.fetchAll` method returns only the channels the bot can see. A channel type that Fluxer adds later, which this SDK version does not know yet, arrives with `type` set to `"unknown"` and the number Fluxer sent in `rawType`. Handling the `"unknown"` case makes the `switch` complete, so TypeScript can check that every case returns a value
 
 Announcement channels have the same topic and message fields as text channels. See [announcement channels](/docs/announcement-channels/) to create or convert one, publish a message and follow it from a text channel in the same community or another one
 
@@ -113,7 +111,7 @@ export async function reorderChannels(client: Client, guildId: string, positions
 }
 ```
 
-The helper returns the failed Result from `channels.reorder` unchanged and logs the layout that `channels.fetchAll` returns. A failed read is logged as well, and says nothing about whether the moves applied. The list holds the channels the bot can see, without threads. Compare it with the intended layout and send only the moves that are still missing
+A failed read says nothing about whether the moves applied. The logged list holds the channels the bot can see, without threads. Compare it with the intended layout and send only the moves that are still missing
 
 With the native Effect API, `Effect.tapError` runs the read while the reorder failure stays in the error channel. The read's own failure is caught, so it cannot replace the reorder failure:
 
@@ -219,7 +217,7 @@ export function hasManageRoles(client: Client, input: PermissionInput) {
 }
 ```
 
-The helper returns `true` or `false` from the supplied data. It throws `GuildOperationError` with reason `input` if that data is inconsistent or incomplete
+The calculation throws `GuildOperationError` with reason `input` if the supplied data is inconsistent or incomplete
 
 A thread has no permission overwrites of its own, because Fluxer calculates its permissions in its parent channel. To check a thread, supply the thread as `channel` and its parent channel as `parentChannel`. The calculation then uses the parent's overwrites and grants `SendMessages` exactly when `SendMessagesInThreads` is granted, as Fluxer does. A thread without its parent, or with another channel as `parentChannel`, fails with reason `input`. The [`permissions.fetch`](/docs/api/js-ts/roles-and-permissions/#permissionhelpers-fetch) method reads the parent itself when its `channelId` names a thread
 
@@ -247,7 +245,7 @@ export async function channelsWhereBotCanSend(client: Client, guildId: string) {
 }
 ```
 
-These channel types accept ordinary messages, and their current permission bits allow sending. Forum and media channels need a new post instead. Fluxer still checks the final request
+These channel types accept ordinary messages, and their current permission bits allow sending. Forum and media channels need a new post instead
 
 A timeout is how a bot mutes a member for a set time. A timed-out member keeps their permission bits, while Fluxer blocks sending messages, editing and publishing their own messages, reacting, uploading, typing, changing their own nickname, writing in threads and joining voice. The `client.members.timeoutState(member)` method returns `"active"`, `"none"` or `"unknown"`
 
@@ -371,7 +369,7 @@ export async function grantOptInRole(
 }
 ```
 
-The helper gives the configured role to the command's author. It returns `undefined` when the message is not from a person in a community, and otherwise the Result of the role request. Fluxer enforces the role hierarchy, management restrictions and the bot's `ManageRoles` permission on [`addRole`](/docs/api/js-ts/guilds-and-members/#members-addrole), so the command must inspect that Result and apply any additional access policy of the application
+Fluxer enforces the role hierarchy, management restrictions and the bot's `ManageRoles` permission on [`addRole`](/docs/api/js-ts/guilds-and-members/#members-addrole), so the command must inspect the returned Result and apply any additional access policy of the application
 
 ## Count members by role
 
@@ -409,7 +407,7 @@ Fluxer accepts a still image of at most 256 KiB and from 32 through 1024 pixels 
 
 ## Moderate members
 
-Moderation actions follow the same pattern as roles. A moderation command should also check the moderator who typed it, so a member cannot use the bot against someone who ranks above them. The `actorUserId` option of `fetchCanManage` checks that person instead of the bot. This helper bans a member for one day and deletes their messages from the last hour
+A moderation command should also check the moderator who typed it, so a member cannot use the bot against someone who ranks above them. The `actorUserId` option of `fetchCanManage` checks that person instead of the bot
 
 ```ts
 import type { Client, MemberReference } from "@neontechspace/fluxerly"
@@ -430,7 +428,7 @@ export async function banForOneDay(client: Client, target: MemberReference, mode
 }
 ```
 
-The helper returns `undefined` when the bot or the moderator does not rank above the target, and otherwise the Result of a rank check or the ban. Omit `durationMs` for a permanent ban. Both durations are in milliseconds and must be whole seconds. Fluxer checks the bot's permissions, such as Ban Members, and the role hierarchy for each request
+Omit `durationMs` for a permanent ban. Both durations are in milliseconds and must be whole seconds. Fluxer checks the bot's permissions, such as Ban Members, and the role hierarchy for each request
 
 The SDK checks ban options before sending anything. An invalid option fails with a `GuildOperationError` whose `reason` is `input`, and its `inputValidation.path` names the field, such as `input.durationMs`. A [`duration` command argument](/docs/commands/#convert-arguments-before-execution) can be passed to `durationMs` unchanged when it sets `wholeSeconds: true`, `min: 60_000` and `max: 63_072_000_000`
 
@@ -512,7 +510,7 @@ A `Connect` or `Speak` permission describes what Fluxer allows, and the bot's ga
 
 ## Wire it up
 
-In a `runBot` bot, the command context provides the `client` and the incoming message. This bot answers `!notify` by granting the role configured in `OPT_IN_ROLE_ID`
+In a `runBot` bot, the command context provides the `client` and the incoming message
 
 ```ts
 import { guards, runBot } from "@neontechspace/fluxerly"

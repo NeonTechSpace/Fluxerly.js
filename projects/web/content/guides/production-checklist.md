@@ -4,7 +4,7 @@ navTitle: Production checklist
 description: Verify runtime, failure handling, caching, shutdown budgets, sharding and release checks before running a Fluxer bot unattended
 ---
 
-Run through this checklist before leaving a Fluxer bot unattended under PM2, systemd, Docker or a multi-process supervisor. Each item pairs a concrete production check with the guide that explains how to configure it. For a visual tour of uptime, draining and supervision, see the [production operations feature overview](/production/)
+Run through this checklist before leaving a Fluxer bot unattended under PM2, systemd, Docker or a multi-process supervisor
 
 ## Before the first start
 

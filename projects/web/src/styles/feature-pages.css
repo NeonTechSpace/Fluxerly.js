@@ -527,10 +527,6 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
         margin: 0;
     }
 
-    .step[data-layout="layer"] .passages > .point {
-        grid-column: 1 / -1;
-    }
-
     /* fiber: Code, a strand of the running program, words */
     .step[data-layout="fiber"] .plate {
         grid-template-columns: minmax(0, 6.6fr) clamp(56px, calc(8 * var(--w)), 150px) minmax(0, 4.6fr);
@@ -657,6 +653,8 @@ html[data-still] .step :is(.ln, [data-line], .passages > *) {
 .told {
     flex-basis: 100%;
     max-width: 54ch;
+    /* Kept while it has nothing to tell, so nothing below moves when it does */
+    min-height: 1lh;
     margin: 4px 0 0;
     font-size: var(--type-lead);
     line-height: 1.45;

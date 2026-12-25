@@ -23,8 +23,6 @@ Fluxer creates the bot account together with the application and opens the appli
 
 The page shows the **Application ID** with a **Copy ID** button. Note it for the invite link below. It is not secret, and the bot account's user ID is the same number
 
-Fluxer's API reference describes [what creating an application returns](https://docs.fluxer.com/http-api/applications/#create-application)
-
 ## 2. Copy the token
 
 On the application's page, the **Secrets & tokens** section shows the **Bot token**. Fluxer shows the token only right after the application is created or after **Regenerate**, so copy it now and keep it somewhere private, such as a password manager, until the [quick start](/docs/quick-start/) saves it in the bot's `.env` file. Anyone holding the token can act as the bot, so keep it out of source code, chat messages, screenshots and logs
@@ -48,7 +46,7 @@ The default quick start needs three [permissions](/docs/guilds-and-permissions/)
 - `SendMessages`, to reply
 - `ReadMessageHistory`, to read earlier messages in the channel
 
-Together these make the permission value 68608. Paste the application ID into the offline builder below to generate the installation link, the matching [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) command and the `links.installation` snippet without leaving the page:
+Together these make the permission value 68608. Paste the application ID into the offline builder below to generate the installation link, the matching [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) command and the `links.installation` snippet:
 
 {{invite-builder}}
 
@@ -68,6 +66,4 @@ The role Fluxer creates for the bot stays in the community if the bot leaves. Th
 
 </details>
 
-## Next
-
-Continue with the [quick start](/docs/quick-start/) to generate the project, save the token in it and answer `!ping`, or browse the [first-reply feature overview](/first-reply/) for a compact tour of a single-file bot
+Continue with the [quick start](/docs/quick-start/) to generate the project, save the token in it and answer `!ping`

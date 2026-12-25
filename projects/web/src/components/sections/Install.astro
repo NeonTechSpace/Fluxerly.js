@@ -8,7 +8,6 @@ import Companion from "./Companion.astro"
         <div class="intro" data-rise>
             <h2 class="section-title" id="install-title"><span class="station" data-station="install" aria-hidden="true"></span><span class="hi">Install</span> It</h2>
         </div>
-        <p class="status" data-rise>Choose a package manager, then add the SDK to a project or start a new one</p>
         <!-- The commands under their heading, so the line runs down the page's edge and plugs into the first one -->
         <div class="picker" data-rise>
             <InstallPicker client:visible />
@@ -25,24 +24,14 @@ import Companion from "./Companion.astro"
         z-index: 2;
     }
 
-    /* The heading, its line and the commands in one column down the page's edge, the parcel across from them */
+    /* The heading and the commands in one column down the page's edge, the parcel across from them */
     .intro,
-    .status,
     .picker {
         grid-column: 1 / span 6;
     }
 
     .section-title {
         position: relative;
-    }
-
-    .status {
-        max-width: 40ch;
-        text-wrap: pretty;
-        margin: 22px 0 0;
-        font-size: var(--type-lead);
-        line-height: 1.6;
-        color: var(--color-muted);
     }
 
     .picker {
@@ -54,13 +43,13 @@ import Companion from "./Companion.astro"
         --companion-cap: max(200px, 30vh);
 
         grid-column: 8 / -1;
-        grid-row: 1 / span 3;
+        grid-row: 1 / span 2;
         justify-self: center;
         align-self: center;
     }
 
     @media (max-width: 899px) {
-        /* The heading with the parcel beside it, the status and the commands under both */
+        /* The heading with the parcel beside it, the commands under both */
         .intro {
             grid-column: 1 / span 7;
             align-self: center;
@@ -75,7 +64,6 @@ import Companion from "./Companion.astro"
             justify-self: end;
         }
 
-        .status,
         .picker {
             grid-column: 1 / -1;
         }

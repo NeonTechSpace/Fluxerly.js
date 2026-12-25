@@ -8,7 +8,7 @@ search:
 
 A deployed bot is an ordinary Node.js process. A process manager starts it, passes the token through the environment, restarts it after a crash and stops it with a signal: SIGINT under PM2 and SIGTERM under systemd and Docker
 
-A bot started with the default API's `runBot` handles both signals by default, closes the connection cleanly and lets the process exit. The native Effect `runBot` handles them only with `processSignals: true`, because an Effect launcher such as `NodeRuntime.runMain` already interrupts the program on both signals. Run through the [production checklist](/docs/production-checklist/) before going live, see [self-hosted Fluxer](/docs/self-hosted/) for custom instances, or browse the [production operations feature overview](/production/)
+A bot started with the default API's `runBot` handles both signals by default, closes the connection cleanly and lets the process exit. The native Effect `runBot` handles them only with `processSignals: true`, because an Effect launcher such as `NodeRuntime.runMain` already interrupts the program on both signals. Run through the [production checklist](/docs/production-checklist/) before going live and see [self-hosted Fluxer](/docs/self-hosted/) for custom instances
 
 ## Prepare the bot
 
@@ -16,7 +16,7 @@ Every setup below expects the same project:
 
 - A [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements) on the server or in the image
 - The `"type": "module"` field in `package.json`, because the SDK is ESM-only
-- A bot started with `runBot`. The default API stops cleanly on SIGINT and SIGTERM unless `processSignals` is `false`. The native Effect API does so only when `processSignals` is `true`, and otherwise relies on its launcher to stop the program on those signals
+- A bot started with `runBot`
 - The token read from `process.env.FLUXER_BOT_TOKEN`, never written in a source file, committed to version control or copied into an image
 - No extra exit handling: When a failure stops the bot, `runBot` sets `process.exitCode` to 1, so the process manager can tell a crash from a normal stop
 

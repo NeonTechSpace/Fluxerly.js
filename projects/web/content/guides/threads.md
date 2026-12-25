@@ -8,7 +8,7 @@ A thread is a channel inside a text, announcement, forum or media channel that h
 
 The `client.threads` namespace creates, changes, lists and searches threads and manages their members. A thread is still a channel, so `channels.fetch` reads one, `channels.delete` deletes one and `messages.send` with the thread's ID posts in it. Bots can use threads without a capability setting
 
-The examples use the default API. The Effect entry point exports the same names. Its `client.threads` methods return Effects, except `threads.iterateArchived` and `threads.iterateMembers`, which return Streams
+The Effect entry point exports the same names. Its `client.threads` methods return Effects, except `threads.iterateArchived` and `threads.iterateMembers`, which return Streams
 
 ## Recognize a thread
 

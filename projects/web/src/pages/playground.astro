@@ -92,7 +92,6 @@ interface PresetGuideCard {
     readonly id: string
     readonly icon: IconName
     readonly title: string
-    readonly file: string
     readonly summary: string
     readonly links: readonly GuideLink[]
 }
@@ -102,7 +101,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "commands",
         icon: "commands-key",
         title: "Commands",
-        file: "bot.ts",
         summary: "Registers prefix commands with quoted parsing, typed user mentions, integer bounds, rest text arguments and generated help output",
         links: [
             { label: "Commands Guide", href: guide("commands") },
@@ -113,7 +111,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "results",
         icon: "results-signpost",
         title: "Results",
-        file: "results.ts",
         summary: "Returns typed Result failures instead of crashing handlers on expected Fluxer rejections, with recovery hints, retry checks and clean 404 lookups",
         links: [
             { label: "Reliability Guide", href: guide("reliability") },
@@ -124,7 +121,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "resilience",
         icon: "retry-loop",
         title: "429 & Resume",
-        file: "resilience.ts",
         summary: "Demonstrates automatic HTTP 429 rate-limit waits, safe REST retries and WebSocket session resume tracked in live diagnostics counters",
         links: [
             { label: "Reliability Guide", href: guide("reliability") },
@@ -135,7 +131,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "embeds",
         icon: "announce-megaphone",
         title: "Builders",
-        file: "embeds.ts",
         summary: "Builds validated release embeds with fields, relative Fluxer timestamps and safe user mentions using EmbedBuilder and format helpers",
         links: [{ label: "Messages Guide", href: guide("messages") }],
     },
@@ -143,7 +138,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "effect",
         icon: "effect-plug",
         title: "Effect 4",
-        file: "bot-effect.ts",
         summary: "Runs the native Effect 4 entry point with Effect.gen command handlers, typed error channels, scoped cleanup and on-demand Effect types",
         links: [
             { label: "Effect Guide", href: guide("effect-first-bot") },
@@ -154,7 +148,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "guards",
         icon: "guard-shield",
         title: "Guards & Roles",
-        file: "guards.ts",
         summary: "Tests community-only, direct-message, owner-only and permission guards alongside per-user cooldowns across Owner, Moderator, Member and DM personas",
         links: [{ label: "Guilds and Permissions", href: guide("guilds-and-permissions") }],
     },
@@ -162,7 +155,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "collectors",
         icon: "events-bell",
         title: "Confirm & Pages",
-        file: "collectors.ts",
         summary: "Handles clickable reaction confirmations and multi-page embeds that edit messages in place and clean up bot reactions automatically",
         links: [
             { label: "Events and Collectors", href: guide("events-and-collectors") },
@@ -173,7 +165,6 @@ const presetCards: readonly PresetGuideCard[] = [
         id: "small-bot",
         icon: "neonflux-bot",
         title: "Complete Bots",
-        file: "bot.ts",
         summary: "Choose Small Bot, Tickets, Welcome, Reaction Roles or Moderation in JavaScript, TypeScript or Effect. Edit the code and download the project with its tests",
         links: [
             { label: "Example Bots", href: guide("examples") },
@@ -363,7 +354,7 @@ const capabilityCards: readonly {
                     <div class="playground-noscript">
                         <h2>JavaScript Needed for the Playground</h2>
                         <p>
-                            The interactive Fluxerly SDK sandbox executes real bot code inside an isolated browser iframe with no backend. Enable JavaScript to try it, or jump straight to the written guides
+                            Enable JavaScript to try it, or jump straight to the written guides
                         </p>
                         <div class="playground-noscript-links">
                             <a class="prose-link" href={guide("quick-start")}>Quick Start Guide</a>
@@ -384,16 +375,12 @@ const capabilityCards: readonly {
                     <p>
                         The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
                     </p>
-                    <p>
-                        Under the hood, <code class="inline-code">createTestBot</code> provides an in-memory gateway and HTTP server. The editor checks types and offers completions for the selected SDK version. The Starter download keeps the edited code and leaves live credentials blank
-                    </p>
                 </div>
             </header>
 
             <div class="shelf-scene">
                 <div class="shelf-head">
                     <h3>Choose a Bot or a Short Example</h3>
-                    <p>Start with a single command or pick a complete project from the bot menu</p>
                 </div>
                 <!-- All of them at once. A bot's name opens it in the studio above -->
                 <div class="shelf">
@@ -404,7 +391,6 @@ const capabilityCards: readonly {
                                 <h4>
                                     <a href={`#${preset.id}`}>{preset.title}</a>
                                 </h4>
-                                <span class="shelf-file">{preset.file}</span>
                                 <p>{preset.summary}</p>
                                 <div class="guide-links">
                                     {preset.links.map((item) => (
@@ -568,12 +554,13 @@ const capabilityCards: readonly {
         isolation: isolate;
         display: grid;
         grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-        align-items: end;
+        grid-template-rows: 1fr auto;
         column-gap: 40px;
         padding-inline: var(--inside);
     }
 
     .guide-opening .scene-title {
+        align-self: end;
         grid-column: 1 / -1;
         grid-row: 1;
         z-index: 1;
@@ -603,8 +590,6 @@ const capabilityCards: readonly {
     .opening-words {
         grid-column: 1;
         grid-row: 2;
-        display: grid;
-        gap: 16px;
         max-width: 62ch;
     }
 
@@ -616,15 +601,7 @@ const capabilityCards: readonly {
     }
 
     .shelf-head {
-        display: grid;
-        gap: 14px;
         padding-inline: var(--inside);
-    }
-
-    .playground-guide .shelf-head p {
-        font-size: var(--type-title);
-        line-height: 1.4;
-        color: var(--color-ink-soft);
     }
 
     .shelf {
@@ -669,14 +646,13 @@ const capabilityCards: readonly {
         }
 
         .shelf-item img {
-            grid-row: 1 / span 2;
             align-self: center;
             width: 92px;
             margin: 0;
         }
 
         .shelf-item h4 {
-            align-self: end;
+            align-self: center;
         }
 
         .shelf-item > p,
@@ -712,12 +688,6 @@ const capabilityCards: readonly {
         :global(html:not([data-still])) .shelf-item:has(h4 a:hover) img {
             transform: translateY(-12px) rotate(-3deg) scale(1.04);
         }
-    }
-
-    .shelf-file {
-        font-family: var(--font-mono);
-        font-size: var(--type-small);
-        color: var(--color-cyan-light);
     }
 
     .steps-scene {

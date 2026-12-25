@@ -44,7 +44,7 @@ Short values written in prose (such as `token: abc`), secrets from other service
     │   ... 9 SDK and Effect frames hidden
 ```
 
-An expected SDK error, such as a rejected request, prints its code, hint, safe details, retry guidance (`Retry:`) and any Fluxer field rejections (`Validation:`) instead of stack frames. Here a handler returned a failed reply because the bot lacks permission in the channel. For a missing permission, the hint and `requiredPermissions` name the permissions Fluxer checks for the operation, because Fluxer does not report which one is missing
+An expected SDK error, such as a rejected request, prints its code, hint, safe details, retry guidance (`Retry:`) and any Fluxer field rejections (`Validation:`) instead of stack frames. For a missing permission, the hint and `requiredPermissions` name the permissions Fluxer checks for the operation, because Fluxer does not report which one is missing
 
 ```text
 2026-09-26 21:27:52.804 ✖ ERROR events     [events.handlerFailed] The messageCreate handler failed event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800006 channelId=1456074443980800002 guildId=1456074443980800001
@@ -174,7 +174,7 @@ The `sink` option replaces the console output. It receives frozen `LogRecord` ob
 
 Each `ErrorInfo` on `record.error` and `record.otherErrors` carries `origin`, `name`, `message`, optional `code`, `hint`, `retryable`, `retryAfterMs`, masked `validationErrors` (`path`, `providerCode`, `explanation`, capped at 32 items), `details`, `stack`, `cause` and `errors`. These structured fields are preserved in JSON logs, custom sinks, Effect log annotations and supervised child pretty logs, so log pipelines and coding agents can match on `code`, `hint`, `requestId` and `ErrorInfo` fields rather than parsing log prose, because message wording can change between releases
 
-Many loggers have one method per level that takes an object of fields and a message. This sink passes each record to such a logger
+Many loggers have one method per level that takes an object of fields and a message
 
 ```ts
 import { createClient, type LogRecord } from "@neontechspace/fluxerly"
@@ -303,7 +303,7 @@ The `fluxerly_gateway_outage_ms` histogram measures time offline across all reco
 
 A command router emits one handler observation per message, including event and command middleware in its duration. A matched command supplies its canonical name in `command`, even when a guard denies it or middleware stops it. A reported failure gives `outcome: "failure"` even if middleware recovers, interruption gives `"cancelled"`, and other completions give `"success"`. Messages with no command match still produce an observation without `command`
 
-This example records durations, final outcomes and reconnection attempts with a custom observer. The `Meter` interface lists only the methods the example calls, so the code needs no extra package, and the meter from `metrics.getMeter("bot")` in `@opentelemetry/api` fits it
+The meter from `metrics.getMeter("bot")` in `@opentelemetry/api` fits this `Meter` interface
 
 ```ts
 import { runBot, type Observation } from "@neontechspace/fluxerly"
@@ -369,4 +369,4 @@ export function runTracedBot(token: string | undefined, telemetry: Layer.Layer<n
 }
 ```
 
-Use [`client.diagnostics()`](/docs/api/js-ts/client/#diagnostics) for a current snapshot of connection state, request counts and cache accounting, the [structured logging feature overview](/logs/) for sample terminal output and hints, and the [troubleshooting guide](/docs/troubleshooting/) to match common log lines with fixes
+Use [`client.diagnostics()`](/docs/api/js-ts/client/#diagnostics) for a current snapshot of connection state, request counts and cache accounting, and the [troubleshooting guide](/docs/troubleshooting/) to match common log lines with fixes

@@ -58,15 +58,6 @@ const items: ToolItem[] = [
         link: "All CLI Tools",
     },
 ]
-
-// The tools in short, under the lead
-const facts = [
-    "Tickets, welcomes, reaction roles and moderation",
-    "Offline project checks before adding a token",
-    "Agent triage for any coding agent",
-    "Replayable tests for bot actions and replies",
-    "Agent rules and invite CLI",
-]
 ---
 
 <!-- The toolbox hands each tool to its row as the reader comes to it, see src/acts/unpack.ts -->
@@ -75,16 +66,6 @@ const facts = [
         <div class="intro" data-rise>
             <h2 class="section-title" id="tools-title"><span class="station" data-station="tools" aria-hidden="true"></span>Tools That Come <span class="hi">with the SDK</span></h2>
             <p class="lead">Editor docs, full source, test helpers, diagnostics CLI and agent rules all ship in the installed package</p>
-            <ul class="facts">
-                {
-                    facts.map((fact) => (
-                        <li>
-                            <span class="wave-mark" aria-hidden="true" />
-                            {fact}
-                        </li>
-                    ))
-                }
-            </ul>
             <Companion toy class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} small="min(26vw, 160px)" />
         </div>
         <ul class="body items" data-rise>

@@ -222,7 +222,7 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
     const appInputId = `${baseId}-app-id`
     const appHintId = `${baseId}-app-hint`
     const instanceInputId = `${baseId}-instance`
-    const instanceHintId = `${baseId}-instance-hint`
+    const instanceErrorId = `${baseId}-instance-error`
     const filterInputId = `${baseId}-filter`
 
     return (
@@ -267,8 +267,8 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         {idState.kind === "invalid"
                             ? idState.message
                             : idState.kind === "empty"
-                              ? `Preview uses example ID ${exampleApplicationId}. Paste an application ID to copy or open`
-                              : "Valid decimal application ID"}
+                              ? "Paste an application ID to copy or open"
+                              : ""}
                     </p>
                 </div>
 
@@ -286,16 +286,14 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         placeholder={defaultHostedInstance}
                         value={instanceUrlRaw}
                         aria-invalid={instanceState.kind === "invalid" ? "true" : undefined}
-                        aria-describedby={instanceHintId}
+                        aria-describedby={instanceState.kind === "invalid" ? instanceErrorId : undefined}
                         onChange={(event) => setInstanceUrlRaw(event.target.value)}
                     />
-                    <p id={instanceHintId} className={instanceState.kind === "invalid" ? "ib-error" : "ib-hint"}>
-                        {instanceState.kind === "invalid"
-                            ? instanceState.message
-                            : instanceState.kind === "custom"
-                              ? `Targeting ${instanceState.origin}`
-                              : "Leave empty for hosted Fluxer"}
-                    </p>
+                    {instanceState.kind === "invalid" && (
+                        <p id={instanceErrorId} className="ib-error">
+                            {instanceState.message}
+                        </p>
+                    )}
                 </div>
             </div>
 

@@ -4,7 +4,7 @@ navTitle: Patterns that work differently
 description: Fluxerly's design choices for bot startup, events, prefix commands, plain data snapshots, explicit Results and opt-in caches
 ---
 
-Fluxerly is designed around Fluxer's protocol, explicit data flow and zero-network testability. Several habits common in other bot code work differently here, and each section below shows the idiomatic Fluxerly call to write instead
+Fluxerly is designed around Fluxer's protocol, explicit data flow and zero-network testability. Several habits common in other bot code work differently here
 
 ## Start the bot with runBot
 
@@ -63,7 +63,7 @@ The built-in router handles typed argument conversion, permission guards, cooldo
 
 ## Act through the client, not the message
 
-Messages, channels, members and guilds are frozen plain data objects without methods, so `message.reply()`, `message.delete()` and `channel.send()` do not exist. Keeping payloads as plain snapshots prevents stale hidden client references and makes every network call explicit
+Messages, channels, members and guilds are frozen plain data objects without methods, so `message.reply()`, `message.delete()` and `channel.send()` do not exist
 
 Use the bound `reply` helper provided to a handler or command, or call `client.messages.send(channelId, content)` and the other namespaces on `client` directly. Rich payloads can also pass [`MessageBuilder`](/docs/api/js-ts/messagebuilder/) and [`EmbedBuilder`](/docs/api/js-ts/embedbuilder/) instances straight into `send`, `reply` and `edit`:
 
@@ -107,7 +107,7 @@ export async function safeSend(client: Client, channelId: string, text: string) 
 }
 ```
 
-Local misuse, such as an unknown option key or malformed ID, still throws `ConfigurationError` synchronously, and unexpected internal faults throw or reject with `SdkDefect`. See [reliability](/docs/reliability/) and the [typed Results feature overview](/results/) for retry rules and uncertain writes
+Local misuse, such as an unknown option key or malformed ID, still throws `ConfigurationError` synchronously, and unexpected internal faults throw or reject with `SdkDefect`. See [reliability](/docs/reliability/) for retry rules and uncertain writes
 
 ## Keep caches opt-in and explicit
 

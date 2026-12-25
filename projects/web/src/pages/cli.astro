@@ -44,7 +44,7 @@ const stops = {
     <Step id="init" title={stops.init} layout="prompt" light="gold" {accent} guide={guide("cli", "generate-a-starter-with-init")} guideLabel="Templates and Examples">
         <Fragment slot="text">
             <p data-lines="1">With a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>, run <code class="inline-code">fluxerly init</code> to create a bot that answers <code class="inline-code">!ping</code>. The CLI writes <code class="inline-code">bot.ts</code> and <code class="inline-code">bot.test.ts</code> in a new folder and installs the dependencies</p>
-            <p data-lines="2">Switch to <code class="inline-code">my-bot</code> for the remaining commands. The first test checks for a single <strong>Pong!</strong> reply and no reply to <strong>hello</strong></p>
+            <p data-lines="1-2">Switch to <code class="inline-code">my-bot</code> for the remaining commands</p>
         </Fragment>
         <CommandChip commands={initCommandsFor("my-bot --template ts")} />
         <CodePanel file="Terminal" label="Enter the bot folder and run the starter test offline" code={cliInit} language="sh" />
@@ -52,7 +52,7 @@ const stops = {
 
     <Step id="doctor" title={stops.doctor} layout="prompt" light="cyan" {accent} guide={guide("cli", "check-setup-offline-with-doctor")} guideLabel="All Doctor Checks">
         <Fragment slot="text">
-            <p data-lines="1-6">Run <code class="inline-code">fluxerly audit</code> to check setup and invite permissions without a token. It follows local imports without running the bot. Add <code class="inline-code">--json</code> for a coding agent or an automated check</p>
+            <p data-lines="1-6">Run <code class="inline-code">fluxerly audit</code> to check setup and invite permissions without a token. Add <code class="inline-code">--json</code> for a coding agent or an automated check</p>
             <p data-lines="7-9">For setup alone, <code class="inline-code">fluxerly doctor</code> warns about an empty token. Use <code class="inline-code flag">--offline</code> while testing or <code class="inline-code flag">--launch</code> to catch missing settings before connecting</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly audit")} />
@@ -73,7 +73,6 @@ const stops = {
     <Step id="verify" title={stops.verify} layout="prompt" light="teal" {accent} guide={guide("cli", "verify-credentials-on-demand-with-verify")} guideLabel="Token Verification Options">
         <Fragment slot="text">
             <p data-lines="1-4">For a live connection, set <code class="inline-code">FLUXER_BOT_TOKEN</code> in <code class="inline-code">.env</code>. Run <code class="inline-code">fluxerly verify</code> to confirm which bot owns the token and how many gateway sessions remain</p>
-            <p data-lines="5-6">This optional check contacts Fluxer without posting messages. It stops on HTTP 429 and leaves the token out of the output</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly verify")} />
         <LogPanel log={cliVerify} label="Example verification for a live bot" />

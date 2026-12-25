@@ -10,7 +10,6 @@ const examples = {
 
 export default defineDemo({
     title: "Build a Starter Command",
-    intro: "Choose a template and a bot to generate a command for a new project",
     first: { label: "Template", options: ["TypeScript", "JavaScript", "Effect"] },
     second: { label: "Bot", options: ["Ping", "Tickets", "Welcome"] },
     resolve(template, bot) {

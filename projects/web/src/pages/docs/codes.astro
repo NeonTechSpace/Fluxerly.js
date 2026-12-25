@@ -42,7 +42,7 @@ const toc: TocItem[] = [
 
 <Docs
     title="Error and Log Codes"
-    description="What each code means and what to do about it"
+    searchDescription="What each code means and what to do about it"
     section="codes"
     current={codesUrl}
     toc={toc}
@@ -74,8 +74,7 @@ const toc: TocItem[] = [
         </form>
 
         <div class="ref-prose ref-summary" data-codes-words>
-            <p>Every SDK error and log record has a stable <code>code</code>. Type a keyword or paste a log line, JSON record or stack trace below to highlight the matching entries, or search by prefix such as <code>guild</code> for <code>guild.notFound</code></p>
-            <p>A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>
+            <p>Every SDK error and log record has a stable <code>code</code>. A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>
         </div>
 
         <section class="ref-group" data-code-section="error">

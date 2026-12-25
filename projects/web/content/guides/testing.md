@@ -9,7 +9,7 @@ search:
     - confirmed replies
 ---
 
-The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. A test sends the bot a fake message or event and checks the requests the bot made. No token, network or Fluxer account is needed, and the events pass through the SDK's own decoding, [caches](/docs/glossary/#cache) and [handlers](/docs/glossary/#handler). See the [offline testing feature overview](/testing/) for a tour of fixtures, worlds and manual clocks
+The `@neontechspace/fluxerly/testing` entry point creates a real client connected to an in-memory Fluxer. A test sends the bot a fake message or event and checks the requests the bot made. No token, network or Fluxer account is needed, and the events pass through the SDK's own decoding, [caches](/docs/glossary/#cache) and [handlers](/docs/glossary/#handler)
 
 ## Share the bot's options with its tests
 
@@ -122,7 +122,7 @@ Fake timers do not advance the SDK's own clock on Node.js, so a `client.schedule
 
 </details>
 
-The third test passes its own options with a command that throws. Without an `onError` hook (see [handle failures in one place](/docs/logging/#handle-failures-in-one-place)), the failure is logged as `commands.failed`. The `failures()` method returns such unhandled failures and marks them as expected. When a handler or command throws or returns a failed Result without `onError` and the test never reads the failure from `failures()`, shutdown rejects with `UnhandledTestFailuresError`, so a broken handler fails the test even without an assertion
+Without an `onError` hook (see [handle failures in one place](/docs/logging/#handle-failures-in-one-place)), a command that throws is logged as `commands.failed`. The `failures()` method returns such unhandled failures and marks them as expected. When a handler or command throws or returns a failed Result without `onError` and the test never reads the failure from `failures()`, shutdown rejects with `UnhandledTestFailuresError`, so a broken handler fails the test even without an assertion
 
 <details>
 <summary>Requests without a registered response</summary>
@@ -314,8 +314,6 @@ test("personas and reactions run against one seeded world", async (t) => {
 
 Both `say` and `react` require an attached world when `persona` is passed. Explicit overrides replace the persona defaults: `options.message` on `say`, and `userId`, `channelId`, `guildId` and `member` on `react`. Pass `{ action: "remove" }` to `react` to emit a `MESSAGE_REACTION_REMOVE` dispatch instead of adding a reaction
 
-A `TestWorld` models a full in-memory Fluxer server across one or more communities:
-
 - Multi-guild and channel state: Pass `guilds` to `createTestWorld` or call `world.addGuild()` to add extra communities, inspect per-guild state with `world.getGuild(guildId)`, and seed active `threads`, direct-message channels (`dmChannel`, `dmChannels`), channel `overwrites`, `bans`, `messages` and custom `personas`
 - Fluxer's own errors: A channel hidden from the bot returns `UNKNOWN_CHANNEL`, a deleted message returns `UNKNOWN_MESSAGE` and a timed-out bot gets `COMMUNICATION_DISABLED`. Locked and archived threads, forum tags, permission overwrites and category permissions follow Fluxer's rules too, so error handling can be tested without `rest.respond`
 - Messages as Fluxer returns them: Replies, forwards, attachments, reactions and mentions read the same from a send, a fetch, history and events. With a world attached, `say("<@id> help")` fills in mentions from the text. An edit changes only the fields it names
@@ -335,7 +333,7 @@ With `syncGateway: true`, wait for `idle()` after voting before checking handler
 
 The world keeps webhooks as Fluxer does. The bot creates, lists, moves and deletes them with `client.webhooks`, which needs `ManageWebhooks` in the webhook's channel. To start with existing ones, pass `webhooks` to `createTestWorld` and read them back from `world.webhooks`
 
-A [webhook client](/docs/webhooks-and-oauth/#send-through-a-configured-webhook) opens its own connection to Fluxer. Pass it the test client's `transport`, so its requests reach the world instead. This example checks that a log bot repeats deployment messages from a webhook
+A [webhook client](/docs/webhooks-and-oauth/#send-through-a-configured-webhook) opens its own connection to Fluxer. Pass it the test client's `transport`, so its requests reach the world instead
 
 ```ts
 import assert from "node:assert/strict"
@@ -458,8 +456,6 @@ test("decoded model fixtures build typed camelCase models", () => {
 Pass an existing `createFixtures()` set to `createModelFixtures(base)` (or read `test.fixtures.decoded` directly) when unit tests need decoded models and wire payloads to share the exact same deterministic snowflake IDs
 
 ## Gate requests, wait for handlers and replay tapes
-
-For timing-sensitive flows, race conditions and recorded incident reproductions, three test controls remove arbitrary sleeps:
 
 - Request gates (`rest.hold`): Call `test.rest.hold(matcher)` to pause the next single matching HTTP request until the test calls `hold.release(response?)` or `hold.reject(error?)`. The route disarms synchronously on its first match, `hold.reject()` fails the request without polluting `failures()`, and client shutdown rejects an unmatched `hold.request` with `ClientClosedError`
 - Handler completion (`waitForHandled`): Call `test.waitForHandled(event, { filter?, timeoutMs? })` before emitting a dispatch to wait until the matching event arrives and every subscribed async handler finishes processing it

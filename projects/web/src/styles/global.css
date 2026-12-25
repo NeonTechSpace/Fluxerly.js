@@ -655,30 +655,6 @@ section[data-accent="violet"] {
     }
 }
 
-/* A few short facts under a section's lead, quiet, each marked with the conductor's waves */
-.facts {
-    display: grid;
-    gap: 12px;
-    margin: 28px 0 0;
-    padding: 0;
-    list-style: none;
-}
-
-.facts li {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    font-size: var(--type-lead);
-    line-height: 1.45;
-    color: rgb(195 200 230 / 0.84);
-}
-
-.facts .wave-mark {
-    width: 18px;
-    height: 13px;
-    margin-top: 0.3em;
-}
-
 /* Companions never take more of a short screen than the reading leaves them, and on phones they sit beside a heading */
 :root {
     --companion-cap: max(150px, 24vh);
@@ -723,11 +699,6 @@ section[data-accent="violet"] {
         grid-column: 2;
         grid-row: 1;
         margin: 0;
-    }
-
-    /* The items follow right away on a phone, so the facts would only repeat them */
-    .facts {
-        display: none;
     }
 }
 
@@ -1366,11 +1337,6 @@ html:not([data-still]) .copy-button[data-copied] {
 
     .lead {
         margin-top: 14px;
-    }
-
-    .facts {
-        gap: 8px;
-        margin-top: 18px;
     }
 
     section[id] {

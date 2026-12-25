@@ -15,7 +15,7 @@ Apply [documentation placement](/docs/DOCUMENTATION.md#documentation-placement) 
 
 ### Adding a guide
 
-1. Create `projects/web/content/guides/<slug>.md` with front matter (`title`, short `navTitle`, `description` and optional `search` keywords)
+1. Create `projects/web/content/guides/<slug>.md` with front matter (`title`, short `navTitle`, `description` and optional `search` keywords). The description also shows under the title. Set `showDescription: false` when it only says what the page is
 2. Add `<slug>` to its group in [meta.json](/projects/web/content/guides/meta.json), and add it to `GuideSlug` in [links.ts](/projects/web/src/lib/links.ts) when Astro pages link to it through `guide()`
 3. Run `pnpm --filter fluxerly-docs check:ui --changed` from [projects/](/projects/) to verify rendering, search and links
 

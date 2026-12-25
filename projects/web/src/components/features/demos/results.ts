@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Could a Retry Post Twice?",
-    intro: "A bot tried to reply to !ping. Choose what went wrong and what the handler does next",
     first: { label: "First Attempt", options: ["Lost Response", "Queue Full", "No Permission"] },
     second: { label: "Next Step", options: ["Stop", "Retry Once"] },
     resolve(failure, action) {

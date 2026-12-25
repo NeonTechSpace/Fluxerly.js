@@ -17,6 +17,8 @@ const guides = defineCollection({
         // The sidebar label. Search reads it as it reads the title, so it follows the rules of a search phrase
         navTitle: searchPhrase.transform((title) => titleCase(title)).optional(),
         description: z.string().optional(),
+        // False where the description only says what the page is, so search results and file lists get it and the page doesn't show it
+        showDescription: z.boolean().default(true),
         // Other words readers use for the guide's topic, such as getting started for the quick start. Search reads them as it
         // reads the title, and a query that holds one whole always gets the guide ranked
         search: z.array(searchPhrase).optional(),

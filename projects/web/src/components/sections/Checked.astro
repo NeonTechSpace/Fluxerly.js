@@ -20,7 +20,7 @@ const items: Item[] = [
     {
         icon: "effect-plug",
         title: "Never Blocked by a Missing Method",
-        text: "Most bot routes have a named method, and a raw request on the same client reaches the others, with the same rate limit handling and readable failures. The endpoint map lists every route a bot can use and how to reach it",
+        text: "Most bot routes have a named method, and a raw request on the same client reaches the others, with the same rate limit handling and readable failures",
         href: endpointsUrl,
         link: "See Every Route",
     },
@@ -34,31 +34,17 @@ const items: Item[] = [
     {
         icon: "permission-lock",
         title: "Security Checked on Every Push",
-        text: "Code scanning runs on every push, the GitHub workflows are checked for unsafe patterns, and Dependabot flags vulnerable dependencies. Security reviews require concrete proof, such as a failing test or a traced code path",
+        text: "Code scanning runs on every push, the GitHub workflows are checked for unsafe patterns, and Dependabot flags vulnerable dependencies",
         href: links.securityPolicy,
         link: "Security Policy",
     },
 ]
-
-// The three parts in short, under the lead
-const facts = ["A way to every route a bot can use", "Tracked against Fluxer's server, nightlies twice a day", "Code, workflow and dependency security checks"]
 ---
 
 <section class="checked" id="quality" aria-labelledby="quality-title" data-accent="cyan">
     <div class="split" data-side="right">
         <div class="intro" data-rise>
             <h2 class="section-title" id="quality-title"><span class="station" data-station="quality" aria-hidden="true"></span>Quality, Speed and Security <span class="hi">You Can Check</span></h2>
-            <p class="lead">Each part comes with the checks and reviews behind it, and the test runs are public on GitHub</p>
-            <ul class="facts">
-                {
-                    facts.map((fact) => (
-                        <li>
-                            <span class="wave-mark" aria-hidden="true" />
-                            {fact}
-                        </li>
-                    ))
-                }
-            </ul>
             <Companion toy class="keepsake" name="guard-shield" alt="A blue shield with copper bands and an engraved checkmark" size={210} small="min(26vw, 160px)" />
         </div>
         <ol class="body items" data-rise>
@@ -89,7 +75,7 @@ const facts = ["A way to every route a bot can use", "Tracked against Fluxer's s
 </section>
 
 <style>
-    /* No margin reset here: on a phone the shared rule spaces the list from the lead */
+    /* No margin reset here: on a phone the shared rule spaces the list from the heading */
     .items {
         padding: 0;
         list-style: none;

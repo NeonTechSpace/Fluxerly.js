@@ -303,8 +303,6 @@ A child that gets no answer from the parent within one second counts only its ow
 
 ### Typed JSON IPC, rolling restarts and watchdog
 
-The supervisor includes typed JSON inter-process messaging, coordinated rolling restarts and a stale-diagnostics watchdog so multi-process bots need no extra IPC bus:
-
 - **Typed JSON IPC:** Register handlers inside `configure` with `ipc.handle(topic, handler)`, then route requests from the parent or any child with `broadcast(topic, payload?, options?)` or `requestForGuild(guildId, topic, payload?, options?)`. Payloads and replies are capped at 262,144 UTF-8 JSON bytes and report failures with `SupervisorIpcError` (`supervisor.ipc.<reason>`)
 - **Targeted and rolling restarts:** Call `workers.restartChild(childId, options?)` to recycle one worker or `workers.rollingRestart({ maxUnavailable, delayBetweenMs })` to replace every child in waves without consuming the crash-restart budget. Each worker stops before its replacement starts, pausing only that worker's shards while it recycles (bounded by `maxUnavailable`, so a single-worker deployment goes offline briefly during replacement)
 - **Stale-diagnostics watchdog:** Set `watchdogMs` on `supervisor.create` (at least `2 * diagnosticsIntervalMs`, or `false` to disable). When a child whose event loop freezes stops reporting diagnostics, the supervisor logs `supervisor.watchdogTimeout` and restarts it automatically
@@ -368,4 +366,4 @@ A connected shard can still have a stopped subscription. The [application superv
 
 Pass `hungHandlerMs` on any `client.on` or `runBot` event or command handler to log `events.handlerHung` at Warn whenever a callback runs longer than the threshold without interrupting it
 
-In the Effect entry point, [`FluxerClient.layer`](/docs/api/effect/fluxerclient/) and `FluxerClient.layerConfig` accept `shutdownDrainMs` to drain running handlers, scheduled tasks and REST requests before Scope teardown. Both `sharding.sessions` and `sharding.identify` also accept Effect-native `EffectSessionStore` and `EffectIdentifyCoordinator` hooks (returning either an Effect or a Promise) so shard lifecycle hooks participate directly in the application's Effect services and interruption. See the [production operations feature overview](/production/) for a summary of sharding, resume and supervision
+In the Effect entry point, [`FluxerClient.layer`](/docs/api/effect/fluxerclient/) and `FluxerClient.layerConfig` accept `shutdownDrainMs` to drain running handlers, scheduled tasks and REST requests before Scope teardown. Both `sharding.sessions` and `sharding.identify` also accept Effect-native `EffectSessionStore` and `EffectIdentifyCoordinator` hooks (returning either an Effect or a Promise) so shard lifecycle hooks participate directly in the application's Effect services and interruption

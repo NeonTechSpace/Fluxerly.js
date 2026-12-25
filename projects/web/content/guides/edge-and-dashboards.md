@@ -32,7 +32,7 @@ Every async network call in `@neontechspace/fluxerly/edge` returns a discriminat
 
 ## Calculate permissions and labels
 
-Dashboards frequently check whether a member or role set can manage a community or channel without opening a gateway connection. The `calculatePermissionsForRoles` helper from `@neontechspace/fluxerly/core` evaluates Fluxer's exact role union, overwrite precedence, thread inheritance and channel-type applicability masks from role and channel snapshots without building a `GuildMember` record, while `permissionBits` inspects flags and formats Fluxer's UI labels:
+The `calculatePermissionsForRoles` helper from `@neontechspace/fluxerly/core` evaluates Fluxer's exact role union, overwrite precedence, thread inheritance and channel-type applicability masks from role and channel snapshots without building a `GuildMember` record, while `permissionBits` inspects flags and formats Fluxer's UI labels:
 
 ```ts
 import {

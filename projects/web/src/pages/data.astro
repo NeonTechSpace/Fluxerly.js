@@ -38,7 +38,7 @@ const stops = {
     <Step id="history" title={stops.history} layout="layer" light="teal" {accent} guide={guide("history-and-cache", "scan-for-one-message")} guideLabel="History in the Docs">
         <Fragment slot="text">
             <p data-lines="1:8-11">Scan channel history with <code class="inline-code">iterateHistory</code> without connecting to the gateway. The loop reads newest first and requests another page only if it still needs messages within <code class="inline-code">maxItems</code></p>
-            <p data-lines="2:4-7">For a text match, use <code class="inline-code">messages.search</code>. A result with <code class="inline-code">indexing: true</code> means the search is still pending. The example returns <code class="inline-code">undefined</code> so the caller can try again later</p>
+            <p data-lines="2:4-6">For a text match, use <code class="inline-code">messages.search</code>. A result with <code class="inline-code">indexing: true</code> means the search is still pending</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Scan recent messages for one that matches" code={iterateHistory} />
         <CodePanel file="TypeScript" label="Search the message index" code={searchIndex} />
@@ -56,7 +56,6 @@ const stops = {
         <Fragment slot="text">
             <p data-lines="4-7">For an immediate lookup, <code class="inline-code">messages.get</code> returns the cached copy or <code class="inline-code">undefined</code>. To check for edits, <code class="inline-code">messages.fetch</code> asks Fluxer even when a copy exists</p>
             <p data-lines="5,7">The example fetches only on a cache miss. The built-in <code class="inline-code">messages.getOrFetch</code> also shares one request when several callers miss the same message at once</p>
-            <p class="point" data-lines="4-5">A cached copy can be out of date before it expires</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Read the cached copy, or fetch it" code={cachedOrFetch} />
     </Step>

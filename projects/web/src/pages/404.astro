@@ -23,7 +23,6 @@ import { links } from "../lib/links"
 
         <div class="words">
             <h1 class="lost-title" id="lost-title">This Page <span class="hi">Does Not Exist</span></h1>
-            <p class="lead">The address may be old or mistyped</p>
             <nav class="ways" aria-label="Where to go next">
                 <a class="way way-home" href="/" data-home>
                     <span class="wave-mark" aria-hidden="true"></span>
@@ -159,12 +158,6 @@ import { links } from "../lib/links"
 
     .lost-title .hi {
         color: var(--color-cyan);
-    }
-
-    .words .lead {
-        margin: 26px 0 0;
-        font-size: var(--type-title);
-        color: var(--color-ink-soft);
     }
 
     .ways {
@@ -436,11 +429,6 @@ import { links } from "../lib/links"
             font-size: clamp(40px, min(12vw, 9svh), 80px);
         }
 
-        .words .lead {
-            margin-top: 16px;
-            font-size: var(--type-lead);
-        }
-
         .ways {
             margin-top: 20px;
         }
@@ -474,10 +462,6 @@ import { links } from "../lib/links"
         .lost-title {
             max-width: 7em;
             font-size: clamp(34px, 13svh, 60px);
-        }
-
-        .words .lead {
-            margin-top: 10px;
         }
 
         .ways {

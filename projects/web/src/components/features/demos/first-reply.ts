@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Try the First Reply",
-    intro: "Change the bot’s prefix, then pick the message that gets a reply",
     first: { label: "Bot Prefix", options: ["!", "?"] },
     second: { label: "Incoming Message", options: ["!ping", "?ping"] },
     resolve(prefix, message) {

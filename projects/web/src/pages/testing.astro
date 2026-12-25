@@ -53,8 +53,8 @@ const stops = {
 
     <Step id="options" title={stops.options} layout="bench" light="teal" {accent} guide={guide("testing", "share-the-bots-options-with-its-tests")} guideLabel="Share Options with Tests">
         <Fragment slot="text">
-            <p data-lines="9-12">A shared options file lets <code class="inline-code">runBot</code> and <code class="inline-code">createTestBot</code> run the same commands and event handlers. Here the test uses the bot’s real <code class="inline-code">!ping</code> command</p>
-            <p data-lines="5">The SDK includes <Code class="inline-code" text="@neontechspace/fluxerly/testing" />. The test client provides its own instance and transport, and the token can stay unset</p>
+            <p data-lines="4,6-14">A shared options file lets <code class="inline-code">runBot</code> and <code class="inline-code">createTestBot</code> run the same commands and event handlers</p>
+            <p data-lines="5">In tests, the token can stay unset</p>
         </Fragment>
         <CodePanel file="bot-options.ts" label="The bot's options in their own module" code={botOptions} />
     </Step>
@@ -88,8 +88,7 @@ const stops = {
         <Fragment slot="text">
             <p data-lines="7-14">In a community from <code class="inline-code">createTestWorld()</code>, a member sends <code class="inline-code">!ping</code> and a moderator reacts to the reply</p>
             <p data-lines="16-26">When the owner tries the same command, <code class="inline-code">rest.respondOnce</code> returns HTTP 429 on the first send. The test checks that the retry succeeds</p>
-            <p data-lines="17-21">In the <a class="prose-link" href={`${links.playground}#resilience`}>Playground</a>, open Events and pick 429, send <code class="inline-code">!ping</code> and then send <code class="inline-code">!status</code> to see the retry count</p>
-            <p data-lines="7-8">Test worlds check permissions by default. In the <a class="prose-link" href={`${links.playground}#tickets`}>ticket bot</a>, send <code class="inline-code">!ticket</code>, enter the new channel and switch to Other Member. Only the requester and staff should see the conversation</p>
+            <p data-lines="7-8">Test worlds check permissions by default</p>
         </Fragment>
         <CodePanel file="world.test.ts" label="A test using personas, reactions, one-shot faults and gateway command handlers" code={worldTest} />
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />

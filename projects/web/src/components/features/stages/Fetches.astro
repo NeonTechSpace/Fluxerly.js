@@ -10,15 +10,15 @@ const fromCopy = "0/0 1/0"
 const fromFluxer = "0/1 2/0 2/1"
 const nothing = "1/1"
 
-const places: { id: string; icon: IconName; title: string; lit: string; lines: { when: string; text: string; note: string; tone: string }[] }[] = [
+const places: { id: string; icon: IconName; title: string; lit: string; lines: { when: string; text: string; tone: string }[] }[] = [
     {
         id: "fluxer",
         icon: "announce-megaphone",
         title: "The Post on Fluxer",
         lit: fromFluxer,
         lines: [
-            { when: `${fromCopy} ${nothing}`, text: "Doors at 7", note: "Edited, but nobody asked", tone: "ink" },
-            { when: fromFluxer, text: "Doors at 7", note: "Asked once", tone: "success" },
+            { when: `${fromCopy} ${nothing}`, text: "Doors at 7", tone: "ink" },
+            { when: fromFluxer, text: "Doors at 7", tone: "success" },
         ],
     },
     {
@@ -27,10 +27,10 @@ const places: { id: string; icon: IconName; title: string; lit: string; lines: {
         title: "The Bot's Copy",
         lit: `${fromCopy} ${fromFluxer}`,
         lines: [
-            { when: fromCopy, text: "Doors at 6", note: "30 seconds old, kept for a minute", tone: "gold" },
-            { when: "0/1", text: "Doors at 7", note: "It had expired, so this replaced it", tone: "success" },
-            { when: nothing, text: "Expired", note: "2 minutes old, kept for a minute", tone: "faint" },
-            { when: "2/0 2/1", text: "Doors at 7", note: "Replaced by the fetch", tone: "success" },
+            { when: fromCopy, text: "Doors at 6", tone: "gold" },
+            { when: "0/1", text: "Doors at 7", tone: "success" },
+            { when: nothing, text: "Expired", tone: "faint" },
+            { when: "2/0 2/1", text: "Doors at 7", tone: "success" },
         ],
     },
     {
@@ -39,9 +39,9 @@ const places: { id: string; icon: IconName; title: string; lit: string; lines: {
         title: "The Bot's Answer to !doors",
         lit: `${fromCopy} ${fromFluxer} ${nothing}`,
         lines: [
-            { when: fromCopy, text: "Doors at 6", note: "The old time", tone: "gold" },
-            { when: fromFluxer, text: "Doors at 7", note: "The new time", tone: "success" },
-            { when: nothing, text: "No copy found", note: "The bot has to decide what to say", tone: "faint" },
+            { when: fromCopy, text: "Doors at 6", tone: "gold" },
+            { when: fromFluxer, text: "Doors at 7", tone: "success" },
+            { when: nothing, text: "No copy found", tone: "faint" },
         ],
     },
 ]
@@ -65,7 +65,6 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
                     {place.lines.map((line) => (
                         <span class="line" data-when={line.when} data-tone={line.tone}>
                             <b>{line.text}</b>
-                            <small>{line.note}</small>
                         </span>
                     ))}
                 </span>
@@ -127,8 +126,6 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
     .line {
         grid-area: 1 / 1;
         display: grid;
-        gap: 4px;
-        align-content: start;
     }
 
     b {
@@ -148,13 +145,6 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
 
     .line[data-tone="faint"] b {
         color: var(--color-faint);
-    }
-
-    small {
-        font-size: var(--type-small);
-        line-height: 1.4;
-        color: var(--color-muted);
-        text-wrap: balance;
     }
 
     .way {

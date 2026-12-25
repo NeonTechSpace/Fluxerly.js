@@ -14,13 +14,13 @@ const columns = [
     },
     {
         title: "A Real Application",
-        text: "Own the connection and shutdown when full lifecycle control is needed. The <code class=\"inline-code\">createClient</code> function leaves connecting, running and stopping to application code",
+        text: "Own the connection and shutdown when full lifecycle control is needed",
         filename: "app.js",
         code: clientApp,
     },
     {
         title: "Effect, When You Want It",
-        text: `Build a reusable Effect program with typed failures and scoped cleanup. This example exports <code class="inline-code">main</code> for the application's launcher. The <a class="prose-link" href="${guide("effect-first-bot", "run-the-complete-bot")}">First Effect Bot</a> guide shows a complete runnable file`,
+        text: `Build a reusable Effect program with typed failures and scoped cleanup. The <a class="prose-link" href="${guide("effect-first-bot", "run-the-complete-bot")}">First Effect Bot</a> guide shows a complete runnable file`,
         filename: "app.ts",
         code: effectLayer,
     },
@@ -81,10 +81,6 @@ const partsOf = (code: string, step: number) => {
                 ))
             }
         </div>
-        <p class="footnote">
-            JavaScript needs no TypeScript. TypeScript projects add TypeScript 7 and <code class="inline-code">@types/node</code>. ES&nbsp;modules only, on the Node.js
-            versions in the <a class="prose-link" href={guide("support-and-compatibility")}>support guide</a>
-        </p>
     </div>
 </section>
 
@@ -260,15 +256,6 @@ const partsOf = (code: string, step: number) => {
         font-size: var(--code-size);
     }
 
-    .footnote {
-        grid-column: 1 / span 8;
-        max-width: var(--text-max);
-        margin: 32px 0 0;
-        font-size: var(--type-body);
-        line-height: 1.6;
-        color: rgb(195 200 230 / 0.78);
-    }
-
     /* A third of the page is too narrow for these lines below 1600px, so each column becomes a row */
     @media (min-width: 900px) and (max-width: 1599px) {
         .columns {
@@ -299,10 +286,6 @@ const partsOf = (code: string, step: number) => {
         .panel :global(.code) {
             font-size: var(--code-size);
         }
-
-        .footnote {
-            grid-column: 6 / -1;
-        }
     }
 
     @media (max-width: 1440px), (max-height: 820px) {
@@ -323,8 +306,7 @@ const partsOf = (code: string, step: number) => {
             display: none;
         }
 
-        .intro,
-        .footnote {
+        .intro {
             grid-column: 1 / -1;
         }
 

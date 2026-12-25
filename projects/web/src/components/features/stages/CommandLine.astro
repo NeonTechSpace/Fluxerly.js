@@ -73,7 +73,7 @@ const first = readLine(offered[0])
             )
             answer.dataset.outcome = outcome
             answer.querySelector("[data-reply]")!.textContent = reply ?? "(silent)"
-            answer.querySelector("[data-note]")!.textContent = note
+            answer.querySelector("[data-note]")!.textContent = note ?? ""
             if (getExperience() === "still") return
             // Only what is new springs, so typing one letter doesn't shake the whole line
             const { animate } = await import("motion/mini")

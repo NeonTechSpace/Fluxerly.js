@@ -477,18 +477,15 @@ export interface PlaygroundChatListProps {
     readonly canReact?: boolean
     readonly running: boolean
     readonly still: boolean
-    readonly singlePane?: boolean
-    /** The code stands above the channel, not beside it */
-    readonly tall?: boolean
     readonly channelVisible?: boolean
     readonly bootState: "loading" | "ready" | "error"
     readonly bootError: string | null
     readonly runError: SandboxErrorPayload | null
     readonly sharedPendingRun: boolean
     readonly hasCompletedRun: boolean
-    readonly presetGuide: string
+    /** What to do in a bot whose commands to try don't say it */
+    readonly presetGuide: string | undefined
     readonly presetLabel?: string
-    readonly presetFilename?: string
     readonly presetIcon?: IconName
     readonly trips?: readonly PlaygroundTrip[]
     readonly onJoin?: () => void
@@ -513,8 +510,6 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
     canReact = true,
     running,
     still,
-    singlePane = false,
-    tall = false,
     channelVisible = true,
     bootState,
     bootError,
@@ -523,7 +518,6 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
     hasCompletedRun,
     presetGuide,
     presetLabel,
-    presetFilename,
     presetIcon = "testing-flask",
     trips,
     onJoin,
@@ -695,7 +689,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                     <StageObject key={presetIcon} name={presetIcon} still={still} visible={channelVisible} />
                     <div className="pg-stage-copy">
                         <h2 className="pg-stage-title">{presetLabel ? `Try ${presetLabel}` : "Sandbox Ready"}</h2>
-                        <p className="pg-stage-prompt">{presetGuide || "Send a message below or pick a quick command"}</p>
+                        {presetGuide && <p className="pg-stage-prompt">{presetGuide}</p>}
                     </div>
                     {onJoin && (
                         <button type="button" className="pg-try-card pg-try-join" disabled={!interactive || sending || running || persona === "dm"} onClick={onJoin}>
@@ -703,7 +697,6 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                 <span className="pg-try-cmd">Member Joined</span>
                                 <CaretRightIcon size={18} weight="bold" className="pg-try-arrow" aria-hidden="true" />
                             </span>
-                            <span className="pg-try-hint">Simulate a member joining the community</span>
                         </button>
                     )}
                     {quickPrompts && quickPrompts.length > 0 && onTryPrompt && (
@@ -761,11 +754,6 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                                 </button>
                             ))}
                         </div>
-                    )}
-                    {presetFilename && (
-                        <p className="pg-stage-tip">
-                            Edit <code>{presetFilename}</code> {singlePane ? "in Code" : tall ? "above" : "on the left"} to reload live
-                        </p>
                     )}
                 </div>
             )}

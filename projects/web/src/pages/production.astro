@@ -57,7 +57,7 @@ const stops = {
     <Step id="sessions" title={stops.sessions} layout="unit" light="violet" {accent} guide={guide("sharding", "resume-after-a-restart")} guideLabel="Session Resume in the Sharding Guide">
         <Fragment slot="text">
             <p data-lines="1:5">At clean shutdown, <code class="inline-code">fileSessionStore</code> saves each connected shard’s session. A restart within 60 seconds can resume it and receive events Fluxer kept</p>
-            <p data-lines="1:5">Fluxer can refuse even a recent session. If the session expires or Fluxer refuses it, the shard starts a new session without replaying missed events</p>
+            <p data-lines="1:5">If the session expires or Fluxer refuses it, the shard starts a new session without replaying missed events</p>
             <p data-lines="1:5,2:21-25">Keep session files outside version control and readable only by the bot’s account. The separate <code class="inline-code">createFileCacheSnapshotStore</code> helper saves cached data for the next start</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A bot that saves its sessions to disk" code={sessionStore} />

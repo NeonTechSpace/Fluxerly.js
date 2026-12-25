@@ -32,7 +32,6 @@ const { id, title } = Astro.props
         <p class="record" data-record><b>{waitRecord.level}</b> {waitRecord.category} <i>[{waitRecord.code}]</i> {waitRecord.message}</p>
     </div>
     <div class="say">
-        <p class="statement">In this model Fluxer allows five sends and frees one more each second</p>
         <p>The SDK follows the limit that every answer reports. It lets through what is free and holds the rest, so a flood of replies waits instead of failing. After a 429 the route pauses for as long as Fluxer asks, and then the same message goes again</p>
     </div>
 </section>
@@ -86,9 +85,9 @@ const { id, title } = Astro.props
         fill: var(--color-cyan);
     }
 
-    .say p:not(.statement) {
+    .say p {
         max-width: 54ch;
-        margin: 18px 0 0;
+        margin: 0;
         font-size: var(--type-lead);
         line-height: 1.55;
         color: var(--color-muted);

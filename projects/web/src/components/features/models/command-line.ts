@@ -16,8 +16,8 @@ export interface ReadLine {
     /** What the bot answers, or undefined when it stays silent */
     readonly reply: string | undefined
     readonly outcome: "runs" | "refused" | "silent"
-    /** Why, in a sentence */
-    readonly note: string
+    /** Why the bot stays silent, in a sentence. A reply says it itself */
+    readonly note?: string
 }
 
 type Argument = { readonly name: string; readonly type: "text"; readonly rest?: true } | { readonly name: string; readonly type: "duration"; readonly min: number; readonly max: number }
@@ -103,7 +103,7 @@ export function readLine(message: string): ReadLine {
     if (!words) return silent([prefix, command, { kind: "argument", text: tail, label: "Unclosed Quote", refused: true }], "The quote never closes, so the parser finds no command and the bot stays silent")
 
     const parts: ShownPart[] = [prefix, command]
-    const refuse = (reason: string): ReadLine => ({ parts, reply: `${reason}. ${usage(name)}`, outcome: "refused", note: "The conversion fails before execute, and the bot replies with the reason and the usage" })
+    const refuse = (reason: string): ReadLine => ({ parts, reply: `${reason}. ${usage(name)}`, outcome: "refused" })
     const values: Record<string, string | number> = {}
     let next = 0
     for (const argument of registered[name]!.arguments) {
@@ -136,7 +136,7 @@ export function readLine(message: string): ReadLine {
         parts.push({ kind: "argument", text: tail.slice(words[next]!.from, words.at(-1)!.to), label: "Unexpected", refused: true })
         return refuse("Too many arguments")
     }
-    return { parts, reply: registered[name]!.run(values), outcome: "runs", note: "Every argument converts, so execute runs with typed values" }
+    return { parts, reply: registered[name]!.run(values), outcome: "runs" }
 }
 
 /** The lines the page offers. The first one is on the page before any script runs */

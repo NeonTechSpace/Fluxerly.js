@@ -64,8 +64,6 @@ Start the live bot with `npm start`, `pnpm start` or `bun run start`. The `dev` 
 
 ## Set up the project by hand
 
-These steps create the same bot without the generator
-
 ### 1. Install the SDK
 
 Open a terminal in the bot's folder.
@@ -112,11 +110,9 @@ The bot reads its token from `FLUXER_BOT_TOKEN` in the process environment, so t
 {{starter:bot.js}}
 ```
 
-The file exports the bot's options as `bot`. The `defineBot` function returns them unchanged and keeps the types of command arguments for TypeScript and editors. Running the file starts the bot with these options and the token, while a test can import `bot` without starting it. [Testing a bot](/docs/testing/) shows the test that the generator writes
+The file exports the bot's options as `bot`. The `defineBot` function returns them unchanged and keeps the types of command arguments for TypeScript and editors. Running the file starts the bot with these options and the token, while a test can import `bot` without starting it
 
 ### 4. Start it
-
-Start the bot with the token's `.env` file:
 
 ```command
 {"kind":"run","command":"node --env-file-if-exists=.env bot.js"}
@@ -147,7 +143,7 @@ Press Ctrl+C to stop the bot. The SDK then stops the commands, closes the connec
 
 ## Keep going
 
-Change `ping` or `Pong!` to customize the command or reply. Then choose a task:
+Change `ping` or `Pong!` to customize the command or reply
 
 - [Build a small bot](/docs/small-bot/): Combine commands, arguments, an embed, a welcome message, a permission check and a cooldown in one file
 - [Structure a multi-file bot](/docs/multi-file-bot/): Split commands, groups, events, teardown and tests across modules
@@ -158,8 +154,6 @@ Change `ping` or `Pong!` to customize the command or reply. Then choose a task:
 - [Add prefix commands to a bot](/docs/commands/): Register actions with typed arguments and generated help
 - [React to events and collect replies](/docs/events-and-collectors/): Distinguish joins from startup and build a bounded conversation
 - [Operate a long-running bot](/docs/reliability/): Handle failures, cancellation and shutdown
-
-The [client's message methods](/docs/api/js-ts/client/#messages) link to the full API reference for exact inputs and return values, and the [first-reply feature overview](/first-reply/) summarizes a single-file bot at a glance
 
 <details>
 <summary>If the bot does not reply</summary>

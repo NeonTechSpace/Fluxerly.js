@@ -8,7 +8,7 @@ After the [first Effect bot](/docs/effect-first-bot/), these examples take a nat
 
 ## Handle success and expected failure
 
-Use `Effect.match` to turn either success or an expected failure into a value. For example, a status panel can report whether a notice was sent without storing its content or a raw error
+Use `Effect.match` to turn either success or an expected failure into a value
 
 ```ts
 import { Effect } from "effect"
@@ -63,7 +63,7 @@ A timeout can return `undefined`. A [gateway gap](/docs/glossary/#gateway-gap) f
 
 ## Run independent reads together
 
-Fetch independent data at the same time, with a limit on concurrent requests. This example fetches a community and its channels without opening the gateway
+Fetch independent data at the same time, with a limit on concurrent requests. REST reads need no connected gateway
 
 ```ts
 import { Effect } from "effect"
@@ -77,11 +77,11 @@ export function readGuildOverview(client: Client, guildId: string) {
 }
 ```
 
-On success, the result has `guild` and `channels` properties. A failure interrupts unfinished sibling work and waits for its finalizers. The SDK's request limits and rate-limit handling still apply. Concurrent reads can observe different remote revisions
+A failure interrupts unfinished sibling work and waits for its finalizers. The SDK's request limits and rate-limit handling still apply. Concurrent reads can observe different remote revisions
 
 ## Count messages without storing them all
 
-A Stream describes values processed as they arrive. A remote scan can run without collecting every result in an array
+A Stream describes values processed as they arrive
 
 ```ts
 import { Stream } from "effect"
@@ -94,11 +94,11 @@ export function countRecentHumanMessages(client: Client, channelId: string) {
 }
 ```
 
-The returned Effect counts human-authored observations among at most 200 messages, newest first. Requests begin when the Stream is consumed, page failures remain failures, and interruption waits for in-flight cleanup
+Messages arrive newest first. Requests begin when the Stream is consumed, page failures remain failures, and interruption waits for in-flight cleanup
 
 ## Read history and post a summary
 
-Keep reusable work as Effects and run the completed program at the application entry point. This example creates one scoped client, reads at most 200 messages, sends a summary and then closes the client
+Keep reusable work as Effects and run the completed program at the application entry point
 
 ```ts
 import { Effect, Stream } from "effect"
@@ -121,4 +121,4 @@ export function postActivitySummary(token: string, channelId: string) {
 
 Run the returned Effect with `Effect.runPromise` from the application entry point, or `yield*` it inside a larger program. A failed history scan skips the summary. Reconcile an [uncertain](/docs/glossary/#uncertain-write) summary delivery before rerunning the job, which can otherwise post a duplicate
 
-For the next step, learn [Effect resource management](https://effect.website/docs/v4/resource-management/introduction) and [expected errors versus defects](https://effect.website/docs/v4/error-management/two-error-types). Use services and Layers to supply shared application dependencies
+For the next step, learn [Effect resource management](https://effect.website/docs/v4/resource-management/introduction) and [expected errors versus defects](https://effect.website/docs/v4/error-management/two-error-types)

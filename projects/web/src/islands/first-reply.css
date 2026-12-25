@@ -3,19 +3,21 @@
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
     column-gap: var(--page-gutter);
+    grid-template-rows: 1fr auto;
     row-gap: 20px;
-    align-items: start;
 }
 
 /* The chat takes 5 of 12 columns and the code 7, one gutter apart. Its composer sits about level
    with the reply line, so the signal crosses the gutter almost flat */
 .fr-chat {
     grid-column: 1 / span 5;
-    grid-row: 1 / span 2;
+    grid-row: 1;
     min-width: 0;
 }
 
+/* The chat and the two commands under it end level with the code */
 .fr-window {
+    height: 100%;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -39,12 +41,13 @@
     color: rgb(195 200 230 / 0.6);
 }
 
-/* A channel of fixed height. Older messages scroll away above, the page never grows */
+/* The channel takes the room the code leaves it. Older messages scroll away above, the page never grows */
 .fr-log {
     display: flex;
+    flex: 1 1 236px;
     flex-direction: column;
     gap: 12px;
-    height: 236px;
+    min-height: 236px;
     margin: 0;
     padding: 18px;
     overflow-y: auto;
@@ -57,22 +60,12 @@
     margin-top: auto;
 }
 
-.fr-empty,
-.fr-silent {
-    font-size: var(--type-body);
-    line-height: 1.5;
-    color: rgb(195 200 230 / 0.72);
-}
-
-.fr-empty {
-    align-self: center;
-    margin-block: auto;
-    text-align: center;
-}
-
 .fr-silent {
     align-self: flex-start;
     padding-left: 2px;
+    font-size: var(--type-body);
+    line-height: 1.5;
+    color: rgb(195 200 230 / 0.72);
 }
 
 .fr-silent code {
@@ -297,16 +290,9 @@
         0 0 22px -4px rgb(70 227 239 / 0.65);
 }
 
-.fr-note {
-    margin: 14px 0 0;
-    font-size: var(--type-body);
-    line-height: 1.5;
-    color: rgb(195 200 230 / 0.72);
-}
-
 .fr-code {
     grid-column: 6 / -1;
-    grid-row: 1;
+    grid-row: 1 / span 2;
     min-width: 0;
     overflow: hidden;
 }
@@ -430,31 +416,6 @@
     text-wrap: balance;
 }
 
-.fr-code-foot {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: center;
-    padding: 12px 20px;
-    background: rgb(4 5 26 / 0.28);
-    border-top: 1px solid rgb(160 190 255 / 0.12);
-}
-
-.fr-code-note {
-    grid-area: 1 / 1;
-    min-width: 0;
-    margin: 0;
-    font-size: var(--type-small);
-    line-height: 1.45;
-    color: rgb(195 200 230 / 0.8);
-    text-wrap: pretty;
-}
-
-.fr-code-note[data-inactive] {
-    visibility: hidden;
-    pointer-events: none;
-    user-select: none;
-}
-
 .fr-pre .ln {
     transition:
         background-color var(--speed-normal) var(--ease-out),
@@ -472,7 +433,7 @@
 }
 
 .fr-chips {
-    grid-column: 6 / -1;
+    grid-column: 1 / span 5;
     grid-row: 2;
     display: flex;
     flex-wrap: wrap;
@@ -630,7 +591,17 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
 @media (max-width: 899px) {
     .fr {
         grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: none;
         row-gap: 28px;
+    }
+
+    .fr-window {
+        height: auto;
+    }
+
+    .fr-log {
+        flex: none;
+        height: 236px;
     }
 
     .fr-chat,
@@ -647,12 +618,6 @@ html[data-still] .fr-send:is(:hover, :focus-visible) .fr-send-waves {
 
     .fr-signal {
         display: none;
-    }
-}
-
-@media (max-width: 599px) {
-    .fr-code-foot {
-        padding: 10px 14px;
     }
 }
 

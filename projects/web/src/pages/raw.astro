@@ -42,7 +42,7 @@ const stops = {
 
     <Step id="rest-request" title={stops["rest-request"]} layout="strip" light="violet" {accent} guide={guide("raw-requests-and-events", "routes-newer-than-the-sdk")} guideLabel="Routes Newer Than the SDK">
         <Fragment slot="text">
-            <p data-lines="5-6,9">For a new field or an unlisted route, pass the method and path after <code class="inline-code">/v1</code> to <code class="inline-code">client.rest.request</code>. The example checks that the report guidelines link is a string before returning it</p>
+            <p data-lines="5-6">For a new field or an unlisted route, pass the method and path after <code class="inline-code">/v1</code> to <code class="inline-code">client.rest.request</code></p>
             <p data-lines="4">Both methods share the bot’s queue, rate limits and deadlines. A failed HTTP status returns a <code class="inline-code">RestRequestError</code> with the status code. Neither method updates the message cache</p>
         </Fragment>
         <CodePanel file="raw-request.ts" label="Read the guidelines for reporting a message" code={restRequest} />
@@ -59,7 +59,7 @@ const stops = {
     <Step id="voice-stages" title={stops["voice-stages"]} layout="strip" light="violet" {accent} guide={guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection")} guideLabel="Voice Controls and Signaling">
         <Fragment slot="text">
             <p data-lines="17">After requesting a stage, <code class="inline-code">client.voice.joinAndWait</code> waits for a matching voice grant or refusal. The grant supplies connection details. Audio transport is separate</p>
-            <p data-lines="6-7,18">This client enables <code class="inline-code">zstd-stream</code> gateway compression and reads participants from the optional <code class="inline-code">voiceStates</code> cache</p>
+            <p data-lines="6,18">Participants come from the optional <code class="inline-code">voiceStates</code> cache</p>
         </Fragment>
         <CodePanel file="voice-stages.ts" label="Request a stage and check cached voice states" code={voiceStages} />
     </Step>

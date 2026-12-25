@@ -2,9 +2,8 @@
 title: Where do I…?
 navTitle: Where do I…?
 description: Find the guide or API for a common bot task
+showDescription: false
 ---
-
-Find a task below and follow its link to the guide section or reference page that covers it. Unfamiliar terms are defined in the [glossary](/docs/glossary/)
 
 ## Start
 

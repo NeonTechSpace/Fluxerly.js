@@ -192,7 +192,9 @@
     border-color: var(--bad);
 }
 
+/* Keeps its line once an ID is in, so nothing below moves */
 .ib-hint {
+    min-height: 1lh;
     font-size: var(--type-small);
     line-height: 1.45;
     color: var(--ink-muted);

@@ -25,6 +25,6 @@ const toc: TocItem[] = [...html.matchAll(/<h([23]) id="([^"]+)">([\s\S]*?)<\/h\1
 })
 ---
 
-<Docs title="Changelog" description="What changed in each release of the Fluxerly.js SDK, newest first" section="guides" current="/docs/changelog/" toc={toc} unsearchable proseClass="changelog">
+<Docs title="Changelog" searchDescription="What changed in each release of the Fluxerly.js SDK, newest first" section="guides" current="/docs/changelog/" toc={toc} unsearchable proseClass="changelog">
     {stretches.map((stretch) => (stretch.startsWith("<h2") ? <section class="release" set:html={stretch} /> : <Fragment set:html={stretch} />))}
 </Docs>

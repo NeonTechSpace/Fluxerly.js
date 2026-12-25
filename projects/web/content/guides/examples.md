@@ -10,7 +10,7 @@ search:
 
 Each example runs in a simulated community in the Playground without a token or a Fluxer account. Download the project to keep the code and run its tests locally. Only a live bot needs the settings listed below
 
-Start with the [small bot](/docs/small-bot/) for a guided tour of commands, arguments, embeds, events, guards and cooldowns in one file. The examples below each solve one common task
+Start with the [small bot](/docs/small-bot/) for a guided tour of commands, arguments, embeds, events, guards and cooldowns in one file
 
 ## Run an example
 
@@ -83,8 +83,6 @@ Some examples also change roles or members. Fluxer allows that only when the bot
 ## Moderation commands
 
 Try moderation in [JavaScript](/playground/#moderation-js), [TypeScript](/playground/#moderation) or [Effect](/playground/#moderation-effect). Switch between a moderator and a member to compare who can use `!clear`
-
-Five prefix commands for moderators:
 
 - `!timeout @member 10m reason` stops a member from talking for 1 minute to 7 days
 - `!kick @member reason` removes a member from the community

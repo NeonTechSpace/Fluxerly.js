@@ -740,7 +740,7 @@ export function registerPlaygroundPart(ctx) {
                     try {
                         await page.goto(`${ctx.site.url}/playground/`, { waitUntil: "load" })
                         await settle(page)
-                        await page.waitForSelector(".pg-stage-prompt", { timeout: 20000 })
+                        await page.waitForSelector(".pg-stage-title", { timeout: 20000 })
 
                         // The bot's painted object floats in Motion, whole inside the channel, and never lies over the commands to try
                         const stage = await page.evaluate(() => {

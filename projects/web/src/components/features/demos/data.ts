@@ -2,7 +2,7 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "What Does the Bot Answer?",
-    intro: "An event post was edited from “Doors at 6” to “Doors at 7”. The bot still has its copy from before the edit. Choose how it reads the post",
+    intro: "An event post was edited from “Doors at 6” to “Doors at 7”. The bot still has its copy from before the edit, which it keeps for a minute",
     first: { label: "Read Method", options: ["Cache First", "Cache Only", "Always Fetch"] },
     second: { label: "Age of Copy", options: ["30 Seconds", "2 Minutes"] },
     resolve(method, age) {
@@ -25,7 +25,7 @@ export default defineDemo({
                 output: `${call}\n"Doors at 6" · 0 requests`,
                 explanation: method === "Cache First"
                     ? "The copy is still within its age limit, so getOrFetch skips the remote read and misses the edit"
-                    : "The local lookup returns the original post immediately. Reading it leaves the expiry time unchanged",
+                    : "The local lookup returns the original post immediately",
             }
         }
         return {

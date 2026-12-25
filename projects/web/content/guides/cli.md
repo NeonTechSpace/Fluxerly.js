@@ -21,7 +21,7 @@ The `@neontechspace/fluxerly` package includes the `fluxerly` CLI. Start with `i
 
 Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands can report a version mismatch even when Node.js is too old to run the bot
 
-Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm. The [CLI tools feature overview](/cli/) summarizes each subcommand with example terminal output
+Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm
 
 ## Generate a starter with init
 

@@ -26,7 +26,7 @@ const templates: Template[] = ["ts", "js", "effect"]
 <section class="feature-demo" aria-labelledby="demo-title" id="try-it" data-page={slug} data-accent={accent} data-light={light} data-layout={layout} data-act={act}>
     <header class="ask">
         <h2 class="section-title scene-title" id="demo-title">{demo.title}</h2>
-        <p class="intro">{demo.intro}</p>
+        {demo.intro && <p class="intro">{demo.intro}</p>}
     </header>
     {Astro.slots.has("stage") && <div class="stage"><slot name="stage" /></div>}
     <div class="choose">

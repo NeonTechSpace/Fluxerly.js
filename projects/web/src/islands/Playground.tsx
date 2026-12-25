@@ -3798,8 +3798,6 @@ export default function Playground({
                                         canReact={destination.canReact}
                                         running={running}
                                         still={still}
-                                        singlePane={singlePane}
-                                        tall={tall}
                                         channelVisible={channelVisible}
                                         bootState={bootState}
                                         bootError={bootError}
@@ -3808,7 +3806,6 @@ export default function Playground({
                                         hasCompletedRun={lastRan !== null}
                                         presetGuide={activePreset.guide}
                                         presetLabel={activePreset.label}
-                                        presetFilename={activePreset.filename}
                                         presetIcon={activeIcon}
                                         onJoin={showJoinOnStage}
                                         quickPrompts={quickPrompts}
@@ -4090,12 +4087,6 @@ export default function Playground({
                                     data-open={nightlyInfoOpen ? "true" : undefined}
                                 >
                                     <strong className="pg-channel-info-title">Nightly matches Stable</strong>
-                                    <p className="pg-channel-info-body">
-                                        Stable{" "}
-                                        {sdkVersion || stableVersion ? `v${sdkVersion || stableVersion}` : "release"}{" "}
-                                        already includes the latest changes. Nightly unlocks when a newer prerelease
-                                        ships
-                                    </p>
                                 </div>
                             )}
                         </span>

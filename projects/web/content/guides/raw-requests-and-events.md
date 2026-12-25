@@ -4,11 +4,11 @@ navTitle: Raw requests and events
 description: Call a Fluxer route that has no method, and read a gateway event that has no typed event
 ---
 
-Most bots never need this page. When a Fluxer route has no Fluxerly method, or a gateway event has no typed event, the SDK still gives a way in. The [raw access feature overview](/raw/) summarizes typed OpenAPI calls and raw dispatches, and the [endpoint map](/docs/api/endpoints/) lists the routes that Fluxerly methods call, the other routes that accept the bot's token, and a few noted exceptions, with why the routes without a method rarely matter. It leaves out routes that need no token, such as sign-in, but `client.rest.request` can still send them
+Most bots never need this page. When a Fluxer route has no Fluxerly method, or a gateway event has no typed event, the SDK still gives a way in. The [endpoint map](/docs/api/endpoints/) lists the routes that Fluxerly methods call, the other routes that accept the bot's token, and a few noted exceptions, with why the routes without a method rarely matter. It leaves out routes that need no token, such as sign-in, but `client.rest.request` can still send them
 
 ## Call a route without a method
 
-A Fluxer route that has no Fluxerly method can still be called. The `client.rest.call` method sends it with the bot's token, and the compiler checks it against Fluxer's API description, with Fluxer's own field names. This one reads a channel's latest messages:
+The `client.rest.call` method sends the request with the bot's token, and the compiler checks it against Fluxer's API description, with Fluxer's own field names:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -28,7 +28,7 @@ The types come from Fluxer's OpenAPI document at the commit this release pins, w
 
 ### Routes newer than the SDK
 
-The `client.rest.request` method takes any path and body, for a route or field newer than the pinned description, or a route the typed list leaves out, such as one that needs no token and is not among the public reads it types. This one reads the community guidelines link of Fluxer's message report flow, from such a route:
+The `client.rest.request` method takes any path and body, for a route or field newer than the pinned description, or a route the typed list leaves out, such as one that needs no token and is not among the public reads it types:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -52,7 +52,7 @@ Both use the queue, rate limits, deadline and logging of the named methods. Logs
 
 ## Read an event without a type
 
-Every gateway event also arrives as the `raw` event, in the form Fluxer sent it, even when a typed event such as `forumUnreads` also exists. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code. This example reads `FORUM_UNREADS` in its wire shape directly from `raw`:
+Every gateway event also arrives as the `raw` event, in the form Fluxer sent it, even when a typed event such as `forumUnreads` also exists. Types listed in `gateway.ignoredEvents` do not arrive, apart from the mention and reaction batch exceptions that `gateway.ignoredEvents` describes. When `documented` is true, the SDK describes the event's type, and comparing `t` with that type gives `d` its described fields under Fluxer's own names, so a misspelled field fails to compile. The SDK builds those descriptions from Fluxer's documentation, with reviewed corrections from Fluxer's server code:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"

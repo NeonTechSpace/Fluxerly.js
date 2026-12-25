@@ -216,8 +216,15 @@ export function registerChromeParts(ctx) {
                                 )
                                 .then(() => frames(page))
                         await drawn()
-                        // The toolbox may just be handing this one over
+                        // The toolbox may just be handing this one over, so its trick ends and it lands first. The page can move while it does
                         await page.waitForFunction(() => !document.querySelector("[data-passing]"), null, { timeout: 15000 })
+                        await figure.evaluate(async (element) => {
+                            for (let at = element; at; at = at.parentElement)
+                                for (const animation of at.getAnimations())
+                                    if (Number.isFinite(animation.effect.getComputedTiming().endTime))
+                                        await animation.finished.catch(() => {})
+                        })
+                        await figure.scrollIntoViewIfNeeded()
                         const box = await figure.boundingBox()
                         if (!box) continue
                         const clip = {

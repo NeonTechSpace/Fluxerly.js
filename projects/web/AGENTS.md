@@ -45,6 +45,7 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 ## Other rules
 
 - Titles, headings, nav and buttons are in Title Case, from `src/lib/title-case.ts`. Sentences are not
+- No line that describes the page, the demo or the example itself, repeats the heading, button, code or picture beside it, or tells an internal detail. A line stays when a reader would get stuck, lose data or misread the result without it. The same goes for the guides
 - One main button per view
 - Touch targets are 44 px. Use a clear layer around a control where it can't grow
 - One icon library, Phosphor. The painted icons are art with a meaning, placed where the meaning fits

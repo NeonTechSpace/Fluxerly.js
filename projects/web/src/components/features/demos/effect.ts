@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Handle a Failed Read",
-    intro: "A bot reads a community and its channels together. One request fails while the other is running",
     first: { label: "Failed Read", options: ["Community", "Channels"] },
     second: { label: "Effect.all Mode", options: ["Fail Fast", "Collect Both"] },
     resolve(failed, mode) {

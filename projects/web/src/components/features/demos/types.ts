@@ -10,7 +10,8 @@ export interface Outcome {
 
 export function defineDemo<const A extends Options, const B extends Options>(demo: {
     title: string
-    intro: string
+    // Only where the choices need a situation the picture can't tell
+    intro?: string
     first: { label: string; options: A }
     second: { label: string; options: B }
     resolve: (a: A[number], b: B[number]) => Outcome

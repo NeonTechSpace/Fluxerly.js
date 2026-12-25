@@ -48,8 +48,6 @@ await runBot({
 
 ## Build commands, messages and events
 
-Learn the SDK's mental model before expanding a bot into modules and community workflows:
-
 - [Core concepts](/docs/core-concepts/): Clients, gateway versus REST, explicit Results, opt-in caches and shutdown ownership
 - [Patterns that work differently](/docs/different-patterns/): Fluxerly's design choices, including `runBot`, no gateway intents, prefix commands, plain data snapshots and `message.author.isBot`
 - [Prefix commands](/docs/commands/): Typed argument conversion, built-in guards, cooldown stores, nested command groups and generated help
@@ -67,15 +65,11 @@ Applications that already compose services with Effect 4 can import the native e
 
 ## Test and diagnose locally
 
-Verify command behavior, permission checks, rate limits and timers before connecting to Fluxer:
-
 - [Testing a bot](/docs/testing/): Drive `createTestBot`, `createTestClient` and `createTestWorld` with deterministic fixtures and manual clocks under `node:test`
 - [Effect application testing](/docs/effect-application-testing/): Replace application services with `Layer`s, control SDK timers with `TestClock` and provide [`FluxerTestClient`](/docs/api/effect-testing/fluxertestclient/)
 - [Troubleshooting](/docs/troubleshooting/) and [Where do I…?](/docs/where-do-i/): Match log codes to concrete fixes, isolate command or connection issues and jump straight to any task
 
 ## Operate in production
-
-Prepare a bot to stay online unattended across restarts, traffic spikes and community growth:
 
 - [Production checklist](/docs/production-checklist/): Review runtime, secret handling, caching, drain budgets and pre-deploy verification in one place
 - [Deploying](/docs/deploying/) and [self-hosted Fluxer](/docs/self-hosted/): Run under PM2, systemd or Docker, configure graceful stop timeouts and connect to custom Fluxer instances or proxies

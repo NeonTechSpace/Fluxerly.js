@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Investigate a Log Entry",
-    intro: "Pick an incident, then follow the clues in the log to see what needs attention",
     first: { label: "Incident", options: ["Handler Error", "Blocked Reply", "Disconnect"] },
     second: { label: "Inspect", options: ["Log Entry", "Next Step"] },
     resolve(incident, view) {

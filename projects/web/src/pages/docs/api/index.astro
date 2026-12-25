@@ -27,7 +27,7 @@ const toc: TocItem[] = [
 ]
 ---
 
-<Docs title="API Reference" description="Every method and type of the SDK, by entry point" section="reference" current={referenceUrl} toc={toc}>
+<Docs title="API Reference" searchDescription="Every method and type of the SDK, by entry point" section="reference" current={referenceUrl} toc={toc}>
     <div class="ref">
         {
             model.entries.map((entry) => (
@@ -60,7 +60,6 @@ const toc: TocItem[] = [
         }
         <section class="ref-group">
             <Heading level={2} id="tasks">Find a Method by Task</Heading>
-            <p class="ref-intro">Each client method, listed by what it does, with the first sentence of its documentation</p>
             <p class="ref-more">
                 <a class="prose-link go-link" href={tasksUrl}>
                     Open the Task Index
@@ -70,7 +69,6 @@ const toc: TocItem[] = [
         </section>
         <section class="ref-group">
             <Heading level={2} id="endpoints">Fluxer Endpoints</Heading>
-            <p class="ref-intro">Each Fluxer HTTP route a bot can use, with the Fluxerly method that calls it and a link to Fluxer's own docs for it</p>
             <p class="ref-more">
                 <a class="prose-link go-link" href={endpointsUrl}>
                     Open the Endpoint Map
@@ -80,7 +78,6 @@ const toc: TocItem[] = [
         </section>
         <section class="ref-group">
             <Heading level={2} id="codes">Error and Log Codes</Heading>
-            <p class="ref-intro">Every error and log record carries a stable code. Look one up to learn what it means and what to do</p>
             <p class="ref-more">
                 <a class="prose-link go-link" href={codesUrl}>
                     Look Up a Code

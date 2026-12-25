@@ -58,7 +58,7 @@ const searchText = (route: EndpointRoute) =>
 
 <Docs
     title="Fluxer Endpoints"
-    description="Fluxer's HTTP routes that a bot can use, each with the Fluxerly method that calls it and a link to its section in the Fluxer docs"
+    searchDescription="Fluxer's HTTP routes that a bot can use, each with the Fluxerly method that calls it and a link to its section in the Fluxer docs"
     section="reference"
     current={endpointsUrl}
     toc={toc}
@@ -127,7 +127,7 @@ const searchText = (route: EndpointRoute) =>
                 <button class="tool-reset" type="button" data-ep-clear data-inactive aria-hidden="true" inert>Clear Filters</button>
             </div>
         </form>
-        <p class="ep-note" data-ep-note>The Effect API uses the same method names. The map shows routes that Fluxerly methods call, routes that accept the bot token through <code>client.rest.call</code> or <code>client.rest.request</code> and a few noted exceptions. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them. <a href="/raw/#rest-call">See a typed REST call</a></p>
+        <p class="ep-note" data-ep-note>The Effect API uses the same method names. Routes that need no token, such as sign-in, are left out, though <code>client.rest.request</code> can still send them. <a href="/raw/#rest-call">See a typed REST call</a></p>
 
         {
             areas.map((area) => (

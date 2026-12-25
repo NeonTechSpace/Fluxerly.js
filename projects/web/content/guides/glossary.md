@@ -1,14 +1,13 @@
 ---
 title: Glossary
 navTitle: Glossary
-description: Short definitions of the terms used across the guides
+description: Short definitions of the terms used across the guides, each with a link to the guide or reference page that covers it
+showDescription: false
 search:
     - guild
     - community
     - server
 ---
-
-Each term has a short definition and a link to the guide or reference page that covers it in more detail
 
 ## C
 

@@ -57,16 +57,15 @@ const stops = {
 
     <Step id="guards" title={stops.guards} layout="walk" light="gold" {accent} icon="cooldown-hourglass" iconAlt="An hourglass, for a command's cooldown" guide={guide("commands", "guard-limit-and-wrap-commands")} guideLabel="Guard and Limit Commands">
         <Fragment slot="text">
-            <p data-lines="19-20">The guards on <code class="inline-code">!purge</code> require a community channel and the Manage messages permission. The cooldown allows one run per channel every 30 seconds</p>
-            <p data-lines="21-22">This handler only previews the count. For a real deletion, Fluxer also checks the bot’s permissions</p>
+            <p data-lines="18-19">The guards on <code class="inline-code">!purge</code> require a community channel and the Manage messages permission. The cooldown allows one run per channel every 30 seconds</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A guarded command with a cooldown" code={guardsCooldowns} />
     </Step>
 
     <Step id="groups" title={stops.groups} layout="walk" light="cyan" {accent} guide={guide("commands", "add-help-from-the-registered-commands")} guideLabel="Help and Groups in the Docs">
         <Fragment slot="text">
-            <p data-lines="5-6">The alias <code class="inline-code">t</code> makes <code class="inline-code">!t ping</code> a shortcut for <code class="inline-code">!tools ping</code>. Both reach the same handler</p>
-            <p data-lines="5">A group can share guards and cooldowns across its commands. The router checks group guards first, then the command’s own guards</p>
+            <p data-lines="5-6">The alias <code class="inline-code">t</code> makes <code class="inline-code">!t ping</code> a shortcut for <code class="inline-code">!tools ping</code></p>
+            <p data-lines="5">A group can share guards and cooldowns across its commands</p>
         </Fragment>
         <CodePanel file="TypeScript" label="A command inside a group" code={commandGroups} />
     </Step>

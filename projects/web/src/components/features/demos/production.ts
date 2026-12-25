@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Simulate a Bot Restart",
-    intro: "In this restart, Fluxer accepts sessions under 60 seconds old. Can the bot handle messages?",
     first: { label: "Saved Session Age", options: ["15 Seconds", "60 Seconds"] },
     second: { label: "Message Worker", options: ["Running", "Stopped"] },
     resolve(age, worker) {

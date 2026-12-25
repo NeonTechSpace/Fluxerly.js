@@ -6,7 +6,7 @@ description: Recognize forum and media channels, create them with tags and post 
 
 A forum channel holds posts instead of messages. Each post is a public thread with its own first message. A media channel is a forum channel that can also hide media download options
 
-The examples use the default API. The Effect entry point exports the same names
+The Effect entry point exports the same names
 
 ## Recognize a forum channel
 

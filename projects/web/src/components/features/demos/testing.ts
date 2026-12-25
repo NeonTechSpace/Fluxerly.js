@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Did the Reply Arrive?",
-    intro: "Make the first reply to !ping fail. Compare send attempts with delivered replies",
     first: { label: "First Response", options: ["429 Rate Limit", "403 Forbidden"] },
     second: { label: "Count", options: ["Send Attempts", "Delivered"] },
     resolve(response, count) {

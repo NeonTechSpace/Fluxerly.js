@@ -4,17 +4,15 @@ navTitle: First Effect bot
 description: Understand the small set of Effect concepts needed to send a message and run a bot
 ---
 
-Effect is optional. The [default JavaScript and TypeScript API](/docs/quick-start/) supports the same SDK capabilities with `async` functions and Results. The [Effect API feature overview](/effect/) summarizes typed failures, scoped cleanup and Layers at a glance
+Effect is optional. The [default JavaScript and TypeScript API](/docs/quick-start/) supports the same SDK capabilities with `async` functions and Results
 
 Use the native Effect API when several bot operations must stop together, resources must close and failures need separate handling. Those operations can use the same services and cleanup scope as the rest of an Effect application
-
-The examples introduce each Effect concept before combining them into a bot
 
 ## Install the matching version
 
 To start from a generated Effect project with a test, run the command from [Generate the project](/docs/quick-start/#generate-the-project) with `--template effect` in the bot's folder, which may already hold the token's `.env` and a `.gitignore`
 
-First generate a project with [the quick start](/docs/quick-start/) and choose Effect, which installs the SDK, Effect, TypeScript 7 and the Node.js types for typechecking. Use a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). A project set up by hand needs `"type": "module"` in `package.json` and the TypeScript setup that the quick start's TypeScript section describes. Native examples use TypeScript
+The generator installs the SDK, Effect, TypeScript 7 and the Node.js types for typechecking. Use a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). A project set up by hand needs `"type": "module"` in `package.json` and the TypeScript setup that the quick start's TypeScript section describes
 
 Fluxerly works with Effect 4. The installed SDK lists its accepted range under `peerDependencies.effect` in `node_modules/@neontechspace/fluxerly/package.json`. Effect 3 and Effect 4 prereleases are incompatible
 
@@ -60,7 +58,7 @@ Read the program in order:
 3. `Effect.scoped` supplies a cleanup lifetime. When that lifetime ends, Fluxerly closes the client and waits for its owned cleanup
 4. `Effect.runPromise` runs the program and returns a JavaScript Promise
 
-Each `yield*` provides the successful value directly, while failures remain part of the Effect's type. Running the same description twice repeats its requests, including writes
+Running the same description twice repeats its requests, including writes
 
 ## Add a message handler
 
@@ -82,7 +80,7 @@ export function installPing(client: Client) {
 
 ## Run the complete bot
 
-In a project generated with `fluxerly init --template effect`, run `npm test` and `npm run playground` to try this bot without a token. The `defineBot` function keeps the types of command arguments and the services that handlers require. The runner registers the commands before it connects
+In a project generated with `fluxerly init --template effect`, run `npm test` and `npm run playground` to try this bot without a token. The `defineBot` function keeps the types of command arguments and the services that handlers require
 
 ```ts playground=effect
 {{starter:bot-effect.ts}}
@@ -98,7 +96,7 @@ The `runBot` program reports its own failure: A failure that stops the bot, such
 <summary>What the runner watches while the bot runs</summary>
 
 The runner registers the handler before the gateway connects and then watches both the connection and the handler's subscription. A connection failure, or a subscription that closes unexpectedly, stops the bot and waits for cleanup.
-A failed handler is reported and not retried, and the bot keeps running. Returning the `reply` Effect lets the SDK interrupt it when the handler stops.
+A failed handler is reported and not retried, and the bot keeps running.
 Keep the token private, including in the environment and in process-manager settings
 
 </details>

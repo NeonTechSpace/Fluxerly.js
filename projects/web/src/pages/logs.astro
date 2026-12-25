@@ -40,7 +40,7 @@ const stops = {
     <Step id="default" title={stops.default} layout="tape" light="violet" {accent} guide={guide("logging", "read-the-default-output")} guideLabel="Read the Default Output">
         <Fragment slot="text">
             <p data-lines="13-18">Find the shard ID on the connection warning. A later <code class="inline-code">lifecycle.ready</code> record with the same ID and <code class="inline-code">mode=resume</code> confirms that the shard recovered its session</p>
-            <p data-lines="1,4,7,10,13,16,19,21,23">Terminal output groups each record by level, category and code. Piped output defaults to one JSON object per line. This example omits timestamps</p>
+            <p data-lines="1,4,7,10,13,16,19,21,23">Terminal output groups each record by level, category and code. Piped output defaults to one JSON object per line</p>
         </Fragment>
         <LogPanel log={twoShard} label="A two-shard bot that starts, loses one connection and stops" />
     </Step>
@@ -90,8 +90,8 @@ const stops = {
 
     <Step id="observe" title={stops.observe} layout="tape" light="cyan" {accent} guide={guide("logging", "export-metrics-and-traces-with-opentelemetry")} guideLabel="OpenTelemetry Export in the Logging Guide">
         <Fragment slot="text">
-            <p data-lines="17-31">The <code class="inline-code">observe</code> hook reports request durations, rate-limit waits, reconnects and handler outcomes. Compare the time spent waiting for Fluxer with the time spent in the handler</p>
-            <p data-lines="14-16,35">This example records durations and counts reconnects with an OpenTelemetry meter</p>
+            <p data-lines="17-31">The <code class="inline-code">observe</code> hook reports request durations, rate-limit waits, reconnects and handler outcomes</p>
+            <p data-lines="14-15,19,25">Compare the time spent waiting for Fluxer with the time spent in the handler</p>
         </Fragment>
         <CodePanel file="TypeScript" label="Record durations and reconnects with a meter" code={observe} />
     </Step>

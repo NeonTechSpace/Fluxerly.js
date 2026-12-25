@@ -29,14 +29,12 @@ type Card = {
 }
 type Message = { from: "you"; text: string } | { from: "bot"; text: string } | { from: "bot"; card: Card } | { from: "page"; card: Card }
 
-const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: string; aside?: string; messages: Message[] }[] = [
+const scenes: { id: string; tab: string; icon: IconName; channel: string; messages: Message[] }[] = [
     {
         id: "security",
         tab: "Defense",
-        hint: "Guards, stages and burst retries",
         icon: "guard-shield",
         channel: "staff",
-        aside: "Powered by Fluxerly's typed permission guards, client.stages controls and automatic HTTP 429 pacing so reversible lockdowns update channels safely under raid bursts",
         messages: [
             { from: "you", text: "!lockdown on Raid wave" },
             {
@@ -55,10 +53,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "mcp",
         tab: "MCP v2",
-        hint: "Scoped Effect service reads",
         icon: "config-sliders",
         channel: "On the Website",
-        aside: "Runs on Fluxerly's Effect FluxerClient Layer and typed REST calls so scoped dashboard tokens inspect allowed channels and apply validated updates with full audit logs",
         messages: [
             {
                 from: "page",
@@ -77,10 +73,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "verification",
         tab: "Verification",
-        hint: "OAuth binding and role grants",
         icon: "permission-lock",
         channel: "On the Website",
-        aside: "Combines Fluxerly's OAuthClient.call for Fluxer account binding with scoped Effect fibers that verify new members and assign roles with typed failure recovery",
         messages: [
             {
                 from: "page",
@@ -99,10 +93,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "templates",
         tab: "Templates",
-        hint: "Typed REST exports and DMs",
         icon: "data-database",
         channel: "On the Website",
-        aside: "Reads community roles and channels through Fluxerly's typed REST routes and opt-in bounded caches, then delivers encrypted backups privately by DM",
         messages: [
             {
                 from: "page",
@@ -120,10 +112,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "role-picker",
         tab: "Role Picker",
-        hint: "Typed role mutations and events",
         icon: "roles-tags",
         channel: "On the Website",
-        aside: "Drives both the web role picker and reaction roles through Fluxerly's gateway event handlers and typed Result error checks so missing permissions report cleanly",
         messages: [
             {
                 from: "page",
@@ -143,10 +133,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "audit",
         tab: "Audit",
-        hint: "Structured logs and recovery",
         icon: "logs-scroll",
         channel: "staff",
-        aside: "Built on Fluxerly's structured log codes, credential redaction and typed error hints so permission audits and recovery queues never drop or duplicate work",
         messages: [
             { from: "you", text: "!health safety" },
             {
@@ -164,10 +152,8 @@ const scenes: { id: string; tab: string; hint: string; icon: IconName; channel: 
     {
         id: "tickets",
         tab: "Tickets",
-        hint: "DM collectors and command router",
         icon: "support-lifebuoy",
         channel: "direct message",
-        aside: "Uses Fluxerly's scoped message collectors for private DM intake alongside prefix commands such as !answer and !escalate with automatic timeout cleanup",
         messages: [
             { from: "bot", text: "Question 1 of 1: What do you need help with?" },
             { from: "you", text: "My role panel stopped working" },
@@ -180,49 +166,6 @@ const stats = [
     { value: "60+", label: "Built-In Commands" },
     { value: "35+", label: "Effect Modules" },
     { value: "Open", label: "Self-Hosted Source" },
-]
-
-const groups: { title: string; text: string; icon: IconName }[] = [
-    {
-        title: "Defense and Moderation",
-        text: "Anti-nuke burst guards, scoped staff permissions, reversible lockdowns and moderation cases backed by Fluxerly guards and rate-limit retries",
-        icon: "guard-shield",
-    },
-    {
-        title: "Verification and Roles",
-        text: "Fluxer OAuth web verification, role pickers, reaction roles and temporary roles powered by OAuthClient and typed gateway events",
-        icon: "roles-tags",
-    },
-    {
-        title: "Templates and Backups",
-        text: "Zero-PII server templates, encrypted DM backups and !mydata exports built on bounded caches and typed REST endpoints",
-        icon: "data-database",
-    },
-    {
-        title: "MCP v2 and Operations",
-        text: "Scoped MCP v2 automation, live permission audits and a recovery inbox running on Effect Layers and structured error codes",
-        icon: "config-sliders",
-    },
-    {
-        title: "Support and Community",
-        text: "DM ticket intake, forum help desks, polls, events and reminders orchestrated with Fluxerly collectors and scheduled Effect fibers",
-        icon: "support-lifebuoy",
-    },
-    {
-        title: "Voice and Stages",
-        text: "Temporary voice rooms and live Stage channel controls driven by client.voice signaling, voice-state caches and client.stages",
-        icon: "first-reply-radio",
-    },
-    {
-        title: "Feeds and Messaging",
-        text: "External content feeds, scheduled announcements, sticky messages and bulk cleanup paced cleanly through Fluxerly's REST queue",
-        icon: "announce-megaphone",
-    },
-    {
-        title: "Logs and Diagnostics",
-        text: "Multi-source audit timelines, batched channel log routing and privacy-first analytics using Fluxerly's redaction and observe hooks",
-        icon: "logs-scroll",
-    },
 ]
 
 const proofs = [
@@ -251,7 +194,7 @@ const proofs = [
     <div class="page-grid">
         <div class="head" data-rise>
             <h2 class="section-title" id="neonflux-title"><span class="station" data-station="neonflux" aria-hidden="true"></span>Meet <span class="hi">NeonFlux</span></h2>
-            <p class="lead">A full production Fluxer bot built on Fluxerly.js, sharding and the SDK's Effect API. Every workflow below exercises real SDK primitives in the wild</p>
+            <p class="lead">A full production Fluxer bot built on Fluxerly.js, sharding and the SDK's Effect API</p>
             <div class="ways">
                 <a class="source visit" href={links.neonfluxHome} target="_blank" rel="noopener">
                     Visit NeonFlux
@@ -299,10 +242,7 @@ const proofs = [
                     scenes.map((scene, index) => (
                         <button class="tab" type="button" role="tab" id={`nf-tab-${scene.id}`} aria-controls={`nf-panel-${scene.id}`} aria-selected={index === 0 ? "true" : "false"} tabindex={index === 0 ? 0 : -1}>
                             <Icon name={scene.icon} shown={52} small="38px" />
-                            <span class="tab-words">
-                                <span class="tab-name">{scene.tab}</span>
-                                <span class="tab-hint">{scene.hint}</span>
-                            </span>
+                            <span class="tab-name">{scene.tab}</span>
                         </button>
                     ))
                 }
@@ -364,19 +304,16 @@ const proofs = [
                                         ),
                                     )}
                                 </ol>
-                                {scene.aside && <p class="aside">{scene.aside}</p>}
                             </div>
                         ))
                     }
                 </div>
             </div>
-            <p class="caption">Examples of what it does</p>
         </div>
 
         <div class="engine">
             <div class="engine-code" data-rise>
                 <h3 class="engine-title">The Bot Runs <span class="hi">on Effect</span></h3>
-                <p class="engine-note">It is written with the SDK's Effect API, the same one as these two samples</p>
                 <div class="engine-samples">
                     <CodePanel code={effectAll} file="Reads That Run Together" label="Two reads running together on the SDK's Effect API" language="js" />
                     <CodePanel code={effectMatch} file="Failures as Values" label="A failure kept as a value on the SDK's Effect API" language="js" />
@@ -402,31 +339,6 @@ const proofs = [
                     <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
                 </a>
             </div>
-        </div>
-
-        <ul class="groups" data-rise>
-            {
-                groups.map((group) => (
-                    <li>
-                        <Icon name={group.icon} shown={56} />
-                        <h3>{group.title}</h3>
-                        <p>{group.text}</p>
-                    </li>
-                ))
-            }
-            <li class="dashboard">
-                <Icon name="data-database" shown={56} />
-                <h3>A Live Collaborative Dashboard</h3>
-                <p>Reactive server configuration, drag-and-drop structure edits and a member portal synchronized with the running Fluxerly.js bot via Effect services and typed REST routes</p>
-            </li>
-        </ul>
-
-        <div class="closing" data-rise>
-            <p>NeonFlux is an open-source Fluxerly.js reference deployment built with Effect and TypeScript. Inspect the production architecture or self-host a copy</p>
-            <a class="prose-link go-link" href={links.neonflux} target="_blank" rel="noopener">
-                NeonFlux on GitHub
-                <ArrowRightIcon size={15} weight="bold" aria-hidden="true" />
-            </a>
         </div>
     </div>
 </section>
@@ -859,24 +771,17 @@ const proofs = [
         object-fit: contain;
     }
 
-    .tab-words {
-        display: grid;
-        gap: 2px;
-        min-width: 0;
-    }
-
     .tab-name {
+        min-width: 0;
         font-size: var(--type-title);
         font-weight: var(--weight-semibold);
         line-height: 1.2;
     }
 
-    .tab-hint {
-        font-size: var(--type-small);
-        color: rgb(195 200 230 / 0.72);
-    }
-
+    /* As tall as the tabs beside it, and the open channel fills it */
     .window {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
         min-width: 0;
         overflow: hidden;
     }
@@ -1142,65 +1047,6 @@ const proofs = [
         color: rgb(195 200 230 / 0.72);
     }
 
-    .aside {
-        margin: 0;
-        padding: 0 clamp(18px, 1.6vw, 28px) clamp(18px, 1.6vw, 28px);
-        font-size: var(--type-small);
-        line-height: 1.5;
-        color: rgb(195 200 230 / 0.78);
-    }
-
-    .caption {
-        grid-column: 2;
-        margin: 0;
-        font-size: var(--type-small);
-        color: rgb(195 200 230 / 0.72);
-    }
-
-    .groups {
-        display: grid;
-        grid-column: 1 / -1;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: var(--page-gutter);
-        margin: clamp(48px, 4.4vw, 84px) 0 0;
-        padding: 0;
-        list-style: none;
-    }
-
-    .groups li {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        column-gap: 14px;
-        align-content: start;
-        padding-block: 18px 6px;
-        border-top: 1px solid var(--color-divider);
-    }
-
-    .groups img {
-        grid-row: 1 / span 2;
-        width: 56px;
-        height: 56px;
-        object-fit: contain;
-    }
-
-    .groups h3 {
-        margin: 0;
-        font-size: var(--type-lead);
-        font-weight: var(--weight-semibold);
-        color: var(--color-ink);
-    }
-
-    .groups p {
-        margin: 4px 0 0;
-        font-size: var(--type-body);
-        line-height: 1.45;
-        color: var(--color-muted);
-    }
-
-    .groups .dashboard {
-        grid-column: 1 / -1;
-    }
-
     .engine {
         display: grid;
         grid-column: 1 / -1;
@@ -1232,12 +1078,6 @@ const proofs = [
     .engine-samples {
         display: grid;
         gap: 14px;
-    }
-
-    .engine-note {
-        margin: -8px 0 18px;
-        font-size: var(--type-body);
-        color: var(--color-muted);
     }
 
     .go-link {
@@ -1273,28 +1113,6 @@ const proofs = [
         font-size: var(--type-body);
         line-height: 1.5;
         color: var(--color-muted);
-    }
-
-    .closing {
-        display: flex;
-        flex-wrap: wrap;
-        grid-column: 1 / -1;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 6px 32px;
-        margin-top: clamp(36px, 3vw, 56px);
-        padding-top: 20px;
-        border-top: 1px solid var(--color-divider);
-    }
-
-    .closing p {
-        margin: 0;
-        font-size: var(--type-body);
-        color: var(--color-muted);
-    }
-
-    .closing .go-link {
-        margin-top: 0;
     }
 
     @media (max-width: 899px) {
@@ -1342,18 +1160,6 @@ const proofs = [
 
         .tab-name {
             font-size: var(--type-body);
-        }
-
-        .tab-hint {
-            display: none;
-        }
-
-        .caption {
-            grid-column: 1;
-        }
-
-        .groups {
-            grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
         }
 
         .engine {
@@ -1411,13 +1217,6 @@ const proofs = [
             gap: 10px;
             padding: 8px 12px;
             text-align: left;
-        }
-    }
-
-    /* Wide enough for two columns of words, not for four */
-    @media (min-width: 900px) and (max-width: 1279px) {
-        .groups {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
         }
     }
 

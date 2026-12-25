@@ -8,8 +8,6 @@ A bot is configured with one options object passed to [`runBot`](/docs/api/js-ts
 
 ## A typical production configuration
 
-This bot reads its token from the environment, stops cleanly on SIGTERM, prints JSON log lines, keeps the community data that permission checks need in memory and asks Fluxer to skip events it does not use
-
 ```ts
 import { runBot } from "@neontechspace/fluxerly"
 

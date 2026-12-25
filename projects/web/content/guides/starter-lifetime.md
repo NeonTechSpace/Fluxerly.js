@@ -4,7 +4,7 @@ navTitle: Run a bot
 description: What runBot does from start to stop, and what stays with the application
 ---
 
-The `runBot` function runs a whole bot from one options object. It creates the client, registers every handler and command before connecting, keeps the connection alive and stops cleanly. The [quick start](/docs/quick-start/) bot is a complete example, and no separate lifecycle file is needed
+The `runBot` function runs a whole bot from one options object. It creates the client, registers every handler and command before connecting, keeps the connection alive and stops cleanly
 
 ## From start to stop
 
@@ -28,7 +28,7 @@ By default `messageCreate` handlers run up to eight at a time and other events o
 
 ## Run code once the bot is connected
 
-There is no single all-shards ready event, and `setup` runs before the bot connects. Handle `shardReady` (or call `client.gateway.getReadyInfo()`) when a task needs per-shard READY metadata, or watch the client's state from `setup` when work should wait until every shard is connected. This function posts one message the first time every shard is connected:
+There is no single all-shards ready event, and `setup` runs before the bot connects. Handle `shardReady` (or call `client.gateway.getReadyInfo()`) when a task needs per-shard READY metadata, or watch the client's state from `setup` when work should wait until every shard is connected:
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -46,7 +46,7 @@ Remove the `close()` call to run again after each reconnect, although a slow lis
 
 ## Run work later or on a schedule
 
-The `client.schedule` method runs a task after a delay or repeatedly, and the bot owns it. Call it from `setup`, an event handler or a command. It returns at once, so a command that schedules a reminder finishes and frees its command slot, as in the [commands guide](/docs/commands/#convert-arguments-before-execution). This function posts a status message every hour once `setup` calls it with the bot's client:
+The `client.schedule` method runs a task after a delay or repeatedly, and the bot owns it. Call it from `setup`, an event handler or a command. It returns at once, so a command that schedules a reminder finishes and frees its command slot, as in the [commands guide](/docs/commands/#convert-arguments-before-execution):
 
 ```ts
 import type { Client } from "@neontechspace/fluxerly"
@@ -99,7 +99,7 @@ Call `postEveryMorning` once from `setup`. Each run schedules the next 09:00 aft
 
 The SDK does not own storage, so the application saves each reminder in its own store when it is created and schedules it again after a restart. This example supports integer delays up to 2,147,483,647 ms, about 24.9 days
 
-A longer or non-integer delay makes `addReminder` reject with `RangeError` before anything is saved, so for a longer reminder, the application has to wait until the delay fits. This example keeps the due time, channel ID and text in a JSON file, and a real bot would use its database
+A longer or non-integer delay makes `addReminder` reject with `RangeError` before anything is saved, so for a longer reminder, the application has to wait until the delay fits. In a real bot, use a database instead of the JSON file
 
 Call `addReminder` from a command, such as the `remind` command in the [commands guide](/docs/commands/#convert-arguments-before-execution), and pass `restoreReminders` as the `setup` option of `runBot`
 
@@ -172,8 +172,6 @@ A reminder can be sent twice when a send's response is lost, or when the bot sto
 In the Effect API the scheduled task is an Effect that sends the message and then removes the reminder, as in `client.messages.send(channelId, text).pipe(Effect.andThen(remove))` with `remove` as an Effect. A failed send skips the removal and is reported like any failed run, and `setup` returns the Effect that restores the saved reminders
 
 ## What the application owns
-
-The application supplies the token and handlers and decides how to report errors. It also owns everything outside the SDK:
 
 - Work outside the drain: A returned handler Promise, a running scheduled task and their REST requests get the drain window to finish, 5 seconds by default, set by `drainMs`. Track detached Promises, timers not started with `client.schedule` and work that needs more than that window, as shown in [application supervision](/docs/application-supervision/#drain-application-owned-work)
 - Other resources: Close database connections, timers and servers after `runBot` resolves, so the process can exit

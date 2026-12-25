@@ -2,7 +2,6 @@ import { defineDemo } from "./types.ts"
 
 export default defineDemo({
     title: "Choose a REST Method",
-    intro: "Read a channel’s messages or look up the guidelines for reporting a message",
     first: { label: "Route", options: ["Messages", "Report Flow"] },
     second: { label: "Method", options: ["Typed Call", "Raw Request"] },
     resolve(route, method) {
