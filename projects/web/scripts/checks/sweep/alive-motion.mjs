@@ -176,24 +176,27 @@ function pageInteractionTasks(ctx, screen) {
                             new Promise((done) => {
                                 const engine = document.querySelector("[data-engine]")
                                 const place = engine.getBoundingClientRect().top
+                                const until = performance.now() + 15000
                                 let slid = 0
                                 let joined = false
+                                // Told by the page itself, since on a slow machine the whole way can fit between two frames
                                 let started = false
+                                window.addEventListener("fluxerly:hero-glide", () => (started ||= document.documentElement.dataset.heroGliding === "up"))
                                 const look = () => {
                                     const up = document.documentElement.dataset.heroGliding === "up"
-                                    if (started && !up) return done({ slid: Math.round(slid), joined })
-                                    if (up && started) {
+                                    if ((started && !up) || performance.now() > until) return done({ slid: Math.round(slid), joined, started })
+                                    if (up) {
                                         joined ||= engine.dataset.joined !== undefined
                                         if (Number(getComputedStyle(engine).opacity) > 0.05) slid = Math.max(slid, Math.abs(engine.getBoundingClientRect().top - place))
                                     }
-                                    started ||= up
                                     requestAnimationFrame(look)
                                 }
                                 look()
                             }),
                     )
                     await page.mouse.wheel(0, -120)
-                    const { slid, joined } = await kept
+                    const { slid, joined, started } = await kept
+                    if (!started) return report("a scroll up from below the hero doesn't lead back to it", "/")
                     if (joined || slid > 60) report(`the train doesn't leave with the line on the way up to the hero, it slides ${slid} px over the screen`, "/")
                 } finally {
                     await context.close()

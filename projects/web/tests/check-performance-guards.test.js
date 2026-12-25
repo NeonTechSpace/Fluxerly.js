@@ -230,7 +230,8 @@ test("all sweep groups stay registered in parallel with WebGL disabled on non-We
 
     const aliveWebglCount = (opened.get("alive") ?? []).filter((webgl) => webgl === true).length
     assert.ok(
-        aliveWebglCount <= 9,
+        // Nine on the shaders and Still, and the train's way out of the 3D hero
+        aliveWebglCount <= 10,
         `alive should keep WebGL only on 3D shader and Still-guard tasks, got ${aliveWebglCount}`,
     )
 })

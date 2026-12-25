@@ -150,9 +150,23 @@ export function mount(driver: HTMLElement) {
     // The line ends at the engine's nose
     const drawLine = () => line!.drawTo(line!.pointAt(Math.min(line!.total, Math.max(0, ride.at + ahead())))[1])
 
+    // The dive from the hero into the night is one smooth move of its own, which the line keeps up with by itself. The engine comes
+    // when it ends, and on the way back up it leaves as it starts, at the line's end like it came
+    const dives = () => {
+        const gliding = document.documentElement.dataset.heroGliding
+        if (!gliding) return false
+        line!.drawTo(undefined)
+        ride.at = aim()
+        ride.speed = 0
+        last = 0
+        if (gliding === "up") draw()
+        engine.removeAttribute("data-joined")
+        return true
+    }
+
     const step = (now: number) => {
         frame = 0
-        if (!line) return
+        if (!line || dives()) return
         // The load is fetched once the train moves, which it doesn't on the first screen
         for (const picture of pictures.splice(0)) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
         const goal = aim()
@@ -164,18 +178,8 @@ export function mount(driver: HTMLElement) {
         if (!rests || !closed) frame = requestAnimationFrame(step)
     }
     const wake = () => {
-        if (frame || !line) return
-        // The dive from the hero into the night is one smooth move of its own, which the line keeps up with by itself. The engine comes
-        // when it ends, and on the way back up it leaves as it starts, at the line's end like it came
-        const gliding = document.documentElement.dataset.heroGliding
-        if (gliding) {
-            line.drawTo(undefined)
-            ride.at = aim()
-            ride.speed = 0
-            if (gliding === "up") draw()
-            engine.removeAttribute("data-joined")
-            return
-        }
+        // Also while the train still finds its place, or it would go on with that and leave the line behind
+        if (!line || dives() || frame) return
         frame = requestAnimationFrame(step)
     }
 
