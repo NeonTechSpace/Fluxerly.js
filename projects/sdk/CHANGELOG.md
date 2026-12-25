@@ -1,5 +1,106 @@
 # @neontechspace/fluxerly
 
+## 1016.0.0
+
+### Major Changes
+
+- a3f9966: ### End scripts that get stuck
+
+    `fluxerly simulate --script` no longer waits forever for a handler that never finishes. Each step gets two minutes of real time. A step that is still running then ends the run with exit code 1, also without `--strict`, and the message names its line and what was still running, such as a command, a scheduled task or a request. With `--json`, the step has a `stuck` field with the same facts. Commands piped in with `--json` and `fluxerly audit --script` have the same limit, and so do the bot's start and `teardown`, with at least 30 seconds
+
+    **Check scripts with steps that take longer than two minutes.** Pass `--timeout <duration>`, such as `--timeout 5m`, to `simulate` or `audit`. Time that `:clock` skips does not count. In Effect mode, a handler that sleeps or waits for another message does so in real time
+
+    Sessions at the prompt have no limit. An exported test leaves its limit to the test runner, such as `node --test --test-timeout=30000 --test-force-exit`
+
+### Minor Changes
+
+- cfa25b9: ### Split long messages without breaking code blocks
+
+    `text.split` accepts `keepCodeBlocks: true`. A piece that ends inside a code block closes it, and the next piece opens it again with the same fence and language, so long answers from an AI model, logs and other Markdown stay readable over several messages:
+
+    ```ts
+    text.split(answer, { maxLength: MessageLimits.content, keepCodeBlocks: true })
+    ```
+
+    A block that fits into one piece stays whole, and a longer one is cut between its lines. Cuts also avoid inline code, links, mentions, custom emoji and timestamps where possible. Blocks in quotes, lists and spoilers work too. Without the option nothing changes, and the pieces still join back to the exact input
+
+    `renderCard` and the generated command help now do the same when they split text that contains a code block. Previously the cut parts showed as plain text, and mentions inside them worked again. Cards and help without a code block are split as before
+
+- 9af5ff3: ### Use reaction radios and action bars in Effect bots
+
+    `createReactionRadioEffect` and `createReactionActionBarEffect` from `@neontechspace/fluxerly/panels` work like `createReactionRadio` and `createReactionActionBar`, with callbacks that return Effects. The failures and services of every callback stay in the types. The `attach` Effect subscribes in the current scope, closing the scope or shutting down the client interrupts running callbacks, and a failed callback reaches `onError` or the log like any other event handler
+
+- 9af5ff3: ### Keep a reaction radio's role in step with the message
+
+    - **Take a role back with `onDeselect`:** The new radio callback runs when a user's choice is gone and no other choice replaced it. Give a role in `onSelect` and take it back here. Both run in order for each user, also for a reaction from before a restart, which a separate `messageReactionRemove` handler with `isSelfEcho` cannot guarantee
+    - **Fewer lost picks:** For a user it does not know yet, the radio now reads which other options they have, with one request each, and removes only those. It used to remove every other option without looking, which could take a second pick made in that moment. A radio attached to a client now also notices a second pick while the first one is still being processed
+    - **Lost picks are visible:** A removal that is already on its way to Fluxer can still take a reaction the user adds again. The earlier choice then stays, `onSelect` does not run for the lost pick, the outcome of `handle` has `skipped: "lost"` and `onDeselect` runs with the reason `lost`. A pick that the user takes back before its turn is skipped as well
+    - **Own handlers keep the order:** The `handle`, `handleBatch` and `handleRemove` methods now take the arguments of an event handler, so `client.on("messageReactionAdd", radio.handle)` or `radio.handle(reaction, signal, context)` passes the event context on. The radio then knows which event came first when a slow handler runs a removal after a newer pick. In the Effect API the context is the second argument. Bots that use `attach` need no change. A bot that calls these methods itself should pass the context, because without it a late `handleRemove` cancels a newer pick of the same emoji
+    - **Returned errors count:** An action, `canSelect`, `onSelect` or `onDeselect` callback that returns an Err result now fails like one that throws, so the error reaches `onError`. In JavaScript, an Err returned from `canSelect` used to accept the pick
+
+    The reads need no new permission. Custom clients without `messages.fetchHasReaction` keep working, but still remove other options without looking. An offline test that expects a removal request for each other option on a first pick now sees reads instead
+
+- ebf1cb8: ### Test webhooks offline
+
+    A `TestWorld` now holds webhooks and answers every webhook operation as Fluxer does, with its permissions, limits, tokens, error codes, audit log entries and events. The bot can create, list, edit, move and delete webhooks, and webhook messages are ordinary messages that the bot can read, answer, react to, pin and delete. They work in threads and forum posts too
+
+    - **Seeding:** Pass `webhooks` to `createTestWorld` or an extra community, and read them from `world.webhooks` and snapshots. The new `fixtures.webhook()` builds one with a made-up token, and `WireMessage` describes `webhook_id`
+    - **Webhook clients:** The new `transport` of test clients and bots lets other clients reach the world, as in `createWebhookClient({ id, token, transport: test.transport })` or `createEdgeWebhookClient({ id, token, fetch: test.transport.fetch })`
+    - **Existing stubs:** A `rest.respond` handler for a webhook route still wins over the world when it is registered after it, as with `createTestBot({ world })`. After a manual `world.install(test.rest)`, register such a stub later than the world. Without one, webhook requests in a world now succeed or fail by Fluxer's rules instead of always returning HTTP 404
+    - **Delivered reactions:** The world now stores reactions that a test delivers with `emit`, so later requests see them. A total that the test seeded on the message stays as it is
+    - **Hidden threads:** With `syncGateway`, thread events of channels that the bot cannot see no longer arrive, as on Fluxer
+
+    In a world, the author of a webhook message is no longer an account that `users.fetch` finds, deleting such a message names no author in `messageDelete`, and answering it mentions nobody, as on Fluxer
+
+### Patch Changes
+
+- a3f9966: ### Use the CLI in linked folders
+
+    - **`fluxerly invite --from`:** Finds the bot when its folder is reached through a link, as temporary folders on macOS are. Previously it reported that the file was outside the project
+    - **`fluxerly dev`:** Reloads after a change to a local helper in such a project. Previously only changes to the entry file were noticed
+
+- a3f9966: ### Fix CLI gaps on Windows
+
+    - **`fluxerly triage --run`:** Ctrl+C now waits up to 7 seconds for the command to shut down cleanly, as on Linux and macOS. Previously `triage` ended first and left the command running
+    - **`fluxerly simulate --export`:** A test exported to another drive than the bot now imports it by its full address. Previously the import path was invalid
+
+- cfa25b9: ### Show any text as code
+
+    - **Inline code:** `format.inlineCode` shows two or more backticks in a row as inline code. Previously the result came out as a code block. Spaces and backticks at the edges now appear without an extra space next to them. Tests that compare the exact string for such text need the new form
+    - **Safe values:** Text from users can no longer leave `format.inlineCode` through a line break or its length, and an empty value no longer pairs its backticks with the next one. Each line break becomes a space, and text over 4,096 bytes becomes several spans. `format.codeBlock` puts text over 1,000 lines into several blocks, because Fluxer shows a longer one as plain text with working mentions
+    - **Hidden characters:** `format.inlineCode`, `format.codeBlock` and `format.stripMentions` handle form feeds and U+202E. Fluxer removes both from a message, which could complete a fence or a mention that the helper had not seen
+    - **Markdown preview:** `parseFluxerMarkdown` and `resolveMentions` read code by Fluxer's own rules, so a dashboard shows the same code as the app. This covers closing fences, fences that never close, quotes, lists, spoilers, spaces inside inline code, bold or other marks that end inside inline code, and link labels whose bracket sits in inline code, which are text
+    - **Test worlds:** Messages in a test world read code by the same rules, so a mention next to a fence that Fluxer does not read as code now notifies there too
+
+- 0b72e1a: ### Shut down from a collector callback
+
+    An `onMessage` or `onReaction` callback in the default API can now `await client.shutdown()`, with or without `drainMs`. Previously the callback and the shutdown waited for each other forever. The collector ends with `ClientClosedError`, as in the Effect API, and nothing is reported as a failed callback
+
+    Awaiting something chained on the shutdown works as well, such as `await client.shutdown().map(report)`. Shutdown still waits for a callback that starts it and awaits neither the shutdown nor what is chained on it, so other awaited work, such as saving data, finishes first. An `await` in a function that the callback calls counts as its own, even when nothing waits for that function. Cleanup failures are still logged and reject with `SdkDefect`
+
+- 9af5ff3: ### Keep one message when panel syncs overlap
+
+    Two `syncPanel` or `syncPanelEffect` calls for the same new panel no longer post two messages. Syncs of one channel through the same client now run in the order they were called, so the second one loads the ID that the first one saved and edits that message. The content of the last call stays, and a failed or cancelled call does not stop the ones after it. Different panels in one channel still get their own messages, but their syncs also run one after another now, so many panels in one channel take longer in total
+
+    A sync waits up to 30 seconds for the one before it and then goes ahead. A `loadMessageId` or `saveMessageId` callback that never settles therefore delays its channel once and does not block the other panels
+
+    Read the storage inside `loadMessageId`, because an ID read before the call misses what the first sync saved. Several processes that manage the same panel still need a shared lock
+
+- 0b72e1a: ### Share rate limits between hosts without long waits
+
+    Bots on several hosts that share one `RateLimitCoordinator` server no longer pause for seconds while Fluxer still accepts requests. The server now follows Fluxer's refills for all hosts together, as each client already does on its own, and hosts meet fewer HTTP 429 responses. Upgrade the coordinator server and the bot hosts to get the full effect
+
+    - **Every immediate grant has a `requestId`:** The server matches each report to its grant, so late, lost and reordered reports cannot add requests that another host used. When a host stops without reporting, its requests count as possibly spent for up to 30 seconds
+    - **Older hosts keep working:** Hosts that send no `requestId`, from before 1013.0.0, wait as before. New hosts also work with an older server
+    - **Custom coordinators need no change:** One that returns a `requestId` with every immediate grant can count requests in flight the same way. If a newer rate limit holds a granted request back, the client now keeps a grant with an ID for up to 5 seconds instead of asking for another one
+
+- b04064c: ### Wait less for rate limits after slow or lost answers
+
+    - **A lost request costs one refill:** When it used the last free request of a rate limit, the bot tries again after one refill instead of the full reset
+    - **A slow answer no longer holds up the others:** While a limit is used up, the bot sends one request for each refill and no longer waits for the previous answer first. Other answers that show free requests end the wait at once
+    - **Fewer HTTP 429 responses:** Requests that got no answer count when the bot works out how long a used-up limit takes to refill
+    - **Fewer timeouts under constant overload:** A request that waited for a rate limit until less time was left than the fastest recent answer took now fails with reason `rateLimit` and outcome `notDispatched`. Previously it was sent and usually ended in a timeout with outcome `unknown`
+
 ## 1015.0.0
 
 ### Major Changes
