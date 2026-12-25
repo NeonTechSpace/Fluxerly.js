@@ -76,7 +76,10 @@ export const submergeShader = {
         uniform float uRimPx1;
         uniform float uKArch;
         uniform float uPitchTilt;
+        // The waves on the surface overhead: how far the front of a message's wave has run and its strength, then the same for a press
         uniform vec4 uRing;
+        // The pressed place, in hero pixels
+        uniform vec2 uTouchAt;
 
         ${dither}
 
@@ -160,6 +163,17 @@ export const submergeShader = {
             shadingSlope = swellSlope + midSlope + capSlope;
             // Water (n = 1.333) bulging convexly into air (crest, d2h < 0) is a converging plano-convex optical lens
             focusCurv = -curvAcc;
+        }
+
+        // A wave running out over the surface overhead as rings, as waterShader has it from above. In xy which way and how steeply it tips
+        // the surface, in z how high it stands
+        vec3 ceilingWave(vec2 from, float front, float strength, float footprint) {
+            float away = max(length(from), 1e-4);
+            float behind = (front - away) / max(0.75 + front * 0.07, footprint * 2.4);
+            if (strength <= 0.0 || behind < -0.8 || behind > 5.5) return vec3(0.0);
+            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.55) * strength;
+            float turn = 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0));
+            return vec3(from / away * sin(turn), cos(turn)) * envelope;
         }
 
         // Full-bleed optical refraction lookup with subtle underwater spectral chromatic dispersion (n_B > n_R)
@@ -317,33 +331,24 @@ export const submergeShader = {
                     activeCurv = focusCurv * (waveSlopeScale.y * optLocal);
                 }
 
-                // Expanding 3D contact ripple ring centered directly beneath the Conductor's bowtie on the water ceiling
-                float ringSig = 0.0;
-                float ringCrest = 0.0;
-                if (uRing.w > 0.0 && optLocal > 0.001) {
+                // The waves overhead: a message's starts right above the conductor's bow tie, a press's where the surface was pressed.
+                // They tip the surface, so everything seen through it is carried along
+                vec3 wave = vec3(0.0);
+                if (uRing.y + uRing.w > 0.0 && optLocal > 0.001) {
+                    float footprint = length(dPdY);
                     float sXRing = mix(1.0, uInvScaleXBot1, snellT);
                     float ringDxPx = ((uConductorX - 0.5) * uSize.x - uShiftX) * sXRing;
                     float ringDxNorm = ringDxPx / max(uSize.x * 0.5, 1.0);
                     float ringRim = (uRimPx1 + uKArch * uLandHorY * ringDxNorm * ringDxNorm) * snellT;
-                    float ringAnchorY = max(6.0, ringRim + uLandHorY * 0.010 * snellT);
-                    float aRing = ringAnchorY + aFloor;
-                    float invARing = depthFrac / aRing;
-                    vec2 pRingC = vec2(ringDxPx * invARing + shiftW, -fWater1 * invARing) * wScale1;
-                    vec2 toRing = pWater - pRingC;
-                    float away = length(toRing);
-                    vec2 rDir = away > 1e-4 ? toRing / away : vec2(0.0, 1.0);
-                    float ringR = (uRing.z * sXRing * invARing) * wScale1;
-                    float ringW = max(0.22 + ringR * 0.11, length(dPdY) * 2.2);
-                    float rx = (away - ringR) / ringW;
-                    float rInner = (away - ringR * 0.60) / (ringW * 0.80);
-                    float ringFade = smoothstep(0.008, 0.055, ceilShare) * uRing.w * optLocal;
-                    ringSig = 2.33 * (rx * exp(-rx * rx) + 0.50 * rInner * exp(-rInner * rInner)) * ringFade;
-                    float rxCrest = (away - ringR) / (ringW * 0.92);
-                    float rInnerCrest = (away - ringR * 0.60) / (ringW * 0.74);
-                    ringCrest = (exp(-rxCrest * rxCrest) + 0.45 * exp(-rInnerCrest * rInnerCrest)) * ringFade;
-                    refractSlope += rDir * (ringSig * 0.55);
-                    activeSlope += rDir * (ringSig * 0.62);
-                    activeCurv += ringCrest * 0.95;
+                    float invARing = depthFrac / (max(6.0, ringRim + uLandHorY * 0.010 * snellT) + aFloor);
+                    vec2 message = vec2(ringDxPx * invARing + shiftW, -fWater1 * invARing) * wScale1;
+                    float invATouch = depthFrac / (max(1.0, uHorScreenY - uTouchAt.y - uHeroTop) + aFloor);
+                    vec2 press = vec2((uTouchAt.x - uSize.x * 0.5) * invATouch + shiftW, -fWater1 * invATouch) * wScale1;
+                    wave = ceilingWave(pWater - message, uRing.x, uRing.y, footprint) + ceilingWave(pWater - press, uRing.z, uRing.w, footprint);
+                    wave *= smoothstep(0.008, 0.055, ceilShare) * optLocal;
+                    refractSlope += wave.xy * 1.25;
+                    activeSlope += wave.xy * 0.7;
+                    activeCurv += wave.z * 0.9;
                 }
 
                 // Single-act continuous Snell look-up perspective (zero Z-pullback, full Hero intact):
@@ -483,13 +488,11 @@ export const submergeShader = {
                     color += mix(auroraRef, vec3(0.76, 0.97, 1.0), 0.32 * spread) * crestSpec * (0.05 + 0.06 * spread) * mix(1.0, 0.32, heroCore);
                 }
 
-                // Expanding contact ring's luminous cyan crest and darkened trailing trough (underwater match to waterShader)
-                if (abs(ringSig) > 0.002 || ringCrest > 0.002) {
-                    float crestHi = max(ringSig, 0.0) * 0.65 + ringCrest * 0.35;
-                    float ringHeroSoft = mix(1.0, 0.62, heroCore);
-                    color *= 1.0 - 0.24 * max(-ringSig, 0.0) * ringHeroSoft;
-                    color += vec3(0.45, 0.91, 1.0) * crestHi * 0.42 * ringHeroSoft;
-                }
+                // Their crests gather the light from above, their troughs let less of it down
+                float waveSoft = mix(1.0, 0.6, heroCore);
+                float waveCrest = max(wave.z, 0.0);
+                color *= 1.0 - 0.34 * max(-wave.z, 0.0) * waveSoft;
+                color += mix(vec3(0.42, 0.91, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.6) * waveCrest * waveCrest * 0.42 * waveSoft;
 
                 // Continuous horizon fog dissolves the far receding rim cleanly into horizonMist (tighter while emerging)
                 float distFog = 1.0 - exp(-max(tHit - 5.2, 0.0) * 0.052);
@@ -519,6 +522,13 @@ export const submergeShader = {
                 + exp(-distToHor / max(24.0, uSize.y * 0.028)) * 0.075;
             vec3 horGlowCol = mix(vec3(0.32, 0.90, 0.98), vec3(0.62, 0.48, 1.0), edgeViolet * 0.76);
             uwColor += horGlowCol * softHorGlow * (0.40 + 0.60 * spread) * breathe * rimMist;
+
+            // A message's wave also runs along the waterline to both sides, and its light sinks a little way into the deep
+            if (uRing.y > 0.0) {
+                float along = (abs(pixel.x - uConductorX * uSize.x) - uRing.x * uSize.x * 0.045) / (uSize.x * (0.03 + uRing.x * 0.003));
+                float sunk = exp(-distToHor / max(9.0, uSize.y * 0.012)) * 0.34 + exp(-distToHor / max(40.0, uSize.y * 0.07)) * 0.16;
+                uwColor += horGlowCol * exp(-along * along) * sunk * uRing.y * rimMist;
+            }
 
             // Keep underwater light shafts and marine motes strictly inside the water/underwater region (zero bleed into dry sky)
             float inWaterMask = smoothstep(waterTopY - 24.0, waterTopY + 32.0, screenY);
@@ -575,6 +585,8 @@ export interface UnderwaterPose {
     readonly heroTop: number
     readonly drownedBand: number
     readonly gliding: boolean
+    readonly touchX: number
+    readonly touchY: number
 }
 
 export type RefractionSceneDrawer = (
@@ -729,6 +741,8 @@ export async function createUnderwater(
         layout: HeroLayout,
         pixelRatio: number,
         ring: Float32Array | null,
+        touchX = 0,
+        touchY = 0,
     ) => {
         gl.useProgram(submergeProgram.program)
         setBlendMode(gl, "straight")
@@ -753,6 +767,7 @@ export async function createUnderwater(
         uniform1f(gl, submergeProgram, "uPitchTilt", UW_PITCH_TILT)
         if (ring) uniform4f(gl, submergeProgram, "uRing", ring[0]!, ring[1]!, ring[2]!, ring[3]!)
         else uniform4f(gl, submergeProgram, "uRing", 0, 0, 0, 0)
+        uniform2f(gl, submergeProgram, "uTouchAt", touchX, touchY)
     }
 
     return {
@@ -955,6 +970,8 @@ export async function createUnderwater(
                 layout,
                 pixelRatio,
                 ring,
+                pose.touchX,
+                pose.touchY,
             )
             drawQuad.draw()
         },

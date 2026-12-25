@@ -654,6 +654,8 @@ export const waterShader = {
         // water, how far its front has run in world units, and its strength
         uniform vec4 uRing;
         uniform vec4 uTouch;
+        // Where the viewer stands over the water, sideways
+        uniform float uEyeX;
         varying vec4 vUv;
         varying vec3 vWorld;
 
@@ -691,18 +693,58 @@ export const waterShader = {
             return slope;
         }
 
-        // A wave running out over the water as rings: which way and how steeply it tips the water in xy, and how high it stands in z.
-        // The front is the highest, and the rings behind it stand closer together and lower the further back they are. Measured on
-        // the water itself, so it opens in perspective and sweeps toward the viewer. Never finer than the pixels can hold
-        vec3 ringWave(vec2 p, vec4 ring, float footprint) {
+        // How far apart the rings of a wave stand: wider the further it has run, never finer than the pixels can hold
+        float ringWidth(vec4 ring, float footprint) {
+            return max(15.0 + ring.z * 0.13, footprint * 3.0);
+        }
+
+        // Where a place stands in a wave running out over the water as rings. In x the height of its envelope, in y the turn within its
+        // ring. The front is the highest, and the rings behind it stand closer together and lower the further back they are
+        vec2 ringPhase(float away, vec4 ring, float footprint) {
+            float behind = (ring.z - away) / ringWidth(ring, footprint);
+            if (ring.w <= 0.0 || behind < -0.8 || behind > 5.5) return vec2(0.0);
+            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.58) * ring.w;
+            return vec2(envelope * (1.0 - smoothstep(120.0, 320.0, footprint)), 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0)));
+        }
+
+        // How high the waves lift the water at a place, up to 1 at a crest. Troughs are shallower than crests are high
+        float lifted(vec2 p, float footprint) {
+            vec2 message = ringPhase(distance(p, uRing.xy), uRing, footprint);
+            vec2 press = ringPhase(distance(p, uTouch.xy), uTouch, footprint);
+            float high = message.x * cos(message.y) + press.x * cos(press.y);
+            return clamp(max(high, high * 0.4), -1.0, 1.0);
+        }
+
+        // Which way and how steeply a wave tips the water in xy, and how high it stands in z. Adds how far it carries the water outward
+        vec3 ringWave(vec2 p, vec4 ring, float footprint, inout vec2 carried) {
             vec2 out2 = p - ring.xy;
             float away = max(length(out2), 0.001);
-            float wide = max(9.0 + ring.z * 0.09, footprint * 3.0);
-            float behind = (ring.z - away) / wide;
-            if (behind < -0.8 || behind > 5.5) return vec3(0.0);
-            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.58);
-            float turn = 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0));
-            return vec3(out2 / away * sin(turn) * envelope, cos(turn) * envelope) * ring.w;
+            vec2 phase = ringPhase(away, ring, footprint);
+            float high = cos(phase.y) * phase.x;
+            carried += out2 / away * high * ringWidth(ring, footprint) * 0.4;
+            return vec3(out2 / away * sin(phase.y) * phase.x, high);
+        }
+
+        // The place on the lifted water that a pixel really shows. Its line of sight meets the flat water at flat2 and passes over places
+        // closer to the viewer on the way there, so a crest stands up in front of the water behind it. Heights are shares of the viewer's.
+        // Far out, where a crest would stand no taller than a few pixels, the water stays flat, since its edge would only show steps
+        vec2 liftedPlace(vec2 flat2, float footprint) {
+            vec2 eye = vec2(uEyeX, 0.0);
+            float crestLift = 0.1 * (1.0 - smoothstep(6.0, 22.0, footprint));
+            if (crestLift <= 0.0) return flat2;
+            float at = crestLift;
+            float gap = 1.0;
+            for (int i = 0; i < 12; i++) {
+                float next = crestLift * (1.0 - float(i) * 0.125);
+                float left = next - crestLift * lifted(mix(flat2, eye, next), footprint);
+                if (left <= 0.0) {
+                    if (i == 0) return mix(flat2, eye, next);
+                    return mix(flat2, eye, mix(next, at, -left / max(gap - left, 1e-5)));
+                }
+                at = next;
+                gap = left;
+            }
+            return flat2;
         }
 
         void main() {
@@ -712,18 +754,20 @@ export const waterShader = {
             float px = pixel.x / uSize.x;
             float footprint = length(fwidth(vWorld.xz));
 
-            vec2 ripple = rippleSlope(vWorld.xz, uTime, footprint);
-            vec2 swell = swellSlope(vWorld.xz, uTime, footprint);
-
+            vec2 place = vWorld.xz;
             vec3 wave = vec3(0.0);
+            vec2 carried = vec2(0.0);
             float splash = 0.0;
-            if (uRing.w > 0.0) {
-                wave += ringWave(vWorld.xz, uRing, footprint);
+            if (uRing.w + uTouch.w > 0.0) {
+                place = liftedPlace(place, footprint);
+                wave = ringWave(place, uRing, footprint, carried) + ringWave(place, uTouch, footprint, carried);
                 // Where the message goes in, the water lights up for a moment
-                vec2 from = vWorld.xz - uRing.xy;
+                vec2 from = place - uRing.xy;
                 splash = exp(-dot(from, from) / (400.0 + uRing.z * uRing.z * 0.5)) * exp(-uRing.z * 0.011) * uRing.w;
             }
-            if (uTouch.w > 0.0) wave += ringWave(vWorld.xz, uTouch, footprint);
+            // The small ripples ride on the wave: a crest takes them along, away from its center
+            vec2 ripple = rippleSlope(place - carried, uTime, footprint);
+            vec2 swell = swellSlope(place - carried, uTime, footprint);
 
             // Physical Fresnel reflection: mirrors brightly at grazing angles near the horizon, then dissolves
             // organically along moving wave troughs and crests into translucent dark ocean depth (zero hard cutoff)
@@ -742,7 +786,7 @@ export const waterShader = {
             if (mirror > 0.001) {
                 vec2 bend = ripple + swell * 0.6;
                 float rippleSpread = mix(0.038, 0.095, smoothstep(0.16, 0.84, depth)) + surfBreak * 0.14;
-                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread + wave.x * 0.012, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + wave.y * 0.03 + wave.z * 0.012);
+                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread + wave.x * 0.03, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + wave.y * 0.05 + wave.z * 0.02);
                 float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth)) + surfBreak * 2.8;
                 vec2 step1 = vec2(0.0, uTexel.y * 2.251735 * blurScale);
                 vec2 step2 = vec2(0.0, uTexel.y * 5.270798 * blurScale);
@@ -807,14 +851,17 @@ export const waterShader = {
                 }
             }
 
-            // The side of each ring that faces the light over the horizon catches it, broken up by the small ripples running across it.
-            // Its other side and its troughs fall darker, which is what makes a wave of it
-            float lit = max(wave.y, 0.0);
+            // The side of a ring that faces the viewer shows the water's body: dark at its foot, with light coming through it higher up.
+            // Its lip and the side toward the horizon catch the light, broken up by the small ripples running across
+            float crest = clamp(wave.z, 0.0, 1.0);
+            float face = max(-wave.y, 0.0);
+            float back = max(wave.y, 0.0);
             float broken = 0.72 + 0.28 * clamp(ripple.y * 26.0, -1.0, 1.0);
             float near = 1.0 - smoothstep(0.7, 1.0, depth) * 0.6;
             vec3 waveLight = mix(vec3(0.5, 0.95, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.7);
-            color += waveLight * (lit * lit * 1.15 * broken + pow(max(wave.z, 0.0), 3.0) * 0.44) * near;
-            color *= 1.0 - 0.34 * clamp(-wave.y * 0.7 - wave.z * 0.45, 0.0, 1.0);
+            color *= 1.0 - clamp(0.5 * face * (1.0 - crest) + 0.3 * max(-wave.z, 0.0), 0.0, 0.7);
+            color += mix(vec3(0.03, 0.3, 0.42), vec3(0.14, 0.14, 0.44), edgeViolet * 0.7) * (face * 0.55 + crest * 0.45) * crest * near;
+            color += waveLight * (pow(crest, 5.0) * 0.5 + back * back * 0.9) * broken * near;
             color += vec3(0.6, 0.97, 1.0) * splash * 0.6;
 
             // Smooth handoff into Night's dark midnight ocean column (rgb(4 7 23) -> rgb(6 12 34)),

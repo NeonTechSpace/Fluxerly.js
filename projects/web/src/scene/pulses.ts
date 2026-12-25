@@ -14,8 +14,6 @@ const travelSpread = 0.2
 const start = 0.02
 // Short absorption tail after u = 1 while the bead slips behind the opaque mascot silhouette
 export const absorb = 0.06
-// How long the water under the conductor carries the ring a message leaves
-export const ringSeconds = 4.2
 // Messages that can matter at one time: the ones of this breath and of its neighbours
 const nearby = 9
 

@@ -732,8 +732,12 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         pose.notice = immerse * motion
         pose.pointerX = pointer.inside ? pointer.x - heroLeft + pageX : -1e5
         pose.pointerY = pointer.inside ? pointer.y - stageTop : -1e5
-        pose.touchX = pressed.x - heroLeft + pageX
-        pose.touchY = pressed.y - stageTop
+        if (pressed.fresh) {
+            pressed.fresh = false
+            pose.touchX = pressed.x - heroLeft + pageX
+            pose.touchY = pressed.y - stageTop
+            pose.touchUnder = activeDive > 0.5
+        }
         pose.touchFor = t - pressed.at
 
         if (!disposed && !layout.stacked && pose.dive > 0.001 && !world.underwaterReady) {
@@ -1117,13 +1121,14 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         watchPointer()
     }
     // A press on the water, by finger or mouse, sends a wave out from there. What can be pressed itself keeps its press
-    const pressed = { x: 0, y: 0, at: -Infinity }
+    const pressed = { x: 0, y: 0, at: -Infinity, fresh: false }
     const onWaterPress = (event: PointerEvent) => {
         const target = event.target instanceof Element ? event.target : null
         if (!inView || event.button !== 0 || !target?.closest("[data-hero]") || target.closest("a, button, input, [role=button]")) return
         pressed.x = event.clientX
         pressed.y = event.clientY
         pressed.at = sceneTime
+        pressed.fresh = true
     }
     const onPointerLeave = () => {
         followX(0)

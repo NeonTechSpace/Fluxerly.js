@@ -51,7 +51,7 @@ import {
     type ProgramSpec,
 } from "./gl"
 import { computeVeilFrame, findHeroParts, measureHero, stackedQuery, type HeroLayout } from "./layout"
-import { placePulses, ringSeconds, sinceArrival } from "./pulses"
+import { placePulses, sinceArrival } from "./pulses"
 import { domeShader, dustShader, shootingStarShader, skyShader, starShader, twinShader, veilShader, waterShader, companionShader } from "./shaders"
 import { createShootingStar, type ShootingStar } from "./shooting-star"
 import { frameKey, scenePixelRatio } from "./still-frame"
@@ -94,10 +94,11 @@ export interface Pose {
     notice: number
     pointerX: number
     pointerY: number
-    // Where the water was pressed last, in hero pixels, and how many scene seconds ago
+    // Where the water was pressed last, in hero pixels, how many scene seconds ago, and whether that was from below the surface
     touchX: number
     touchY: number
     touchFor: number
+    touchUnder: boolean
 }
 
 // The pose the Still frame shows and the live scene starts from
@@ -125,6 +126,7 @@ export const restPose: Readonly<Pose> = {
     touchX: 0,
     touchY: 0,
     touchFor: Infinity,
+    touchUnder: false,
 }
 
 export interface World {
@@ -180,17 +182,18 @@ const softwareReflectionScale = 0.45
 const softwareMaxReflectionPixels = 100_000
 
 const yieldTask = () => new Promise<void>((done) => window.setTimeout(done, 0))
-// The ring a message leaves on the water under the conductor, as the ceiling shows it from below: its radius as shares of the
-// conductor width as it starts and as it fades
-const ringFrom = 0.12
-const ringTo = 1.3
-// From above it runs as a wave over the whole water toward the viewer. Its front is steered by where it is on the screen, down to
-// this share of the water, since an even pace on the water itself would hang at the horizon for most of the way. A press sends out a
-// smaller one, which runs for this share of its distance from the viewer
+// A message that reaches the conductor sends a wave over the whole water, and a press sends out a smaller one. A message's front is
+// steered by where it is on the screen, down to this share of the water, since an even pace on the water itself would hang at the
+// horizon for most of the way. A press runs for this share of its distance from the viewer
 const waveReach = 0.86
 const waveSeconds = 3.4
 const touchReach = 0.6
 const touchSeconds = 2.8
+// Where a wave starts, as a share of the conductor's width
+const waveFrom = 0.12
+// The surface as it looks from below: how far off a place is that shows at this share of the way up from the horizon, in the units
+// submergeShader measures its waves in
+const ceilingDistance = (share: number) => 6.7 / (share + 0.28)
 
 const smoothstep = (edge0: number, edge1: number, x: number) => {
     const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
@@ -361,9 +364,10 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const tmpMat = mat4Create()
     const pulseAlong = new Float32Array([-1, -1, -1])
     const pulseStrength = new Float32Array(3)
-    const ring = new Float32Array(4)
     const wave = new Float32Array(4)
     const touch = new Float32Array(4)
+    const ceilingWaves = new Float32Array(4)
+    let lastTouchFor = Infinity
 
     // GPU programs and meshes (allocated during load() or lazily on demand)
     let skyProg: GLProgram | null = null
@@ -854,6 +858,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         uniform1f(gl, waterProg, "uSubmerge", waterBreak)
         uniform4f(gl, waterProg, "uRing", wave[0]!, wave[1]!, wave[2]!, wave[3]!)
         uniform4f(gl, waterProg, "uTouch", touch[0]!, touch[1]!, touch[2]!, touch[3]!)
+        uniform1f(gl, waterProg, "uEyeX", camX)
         waterMesh.draw()
     }
 
@@ -1154,39 +1159,39 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             const maxAbsorbSpan = (box.width * 0.5) / layout.width
             const hitEnd = (pulseHitPixel - pose.shiftX * (1 - 1 / veilRatio)) / layout.width
             placePulses(pose.time, hitEnd, pulseAlong, pulseStrength, minAbsorbSpan, maxAbsorbSpan)
-            // A message that has just reached the conductor spreads one ring on the water right underneath it
-            const since = sinceArrival(pose.time)
-            if (since >= 0 && since < ringSeconds) {
-                const p = since / ringSeconds
-                const radius = box.width * (ringFrom + (ringTo - ringFrom) * (1 - (1 - p) ** 2.2))
-                ring[0] = twinX
-                ring[1] = -focal
-                ring[2] = radius
-                ring[3] = (1 - p) ** 1.6 * Math.min(1, p / 0.035)
-            } else {
-                ring[3] = 0
-            }
-            const sent = since / waveSeconds
+            // Both waves, on the water from above and on the surface overhead from below
+            const sent = sinceArrival(pose.time) / waveSeconds
             wave[3] = 0
+            ceilingWaves[1] = 0
             if (sent >= 0 && sent < 1) {
+                const strength = (1 - sent ** 2.4) * Math.min(1, sent / 0.03)
                 const start = waterCamY + 2
                 const front = start + Math.max(0, waterBand * waveReach - start) * sent ** 1.25
                 wave[0] = twinX
                 wave[1] = -focal
-                wave[2] = box.width * ringFrom * Math.min(1, sent * 6) + focal * (1 - waterCamY / front)
-                wave[3] = (1 - sent ** 2.4) * Math.min(1, sent / 0.03)
+                wave[2] = box.width * waveFrom * Math.min(1, sent * 6) + focal * (1 - waterCamY / front)
+                wave[3] = strength
+                ceilingWaves[0] = ceilingDistance(0) - ceilingDistance(0.95 * sent ** 1.25)
+                ceilingWaves[1] = strength
             }
-            // The place on the water under the pressed pixel: the further below the horizon, the closer to the viewer
-            const below = pose.touchY - (layout.horizon - lift)
             const pressed = pose.touchFor / touchSeconds
-            touch[3] = 0
-            if (pressed >= 0 && pressed < 1 && below > 3) {
-                const away = (focal * waterCamY) / below
+            const isPressed = pressed < 1
+            const left = Math.max(0, 1 - pressed)
+            const pressReach = 1 - left ** 1.8
+            const pressStrength = left ** 1.2 * Math.min(1, pressed / 0.03)
+            // The place on the water under the pressed pixel, found once: the further below the horizon, the closer to the viewer
+            const below = pose.touchY - (layout.horizon - lift)
+            if (isPressed && pose.touchFor < lastTouchFor) {
+                const away = below > 3 ? (focal * waterCamY) / below : 0
                 touch[0] = pose.shiftX + ((pose.touchX - layout.width / 2) * away) / focal
                 touch[1] = -away
-                touch[2] = away * touchReach * (1 - (1 - pressed) ** 1.8)
-                touch[3] = 1.15 * (1 - pressed) ** 1.2 * Math.min(1, pressed / 0.03)
             }
+            lastTouchFor = pose.touchFor
+            touch[2] = -touch[1]! * touchReach * pressReach
+            touch[3] = isPressed && !pose.touchUnder && touch[1]! < 0 ? 1.1 * pressStrength : 0
+            const above = (pose.horizonScreenY - pose.touchY - pose.heroTop) / Math.max(1, pose.horizonScreenY)
+            ceilingWaves[2] = above > 0 ? ceilingDistance(above) * 0.85 * pressReach : 0
+            ceilingWaves[3] = isPressed && pose.touchUnder && above > 0 ? 1.1 * pressStrength : 0
         }
 
         const liveFace = Boolean(faceTexture && faceCanvas && pose.drift > 0 && faceCanvas.width > 0 && faceCanvas.height > 0)
@@ -1252,12 +1257,12 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
 
         if (fullSubmerge && uw) {
             gl.clear(gl.COLOR_BUFFER_BIT)
-            uw.drawSubmerge(pose, layout, pixelRatio, true, ring, quad)
+            uw.drawSubmerge(pose, layout, pixelRatio, true, ceilingWaves, quad)
         } else if (useSubmergeSky && uw) {
             // Crossing handoff: draw dissolving reflective water below horizon + refracting submerge overhead
             gl.clear(gl.COLOR_BUFFER_BIT)
             if (hasWater) drawWater(mainView, mainProj, pose.shiftX, waterCamY, pose.time, pose.dip, waterBreak, pose.glow, liveFace)
-            uw.drawSubmerge(pose, layout, pixelRatio, true, ring, quad)
+            uw.drawSubmerge(pose, layout, pixelRatio, true, ceilingWaves, quad)
         } else if (showSubmerge && uw) {
             // Phase 1 dry air: keep real live WebGL sky at refractCamY (matching real DOM UI 1:1),
             // then render the rising compressed Hero lake at waterCamY, then scissor submerge to the band below waterBotY
@@ -1272,7 +1277,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             if (subPxH > 0) {
                 gl.enable(gl.SCISSOR_TEST)
                 gl.scissor(0, 0, canvas.width, subPxH)
-                uw.drawSubmerge(pose, layout, pixelRatio, false, ring, quad)
+                uw.drawSubmerge(pose, layout, pixelRatio, false, ceilingWaves, quad)
                 if (scissorBand) {
                     gl.scissor(0, 0, canvas.width, mainScissorPxH)
                 } else {
