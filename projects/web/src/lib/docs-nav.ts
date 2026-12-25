@@ -8,6 +8,8 @@ export interface NavItem {
     title: string
     href: string
     current?: boolean
+    // The pages under it, such as the class pages of a reference category. Previous and next go through them, the sidebar leaves them
+    // to the category's own page, so it is the same on every page
     items?: NavItem[]
 }
 
@@ -86,9 +88,8 @@ export async function guideNav(current: string): Promise<NavGroup[]> {
     }))
 }
 
-// The reference course: its front door, then one station per entry point with every category. Indexable
-// symbol pages stay reachable from every page, while noindexed stubs such as the Errors category's long list
-// appear only while the reader is inside that category
+// The reference course: its front door, then one station per entry point with every category. A category carries its class pages for
+// the page's own previous and next: all of them while the reader is inside it, and otherwise the ones search engines know
 function referenceGroups(current: string): CourseGroup[] {
     const item = (title: string, href: string, items?: NavItem[]): NavItem => ({
         title,

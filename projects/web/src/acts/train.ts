@@ -12,6 +12,8 @@ const halfWide = 22
 const air = 11
 // A smaller train is also a shorter one, or it would stand beside the words like a wall
 const shortTrain = 4
+// Its cruising speed, in the night's own pixels a second
+const calm = 1100
 // The engine stops this far before the install command
 const buffer = 12
 
@@ -37,8 +39,7 @@ export function mount(driver: HTMLElement) {
     let room = cars.length
     // How many of the first wagons are stowed, on its way there, so the others close up instead of jumping
     let stowed = 0
-    // Where the engine's middle is along the line, in screen pixels, and how fast it moves. A swing across the page takes it a
-    // good half second
+    // Where the engine's middle is along the line, in screen pixels, and how fast it moves
     const ride = { at: -1, speed: 0 }
     let last = 0
     let frame = 0
@@ -145,7 +146,11 @@ export function mount(driver: HTMLElement) {
         if (!line) return
         // The load is fetched once the train moves, which it doesn't on the first screen
         for (const picture of pictures.splice(0)) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
-        const rests = follow(ride, aim(), last ? (now - last) / 1000 : 0.016)
+        const goal = aim()
+        // It travels a swing across the page calmly instead of keeping up with the wheel. Only when it is left a screen or more behind,
+        // such as after a jump to the end, does it hurry
+        const behind = Math.abs(goal - ride.at) - window.innerHeight * 1.5
+        const rests = follow(ride, goal, last ? (now - last) / 1000 : 0.016, 46, calm * line.zoom + Math.max(0, behind) * 2.4)
         const closed = draw()
         last = rests ? 0 : now
         if (!rests || !closed) frame = requestAnimationFrame(step)

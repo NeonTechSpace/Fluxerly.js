@@ -91,6 +91,9 @@ export async function checkCompleteBots({ site, openPage, report }) {
                 .filter({ hasText: text })
                 .and(page.locator(":visible"))
                 .first()
+        // While the next bot starts, the last one's commands stand there a moment longer and can't be pressed. A click that takes one of
+        // those waits for a button that never comes back
+        const press = (text) => command(text).and(page.locator(":enabled")).click()
         const reply = page.locator(".pg-chat-log .pg-msg-bot")
         const world = page.locator(".pg-world-btn")
         const history = page.locator(".pg-chat-log")
@@ -98,7 +101,7 @@ export async function checkCompleteBots({ site, openPage, report }) {
         if (!(await library.textContent()).includes("Tickets") || (await persona.inputValue()) !== "member")
             report("Linked ticket bot did not start as the requesting member", where)
         const lobby = await channel.inputValue()
-        await command("!ticket").click()
+        await press("!ticket")
         const ticket = channel.locator("option").filter({ hasText: /^#ticket-/ })
         const id = await ticket.getAttribute("value")
         if (!id) throw new Error("Missing ticket ID")
@@ -117,7 +120,7 @@ export async function checkCompleteBots({ site, openPage, report }) {
         await reply.first().waitFor()
         if ((await reply.first().textContent()) !== privateMessage)
             report("Staff could not see the original message", where)
-        await command("!close").click()
+        await press("!close")
         await ticket.waitFor({ state: "detached" })
         if (
             (await channel.inputValue()) !== lobby ||
@@ -155,7 +158,7 @@ export async function checkCompleteBots({ site, openPage, report }) {
         await world.click()
         await page.locator(".pg-world-panel dd span").filter({ hasText: "Notifications" }).waitFor()
         await openBot("Welcome", "Effect")
-        await command("Member Joined").click()
+        await press("Member Joined")
         await reply.first().waitFor()
         if ((await reaction.count()) || (await page.locator(".pg-world-panel").count()))
             report("The next bot kept the previous inspector or panel", where)

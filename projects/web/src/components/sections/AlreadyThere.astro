@@ -69,8 +69,8 @@ const items: Item[] = [
 ]
 ---
 
-<!-- Six stops on the signal line. The line runs through each painted object, straight down behind it, and crosses the page only
-     in the empty space between two stops, so the words keep one straight left edge down the middle -->
+<!-- Six stops beside the signal line. It runs straight down through the objects on the left. Crossing the page for the ones on the
+     right as well took four times the way of the scroll, and the line and its train rushed about -->
 <section class="already" id="already-there" aria-labelledby="already-title" data-accent="violet">
     <!-- The cyan crescent of the conductor's face, far out in the left margin -->
     <Depth name="crescent-cyan" side="left" top="38%" width={150} depth={0.9} />
@@ -81,10 +81,10 @@ const items: Item[] = [
         </div>
         <ol class="stops">
             {
-                items.map((item) => (
+                items.map((item, index) => (
                     <li class="stop" data-halt-row>
                         <div class="place">
-                            <Companion name={item.icon} alt="" size={250} small="min(52vw, 26vh)" toy halt />
+                            <Companion name={item.icon} alt="" size={250} small="min(52vw, 26vh)" toy halt={index % 2 === 0} />
                         </div>
                         <div class="content" data-rise>
                             <h3>{item.title}</h3>
@@ -130,7 +130,6 @@ const items: Item[] = [
     .stops {
         grid-column: 1 / -1;
         display: grid;
-        /* The room the line needs to swing from one side of the page to the other */
         gap: clamp(112px, 8vw, 150px);
         margin: clamp(84px, 7vw, 130px) 0 0;
         padding: 0;
@@ -182,7 +181,7 @@ const items: Item[] = [
     .place :global(.companion) {
         /* Room around it for its trick, which may reach past its own square, such as the switch's lever */
         --companion-cap: min(26vh, 21vw);
-        /* A halt keeps its place on the line, so it doesn't drift against the page */
+        /* A halt keeps its place on the line, so it doesn't drift against the page, and the others stay in step with it */
         --depth: 0;
 
         z-index: 1;

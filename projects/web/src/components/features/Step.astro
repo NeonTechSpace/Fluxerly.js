@@ -43,7 +43,7 @@ const { id, title, accent, light, layout, number, guide, guideLabel, icon, iconA
                 {guideLabel}
                 <ArrowRightIcon size={18} weight="bold" aria-hidden="true" />
             </a>
-            {icon && <div class="keeps"><Companion name={icon} alt={iconAlt} size={340} small="220px" /></div>}
+            {icon && <div class="keeps"><Companion toy name={icon} alt={iconAlt} size={340} small="220px" /></div>}
         </div>
         {layout === "fiber" && <div class="strand" aria-hidden="true"><slot name="strand" /></div>}
         <div class="shown" data-holds>

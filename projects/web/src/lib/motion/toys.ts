@@ -197,6 +197,30 @@ const tricks: Record<string, (toy: Toy) => void> = {
         hop(toy, 8)
         swing(toy.whole, 6, 900, 120)
     },
+    // The scroll runs out a little and rolls up again
+    "logs-scroll": (toy) => {
+        move(toy.part("top-roll"), [{ scale: "1 1" }, { scale: "1 0.9", offset: 0.3, easing: spring }, { scale: "1 1" }], 900)
+        pop(toy.part("paper"), 0, 5, 0, 900)
+        swing(toy.whole, 5, 1100)
+    },
+    // The discs jump one after another, from the top down
+    "data-database": (toy) => {
+        for (const [index, name] of ["stars", "top", "second", "third", "bottom"].entries()) pop(toy.part(name), 0, -7 + index, index * 70, 760)
+    },
+    // A loop, and back to where it hung
+    "messages-plane": (toy) => {
+        move(
+            toy.whole,
+            [
+                { translate: "0 0", rotate: "0deg", easing: soft },
+                { translate: "14% -16%", rotate: "-90deg", offset: 0.25 },
+                { translate: "0 -28%", rotate: "-180deg", offset: 0.5 },
+                { translate: "-14% -14%", rotate: "-270deg", offset: 0.75, easing: easeOut },
+                { translate: "0 0", rotate: "-360deg" },
+            ],
+            1300,
+        )
+    },
     "sdk-package": (toy) => {
         hop(toy, 7)
         swing(toy.part("plate"), 7, 900, 200)

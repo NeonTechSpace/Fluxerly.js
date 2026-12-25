@@ -9,9 +9,9 @@ The site's character is hand-made and not open for restyling without the owner a
 The homepage:
 
 - The mascot, a conductor, with a living face and a black hole, the sky and water hero, and the far and near depth layers
-- The signal line with its numbered stations, which runs beside the words and through the painted objects marked `data-halt`, and crosses the page only in the empty space between rows and sections
+- The signal line with its numbered stations, which runs beside the words and through the painted objects marked `data-halt`, and crosses the page only between two sections. More crossings draw several times the way of the scroll, and the line and its train rush
 - The conductor's train on that line ([train.ts](/projects/web/src/acts/train.ts), and [crossings.ts](/projects/web/src/acts/crossings.ts) where the page is too narrow for the line). It picks up what each station shows and unloads it into the parcel at the last one
-- Painted objects as toys: Each does one small thing made from its own parts ([toys.ts](/projects/web/src/lib/motion/toys.ts)), when pressed and once as the reader comes past
+- Painted objects as toys: Each does one small thing made from its own parts ([toys.ts](/projects/web/src/lib/motion/toys.ts)), when pressed and once as the reader comes past. Every painted object that isn't a link is one, and nothing invisible lies over it
 - Close, warm reading sizes (`--type-display`, `--type-title`, `--type-lead`). No poster type, no sideways scrolling and no pinned screens
 
 Every page:
@@ -19,7 +19,8 @@ Every page:
 - No picture ever lies over words, at rest or on the way. The `scenes` check looks at every painted picture at every stop of the scroll, at the words inside the demos and at the whole way the closing coins rise. Every page keeps 84 px free under its last words, which those coins need
 - A picture is never shown larger than its file, nor sent much larger than it is shown. [Icon.astro](/projects/web/src/components/Icon.astro) places an object and takes how wide it stands, and `partFile` in [art.ts](/projects/web/src/lib/art.ts) picks the parts of a moving one
 - Something to touch that explains its subject
-- The docs as the calm part, where reading comes first and motion only confirms what the reader did
+- The docs as the calm part, where reading comes first and motion only confirms what the reader did. Their sidebar lists the same pages in one style everywhere, marks the next page at the press and closes nothing by itself ([CourseState.astro](/projects/web/src/components/docs/CourseState.astro))
+- A change of pages draws everything once. What both pages have shows the next page's picture alone ([transitions.css](/projects/web/src/styles/transitions.css))
 - The Motion and Still modes with the wave switch in the header, and a first visit that learns about it
 - The cyan, violet and gold palette, the Outfit typeface and self-hosted JetBrains Mono (`public/fonts/jetbrains-mono.woff2`)
 

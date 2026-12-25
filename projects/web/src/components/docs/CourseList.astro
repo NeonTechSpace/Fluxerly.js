@@ -1,27 +1,28 @@
 ---
-// The pages of one station, and below a reference category the class pages inside it
+// The pages of one station. A page under one of them, such as a class of a reference category, marks the page it belongs to
 import type { NavItem } from "../../lib/docs-nav"
 import { isExcludedFromSearch } from "../../lib/index-policy.mjs"
 
 interface Props {
     items: NavItem[]
-    nested?: boolean
 }
 
-const { items, nested = false } = Astro.props
+const { items } = Astro.props
+
+const holdsCurrent = (item: NavItem): boolean => (item.items ?? []).some((page) => page.current || holdsCurrent(page))
 
 // Long class names may wrap between their words, never inside one
 const words = (title: string) => (title.includes(" ") ? [title] : title.split(/(?<=[a-z])(?=[A-Z])/))
 ---
 
-<ul class:list={["course-list", { nested }]}>
+<ul class="course-list">
     {
         items.map((item) => (
             <li>
                 <a
                     href={item.href}
                     rel={isExcludedFromSearch(item.href) ? "nofollow" : undefined}
-                    aria-current={item.current ? "page" : undefined}
+                    aria-current={item.current ? "page" : holdsCurrent(item) ? "true" : undefined}
                     data-course-link
                 >
                     {words(item.title).map((word, index) => (
@@ -31,7 +32,6 @@ const words = (title: string) => (title.includes(" ") ? [title] : title.split(/(
                         </>
                     ))}
                 </a>
-                {item.items?.length ? <Astro.self items={item.items} nested /> : null}
             </li>
         ))
     }

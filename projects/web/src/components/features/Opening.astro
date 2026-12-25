@@ -155,6 +155,16 @@ const stands: Readonly<Record<FeatureSlug, number>> = {
         transition: none;
     }
 
+    /* The words' boxes reach over the object, which answers a press there. Only what is written or can be pressed takes one */
+    .poster,
+    .about {
+        pointer-events: none;
+    }
+
+    .about > * {
+        pointer-events: auto;
+    }
+
     /* The object at its own size. The companion's caps for keepsakes beside a paragraph don't hold here */
     .subject {
         --object: min(calc(72 * var(--w)), calc(42 * var(--h)), 380px);

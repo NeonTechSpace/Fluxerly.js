@@ -66,21 +66,38 @@ html:active-view-transition-type(returning)::view-transition-new(root) {
     animation-name: page-return;
 }
 
-/* Between two docs pages only the words change */
+/* Between two docs pages only the words change, and the page is live again as soon as they have */
+html:active-view-transition-type(reading)::view-transition-group(*) {
+    animation-duration: 160ms;
+}
+
 html:active-view-transition-type(reading)::view-transition-new(root) {
     animation: page-fade 160ms ease-out both;
 }
 
-/* These are the same on both pages, so both pictures stand and only their place may change */
+/* These are on both pages. Only the next page's picture is ever drawn, and only its place may change. Two of them over each other
+   show everything that differs twice */
 ::view-transition-old(site-home),
 ::view-transition-old(site-nav),
 ::view-transition-old(site-here),
-::view-transition-old(docs-side),
+::view-transition-old(docs-side) {
+    display: none;
+}
+
 ::view-transition-new(site-home),
 ::view-transition-new(site-nav),
 ::view-transition-new(site-here),
 ::view-transition-new(docs-side) {
     animation: none;
+}
+
+/* A header or a course only one of the two pages has leaves with it */
+::view-transition-old(site-home):only-child,
+::view-transition-old(site-nav):only-child,
+::view-transition-old(site-here):only-child,
+::view-transition-old(docs-side):only-child {
+    display: block;
+    animation: page-leave 160ms ease-in both;
 }
 
 ::view-transition-group(site-home),
@@ -118,6 +135,18 @@ html:active-view-transition-type(reading)::view-transition-new(root) {
     height: 100%;
     object-fit: contain;
     animation: none;
+}
+
+/* The object of the link becomes the one of the page. Drawn together on the way, the two would show it twice at two sizes and angles.
+   The old one only stays for the first frames, until the new one is painted */
+::view-transition-old(page-object) {
+    animation: object-goes 60ms step-end both;
+}
+
+@keyframes object-goes {
+    to {
+        opacity: 0;
+    }
 }
 
 /* An object only one of the two pages shows leaves or comes with its page */

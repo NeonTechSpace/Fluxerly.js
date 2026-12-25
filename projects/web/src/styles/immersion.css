@@ -322,7 +322,7 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
 }
 
 /* Guides already opened keep a quiet bead on the rail, remembered in this browser */
-.course-list a[data-visited]:not([aria-current="page"])::before {
+.course-list a[data-visited]:not([aria-current])::before {
     opacity: 0.55;
     scale: 0.55;
     background: var(--tone);

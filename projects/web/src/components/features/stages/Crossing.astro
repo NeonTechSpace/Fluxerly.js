@@ -39,7 +39,10 @@ import Icon from "../../Icon.astro"
         grid-template-columns: repeat(3, minmax(0, 1fr));
         align-items: start;
         min-height: clamp(220px, calc(36 * var(--h)), 420px);
-        padding-top: clamp(110px, calc(20 * var(--h)), 230px);
+        /* Room for the plane over the top of the line, clear of the words above */
+        margin-top: 28px;
+        /* The names stand under the whole line, where the plane never comes */
+        padding-top: calc(clamp(130px, calc(24 * var(--h)), 270px) + 14px);
     }
 
     .way {
@@ -143,10 +146,11 @@ import Icon from "../../Icon.astro"
 
     /* Without the act the plane waits where the way begins */
     .plane {
-        --size: clamp(84px, calc(12 * var(--w)), 190px);
+        --size: clamp(84px, min(calc(12 * var(--w)), calc(19 * var(--h))), 190px);
 
         position: absolute;
-        top: calc(clamp(130px, calc(24 * var(--h)), 270px) * 0.6 - var(--size) * 0.62);
+        /* Its middle stands a little above the line, so its tail stays off the names under it */
+        top: calc(clamp(130px, calc(24 * var(--h)), 270px) * 0.6 - var(--size) * 0.66);
         left: calc(8.333% - var(--size) / 2);
         width: var(--size);
         height: var(--size);

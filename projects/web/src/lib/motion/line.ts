@@ -45,12 +45,16 @@ export function placeCar(car: HTMLElement, { total, zoom, pointAt }: Pick<Line, 
     ;(car.firstElementChild as HTMLElement).style.transform = `rotate(${((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI - 90).toFixed(2)}deg)`
 }
 
-/** A critically damped spring in small fixed steps, which stays calm after a slow frame. Changes the state and says whether it rests */
-export function follow(state: { at: number; speed: number }, goal: number, seconds: number, stiffness = 46) {
+/**
+ * A critically damped spring in small fixed steps, which stays calm after a slow frame, and never goes faster than `fastest` pixels a
+ * second. Changes the state and says whether it rests
+ */
+export function follow(state: { at: number; speed: number }, goal: number, seconds: number, stiffness = 46, fastest = Infinity) {
     const damping = 2 * Math.sqrt(stiffness)
     for (let left = Math.min(0.064, seconds); left > 0; left -= 0.008) {
         const dt = Math.min(0.008, left)
-        state.speed += (stiffness * (goal - state.at) - damping * state.speed) * dt
+        const speed = state.speed + (stiffness * (goal - state.at) - damping * state.speed) * dt
+        state.speed = Math.max(-fastest, Math.min(fastest, speed))
         state.at += state.speed * dt
     }
     if (Math.abs(goal - state.at) > 0.3 || Math.abs(state.speed) > 4) return false

@@ -88,8 +88,8 @@
 .step .keeps {
     --keep: 220px;
 
+    width: fit-content;
     margin-top: 44px;
-    pointer-events: none;
 }
 
 .step .keeps .companion,
