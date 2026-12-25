@@ -166,8 +166,9 @@ export function registerChromeParts(ctx) {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
+                    // Also without the line, which the train may still be drawing behind an icon between its two pictures
                     await page.addStyleTag({
-                        content: "*,*::before,*::after{animation:none!important;transition:none!important}.train,.beads{display:none!important}",
+                        content: "*,*::before,*::after{animation:none!important;transition:none!important}.train,.beads,.thread-reveal{display:none!important}",
                     })
                     // Icons are compared at rest, and one without its trick's name never plays it
                     await page.evaluate(() => document.querySelectorAll("[data-toy]").forEach((figure) => (figure.dataset.toy = "")))
