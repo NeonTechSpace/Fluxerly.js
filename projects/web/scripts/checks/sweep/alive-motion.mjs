@@ -140,6 +140,67 @@ function pageInteractionTasks(ctx, screen) {
             },
         })),
 
+        // The train's engine comes when the dive into the night has ended. On the way back up it leaves as soon as that starts, at the
+        // line's end where it came. Left standing on the page, it once slid out of the screen while the line went without it
+        {
+            priority: 180,
+            webgl: true,
+            run: async () => {
+                const { context, page } = await openPage(wide, "immersive")
+                try {
+                    await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+                    await page.mouse.move(wide.width / 2, wide.height / 2)
+                    // The dive is the 3D hero's, and the train runs once the line is drawn
+                    await page.waitForFunction(
+                        () => document.querySelector("[data-train]").dataset.running !== undefined && document.querySelector("[data-hero] canvas"),
+                        null,
+                        { timeout: 60000 },
+                    )
+                    await page.mouse.wheel(0, 120)
+                    const came = await page
+                        .waitForFunction(
+                            () => {
+                                const engine = document.querySelector("[data-engine]")
+                                return document.documentElement.dataset.heroGliding === undefined && getComputedStyle(engine).opacity === "1"
+                            },
+                            null,
+                            { timeout: 30000 },
+                        )
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    if (!came) return report("the train doesn't come after the dive from the hero", "/")
+                    const kept = page.evaluate(
+                        () =>
+                            new Promise((done) => {
+                                const engine = document.querySelector("[data-engine]")
+                                const place = engine.getBoundingClientRect().top
+                                let slid = 0
+                                let joined = false
+                                let started = false
+                                const look = () => {
+                                    const up = document.documentElement.dataset.heroGliding === "up"
+                                    if (started && !up) return done({ slid: Math.round(slid), joined })
+                                    if (up && started) {
+                                        joined ||= engine.dataset.joined !== undefined
+                                        if (Number(getComputedStyle(engine).opacity) > 0.05) slid = Math.max(slid, Math.abs(engine.getBoundingClientRect().top - place))
+                                    }
+                                    started ||= up
+                                    requestAnimationFrame(look)
+                                }
+                                look()
+                            }),
+                    )
+                    await page.mouse.wheel(0, -120)
+                    const { slid, joined } = await kept
+                    if (joined || slid > 60) report(`the train doesn't leave with the line on the way up to the hero, it slides ${slid} px over the screen`, "/")
+                } finally {
+                    await context.close()
+                }
+            },
+        },
+
         // The focus a click leaves on the motion switch lets the header go. Keyboard focus keeps it
         {
             priority: 180,

@@ -165,11 +165,15 @@ export function mount(driver: HTMLElement) {
     }
     const wake = () => {
         if (frame || !line) return
-        // The dive from the hero into the night is one smooth move of its own, which the line keeps up with by itself
-        if (document.documentElement.dataset.heroGliding) {
+        // The dive from the hero into the night is one smooth move of its own, which the line keeps up with by itself. The engine comes
+        // when it ends, and on the way back up it leaves as it starts, at the line's end like it came
+        const gliding = document.documentElement.dataset.heroGliding
+        if (gliding) {
             line.drawTo(undefined)
             ride.at = aim()
             ride.speed = 0
+            if (gliding === "up") draw()
+            engine.removeAttribute("data-joined")
             return
         }
         frame = requestAnimationFrame(step)
