@@ -213,21 +213,6 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
     }
 }
 
-@keyframes hero-words-fade {
-    0% {
-        opacity: 1;
-        pointer-events: auto;
-    }
-    99% {
-        opacity: 0;
-        pointer-events: auto;
-    }
-    100% {
-        opacity: 0;
-        pointer-events: none;
-    }
-}
-
 @keyframes hero-controls-hide {
     0%,
     99% {
@@ -265,24 +250,6 @@ html:not([data-still]) .night section[data-light-sweep] .section-title .hi {
     100% {
         opacity: 0;
         translate: 0 calc(-10vh / var(--page-zoom, 1));
-        visibility: hidden;
-        pointer-events: none;
-    }
-}
-
-@keyframes hero-waterline-fade {
-    0% {
-        opacity: 1;
-        visibility: visible;
-        pointer-events: auto;
-    }
-    99% {
-        opacity: 0;
-        visibility: visible;
-        pointer-events: auto;
-    }
-    100% {
-        opacity: 0;
         visibility: hidden;
         pointer-events: none;
     }

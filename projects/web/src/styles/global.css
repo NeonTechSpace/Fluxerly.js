@@ -340,7 +340,6 @@
    readable without browser zoom. Checked in Chromium, the only target until the site is ready */
 :root {
     --page-zoom: 1;
-    --dive-runway: 0px;
     --drowned-band: 0px;
 }
 

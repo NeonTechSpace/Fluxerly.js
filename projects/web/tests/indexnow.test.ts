@@ -11,7 +11,6 @@ import {
     indexNowEndpoint,
     indexNowKey,
     parseSitemapEntries,
-    parseSitemapUrls,
     readIndexNowKey,
     submitIndexNow,
 } from "../scripts/indexnow.mjs"
@@ -25,7 +24,7 @@ test("public IndexNow key file matches configured key and carries a noindex head
     assert.ok(headers.includes(`/${indexNowKey}.txt\n  X-Robots-Tag: noindex, nofollow`))
 })
 
-test("parseSitemapUrls keeps unique same-origin URLs and rejects empty sitemaps", () => {
+test("parseSitemapEntries keeps unique same-origin URLs and rejects empty sitemaps", () => {
     const xml = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
@@ -36,13 +35,13 @@ test("parseSitemapUrls keeps unique same-origin URLs and rejects empty sitemaps"
         "</urlset>",
     ].join("\n")
 
-    assert.deepEqual(parseSitemapUrls(xml, "https://fluxerly.neontechspace.com"), [
-        "https://fluxerly.neontechspace.com/",
-        "https://fluxerly.neontechspace.com/docs/",
-    ])
+    assert.deepEqual(
+        parseSitemapEntries(xml, "https://fluxerly.neontechspace.com").map((entry) => entry.url),
+        ["https://fluxerly.neontechspace.com/", "https://fluxerly.neontechspace.com/docs/"],
+    )
 
     assert.throws(
-        () => parseSitemapUrls("<urlset></urlset>", "https://fluxerly.neontechspace.com"),
+        () => parseSitemapEntries("<urlset></urlset>", "https://fluxerly.neontechspace.com"),
         /No site URLs were found/,
     )
 })
@@ -169,8 +168,8 @@ test("A homepage description edit and new bundles only notify the homepage in th
     }
 
     const changed: string[] = []
-    for (const address of parseSitemapUrls(readFileSync(sitemap, "utf8"))) {
-        const { pathname } = new URL(address)
+    for (const { url } of parseSitemapEntries(readFileSync(sitemap, "utf8"))) {
+        const { pathname } = new URL(url)
         const html = readFileSync(new URL(`../dist${pathname}index.html`, import.meta.url), "utf8")
         // The description also appears in the homepage's JSON-LD. It must not leak into other pages' graphs.
         const rebuilt = html

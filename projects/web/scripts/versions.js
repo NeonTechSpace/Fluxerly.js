@@ -15,10 +15,6 @@ export function channelTargets(versions) {
     })
 }
 
-export function defaultVersion(versions) {
-    return channelTargets(versions)[0]?.version ?? null
-}
-
 export function retainedVersions(versions) {
     const targets = new Set(channelTargets(versions).map((target) => target.version))
     return versions.filter((version) => parseVersion(version).channel === "stable" || targets.has(version))

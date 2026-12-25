@@ -185,30 +185,6 @@ export function runtimeFileName(code, channel = "stable") {
     return channel === "nightly" ? `runtime-nightly-${hash}.js` : `runtime-${hash}.js`
 }
 
-/**
- * Resolves the exact browser runtime URLs for the current build or dev session so static builds
- * serve content-hashed /playground/runtime-*.js assets under immutable caching headers.
- * @param {{ dev?: boolean }} [options]
- * @returns {Promise<{ stableRuntimeUrl: string; nightlyRuntimeUrl: string | undefined }>}
- */
-export async function resolvePlaygroundRuntimeUrls({ dev = false } = {}) {
-    const nightlySdkRoot = process.env.PLAYGROUND_NIGHTLY_SDK_DIR || ""
-    if (dev || process.env.PUBLIC_DOCS_BASE || process.env.DOCS_SKIP_PLAYGROUND === "1") {
-        return {
-            stableRuntimeUrl: "/playground/runtime.js",
-            nightlyRuntimeUrl: nightlySdkRoot ? "/playground/runtime-nightly.js" : undefined,
-        }
-    }
-    const [code, nightlyCode] = await Promise.all([
-        bundlePlaygroundRuntime({ minify: true }),
-        nightlySdkRoot ? bundlePlaygroundRuntime({ minify: true, sdkRoot: nightlySdkRoot }) : null,
-    ])
-    return {
-        stableRuntimeUrl: `/playground/${runtimeFileName(code, "stable")}`,
-        nightlyRuntimeUrl: nightlyCode ? `/playground/${runtimeFileName(nightlyCode, "nightly")}` : undefined,
-    }
-}
-
 const virtualRuntimeUrlsId = "virtual:fluxerly-playground-runtime"
 const resolvedVirtualRuntimeUrlsId = `\0${virtualRuntimeUrlsId}`
 

@@ -199,11 +199,6 @@
         column-gap: calc(2 * var(--fold-clear));
         align-items: start;
     }
-
-    footer.site-footer .features-label {
-        padding: 10px 0;
-        border: 0;
-    }
 }
 
 /* The header's links stay together on the right half, and its menu keeps an even number of pages to each side of the fold */

@@ -43,10 +43,6 @@ export function parseSitemapEntries(xml, origin = siteOrigin) {
     return entries
 }
 
-export function parseSitemapUrls(xml, origin = siteOrigin) {
-    return parseSitemapEntries(xml, origin).map((entry) => entry.url)
-}
-
 // Filters sitemap entries to URLs whose lastmod is on or after `since` (YYYY-MM-DD). Entries without lastmod are
 // included only when no sitemap entry carries lastmod dates at all
 export function filterChangedSitemapUrls(entries, { since } = {}) {
