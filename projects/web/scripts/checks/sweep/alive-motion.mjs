@@ -2,6 +2,14 @@ import { holdClock } from "../lib.mjs"
 import { heroConductorTasks, heroEffectTasks } from "./alive-hero.mjs"
 import { frames } from "./runtime.mjs"
 
+// Runs in the page: Holds it just above its end until the selector matches. It scrolls only while the page is somewhere else, after its
+// height changed or something moved it, so waiting never resets the 250 ms of rest the footer looks for
+const heldAtPageEnd = (selector) => {
+    const end = document.documentElement.scrollHeight - innerHeight - 40
+    if (Math.abs(scrollY - end) > 2) window.scrollTo({ top: end, behavior: "instant" })
+    return document.querySelector(selector)
+}
+
 // Returns parallel tasks for docs water continuity, navigation, header scroll/focus behavior, code folding, Discover reflex click and touch feedback
 function pageInteractionTasks(ctx, screen) {
     const { sizes, report, openPage } = ctx
@@ -456,19 +464,23 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                 const { context, page } = await openPage(screen, "immersive", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
-                    // Scrolled there as a reader does, a little at a time. One jump straight after loading can land before the page has its final height
-                    await page.waitForFunction(
-                        () => {
-                            if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
-                                window.__endingScrollHeight = document.documentElement.scrollHeight
-                                window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
-                                window.scrollBy({ top: -40, behavior: "instant" })
-                            }
-                            return document.querySelector(".alive[data-live]")
-                        },
-                        null,
-                        { timeout: 30000, polling: 100 },
-                    )
+                    const living = await page
+                        .waitForFunction(heldAtPageEnd, ".alive[data-live]", { timeout: 60000, polling: 100 })
+                        .then(
+                            () => true,
+                            () => false,
+                        )
+                    if (!living) {
+                        const [asked, short] = await page.evaluate(() => [
+                            document.querySelector("[data-ending-alive]").dataset.loading !== undefined,
+                            Math.round(document.documentElement.scrollHeight - innerHeight - scrollY),
+                        ])
+                        report(
+                            `the living parts at the end of the page never show, ${asked ? "though they were asked for" : "and were never asked for"}, ${short} px above the end`,
+                            "/",
+                        )
+                        return
+                    }
                     // Once it has found it can't draw the hole, it says so
                     const decided = await page
                         .waitForSelector("[data-ending-alive][data-hole]", { state: "attached", timeout: 30000 })
@@ -560,19 +572,9 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                         )
                     await page
                         .waitForFunction(
-                            () => {
-                                // Only scroll again when the page's height changes so FooterSeaFloor's 250 ms rest check is never reset by polling
-                                if (window.__endingScrollHeight !== document.documentElement.scrollHeight) {
-                                    window.__endingScrollHeight = document.documentElement.scrollHeight
-                                    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })
-                                    window.scrollBy({ top: -40, behavior: "instant" })
-                                }
-                                // Faded in over the plain layers, which have gone, so the fade can't pass for motion
-                                return document.querySelector(
-                                    "[data-ending-alive][data-hole='live'] [data-ending-face][data-on]",
-                                )
-                            },
-                            null,
+                            heldAtPageEnd,
+                            // Faded in over the plain layers, which have gone, so the fade can't pass for motion
+                            "[data-ending-alive][data-hole='live'] [data-ending-face][data-on]",
                             { timeout: 60000, polling: 100 },
                         )
                         .catch(() => {})
