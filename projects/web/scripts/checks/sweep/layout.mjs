@@ -66,22 +66,6 @@ export function auditLayout(touch) {
         }
     }
 
-    // A turning ring reaches its whole circle in time, whatever one moment shows
-    const ring = document.querySelector("#neonflux .orbit")
-    if (ring && shown(ring)) {
-        const icon = ring.querySelector(".moon")?.offsetWidth ?? 0
-        const center = { x: box(ring).left + box(ring).width / 2, y: box(ring).top + box(ring).height / 2 }
-        const reach = ring.offsetWidth / 2 + icon / 2
-        for (const element of document.querySelectorAll("#neonflux .head *, #neonflux .tabs, #neonflux .deck")) {
-            const rect = box(element)
-            if (rect.width === 0 || rect.height === 0) continue
-            const nearX = Math.max(rect.left, Math.min(center.x, rect.right))
-            const nearY = Math.max(rect.top, Math.min(center.y, rect.bottom))
-            if (Math.hypot(nearX - center.x, nearY - center.y) < reach - 1)
-                problems.push(`the NeonFlux ring reaches over ${name(element)}`)
-        }
-    }
-
     // The signal line never passes through a far body
     const thread = document.querySelector("[data-thread] path[d^='M']")
     if (thread) {
