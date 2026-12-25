@@ -5,7 +5,8 @@ import effectMatch from "../features/snippets/effect-match.ts.txt?raw"
 import CodePanel from "../features/CodePanel.astro"
 import Companion from "./Companion.astro"
 import Depth from "./Depth.astro"
-import { iconSrc, type IconName } from "../../lib/art"
+import Icon from "../Icon.astro"
+import type { IconName } from "../../lib/art"
 import { links } from "../../lib/links"
 
 // NeonFlux changes on its own schedule. The channels are examples with made-up members that say what its real replies
@@ -282,14 +283,14 @@ const proofs = [
                     scenes.map((scene, index) => (
                         <button class="moon" type="button" tabindex="-1" style={`--at: ${((index / scenes.length) * 360 - 90).toFixed(2)}deg`} data-moon={index}>
                             <span class="upright">
-                                <img src={iconSrc(scene.icon, 160)} srcset={`${iconSrc(scene.icon, 160)} 160w, ${iconSrc(scene.icon, 320)} 320w`} sizes="90px" alt="" width="160" height="160" loading="lazy" decoding="async" />
+                                <Icon name={scene.icon} shown={76} small="44px" />
                                 <span class="moon-name">{scene.tab}</span>
                             </span>
                         </button>
                     ))
                 }
             </div>
-            <Companion toy name="neonflux-bot" alt="NeonFlux, a small angular robot with a wind-up key" size={440} />
+            <Companion toy name="neonflux-bot" alt="NeonFlux, a small angular robot with a wind-up key" size={340} small="min(41vw, 190px)" />
         </div>
 
         <div class="deck" data-rise data-neonflux-deck>
@@ -297,7 +298,7 @@ const proofs = [
                 {
                     scenes.map((scene, index) => (
                         <button class="tab" type="button" role="tab" id={`nf-tab-${scene.id}`} aria-controls={`nf-panel-${scene.id}`} aria-selected={index === 0 ? "true" : "false"} tabindex={index === 0 ? 0 : -1}>
-                            <img src={iconSrc(scene.icon, 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
+                            <Icon name={scene.icon} shown={52} small="38px" />
                             <span class="tab-words">
                                 <span class="tab-name">{scene.tab}</span>
                                 <span class="tab-hint">{scene.hint}</span>
@@ -322,7 +323,7 @@ const proofs = [
                                             </li>
                                         ) : (
                                             <li class="message from-bot" style={`--order: ${order}`}>
-                                                {message.from === "bot" && <img class="avatar" src={iconSrc("neonflux-bot", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />}
+                                                {message.from === "bot" && <Icon class="avatar" name="neonflux-bot" shown={36} />}
                                                 <div class="said">
                                                     {message.from === "bot" && <span class="author">NeonFlux</span>}
                                                     {"text" in message ? (
@@ -333,7 +334,7 @@ const proofs = [
                                                             <strong class="card-title">{message.card.title}</strong>
                                                             {message.card.description && <p>{message.card.description}</p>}
                                                             {message.card.links?.map((link) => <p class="card-link">{link}</p>)}
-                                                            {message.card.picture && <img class="card-picture" src={iconSrc(message.card.picture, 320)} alt="" width="320" height="320" loading="lazy" decoding="async" />}
+                                                            {message.card.picture && <Icon class="card-picture" name={message.card.picture} shown={180} />}
                                                             {message.card.fields && (
                                                                 <dl>
                                                                     {message.card.fields.map(([name, value]) => (
@@ -407,14 +408,14 @@ const proofs = [
             {
                 groups.map((group) => (
                     <li>
-                        <img src={iconSrc(group.icon, 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
+                        <Icon name={group.icon} shown={56} />
                         <h3>{group.title}</h3>
                         <p>{group.text}</p>
                     </li>
                 ))
             }
             <li class="dashboard">
-                <img src={iconSrc("data-database", 160)} alt="" width="160" height="160" loading="lazy" decoding="async" />
+                <Icon name="data-database" shown={56} />
                 <h3>A Live Collaborative Dashboard</h3>
                 <p>Reactive server configuration, drag-and-drop structure edits and a member portal synchronized with the running Fluxerly.js bot via Effect services and typed REST routes</p>
             </li>

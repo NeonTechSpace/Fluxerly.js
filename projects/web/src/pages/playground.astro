@@ -6,9 +6,9 @@ import Site from "../layouts/Site.astro"
 import Space from "../components/features/Space.astro"
 import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import PlaygroundIsland from "../islands/Playground"
-import { iconSharpSet, iconSrc, type IconName } from "../lib/art"
+import Icon from "../components/Icon.astro"
+import type { IconName } from "../lib/art"
 import { guide } from "../lib/links"
-import { iconSrcset } from "../islands/playground-presets"
 import {
     defaultWideMidPct,
     defaultWideSplitPct,
@@ -379,7 +379,7 @@ const capabilityCards: readonly {
             <header class="guide-opening">
                 <div class="glow opening-glow" aria-hidden="true"></div>
                 <h2 class="scene-title" id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
-                <img class="opening-object" src={iconSrc("testing-flask", 640)} srcset={iconSharpSet("testing-flask")} sizes="360px" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                <Icon class="opening-object" name="testing-flask" shown={360} small="60vw" fetchpriority="low" />
                 <div class="opening-words">
                     <p>
                         The Playground runs real Fluxerly.js handlers in a simulated community. Choose Welcome and use Events to simulate a member joining, or react to a message in Reaction Roles and check the new role in World. Skip ahead to test a cooldown without waiting
@@ -400,7 +400,7 @@ const capabilityCards: readonly {
                     {
                         presetCards.map((preset) => (
                             <article class="shelf-item">
-                                <img src={iconSrc(preset.icon, 640)} srcset={iconSrcset(preset.icon)} sizes="(max-width: 599px) 92px, 190px" fetchpriority="low" alt="" width="640" height="640" loading="lazy" decoding="async" />
+                                <Icon name={preset.icon} shown={190} small="min(190px, 26vw)" fetchpriority="low" />
                                 <h4>
                                     <a href={`#${preset.id}`}>{preset.title}</a>
                                 </h4>
@@ -587,6 +587,8 @@ const capabilityCards: readonly {
         justify-self: center;
         width: clamp(240px, 24vw, 360px);
         height: auto;
+        /* The flask's own shape, so nothing below it moves when the picture arrives */
+        aspect-ratio: 11 / 16;
         transform: rotate(9deg);
     }
 
@@ -777,9 +779,10 @@ const capabilityCards: readonly {
 
         .opening-object {
             grid-row: 2;
+            grid-column: 1;
             justify-self: end;
             width: min(52vw, 280px);
-            margin: 10px -6vw -6px 0;
+            margin: 10px -6vw 24px 0;
         }
 
         .opening-words {

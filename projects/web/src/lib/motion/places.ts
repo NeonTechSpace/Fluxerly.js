@@ -1,6 +1,9 @@
 // Help for scripts that wait for a place on the page. The place can still change after they start, since something above may close or
 // open and move everything under it
 
+/** How far the page is zoomed on wide screens. Measured boxes are divided by this before they move anything */
+export const zoomOf = (element: HTMLElement) => (element.offsetWidth > 0 ? element.getBoundingClientRect().width / element.offsetWidth : 1)
+
 /** Whether an element is still below the screen. Only such an element may start hidden, so nothing seen ever blinks out */
 export const isBelow = (element: Element) => element.getBoundingClientRect().top > window.innerHeight * 0.92
 

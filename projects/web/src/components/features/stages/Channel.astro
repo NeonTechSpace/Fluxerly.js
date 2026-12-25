@@ -1,7 +1,7 @@
 ---
 // The first reply as a channel: What the member sends, the radio that listens for one prefix and what comes back. Each choice
 // shows its own state without script, see the data-when rules in feature-pages.css
-import { iconSharpSet, iconSrc } from "../../../lib/art"
+import Icon from "../../Icon.astro"
 ---
 
 <div class="channel" aria-hidden="true">
@@ -13,7 +13,7 @@ import { iconSharpSet, iconSrc } from "../../../lib/art"
     <div class="radio" data-radio>
         <i class="wave" data-wave></i>
         <i class="wave" data-wave></i>
-        <img src={iconSrc("first-reply-radio", 640)} srcset={iconSharpSet("first-reply-radio")} sizes="300px" alt="" width="640" height="640" loading="lazy" decoding="async" />
+        <Icon name="first-reply-radio" shown={300} small="min(46vw, 200px)" />
         <span class="listens" data-when="0/0 0/1">!</span>
         <span class="listens" data-when="1/0 1/1">?</span>
     </div>

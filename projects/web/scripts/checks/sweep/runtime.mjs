@@ -1357,6 +1357,22 @@ export function createSweepRuntime({ quick, only, changed, base }) {
     let activeWebgl = []
     let opened = 0
 
+    // What lies below the homepage's hero joins the page right after the first frame, see data-landing in scripts/hero-build-opt.mjs.
+    // On a busy machine that can be after the load event, so a page that is asked for whole is given out once it is
+    const arrivesWhole = (page) => {
+        for (const way of ["goto", "reload", "goBack", "goForward"]) {
+            const go = page[way].bind(page)
+            page[way] = async (...input) => {
+                const answer = await go(...input)
+                if (["commit", "domcontentloaded"].includes(input.at(-1)?.waitUntil)) return answer
+                const landing = () => page.evaluate(() => document.documentElement.hasAttribute("data-landing")).catch(() => false)
+                for (let tries = 0; tries < 400 && (await landing()); tries++) await new Promise((done) => setTimeout(done, 25))
+                return answer
+            }
+        }
+        return page
+    }
+
     const newContext = async (options, { webgl = true } = {}) => {
         let pick
         if (webgl && browsers.length > 1) {
@@ -1383,6 +1399,8 @@ export function createSweepRuntime({ quick, only, changed, base }) {
                 activeWebgl[pick]--
             })
         }
+        const newPage = context.newPage.bind(context)
+        context.newPage = async () => arrivesWhole(await newPage())
         const owner = running.getStore()
         context.on("request", (request) => {
             if (!owner || !request.isNavigationRequest() || request.frame().parentFrame()) return

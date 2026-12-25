@@ -440,9 +440,18 @@ const graph =
                 {
                     if (document.documentElement.hasAttribute("data-still")) document.body.setAttribute("data-still", "")
                     // The water's phase comes from the clock, so it carries on across pages instead of starting over. A page
-                    // rendered ahead of time reads the clock again when the reader arrives
+                    // rendered ahead of time reads the clock again when the reader arrives. The time the water stood still without a
+                    // reader is taken off, see the end of src/lib/docs-client.ts
                     const night = document.currentScript.parentElement
-                    const sync = () => night.style.setProperty("--water-t", `${Date.now() % 3600000}ms`)
+                    const sync = () => {
+                        let rested = 0
+                        try {
+                            rested = Number(sessionStorage.getItem("fluxerly.water.v1")) || 0
+                        } catch {
+                            // Storage is blocked, the water may jump a little between two pages
+                        }
+                        night.style.setProperty("--water-t", `${Math.round(Date.now() - rested) % 3600000}ms`)
+                    }
                     sync()
                     addEventListener("pagereveal", sync)
                 }

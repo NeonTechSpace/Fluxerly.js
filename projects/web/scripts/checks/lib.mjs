@@ -112,6 +112,20 @@ export async function launchBrowser(siteUrl, { rasterThreads } = {}) {
     return browser
 }
 
+/**
+ * Stops a page's installed clock about a second from now. It runs on until the browser has heard of it, so on a busy machine that
+ * moment can be over by then, and the next one is taken
+ */
+export async function holdClock(page) {
+    for (let tries = 0; ; tries++) {
+        try {
+            return await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+        } catch (error) {
+            if (tries === 20 || !/to the past/.test(error.message)) throw error
+        }
+    }
+}
+
 export const experienceKey = "fluxerly.experience.v1"
 export const tourKey = "fluxerly.tour.v1"
 export const skyIconsKey = "fluxerly.sky-icons.v1"

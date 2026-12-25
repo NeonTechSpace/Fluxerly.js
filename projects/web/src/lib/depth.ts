@@ -2,7 +2,8 @@
 // its place by its share of the scroll since its anchor, so the anchor must be the scroll position at which
 // the layer's layout box is centered on the screen: there it sits exactly where it was placed. Measured
 // from layout offsets, which the animation's transform never changes, and written once per layout change,
-// so no scroll ever reads layout for it
+// so no scroll ever reads layout for it. Everything is measured before anything is written, because a measurement after a
+// write makes the browser lay the whole page out again
 
 export function anchorDepth(space: HTMLElement) {
     const box = space.getBoundingClientRect()
@@ -10,16 +11,17 @@ export function anchorDepth(space: HTMLElement) {
     const zoom = space.offsetWidth > 0 ? box.width / space.offsetWidth : 1
     const spaceTop = box.top + window.scrollY
     const viewport = window.innerHeight
-    for (const element of space.querySelectorAll<HTMLElement>(".depth, [data-depth]")) {
+    const layers = [...space.querySelectorAll<HTMLElement>(".depth, [data-depth]")]
+    const anchors = layers.map((element) => {
         let top = 0
         let node: Element | null = element
         while (node instanceof HTMLElement && node !== space) {
             top += node.offsetTop
             node = node.offsetParent
         }
-        const anchor = spaceTop + (top + element.offsetHeight / 2) * zoom - viewport / 2
-        element.style.setProperty("--anchor", `${anchor.toFixed(1)}px`)
-    }
+        return spaceTop + (top + element.offsetHeight / 2) * zoom - viewport / 2
+    })
+    layers.forEach((element, index) => element.style.setProperty("--anchor", `${anchors[index]!.toFixed(1)}px`))
 }
 
 // Where a space starts on the page, which its star fields slide against
@@ -32,8 +34,7 @@ export function markSpaceTop(space: HTMLElement) {
 export function fitPinnedIntros(space: HTMLElement) {
     const zoom = space.offsetWidth > 0 ? space.getBoundingClientRect().width / space.offsetWidth : 1
     const room = window.innerHeight / zoom
-    for (const intro of space.querySelectorAll<HTMLElement>(".split > .intro")) {
-        const top = parseFloat(getComputedStyle(intro).top) || 0
-        intro.toggleAttribute("data-unpinned", intro.offsetHeight + top + 16 > room)
-    }
+    const intros = [...space.querySelectorAll<HTMLElement>(".split > .intro")]
+    const tooTall = intros.map((intro) => intro.offsetHeight + (parseFloat(getComputedStyle(intro).top) || 0) + 16 > room)
+    intros.forEach((intro, index) => intro.toggleAttribute("data-unpinned", tooTall[index]))
 }

@@ -1,6 +1,7 @@
 ---
 import { CaretDownIcon, CompassIcon } from "../../lib/icons-ssr"
-import { iconSrc, type IconName } from "../../lib/art"
+import Icon from "../Icon.astro"
+import type { IconName } from "../../lib/art"
 import { featurePages, type FeatureSlug } from "../../lib/links"
 
 // The header's Discover menu: a button that opens a shelf across the page with the painted object of every feature page, large
@@ -50,7 +51,7 @@ const marks = {
                 featurePages.map((page, index) => (
                     <li style={`--i: ${index}`}>
                         <a href={`/${page.slug}/`} data-accent={page.accent} aria-current={current === `/${page.slug}` ? "page" : undefined}>
-                            <img src={iconSrc(marks[page.slug].icon, 160)} srcset={`${iconSrc(marks[page.slug].icon, 160)} 160w, ${iconSrc(marks[page.slug].icon, 640)} 640w`} sizes="(max-width: 640px) 90px, 136px" alt="" width="160" height="160" loading="lazy" fetchpriority="low" decoding="async" />
+                            <Icon name={marks[page.slug].icon} shown={136} small="min(21vw, 136px)" fetchpriority="low" />
                             <span class="title">{page.title}</span>
                             <span class="line">{marks[page.slug].line}</span>
                         </a>

@@ -17,12 +17,25 @@ interface Props {
 }
 
 const { slug, summary, accent, alt, cue, links } = Astro.props
+// The widest each object stands in its composition below, in CSS pixels, so the browser takes the file that fits
+const stands: Readonly<Record<FeatureSlug, number>> = {
+    "first-reply": 600,
+    commands: 480,
+    testing: 520,
+    cli: 440,
+    raw: 540,
+    results: 480,
+    logs: 560,
+    data: 580,
+    production: 460,
+    effect: 620,
+}
 ---
 
 <section class="opening" aria-labelledby="page-title" data-page={slug} data-accent={accent} data-tint={lights[slug]}>
     <h1 class="poster" id="page-title"><slot /></h1>
     <div class="subject">
-        <Companion toy name={objectOf(slug)} {alt} size={600} eager />
+        <Companion toy name={objectOf(slug)} {alt} size={stands[slug]} small="min(73vw, 470px)" eager />
     </div>
     <div class="about">
         <p class="statement">{summary}</p>

@@ -350,8 +350,8 @@ export function createCompanions(ratios: Record<CompanionDepth, number>): Compan
         item.partsState = "loading"
         let textures: CompanionTexture[]
         try {
-            // Multi-part sprites in /art/icons/parts/ remain WebP
-            textures = await Promise.all(partSpecs.map((spec) => loader.load(spec.src)))
+            const useAvif = await supportsAvif()
+            textures = await Promise.all(partSpecs.map((spec) => loader.load(useAvif ? spec.src.replace(".webp", ".avif") : spec.src)))
         } catch (error) {
             item.partsState = "unloaded"
             throw error

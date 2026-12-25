@@ -87,8 +87,13 @@ const visits = {
     "/effect/": async (page) => {
         await choose(page, "second", 1)
         await page.click("[data-run]")
-        await page.waitForTimeout(700)
-        await page.click("[data-interrupt]")
+        // The reads run for four seconds, which a click from out here can miss on a busy machine. In the page it comes a few frames
+        // after the start, however long a frame takes
+        await page.evaluate(async () => {
+            document.querySelector("[data-run]").click()
+            for (let frame = 0; frame < 12; frame++) await new Promise((done) => requestAnimationFrame(done))
+            document.querySelector("[data-interrupt]").click()
+        })
         const told = await reads(page, "[data-told]", /interruption reached/)
         const marks = await page.evaluate(() => [...document.querySelectorAll("[data-time] .state:not([data-when])")].filter((mark) => mark.checkVisibility()).length)
         return [told !== undefined && `an interruption says ${told}`, marks !== 3 && `an interruption marks ${marks} of 3 lines`]

@@ -1,8 +1,7 @@
 // Reading a step. The passage in the middle of the screen lights its lines in the code beside it, and pointing at another
 // passage lights that one's. The columns hold still by position: sticky alone, this only measures where each one rests, so
 // a column taller than the screen has shown its last line before it stops
-// The same as zoomOf in lib/motion/gsap, which would bring all of GSAP to an act that only toggles attributes
-const zoomOf = (element: HTMLElement) => (element.offsetWidth > 0 ? element.getBoundingClientRect().width / element.offsetWidth : 1)
+import { zoomOf } from "../lib/motion/places"
 
 const headerRoom = 96
 

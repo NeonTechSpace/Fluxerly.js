@@ -85,14 +85,14 @@ const facts = [
                     ))
                 }
             </ul>
-            <Companion toy class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} />
+            <Companion toy class="keepsake" name="toolbox" alt="An open toolbox holding a wrench and a small star vial" size={210} small="min(26vw, 160px)" />
         </div>
         <ul class="body items" data-rise>
             {
                 items.map((item) => (
                     <li class="item">
                         <div class="tool" data-tool>
-                            <Companion toy name={item.icon} alt="" size={104} />
+                            <Companion toy name={item.icon} alt="" size={104} small="80px" />
                         </div>
                         <div class="content">
                             <h3>{item.title}</h3>

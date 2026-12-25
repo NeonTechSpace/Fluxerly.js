@@ -1,6 +1,7 @@
 // The conductor's train on the homepage's signal line. The engine keeps to the end of the line the reader has drawn, a wagon
 // joins as the train's end passes each station, and at the last one the whole load goes into the parcel. Everything follows
 // from where the engine is, so going back up the page plays it backwards
+import { lightest } from "../lib/art"
 import { firstGap, follow, followLine, noseLength, placeCar, wagonGap, type Line } from "../lib/motion/line"
 import { play } from "../lib/motion/toys"
 
@@ -143,8 +144,7 @@ export function mount(driver: HTMLElement) {
         frame = 0
         if (!line) return
         // The load is fetched once the train moves, which it doesn't on the first screen
-        for (const picture of pictures) picture.src ||= picture.dataset.src!
-        pictures.length = 0
+        for (const picture of pictures.splice(0)) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
         const rests = follow(ride, aim(), last ? (now - last) / 1000 : 0.016)
         const closed = draw()
         last = rests ? 0 : now

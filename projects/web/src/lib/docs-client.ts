@@ -5,6 +5,7 @@
 import { reportCopyFailed } from "./copy-failed"
 import { getExperience, subscribeExperience } from "./experience"
 import { packageManagers, type PackageManager } from "./links"
+import { restWithoutReader } from "./page-rest"
 
 const pmKey = "fluxerly.pm.v1"
 const langKey = "fluxerly.lang.v1"
@@ -641,5 +642,29 @@ if (fold) {
         event.preventDefault()
         fold.open = false
         fold.querySelector("summary")?.focus()
+    })
+}
+
+// The water behind the words moves so slowly that nobody looks at it, but the graphics card draws every frame of it for as long as
+// the page is open. So it stands still while the reader is away, such as in the editor beside it
+{
+    let resting: Animation[] = []
+    restWithoutReader(window, {
+        after: 20_000,
+        pause() {
+            resting = document.getAnimations().filter((animation) => animation.playState === "running" && animation.effect?.getComputedTiming().iterations === Infinity)
+            for (const animation of resting) animation.pause()
+        },
+        resume(restedFor) {
+            // One that ended meanwhile, such as when the reader chose Still in another tab, stays ended
+            for (const animation of resting) if (animation.playState === "paused") animation.play()
+            resting = []
+            const key = "fluxerly.water.v1"
+            try {
+                sessionStorage.setItem(key, String((Number(sessionStorage.getItem(key)) || 0) + Math.round(restedFor)))
+            } catch {
+                // Storage is blocked, the water may jump a little when the next page opens
+            }
+        },
     })
 }

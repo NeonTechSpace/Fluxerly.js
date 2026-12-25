@@ -82,7 +82,7 @@ const bubbles = columns.map((x, index) => ({
     <div class="ending" aria-hidden="true" data-abyss>
         <div class="conductor">
             <div class="afloat">
-                <img class="body" src={mascotArt.endingBody} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" />
+                <picture><source type="image/avif" srcset={mascotArt.endingBodyAvif} /><img class="body" src={mascotArt.endingBody} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" /></picture>
                 <!-- The living parts, asked for only when the site is moving and this nears the screen -->
                 <div class="alive" data-ending-alive>
                     <img class="body" data-src={mascotArt.endingBase} width={smallMascotWidth} height={smallMascotHeight} alt="" decoding="async" />
@@ -114,9 +114,9 @@ const bubbles = columns.map((x, index) => ({
                 </div>
                 <!-- The whole cap fills like a balloon from where it sits on the head, and its fan and fold swell further still -->
                 <div class="cap">
-                    <img class="fan" src={mascotArt.endingFan} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" />
-                    <img class="fold" src={mascotArt.endingFold} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" />
-                    <img src={mascotArt.endingSeat} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" />
+                    <picture><source type="image/avif" srcset={mascotArt.endingFanAvif} /><img class="fan" src={mascotArt.endingFan} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" /></picture>
+                    <picture><source type="image/avif" srcset={mascotArt.endingFoldAvif} /><img class="fold" src={mascotArt.endingFold} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" /></picture>
+                    <picture><source type="image/avif" srcset={mascotArt.endingSeatAvif} /><img src={mascotArt.endingSeat} width={mascotArt.width} height={mascotArt.height} alt="" loading="lazy" decoding="async" /></picture>
                 </div>
             </div>
         </div>
@@ -124,6 +124,7 @@ const bubbles = columns.map((x, index) => ({
 </div>
 
 <script>
+    import { lightest } from "../../lib/art"
     import { getExperience, subscribeExperience } from "../../lib/experience"
 
     // The conductor's living parts come when the site is moving and the end of the page is near, and show once they're all decoded
@@ -196,9 +197,12 @@ const bubbles = columns.map((x, index) => ({
             if (endingBox.dataset.loading !== undefined) return wakeHoleAtRest()
             endingBox.dataset.loading = ""
             const pictures = [...endingBox.querySelectorAll<HTMLImageElement>("img[data-src]")]
-            for (const picture of pictures) picture.src = picture.dataset.src ?? ""
-            for (const masked of endingBox.querySelectorAll<HTMLElement>("[data-mask]")) masked.style.maskImage = `url(${masked.dataset.mask})`
-            void Promise.all(pictures.map((picture) => picture.decode()))
+            const fill = async (picture: HTMLImageElement) => {
+                picture.src = await lightest(picture.dataset.src ?? "")
+                await picture.decode()
+            }
+            for (const masked of endingBox.querySelectorAll<HTMLElement>("[data-mask]")) void lightest(masked.dataset.mask ?? "").then((src) => (masked.style.maskImage = `url(${src})`))
+            void Promise.all(pictures.map(fill))
                 .then(() => {
                     endingBox.toggleAttribute("data-live", true)
                     if (near) wakeHoleAtRest()

@@ -3,7 +3,7 @@ import { ArrowRightIcon } from "../../lib/icons-ssr"
 import CodeBlock from "./CodeBlock.astro"
 import Companion from "./Companion.astro"
 import Depth from "./Depth.astro"
-import { iconSrc, type IconName } from "../../lib/art"
+import type { IconName } from "../../lib/art"
 
 interface Item {
     icon: IconName
@@ -84,7 +84,7 @@ const items: Item[] = [
                 items.map((item) => (
                     <li class="stop" data-halt-row>
                         <div class="place">
-                            <Companion name={item.icon} alt="" size={250} toy halt />
+                            <Companion name={item.icon} alt="" size={250} small="min(52vw, 26vh)" toy halt />
                         </div>
                         <div class="content" data-rise>
                             <h3>{item.title}</h3>

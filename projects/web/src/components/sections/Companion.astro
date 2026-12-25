@@ -1,22 +1,17 @@
 ---
 // An icon found in space where it means something, one of the conductor's companions. It floats
 // slowly and drifts a little slower than the page scrolls
-import { iconSharpSet, iconSrc, type IconName } from "../../lib/art"
+import Icon from "../Icon.astro"
+import type { IconName, IconPartSet } from "../../lib/art"
 import iconParts from "../../lib/icon-parts.json"
-
-interface IconPartSet {
-    // How many pixels wide the whole icon is in its parts
-    size: number
-    shadow: string
-    shadowRoom: number
-    pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number } }[]
-}
 
 interface Props {
     name: IconName
     alt: string
     // Longest side in CSS pixels at 1920
     size?: number
+    // The same on screens under 900 px where the page holds it smaller, as a CSS length
+    small?: string
     // Rests on the floor instead of floating
     resting?: boolean
     // The page's own icon, in view on arrival, comes with the page instead of when it nears the screen
@@ -28,7 +23,7 @@ interface Props {
     class?: string
 }
 
-const { name, alt, size = 220, resting = false, eager = false, toy = false, halt = false, class: className } = Astro.props
+const { name, alt, size = 220, small = `min(${size}px, 90vw)`, resting = false, eager = false, toy = false, halt = false, class: className } = Astro.props
 // A multi-part icon moves part by part once the site is moving and it nears the screen. Still shows the whole picture alone and
 // never downloads its parts
 const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
@@ -43,11 +38,11 @@ const place = (piece: IconPartSet["pieces"][number]) => {
 }
 ---
 
-<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
+<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-finest={parts?.finest} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
     <!-- Each moving layer carries no filter of its own. Its shadowed art inside is painted once,
          so the floating and drifting never redraw a blur on any frame -->
     <span class="float" data-whole>
-        <img class="whole" src={iconSrc(name, 640)} srcset={size > 280 ? iconSharpSet(name) : undefined} sizes={size > 280 && iconSharpSet(name) ? `min(${size}px, 90vw)` : undefined} alt={alt} width="640" height="640" loading={eager ? "eager" : "lazy"} fetchpriority={eager ? "high" : "low"} decoding="async" />
+        <Icon class="whole" {name} {alt} shown={size} {small} loading={eager ? "eager" : "lazy"} fetchpriority={eager ? "high" : "low"} />
         {
             parts && (
                 <span class="parts" aria-hidden="true">
@@ -63,24 +58,27 @@ const place = (piece: IconPartSet["pieces"][number]) => {
 </figure>
 
 <script>
+    import { partFile, supportsAvif } from "../../lib/art"
     import { getExperience, subscribeExperience } from "../../lib/experience"
 
     // The parts come when a multi-part icon nears the screen and only show once they are all decoded, so it is never seen in pieces.
     // They move only while it is on screen
     const moving = () => getExperience() !== "still"
     const near = new Set<HTMLElement>()
-    const wake = (figure: HTMLElement) => {
+    const wake = async (figure: HTMLElement) => {
         if (figure.dataset.partsLoading !== undefined || !moving()) return
         figure.dataset.partsLoading = ""
         const pictures = [...figure.querySelectorAll<HTMLImageElement>(".parts img")]
-        // Each part comes in two sizes. The finer one is for where the icon covers clearly more pixels than the other one has
         const covers = figure.getBoundingClientRect().width * window.devicePixelRatio
-        const fine = covers > Number(figure.dataset.parts) * 1.15
+        const set = { size: Number(figure.dataset.parts), finest: Number(figure.dataset.finest) }
+        const avif = await supportsAvif()
+        // A browser without AVIF has only the plain parts. Where they would be blurry, the icon stays whole
+        if (!avif && covers > set.size * 1.5) return
         for (const picture of pictures) {
             const src = picture.dataset.src ?? ""
-            picture.src = fine && picture.classList.contains("part") ? src.replace(".webp", "-fine.webp") : src
+            picture.src = avif && picture.classList.contains("part") ? partFile(src, set, covers) : src
         }
-        Promise.all(pictures.map((picture) => picture.decode()))
+        await Promise.all(pictures.map((picture) => picture.decode()))
             .then(() => (figure.dataset.live = ""))
             .catch((reason) => console.warn("An icon stays whole:", reason))
     }
@@ -90,7 +88,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
                 const figure = entry.target as HTMLElement
                 if (entry.isIntersecting) {
                     near.add(figure)
-                    wake(figure)
+                    void wake(figure)
                 } else near.delete(figure)
             }
         },
@@ -103,7 +101,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         seen.observe(figure)
         if (figure.dataset.parts !== undefined) nearby.observe(figure)
     }
-    subscribeExperience(() => near.forEach(wake))
+    subscribeExperience(() => near.forEach((figure) => void wake(figure)))
 
     const toys = [...document.querySelectorAll<HTMLElement>("[data-toy]")]
     if (toys.length > 0) {

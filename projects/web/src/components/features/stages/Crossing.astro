@@ -1,7 +1,7 @@
 ---
 // The way of one reply, from the bot through Fluxer into the channel, and where a failure stops it. Every choice has its end
 // state in the HTML, and src/acts/crossing.ts flies the plane there
-import { iconSrc } from "../../../lib/art"
+import Icon from "../../Icon.astro"
 ---
 
 <div class="crossing" aria-hidden="true">
@@ -29,7 +29,7 @@ import { iconSrc } from "../../../lib/art"
             <span class="none" data-when="1/0 2/0 2/1">Nothing Yet</span>
         </span>
     </div>
-    <img class="plane" src={iconSrc("messages-plane", 320)} alt="" width="320" height="320" loading="lazy" decoding="async" data-plane />
+    <Icon class="plane" name="messages-plane" shown={190} small="120px" data-plane />
 </div>
 
 <style>

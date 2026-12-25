@@ -15,6 +15,7 @@ export const mascotArt = {
     wavesAvif: "/art/waves-glow-584.avif",
     // At the end of the page: the conductor, and the cloth of its cap apart, which the updraft fills
     endingBody: "/art/ending-body-584.webp",
+    endingBodyAvif: "/art/ending-body-584.avif",
     endingBase: "/art/ending-base-584.webp",
     endingFan: "/art/ending-fan-584.webp",
     endingFanAvif: "/art/ending-fan-584.avif",
@@ -107,8 +108,8 @@ export const mascotSizes = [
     "min(52vw, 27vh)",
 ].join(", ")
 
-// The icons the site places, by name. scripts/prepare-art.mjs cuts each at these widths, 160 for small places such
-// as the menu and the docs, 320 and 640 for the sky and the sections
+// The icons the site places, by name. scripts/prepare-art.mjs cuts each at these widths. A page shows one with Icon.astro, which
+// gives the AVIF files first
 export type IconName =
     | "first-reply-radio"
     | "effect-plug"
@@ -140,27 +141,48 @@ export type IconName =
     | "config-sliders"
     | "errors-beacon"
 
+/** The WebP file, for a browser without AVIF. Only the objects of the homepage's sky have one at 320 */
 export const iconSrc = (name: IconName, width: 160 | 320 | 640) => `/art/icons/${name}-${width}.webp`
 
-// The objects that stand larger than 280 px, which scripts/prepare-art.mjs also cuts nearly twice as fine
-const sharpIcons: ReadonlySet<IconName> = new Set<IconName>([
-    "first-reply-radio",
-    "effect-plug",
-    "results-signpost",
-    "commands-key",
-    "logs-scroll",
-    "testing-flask",
-    "production-server",
-    "data-database",
-    "api-book",
-    "toolbox",
-    "neonflux-bot",
-    "sdk-package",
-    "messages-plane",
-])
-/** The files of an object that may stand large, for a picture that says how wide it stands. Nothing where one file is enough */
-export const iconSharpSet = (name: IconName) => (sharpIcons.has(name) ? `${iconSrc(name, 640)} 640w, /art/icons/${name}-1200.webp 1200w` : undefined)
-export const iconAvifSrc = (slug: string, size: 160 | 320 | 640 | 1200): string => `/art/icons/${slug}-${size}.avif`
+const iconWidths = [160, 320, 640, 1200] as const
+export const iconAvifSrc = (slug: string, size: (typeof iconWidths)[number]): string => `/art/icons/${slug}-${size}.avif`
+/**
+ * The AVIF files of an object, for a source that says how wide the object stands. `shown` is its widest in CSS pixels, which leaves out
+ * the files too fine for any screen: a phone draws three pixels for one, and the widest screens zoom the page by half and draw two
+ */
+export const iconAvifSet = (name: IconName, shown = Infinity) =>
+    iconWidths
+        .filter((_, index) => index === 0 || iconWidths[index - 1]! < shown * 3)
+        .map((width) => `${iconAvifSrc(name, width)} ${width}w`)
+        .join(", ")
+
+// On screens finer than one pixel per CSS pixel, Safari settles for a file up to 1.4 times too small before it takes the next one.
+// That can't be seen on a phone, and the others ask for a little more to make up for it
+const roomOnPhones = 1.04
+const roomElsewhere = 1.25
+/**
+ * The sizes of an object that stands `shown` CSS pixels wide, or as wide as `small` says on screens under 900 px. Wide screens zoom the
+ * page, which sizes don't count in by themselves
+ */
+export const shownSizes = (shown: number, small = `${shown}px`) => {
+    const zoomed = (zoom: number) => `${Math.round(shown * zoom * roomElsewhere)}px`
+    return `(max-width: 899px) calc(${roomOnPhones} * ${small}), (min-width: 3200px) ${zoomed(1.5)}, (min-width: 2400px) ${zoomed(1.15)}, (max-resolution: 1dppx) ${shown}px, ${zoomed(1)}`
+}
+
+/** The painted parts of an object, which scripts/prepare-art.mjs writes to icon-parts.json */
+export interface IconPartSet {
+    /** How many pixels wide the whole object is in its plain files. The AVIF ones also come at each multiple up to `finest` */
+    size: number
+    finest: number
+    shadow: string
+    shadowRoom: number
+    pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number } }[]
+}
+/** The smallest file of a part that is sharp where its whole object covers this many device pixels */
+export const partFile = (src: string, { size, finest }: Pick<IconPartSet, "size" | "finest">, covers: number) => {
+    const times = Math.min(finest, Math.max(1, Math.ceil(covers / size - 0.02)))
+    return src.replace(".webp", times === 1 ? ".avif" : `-${times}x.avif`)
+}
 
 // Minimal 1x1 AVIF image used once to detect browser AVIF decoding support for WebGL and JS image loaders
 const avifProbe =
@@ -179,6 +201,9 @@ export const supportsAvif = (): Promise<boolean> => {
     })
     return avifSupport
 }
+
+/** The address of a picture's AVIF file, or of its WebP file in a browser without AVIF. Only for a picture that comes as both */
+export const lightest = async (webpFile: string): Promise<string> => ((await supportsAvif()) ? webpFile.replace(".webp", ".avif") : webpFile)
 
 // The icon of each docs page, by the page's path under /docs/. Pages without one stand on their title alone
 export const docsIcons: Readonly<Record<string, IconName>> = {

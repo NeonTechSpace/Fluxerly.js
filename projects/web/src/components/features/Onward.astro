@@ -2,7 +2,7 @@
 // The way onward: The next page's opening, already lit and with its object, as one large link. The other related pages, the
 // Playground and the docs follow as plain lines
 import { ArrowRightIcon } from "../../lib/icons-ssr"
-import { iconSharpSet, iconSrc } from "../../lib/art"
+import Icon from "../Icon.astro"
 import { featurePages, links, type FeatureSlug } from "../../lib/links"
 import { cues, lights, objectOf, related } from "./chapters"
 
@@ -27,7 +27,7 @@ const others = [
         <span class="next-title">{next.title}</span>
         <span class="next-summary">{cues[first]}</span>
         <span class="go"><ArrowRightIcon size={34} weight="bold" aria-hidden="true" /></span>
-        <img class="next-object" src={iconSrc(objectOf(first), 640)} srcset={iconSharpSet(objectOf(first))} sizes="340px" alt="" width="640" height="640" loading="lazy" decoding="async" />
+        <Icon class="next-object" name={objectOf(first)} shown={340} small="60vw" />
     </a>
     <ul class="others">
         {others.map((entry) => (

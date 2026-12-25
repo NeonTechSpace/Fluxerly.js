@@ -396,7 +396,8 @@ export async function optimizeHomeBuild(distDir) {
         const cssParts = await Promise.all(
             sheetTags.map((item) => readFile(join(distDir, item.href.slice(1)), "utf8")),
         )
-        const { critical, rest } = splitHomepageCss(cssParts.join("\n"), html)
+        const { critical: aboveFold, rest } = splitHomepageCss(cssParts.join("\n"), html)
+        const critical = `${aboveFold}html[data-landing] :is(.night,.site-footer){display:none}`
         const criticalFile = `home-critical.${shortHash(critical)}.css`
         criticalHref = `/_astro/${criticalFile}`
         await writeFile(join(astroDir, criticalFile), critical)
@@ -407,12 +408,19 @@ export async function optimizeHomeBuild(distDir) {
             const restFile = `home-rest.${shortHash(rest)}.css`
             const restHref = `/_astro/${restFile}`
             await writeFile(join(astroDir, restFile), rest)
+            // What lies below the hero stays out of the page until its stylesheet is here (data-landing). Drawn without it first, it would
+            // hold up the hero, be laid out twice and start a transition on everything the stylesheet then changes. The stylesheet waits
+            // for the first frame even when it is here sooner. The timer is for a tab in the background, which draws no frames
+            const landed = "delete document.documentElement.dataset.landing"
+            const afterFirstFrame =
+                `this.onload=()=>{${landed}};const s=()=>{if(this.rel!='stylesheet')this.rel='stylesheet'};` +
+                "requestAnimationFrame(()=>requestAnimationFrame(s));setTimeout(s,1000)"
             // The stacked hero stops at 255vw. Taller viewports already show the next sections at first paint.
             replacement +=
-                `<link rel="preload" href="${restHref}" as="style" fetchpriority="low" onload="this.onload=null;this.rel='stylesheet'">` +
+                `<link rel="preload" href="${restHref}" as="style" fetchpriority="low" onload="${afterFirstFrame}" onerror="${landed}">` +
                 `<script>{const tall=matchMedia("(max-aspect-ratio:20/51)").matches;` +
-                `if(tall||location.hash.length>1||window.scrollY>0||performance.getEntriesByType?.("navigation")?.[0]?.type==="reload"){` +
-                `const l=document.currentScript?.previousElementSibling;if(l){if(tall)l.setAttribute("blocking","render");l.fetchPriority="high";l.onload=null;l.rel="stylesheet"}}}</script>`
+                `if(tall||location.hash.length>1||window.scrollY>0||/reload|back/.test(performance.getEntriesByType?.("navigation")?.[0]?.type)){` +
+                `const l=document.currentScript?.previousElementSibling;if(l){if(tall)l.setAttribute("blocking","render");l.fetchPriority="high";l.onload=null;l.rel="stylesheet"}}else document.documentElement.dataset.landing=""}</script>`
             restNoscript = `<noscript><link rel="stylesheet" href="${restHref}"></noscript>`
         }
 

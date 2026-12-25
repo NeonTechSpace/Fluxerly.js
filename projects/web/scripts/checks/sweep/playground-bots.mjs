@@ -1,3 +1,5 @@
+import { holdClock } from "../lib.mjs"
+
 // The first-visit tip must not catch the next command, even when it was armed before switching panes
 export async function checkPlaygroundTour({ site, openPage, report }) {
     const { context, page } = await openPage({ width: 390, height: 844, touch: true }, null, { tour: true, webgl: false })
@@ -7,7 +9,7 @@ export async function checkPlaygroundTour({ site, openPage, report }) {
         await page.goto(`${site.url}/playground/`, { waitUntil: "load" })
         await page.locator(".pg[data-layout-ready] .pg-try-card:enabled").first().waitFor({ state: "attached" })
         // A slow tap can otherwise take longer than the tip delay and dismiss the tip itself
-        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+        await holdClock(page)
         await page.keyboard.press("Shift")
         await page.locator(".pg-mobile-switcher").getByRole("button", { name: "Channel", exact: true }).tap()
         const tip = page.locator(".tour:popover-open")

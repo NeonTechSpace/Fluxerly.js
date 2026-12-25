@@ -118,8 +118,8 @@ async function writeSizes(source, name, quality, widths = [crop.width, crop.widt
 }
 
 // The icons the site places, by name. src/lib/art.ts lists the same names. Each is trimmed to what it draws and
-// keeps a little clear margin, so texture filtering never clips its edge. It comes at the sizes the site loads: 160 for the
-// menu, 320 for the sky and NeonFlux's orbit, and 640 for the sky, the sections and the docs' openings
+// keeps a little clear margin, so texture filtering never clips its edge. As AVIF it comes at every width, so a screen takes the
+// smallest one that is sharp on it. As WebP, for a browser without AVIF, it comes at 160 and 640, and at 320 for the sky
 const icons = [
     "first-reply-radio",
     "effect-plug",
@@ -154,12 +154,10 @@ const icons = [
 
 // The icons in the hero's sky, src/scene/companion-specs.ts
 const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
-// The icons that circle NeonFlux on the homepage, drawn at up to twice the size of the menu's
-const orbitIcons = new Set(["config-sliders", "data-database", "guard-shield", "logs-scroll", "permission-lock", "roles-tags", "support-lifebuoy"])
 // The icons no menu or card shows, only a section or a docs opening
 const largeIcons = new Set(["cooldown-hourglass", "sdk-package"])
 
-// The ten objects that open the feature pages, NeonFlux and the parcel on the homepage, and the 404 page's plane. src/lib/art.ts lists the same names
+// The objects that stand largest: the ten that open the feature pages, NeonFlux and the parcel on the homepage, and the 404 page's plane
 const sharpIcons = new Set([
     "first-reply-radio",
     "effect-plug",
@@ -186,13 +184,13 @@ async function wholeIcon(slug) {
     return `${family}${file}`
 }
 
+const iconWidths = [160, 320, 640, 1200]
 async function writeIcons(slugs = icons) {
     await mkdir(art("icons"), { recursive: true })
     for (const slug of slugs) {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
-        const isSky = skyIcons.has(slug)
-        for (const longest of [...(largeIcons.has(slug) ? [] : [160]), ...(isSky || orbitIcons.has(slug) ? [320] : []), 640]) {
+        for (const longest of iconWidths) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)
@@ -200,29 +198,11 @@ async function writeIcons(slugs = icons) {
             const sized = sharp(cut)
                 .resize(width, height, { kernel: "lanczos3" })
                 .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
-            await sized.clone().webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
-            if (isSky || longest === 640) await sized.clone().avif(avif(66)).toFile(art(`icons/${slug}-${longest}.avif`))
+            await sized.clone().avif(avif(longest === 1200 ? 58 : 66)).toFile(art(`icons/${slug}-${longest}.avif`))
+            const inWebp = longest === 640 || (longest === 160 && !largeIcons.has(slug)) || (longest === 320 && skyIcons.has(slug))
+            if (inWebp) await sized.webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
-    }
-    await writeSharpIcons(slugs)
-}
-
-// Every object at nearly twice the size, for wide and fine screens
-const sharpSize = 1200
-async function writeSharpIcons(slugs = icons) {
-    for (const slug of slugs) {
-        const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
-        const { width, height } = await sharp(cut).metadata()
-        const pad = sharpSize / 80
-        const scale = (sharpSize - 2 * pad) / Math.max(width, height)
-        const sized = sharp(cut)
-            .resize(Math.round(width * scale), Math.round(height * scale), { kernel: "lanczos3" })
-            .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
-        // The docs ask for AVIF, with the 640 px file for a browser that has none
-        await sized.clone().avif(avif(58)).toFile(art(`icons/${slug}-${sharpSize}.avif`))
-        if (sharpIcons.has(slug)) await sized.webp(webp(82)).toFile(art(`icons/${slug}-${sharpSize}.webp`))
-        console.log(`wrote icons/${slug}-${sharpSize}`)
     }
 }
 
@@ -309,18 +289,22 @@ async function writeParts() {
 
         const pieces = []
         const entries = [{ name: "outline" }, ...slices]
-        const finer = sharpIcons.has(slug) ? 3 : 2
+        const finest = sharpIcons.has(slug) ? 3 : 2
         for (const entry of entries) {
             const sized = await sharp(inputs.get(entry.name)).extract(box).resize(shown.width, shown.height, { kernel: "lanczos3" }).png().toBuffer()
             const { data, info } = await sharp(sized).trim({ threshold: 0 }).toBuffer({ resolveWithObject: true })
             const left = -(info.trimOffsetLeft ?? 0)
             const top = -(info.trimOffsetTop ?? 0)
             await sharp(data).webp(webp(84)).toFile(art(`icons/parts/${slug}/${entry.name}.webp`))
-            // The same box two or three times as fine, for where the icon stands larger or the screen has more pixels
-            await sharp(await sharp(inputs.get(entry.name)).extract(box).resize(shown.width * finer, shown.height * finer, { kernel: "lanczos3" }).png().toBuffer())
-                .extract({ left: left * finer, top: top * finer, width: info.width * finer, height: info.height * finer })
-                .webp(webp(80))
-                .toFile(art(`icons/parts/${slug}/${entry.name}-fine.webp`))
+            // The same box as AVIF, also two and three times as fine, for where the icon stands larger or the screen has more pixels.
+            // At this quality it is closer to the original than the WebP file, see partFile in src/lib/art.ts for which one is taken
+            await sharp(data).avif(avif(60)).toFile(art(`icons/parts/${slug}/${entry.name}.avif`))
+            for (let times = 2; times <= finest; times++) {
+                await sharp(await sharp(inputs.get(entry.name)).extract(box).resize(shown.width * times, shown.height * times, { kernel: "lanczos3" }).png().toBuffer())
+                    .extract({ left: left * times, top: top * times, width: info.width * times, height: info.height * times })
+                    .avif(avif(60))
+                    .toFile(art(`icons/parts/${slug}/${entry.name}-${times}x.avif`))
+            }
             const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height) }
             if (entry.move) {
                 const around = entry.move.around ?? [box.left + box.width / 2, box.top + box.height / 2]
@@ -352,7 +336,7 @@ async function writeParts() {
         for (let i = 3; i < shadowData.length; i += 4) shadowData[i] = Math.round(shadowData[i] * 0.5)
         await sharp(shadowData, { raw: shadowInfo }).webp({ quality: 70, alphaQuality: 70, effort: 6 }).toFile(art(`icons/parts/${slug}/shadow.webp`))
 
-        out[slug] = { size: partSize, shadow: `/art/icons/parts/${slug}/shadow.webp`, shadowRoom, pieces }
+        out[slug] = { size: partSize, finest, shadow: `/art/icons/parts/${slug}/shadow.webp`, shadowRoom, pieces }
         console.log(`wrote icons/parts/${slug} (${pieces.length} parts)`)
     }
     await writeFile(new URL("../src/lib/icon-parts.json", import.meta.url), `${JSON.stringify(out)}\n`)
@@ -459,6 +443,8 @@ async function writeFace() {
         offset += entry.buffer.length
     }
     await writeFile(art("face/pack.bin"), Buffer.concat(chunks))
+    // The same pictures on their own for the end of every page, which takes only some of them
+    for (const [name, { buffer, type }] of packed) if (type === "image/avif") await writeFile(art(`face/${name === "wavesLight" ? "waves-light" : name}.avif`), buffer)
     await writeFile(
         fileURLToPath(new URL("../src/lib/face-pack.json", import.meta.url)),
         `${JSON.stringify({ url: "/art/face/pack.bin", parts: manifest })}\n`,
@@ -577,9 +563,9 @@ function fadeBottom(data, from = 0.85, to = 0.96) {
 // The conductor at the end of the page, with the cloth of its cap apart so the updraft can fill it, the fan and the fold over a
 // cap that stays on its head. Together they are the mascot again
 async function writeEnding() {
-    await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 84, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 84, [584], 68)
     // Under the moving parts, which come from the face's own pictures: the conductor with those parts taken out
-    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584])
+    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584], 68)
     for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 84, [584], 68)
 }
 
@@ -616,7 +602,9 @@ async function writeTrain() {
     await mkdir(art("train"), { recursive: true })
     for (const [name, file] of [["engine", "52-conductor-engine"], ["wagon", "53-conductor-wagon"]]) {
         const cut = await sharp(`${family}${file}.png`).trim({ threshold: 0 }).png().toBuffer()
-        const { height } = await sharp(cut).resize({ width: carWidth, kernel: "lanczos3" }).webp(webp(86)).toFile(art(`train/${name}.webp`))
+        const sized = sharp(cut).resize({ width: carWidth, kernel: "lanczos3" })
+        const { height } = await sized.clone().webp(webp(86)).toFile(art(`train/${name}.webp`))
+        await sized.avif(avif(70)).toFile(art(`train/${name}.avif`))
         console.log(`wrote train/${name} (${carWidth}x${height})`)
     }
 }
@@ -627,7 +615,6 @@ const steps = {
     glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84, [584], 68),
     face: writeFace,
     parts: writeParts,
-    sharp: () => writeSharpIcons(),
     ending: writeEnding,
     bow: writeBow,
     site: writeSiteIcons,
@@ -641,4 +628,3 @@ for (const [name, step] of Object.entries(steps)) {
     if (only.length === 0 || only.includes(name)) await step()
 }
 if (only.includes("sky-icons") && !only.includes("icons")) await writeIcons([...skyIcons])
-if (only.includes("orbit-icons") && !only.includes("icons")) await writeIcons([...orbitIcons])

@@ -1,10 +1,10 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { iconSrc, type IconName } from "../lib/art"
+import { iconAvifSet, iconSrc, partFile, shownSizes, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
 import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
 import { channelLabel, personaLabels } from "../lib/playground-world"
 import { groupByTrip, shortPath, type PlaygroundTrip } from "./playground-trips"
-import { iconSrcset, type PlaygroundQuickPrompt } from "./playground-presets"
+import type { PlaygroundQuickPrompt } from "./playground-presets"
 import { PlaygroundPoll } from "./PlaygroundPoll"
 import type {
     SandboxEmbed,
@@ -16,36 +16,14 @@ import type {
     SandboxWorld,
 } from "../playground-runtime/protocol"
 
-interface IconPartMove {
-    readonly kind: string
-    readonly seconds: number
-    readonly x: number
-    readonly y: number
-    readonly turn: number
-    readonly aroundX: number
-    readonly aroundY: number
-}
-
-interface IconPartPiece {
-    readonly src: string
-    readonly left: number
-    readonly top: number
-    readonly width: number
-    readonly height: number
-    readonly move?: IconPartMove
-}
-
-interface IconPartSet {
-    readonly shadow: string
-    readonly shadowRoom: number
-    readonly pieces: readonly IconPartPiece[]
-}
-
 let iconParts: Promise<Partial<Record<string, IconPartSet>>> | undefined
+
+// The widest the object stands on stage, in CSS pixels
+const objectWidth = 260
 
 const pct = (share: number) => `${(share * 100).toFixed(3)}%`
 
-function pieceStyle(piece: IconPartPiece): CSSProperties {
+function pieceStyle(piece: IconPartSet["pieces"][number]): CSSProperties {
     const style: Record<string, string | number> = {
         left: pct(piece.left),
         top: pct(piece.top),
@@ -75,9 +53,12 @@ function StageObject({ name, still, visible }: { readonly name: IconName; readon
         iconParts ??= import("../lib/icon-parts.json").then(
             (mod) => mod.default as Partial<Record<string, IconPartSet>>,
         )
-        iconParts.then(
-            (all) => {
-                if (!gone && all[name]) setParts(all[name])
+        Promise.all([iconParts, supportsAvif()]).then(
+            ([all, avif]) => {
+                const set = all[name]
+                if (gone || !set) return
+                const covers = objectWidth * window.devicePixelRatio
+                setParts(avif ? { ...set, pieces: set.pieces.map((piece) => ({ ...piece, src: partFile(piece.src, set, covers) })) } : set)
             },
             (error: unknown) => {
                 iconParts = undefined
@@ -109,17 +90,10 @@ function StageObject({ name, still, visible }: { readonly name: IconName; readon
         <div className="pg-object" data-live={!still && live ? "true" : undefined} aria-hidden="true">
             {visible && (
                 <span className="pg-object-float">
-                    <img
-                        className="pg-object-whole"
-                        src={iconSrc(name, 640)}
-                        srcSet={iconSrcset(name)}
-                        sizes="(max-width: 699px) 130px, 260px"
-                        alt=""
-                        width={640}
-                        height={640}
-                        loading="lazy"
-                        decoding="async"
-                    />
+                    <picture>
+                        <source type="image/avif" srcSet={iconAvifSet(name, objectWidth)} sizes={shownSizes(objectWidth, "130px")} />
+                        <img className="pg-object-whole" src={iconSrc(name, 640)} alt="" width={640} height={640} loading="lazy" decoding="async" />
+                    </picture>
                     {!still && parts && (
                         <span ref={partsRef} className="pg-object-parts">
                             <img

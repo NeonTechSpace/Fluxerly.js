@@ -113,6 +113,16 @@
         height: auto;
     }
 
+    /* A page lays out and styles the image inside as if the picture around it weren't there. Browsers show its source as an empty
+       inline box, which would then take a row of its own in a grid */
+    picture {
+        display: contents;
+    }
+
+    source {
+        display: none;
+    }
+
     button,
     input,
     select,

@@ -3,7 +3,7 @@
 // WebGL rather than three.js, so a page without the hero's scene loads only this. It draws only while it is on screen and the
 // hero's face is not moving, see face-turn.ts, and at its first frame it is the painted glass again, so it takes over unseen
 
-import { faceArt, type FacePartName } from "../lib/art"
+import { faceArt, lightest, type FacePartName } from "../lib/art"
 import { heroFaceMoving, onHeroFace } from "./face-turn"
 import { faceDustCount, faceShader, fillFaceDust } from "./face-shader"
 
@@ -154,7 +154,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             const pictures = await Promise.all(
                 partNames.map(async (name) => {
                     const picture = new Image()
-                    picture.src = faceArt.parts[name].src
+                    // The glass has no AVIF file, a mask has to stay exact
+                    picture.src = name === "glass" ? faceArt.parts.glass.src : await lightest(faceArt.parts[name].src)
                     await picture.decode()
                     return picture
                 }),

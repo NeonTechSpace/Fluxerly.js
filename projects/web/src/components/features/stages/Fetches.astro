@@ -2,7 +2,8 @@
 // Three places and one event post: Fluxer has the edited post, the bot kept a copy from before the edit, and a member asks. What
 // is lit and what the bot answers follow the two choices, so the picture works before any script and in the Still mode. In
 // Motion a light runs the way the answer took
-import { iconSrc, type IconName } from "../../../lib/art"
+import Icon from "../../Icon.astro"
+import type { IconName } from "../../../lib/art"
 
 // A pair of choices is the read method and the age of the copy, in the order the demo lists them
 const fromCopy = "0/0 1/0"
@@ -58,7 +59,7 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
             )}
             <div class="place" data-place={place.id}>
                 <span class="light" data-when={place.lit} />
-                <img src={iconSrc(place.icon, 640)} alt="" width="640" height="640" loading="lazy" decoding="async" />
+                <Icon name={place.icon} shown={104} />
                 <span class="title">{place.title}</span>
                 <span class="lines">
                     {place.lines.map((line) => (

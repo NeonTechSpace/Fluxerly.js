@@ -1,9 +1,14 @@
 ---
 // The steps of a page as the discs of its tower. The tower stands beside the steps in its painted parts, and the disc of the
 // step that is being read lights up while the others rest, see src/acts/tower.ts
+import { partFile, shownSizes } from "../../../lib/art"
 import iconParts from "../../../lib/icon-parts.json"
 
-const { pieces } = iconParts["data-database"]
+const set = iconParts["data-database"]
+// The widest the tower stands, in CSS pixels
+const stands = 460
+const files = (piece: (typeof set.pieces)[number]) =>
+    Array.from({ length: set.finest }, (_, index) => `${partFile(piece.src, set, set.size * (index + 1))} ${Math.round(piece.width * set.size * (index + 1))}w`).join(", ")
 // From the top down, one disc for each step, and the last step has the base
 const floors = ["top", "second", "third", "bottom", "base"]
 const nameOf = (src: string) => src.slice(src.lastIndexOf("/") + 1, -".webp".length)
@@ -13,17 +18,20 @@ const pct = (share: number) => `${(share * 100).toFixed(3)}%`
 <div class="tower" data-act="tower" data-act-media="(min-width: 900px)">
     <div class="stand" aria-hidden="true">
         <span class="discs">
-            {pieces.map((piece) => (
-                <img
-                    src={piece.src.replace(".webp", "-fine.webp")}
-                    alt=""
-                    width={Math.round(piece.width * 1200)}
-                    height={Math.round(piece.height * 1200)}
-                    loading="lazy"
-                    decoding="async"
-                    style={`left: ${pct(piece.left)}; top: ${pct(piece.top)}; width: ${pct(piece.width)}; height: ${pct(piece.height)}`}
-                    data-floor={floors.includes(nameOf(piece.src)) ? floors.indexOf(nameOf(piece.src)) : undefined}
-                />
+            {set.pieces.map((piece) => (
+                <picture>
+                    <source type="image/avif" srcset={files(piece)} sizes={shownSizes(Math.round(piece.width * stands))} />
+                    <img
+                        src={piece.src}
+                        alt=""
+                        width={Math.round(piece.width * 1200)}
+                        height={Math.round(piece.height * 1200)}
+                        loading="lazy"
+                        decoding="async"
+                        style={`left: ${pct(piece.left)}; top: ${pct(piece.top)}; width: ${pct(piece.width)}; height: ${pct(piece.height)}`}
+                        data-floor={floors.includes(nameOf(piece.src)) ? floors.indexOf(nameOf(piece.src)) : undefined}
+                    />
+                </picture>
             ))}
         </span>
     </div>

@@ -1190,6 +1190,11 @@ html[data-course-settling] .course-station::details-content {
     background: radial-gradient(closest-side, var(--light, transparent), transparent);
 }
 
+/* The picture itself turns on the docs' map, so here it has a box */
+.painted picture {
+    display: block;
+}
+
 .painted img {
     width: 100%;
     height: auto;

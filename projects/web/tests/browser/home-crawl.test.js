@@ -13,6 +13,8 @@ test("the homepage styles visible sections before first paint and keeps normal h
         const page = await browser.newPage({ viewport: { width: 412, height }, javaScriptEnabled })
         try {
             await page.goto(site.url)
+            // On a normal screen what lies below the hero joins once its stylesheet is here
+            await page.waitForFunction(() => !document.documentElement.hasAttribute("data-landing"))
             const result = await page.evaluate(() => {
                 const rest = [...document.styleSheets].find((sheet) => sheet.href?.includes("/home-rest."))
                 const sections = [...document.querySelectorAll("main section, main section h2")]

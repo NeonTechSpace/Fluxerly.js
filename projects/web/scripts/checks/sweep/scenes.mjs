@@ -97,6 +97,12 @@ export function auditScene() {
         }
     }
     const full = Array.from({ length: 8 }, () => [0, 1])
+    // Only a word that is set onto its picture on purpose may lie there, such as the sign on the radio
+    const setOnto = (element, holder) => {
+        if (!holder.contains(element)) return false
+        for (let node = element; node !== holder; node = node.parentElement) if (getComputedStyle(node).position === "absolute") return true
+        return false
+    }
     const painted = [...document.querySelectorAll('main img[src*="/art/icons/"]:not(.part, .part-shadow, .pg-object-parts *), main [data-engine] .loco')]
     for (const picture of painted) {
         let box = picture.getBoundingClientRect()
@@ -111,7 +117,7 @@ export function auditScene() {
         if (seenAs(figure ?? picture) < 0.3) continue
         const name = picture.getAttribute("src")?.split("/").at(-1).replace(/-\d+\.\w+$/, "")
         const rows = (name && window.__paintedRows[name]) ?? full
-        const hit = words.find(({ element, line }) => !(figure ?? picture.parentElement).contains(element) && !nextCard(element, picture) && !nextCard(picture, element) && window.__paintCovers(rows, box, line, 5))
+        const hit = words.find(({ element, line }) => !figure?.contains(element) && !setOnto(element, (picture.closest("picture") ?? picture).parentElement) && !nextCard(element, picture) && !nextCard(picture, element) && window.__paintCovers(rows, box, line, 5))
         if (hit) problems.push(`${name ?? "the train"} lies over "${hit.element.textContent.trim().slice(0, 40)}" at ${Math.round(scrollY)} px`)
     }
     return problems
@@ -194,6 +200,9 @@ export function registerScenesPart(ctx) {
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
                     await page.evaluate(() => document.fonts.ready.then(() => {}))
                     await page.waitForTimeout(400)
+                    // The page starts looking for acts in its first quiet moment, see whenSettled in src/lib/motion/acts.ts. On a busy
+                    // machine the walk would be past some of them by then. Quiet moments are given out in order, so this one comes after
+                    await page.evaluate(() => new Promise((done) => requestIdleCallback(() => done(), { timeout: 5000 })))
                     await walkPage(page, name)
                     for (const problem of await page.evaluate(() => {
                         const total = window.shifts.reduce((sum, shift) => sum + shift.value, 0)

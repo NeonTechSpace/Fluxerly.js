@@ -1,3 +1,4 @@
+import { holdClock } from "../lib.mjs"
 import { heroConductorTasks, heroEffectTasks } from "./alive-hero.mjs"
 import { frames } from "./runtime.mjs"
 
@@ -760,7 +761,7 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                     })
                     await page.clock.install()
                     await page.goto(ctx.site.url + route, { waitUntil: "load" })
-                    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+                    await holdClock(page)
                     // Waits on the real clock, which the page's fake one doesn't hold. Bounded only so a broken page can't hang the run
                     const until = async (check) => {
                         for (let tries = 0; tries < 600; tries++) {

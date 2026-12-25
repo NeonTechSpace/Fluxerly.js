@@ -17,6 +17,7 @@ The homepage:
 Every page:
 
 - No picture ever lies over words, at rest or on the way. The `scenes` check looks at every painted picture at every stop of the scroll, at the words inside the demos and at the whole way the closing coins rise. Every page keeps 84 px free under its last words, which those coins need
+- A picture is never shown larger than its file, nor sent much larger than it is shown. [Icon.astro](/projects/web/src/components/Icon.astro) places an object and takes how wide it stands, and `partFile` in [art.ts](/projects/web/src/lib/art.ts) picks the parts of a moving one
 - Something to touch that explains its subject
 - The docs as the calm part, where reading comes first and motion only confirms what the reader did
 - The Motion and Still modes with the wave switch in the header, and a first visit that learns about it
@@ -26,7 +27,6 @@ The feature pages:
 
 - Each opens in its own composition of one painted object and a title (`--type-poster`), and has a working model that explains itself without its text
 - Sizes stay comfortable on a wide 4K screen, which also zooms the page (`--page-zoom`). A title there is never more than about 84 px, and an object never more than about 600 px
-- A picture is never shown larger than its file. `iconSharpSet` and `iconAvifSrc(name, 1200)` in [art.ts](/projects/web/src/lib/art.ts) give the finer files, and the parts of a moving icon come in a fine size as well
 - Choices and examples are all in view. Nothing needs a sideways scroll with a mouse
 
 ## Use the shared values
@@ -69,8 +69,10 @@ Running `pnpm check:ui` clears Astro's content cache, builds the site, then runs
 
 - An act is an element with `data-act="<name>"` and a module `src/acts/<name>.ts` that exports `mount(element)` and returns what undoes it. [acts.ts](/projects/web/src/lib/motion/acts.ts) loads it one screen before it is seen, only in the Motion mode and only at the sizes `data-act-media` names
 - The HTML of a scene is complete without script, for readers in Still, crawlers and slow connections. Stylesheets never hide what a script should show, and only an element still below the screen may start hidden, from script (`isBelow` in [places.ts](/projects/web/src/lib/motion/places.ts))
-- The homepage's acts use the browser's own animations, so they stay small. On the feature pages GSAP with ScrollTrigger runs scroll scenes, Motion (`motion/mini`) answers input, and p5.js draws working models a visitor plays with through [sketch.ts](/projects/web/src/lib/motion/sketch.ts). Only acts and islands import them, so no page waits for them. A sketch always has text and real buttons beside it that say and do the same
-- Pin with `position: sticky`, never with ScrollTrigger's pin. The room for a pinned scene comes from the stylesheet, under `html:not([data-still])`, a size query and `(scripting: enabled)`, so nothing shifts when its act starts
+- The homepage's acts use the browser's own animations, so they stay small. On the feature pages GSAP runs scenes with several steps, Motion (`motion/mini`) answers input, and p5.js draws working models a visitor plays with through [sketch.ts](/projects/web/src/lib/motion/sketch.ts). Only acts and islands import them, so no page waits for them. A sketch always has text and real buttons beside it that say and do the same
+- A scene runs frames only while something on it moves. One that follows the scroll listens for it and stops with it, as [rack.ts](/projects/web/src/acts/rack.ts) does. Don't bring in GSAP's ScrollTrigger, which keeps a frame loop running for as long as the page is open. The docs' water also stands still while the reader is away ([page-rest.ts](/projects/web/src/lib/page-rest.ts))
+- Measure everything before writing anything. One measurement after a write lays the whole page out again
+- Pin with `position: sticky`. The room for a pinned scene comes from the stylesheet, under `html:not([data-still])`, a size query and `(scripting: enabled)`, so nothing shifts when its act starts
 - Animate only `transform` and `opacity` while scrolling
 - Heights in `svh` are divided by `--page-zoom` and capped (`--screen`), because wide screens zoom the page and crawlers render it in a window many thousand pixels tall. Measured boxes are divided by `zoomOf(element)`
 - Still mode: Respect `html[data-still]` instead of `@media (prefers-reduced-motion)`, because `html[data-still]` already accounts for reduced motion when no choice is saved and a media query would overrule a visitor's saved choice. Still stops everything that moves, while a fade that only changes opacity in place may stay

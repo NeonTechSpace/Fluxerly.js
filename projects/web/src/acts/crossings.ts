@@ -1,5 +1,6 @@
 // The conductor's train where the page is too narrow for the signal line beside its words: a stretch of line crosses the empty
 // space before each section, and the train rides over it as the reader scrolls by, one wagon longer every time
+import { lightest } from "../lib/art"
 import { firstGap, follow, noseLength, placeCar, wagonGap } from "../lib/motion/line"
 
 const scale = 0.8
@@ -120,7 +121,7 @@ export function mount(driver: HTMLElement) {
     })
     // Nothing of it is on the first screen, so nothing is measured or fetched before the reader sets off
     const setOff = () => {
-        for (const picture of train.querySelectorAll<HTMLImageElement>("img[data-src]")) picture.src ||= picture.dataset.src!
+        for (const picture of train.querySelectorAll<HTMLImageElement>("img[data-src]")) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
         measure()
         size.observe(night)
         window.addEventListener("scroll", wake, { passive: true, signal })

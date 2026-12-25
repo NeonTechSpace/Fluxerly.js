@@ -1,0 +1,23 @@
+---
+// A painted object as sharp as the screen shows it and no heavier: the smallest AVIF file that fits, or WebP where a browser has no
+// AVIF. Everything else given to it, such as a class, goes on the picture itself
+import type { HTMLAttributes } from "astro/types"
+import { iconAvifSet, iconAvifSrc, iconSrc, shownSizes, type IconName } from "../lib/art"
+
+interface Props extends Omit<HTMLAttributes<"img">, "name" | "src" | "srcset" | "sizes" | "width" | "height"> {
+    name: IconName
+    /** How wide it stands, in CSS pixels */
+    shown: number
+    /** How wide it stands on screens under 900 px, as a CSS length */
+    small?: string
+    alt?: string
+}
+
+// Attributes written twice count only the first time, so the defaults are not left beside what a page gives
+const { name, shown, small, alt = "", loading = "lazy", decoding = "async", ...rest } = Astro.props
+const width = shown > 80 ? 640 : 160
+// The smallest file is enough for one this small, so its source needs no choice. A page has many of them
+const only = shown <= 56
+---
+
+<picture><source type="image/avif" srcset={only ? iconAvifSrc(name, 160) : iconAvifSet(name, shown)} sizes={only ? undefined : shownSizes(shown, small)} /><img {...rest} {loading} {decoding} src={iconSrc(name, width)} alt={alt} width={width} height={width} /></picture>
