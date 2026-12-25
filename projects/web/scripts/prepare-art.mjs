@@ -155,7 +155,7 @@ const icons = [
 // The icons in the hero's sky, src/scene/companion-specs.ts
 const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
 // The icons no menu or card shows, only a section or a docs opening
-const largeIcons = new Set(["cooldown-hourglass", "sdk-package"])
+const largeIcons = new Set(["cooldown-hourglass", "data-database", "roles-tags", "sdk-package"])
 
 // The objects that stand largest: the ten that open the feature pages, NeonFlux and the parcel on the homepage, and the 404 page's plane
 const sharpIcons = new Set([
