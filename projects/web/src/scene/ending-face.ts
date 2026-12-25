@@ -5,7 +5,7 @@
 
 import { faceArt, lightest, type FacePartName } from "../lib/art"
 import { heroFaceMoving, onHeroFace } from "./face-turn"
-import { faceDustCount, faceShader, fillFaceDust } from "./face-shader"
+import { faceDustCount, faceShader, fillFaceDust, fillSwallow } from "./face-shader"
 
 export interface EndingFace {
     readonly canvas: HTMLCanvasElement
@@ -21,6 +21,10 @@ const wakeSeconds = 2.6
 // The parts the black hole and the glass under it are made of. The rest are the end of the page's own layers
 const partNames = ["far", "lens", "flow", "violet", "sheen", "glass"] as const satisfies readonly FacePartName[]
 const uniformOf: Record<(typeof partNames)[number], string> = { far: "uFar", lens: "uLens", flow: "uFlow", violet: "uViolet", sheen: "uSheen", glass: "uGlass" }
+
+// When in each round of the mouth's own charge its light nears the end of the strokes, in seconds, see ending-charge-run in
+// src/components/sections/FooterSeaFloor.astro. That is when a message has reached this conductor
+const mouthFull = 5.45
 
 const smooth = (from: number, to: number, x: number) => {
     const t = Math.min(1, Math.max(0, (x - from) / (to - from)))
@@ -56,11 +60,13 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
     const buffers: WebGLBuffer[] = []
     let uTime: WebGLUniformLocation | null = null
     let uWake: WebGLUniformLocation | null = null
-    let uDustPos: WebGLUniformLocation | null = null
+    let uDustPath: WebGLUniformLocation | null = null
     let uDustMeta: WebGLUniformLocation | null = null
-    const dustPos = new Float32Array(faceDustCount * 2)
+    let uSwallow: WebGLUniformLocation | null = null
+    const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
-    fillFaceDust(0, dustPos, dustMeta)
+    const swallow = new Float32Array(4)
+    fillFaceDust(0, -1, dustPath, dustMeta)
 
     // Its own clock runs only while it draws, so it carries on where it stopped rather than jumping
     let sceneTime = 0
@@ -85,14 +91,26 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         if (ready) draw()
     }
 
+    // The mouth beside it charges by the stylesheet, and the hole swallows what it took in. The animation ends whenever the page's
+    // end leaves the screen, and another takes its place
+    let mouth: Animation | undefined
+    const swallowAge = () => {
+        if (!mouth || mouth.playState === "idle") mouth = slot.parentElement?.querySelector(".charge")?.getAnimations()[0]
+        const round = mouth?.effect?.getComputedTiming()
+        return round?.progress == null ? -1 : (round.progress * Number(round.duration)) / 1000 - mouthFull
+    }
+
     const draw = () => {
         const wake = smooth(0, wakeSeconds, sceneTime)
         gl.viewport(0, 0, canvas.width, canvas.height)
         gl.uniform1f(uTime, sceneTime)
         gl.uniform1f(uWake, wake)
         if (wake > 0) {
-            fillFaceDust(sceneTime, dustPos, dustMeta)
-            gl.uniform2fv(uDustPos, dustPos)
+            const age = swallowAge()
+            fillSwallow(age, swallow)
+            gl.uniform4fv(uSwallow, swallow)
+            fillFaceDust(sceneTime, age, dustPath, dustMeta)
+            gl.uniform4fv(uDustPath, dustPath)
             gl.uniform4fv(uDustMeta, dustMeta)
         }
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -186,12 +204,13 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
 
             uTime = gl.getUniformLocation(program, "uTime")
             uWake = gl.getUniformLocation(program, "uWake")
-            uDustPos = gl.getUniformLocation(program, "uDustPos")
+            uDustPath = gl.getUniformLocation(program, "uDustPath")
             uDustMeta = gl.getUniformLocation(program, "uDustMeta")
+            uSwallow = gl.getUniformLocation(program, "uSwallow")
             gl.uniform1f(gl.getUniformLocation(program, "uGlow"), 0)
             gl.uniform2f(gl.getUniformLocation(program, "uView"), 0, 0)
             gl.uniform2f(gl.getUniformLocation(program, "uCharge"), 0, 0)
-            gl.uniform2fv(uDustPos, dustPos)
+            gl.uniform4fv(uDustPath, dustPath)
             gl.uniform4fv(uDustMeta, dustMeta)
 
             // As the hero's face takes them: the top row first, color already multiplied by its alpha and no color conversion

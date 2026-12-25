@@ -4,7 +4,7 @@
 
 import { faceArt, facePack, supportsAvif, type FacePartName } from "../lib/art"
 import type { FaceState } from "./face-life"
-import { faceDustCount, faceShader, fillFaceDust } from "./face-shader"
+import { faceDustCount, faceShader, fillFaceDust, fillSwallow, swallowCalm } from "./face-shader"
 import {
     bindTextureUnit,
     createGLContext,
@@ -14,7 +14,6 @@ import {
     detectSoftwareRenderer,
     uniform1f,
     uniform2f,
-    uniform2fv,
     uniform4fv,
     uploadBitmapTexture,
     type DecodedBitmap,
@@ -114,9 +113,13 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
     const eyeData = new Float32Array(8)
     const browData = new Float32Array(8)
     const cheekData = new Float32Array(8)
-    const dustPos = new Float32Array(faceDustCount * 2)
+    const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
-    fillFaceDust(0, dustPos, dustMeta)
+    const swallow = new Float32Array(4)
+    // When the last message reached the conductor, by the scene's clock. The hole swallows it once the mouth has taken its light
+    let messageAt = -1e9
+    let lastCharge = 0
+    fillFaceDust(0, -1, dustPath, dustMeta)
 
     let program: GLProgram | null = null
     let quad: GLMesh | null = null
@@ -221,7 +224,7 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
                 gl.disable(gl.BLEND)
                 gl.clearColor(0, 0, 0, 0)
                 uniform2f(gl, program, "uMistTurn", 1, 0)
-                uniform2fv(gl, program, "uDustPos", dustPos)
+                uniform4fv(gl, program, "uDustPath", dustPath)
                 uniform4fv(gl, program, "uDustMeta", dustMeta)
                 resize()
 
@@ -305,8 +308,13 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
             if (wake > 0) {
                 const mistAngle = time * mistSpeed
                 uniform2f(gl, program, "uMistTurn", Math.cos(mistAngle), Math.sin(mistAngle))
-                fillFaceDust(time, dustPos, dustMeta)
-                uniform2fv(gl, program, "uDustPos", dustPos)
+                // One on its way in finishes before the next, so a second press on Copy doesn't cut it off
+                if (chargeLevel > 0 && lastCharge === 0 && time - messageAt > swallowCalm) messageAt = time
+                lastCharge = chargeLevel
+                fillSwallow(time - messageAt, swallow)
+                uniform4fv(gl, program, "uSwallow", swallow)
+                fillFaceDust(time, time - messageAt, dustPath, dustMeta)
+                uniform4fv(gl, program, "uDustPath", dustPath)
                 uniform4fv(gl, program, "uDustMeta", dustMeta)
             }
             quad.draw()

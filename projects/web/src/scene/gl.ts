@@ -526,6 +526,36 @@ export function createDataTexture(
     }
 }
 
+/** Rows of number pairs that change from frame to frame. Reads between two numbers of a row blend them */
+export function createRowsTexture(gl: WebGL2RenderingContext, width: number, height: number): GLTexture & { update(data: Float32Array, rows: number): void } {
+    const texture = gl.createTexture()
+    if (!texture) throw new Error("WebGL rows texture allocation failed")
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG16F, width, height)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    let disposed = false
+    return {
+        texture,
+        width,
+        height,
+        update(data, rows) {
+            if (disposed || rows < 1) return
+            gl.bindTexture(gl.TEXTURE_2D, texture)
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, rows, gl.RG, gl.FLOAT, data)
+        },
+        dispose() {
+            if (disposed) return
+            disposed = true
+            gl.deleteTexture(texture)
+        },
+    }
+}
+
 export function createCanvasTexture(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement, options: TextureOptions = {}): GLCanvasTexture {
     const flipY = options.flipY ?? true
     const premultiplyAlpha = options.premultiplyAlpha ?? false
@@ -802,11 +832,6 @@ export function uniform3f(gl: WebGL2RenderingContext, program: GLProgram, name: 
 export function uniform4f(gl: WebGL2RenderingContext, program: GLProgram, name: string, x: number, y: number, z: number, w: number): void {
     const loc = program.uniform(name)
     if (loc !== null) gl.uniform4f(loc, x, y, z, w)
-}
-
-export function uniform2fv(gl: WebGL2RenderingContext, program: GLProgram, name: string, data: Float32Array): void {
-    const loc = program.uniform(name)
-    if (loc !== null) gl.uniform2fv(loc, data)
 }
 
 export function uniform4fv(gl: WebGL2RenderingContext, program: GLProgram, name: string, data: Float32Array): void {

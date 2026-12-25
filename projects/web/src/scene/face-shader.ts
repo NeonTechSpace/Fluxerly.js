@@ -1,12 +1,13 @@
-import { faceArt } from "../lib/art"
+import { faceArt } from "../lib/art.ts"
 
 // The conductor's face glass, drawn in the pixels of the 2048 canvas with its y going down, the way the PSD stacks it: far
 // space, the mist, the black hole's far arm and lens, its disk and teal arm, its near arm, the eyes, the brows, the waves, the
 // crescents and the light on the glass. Everything that isn't the painting is scaled by uWake, so at 0 this is the painting.
 //
-// The black hole is what the eye reads as gravity: what lies behind it streams inward and bends around it, its far side's light
-// arcs over the top of the void, clumps of hot matter wind around and into it, dust spirals down and goes out at the horizon
-// and the ring burns brightest on the side coming toward the viewer
+// Awake, the black hole is what the eye reads as gravity: the sky behind it bends around it, its disk turns with the side coming
+// toward the viewer brighter, the disk's far side shows as an arch over the void, matter winds in and is drawn out on its way, and a
+// thin ring of light lies on its edge. It is quiet until a message reaches the conductor. Then the message leaves the mouth, spirals
+// in and is gone, the disk flares, one ring of light goes out and all is calm again
 //
 // With HOLE_ONLY defined it draws the glass and its black hole alone, every other part as painted, for the conductor at the end of
 // the page, whose eyes, brows, crescents and waves move as layers of their own over it, see src/scene/ending-face.ts
@@ -15,20 +16,26 @@ const facePartRect = (name: keyof typeof faceArt.parts) => {
     return `vec4(${left}.0, ${top}.0, ${width}.0, ${height}.0)`
 }
 
-export const faceDustCount = 26
+// The specks falling in, and the lengths a swallowed message is drawn in, which come after them
+const dustCount = 10
+const streakCount = 9
+export const faceDustCount = dustCount + streakCount
 
 const tau = Math.PI * 2
 const holeX = 1050
 const holeY = 1466.5
 const horizon = 82
-const diskCenterX = 1062
-const diskCenterY = 1473
+// The hole's own unit of length. Its shadow is 2.6 of them wide and no matter circles closer than 3
+const unit = horizon / 2.6
+// The disk's plane, tilted as painted and seen nearly edge on: the cosine, sine and tangent of how far it leans away
 const diskTilt = 0.14
-const diskFlat = 0.33
+const diskFlat = 0.25
+const leanSin = Math.sqrt(1 - diskFlat * diskFlat)
+const leanTan = leanSin / diskFlat
 const diskCos = Math.cos(diskTilt)
 const diskSin = Math.sin(diskTilt)
-const invDiskCos = Math.cos(-diskTilt)
-const invDiskSin = Math.sin(-diskTilt)
+// The far side of the disk rises over the hole, pressed together there so it keeps clear of the mouth
+const archPress = 2.3
 
 const fract = (x: number) => x - Math.floor(x)
 const hash = (n: number) => fract(Math.sin(n * 12.9898) * 43758.5453)
@@ -37,47 +44,97 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
     return t * t * (3 - 2 * t)
 }
 
-const dustSpecs = Array.from({ length: faceDustCount }, (_, index) => {
-    const seed = hash(index + 1)
-    const speed = 0.05 + 0.055 * hash(index + 17)
-    const sizeScale = 0.75 + 0.5 * hash(index + 31)
-    const violet = hash(index + 5) >= 0.55
+const dustSpecs = Array.from({ length: dustCount }, (_, index) => {
+    const violet = hash(index + 5) >= 0.6
     return {
-        seed,
-        speed,
-        sizeScale,
-        r: violet ? 0.86 : 0.36,
-        g: violet ? 0.8 : 0.92,
+        seed: hash(index + 1),
+        speed: 0.07 + 0.05 * hash(index + 17),
+        size: 3.4 + 1.6 * hash(index + 31),
+        far: 8 + 3 * hash(index + 43),
+        r: violet ? 0.86 : 0.6,
+        g: violet ? 0.78 : 0.95,
         b: 1.0,
     }
 })
 
-// Precomputes the 26 spiraling dust specks once per frame on the CPU so the fragment shader runs no trig, hash or sqrt per speck
-export function fillFaceDust(time: number, pos: Float32Array, meta: Float32Array) {
-    for (let i = 0; i < faceDustCount; i++) {
+// Where the light of a point of the disk shows, by its distance from the hole in units and its angle, a quarter turn being the far
+// side. The bend of light past a mass after Beloborodov, whose reverse the fragment shader uses
+function placeOnDisk(distance: number, angle: number, out: Float32Array, at: number) {
+    const right = Math.cos(angle)
+    const away = Math.sin(angle)
+    const toViewer = -leanSin * away
+    const flat = Math.hypot(right, diskFlat * away)
+    const up = (diskFlat * away) / flat
+    const cosine = 1 - (1 - toViewer) * (1 - 1 / distance)
+    let from = (unit * distance * Math.sqrt(Math.max(0, 1 - cosine * cosine))) / Math.sqrt(1 - 1 / distance)
+    if (up > 0 && from > horizon) from = horizon + (from - horizon) / (1 + archPress * smoothstep(0, 0.6, up))
+    const x = (right / flat) * from
+    const y = -up * from
+    out[at] = holeX + diskCos * x + diskSin * y
+    out[at + 1] = holeY - diskSin * x + diskCos * y
+}
+
+// A message is swallowed: seconds after it reached the conductor, when it leaves the mouth, when it is gone and when all is calm again
+const streakFrom = 0.2
+const streakGone = 1.25
+export const swallowCalm = 3
+const mouthX = 1136
+const mouthY = 1296
+
+// How the hole answers it, by its age in seconds: how strongly the disk flares, how far the ring of light has gone out, in the hole's
+// units, how bright that ring is and how much the hole swells as it gulps. All zero before and after
+export function fillSwallow(age: number, out: Float32Array) {
+    const since = age - streakGone
+    const lit = since > -0.12 && age < swallowCalm
+    out[0] = lit ? smoothstep(-0.12, 0.05, since) * Math.exp(-Math.max(0, since) / 0.55) * smoothstep(swallowCalm, swallowCalm - 1, age) : 0
+    out[1] = 3 + 9 * (1 - (1 - Math.min(1, Math.max(0, since / 0.95))) ** 1.7)
+    out[2] = since > 0 ? smoothstep(0, 0.08, since) * smoothstep(0.95, 0.25, since) : 0
+    out[3] = lit ? 0.07 * smoothstep(-0.12, 0.08, since) * smoothstep(0.5, 0.08, since) : 0
+}
+
+// A message on its way in, from the mouth's end round the hole and into it, by how far it has come, 0 to 1
+function placeOnFall(along: number, out: Float32Array, at: number) {
+    placeOnDisk(8.6 - 7.2 * along, 0.9 + 9.8 * along ** 1.3, out, at)
+    const falling = smoothstep(0, 0.26, along)
+    out[at] = mouthX + (out[at]! - mouthX) * falling
+    out[at + 1] = mouthY + (out[at + 1]! - mouthY) * falling
+}
+
+// Everything that falls in, worked out once per frame on the CPU: where each speck is and was a moment before, which draws it out
+// as it speeds up. Its color, dimmed by its life, and its size, 0 when it isn't there
+export function fillFaceDust(time: number, swallowAge: number, path: Float32Array, meta: Float32Array) {
+    for (let i = 0; i < dustCount; i++) {
         const spec = dustSpecs[i]!
         const along = fract(time * spec.speed + spec.seed * 7)
-        const closing = along * along
-        const reach = 258 + (86 - 258) * closing
-        const angle = spec.seed * tau - closing * 7.4
-        const flatX = Math.cos(angle) * reach
-        const flatY = Math.sin(angle) * reach
-        const scaledY = flatY * diskFlat
-        // Matches GLSL turn(diskTilt) * vec2(flatX, scaledY) + diskCenter, where mat2 is column-major
-        const spotX = diskCos * flatX + diskSin * scaledY + diskCenterX
-        const spotY = -diskSin * flatX + diskCos * scaledY + diskCenterY
-        const behind = flatY <= 0 && Math.hypot(spotX - holeX, spotY - holeY) <= horizon
-        const life = smoothstep(0, 0.12, along) * smoothstep(1, 0.92, along)
-        const weight = behind ? 0 : life
-        const size = (3.6 + (1.8 - 3.6) * closing) * spec.sizeScale
-        const p = i * 2
-        pos[p] = spotX
-        pos[p + 1] = spotY
+        const closing = along ** 2.4
+        const before = Math.max(0, along - 0.022) ** 2.4
+        const angle = spec.seed * tau
+        placeOnDisk(spec.far + (2.9 - spec.far) * closing, angle + closing * 7, path, i * 4)
+        placeOnDisk(spec.far + (2.9 - spec.far) * before, angle + before * 7, path, i * 4 + 2)
+        const life = smoothstep(0, 0.15, along) * smoothstep(1, 0.95, along)
         const m = i * 4
-        meta[m] = spec.r * weight
-        meta[m + 1] = spec.g * weight
-        meta[m + 2] = spec.b * weight
-        meta[m + 3] = weight > 0 ? size : 0
+        meta[m] = spec.r * life
+        meta[m + 1] = spec.g * life
+        meta[m + 2] = spec.b * life
+        meta[m + 3] = spec.size * (1 - 0.35 * closing)
+    }
+    const head = (swallowAge - streakFrom) / (streakGone - streakFrom)
+    const drawnOut = 0.2
+    for (let i = 0; i < streakCount; i++) {
+        const m = (dustCount + i) * 4
+        const tail = i / streakCount
+        const near = head - drawnOut * tail
+        const far = head - (drawnOut * (i + 1)) / streakCount
+        // Hidden ones come last, so the shader stops at the first of them
+        meta[m + 3] = near > 0 && head - drawnOut < 1 ? 9 - 5 * tail : 0
+        if (!meta[m + 3]) continue
+        placeOnFall(Math.min(1, near), path, m)
+        placeOnFall(Math.min(1, Math.max(0, far)), path, m + 2)
+        // Warm at its head, cyan and thinner along its tail
+        const bright = (1 - tail) ** 1.3 * smoothstep(1, 0.9, near)
+        meta[m] = (1 - 0.6 * tail) * bright
+        meta[m + 1] = (0.82 + 0.1 * tail) * bright
+        meta[m + 2] = (0.36 + 0.64 * tail) * bright
     }
 }
 
@@ -102,9 +159,11 @@ export const faceShader = {
         uniform float uBlink;
         uniform vec2 uMistTurn;
         #endif
-        uniform vec2 uDustPos[${faceDustCount}];
-        // rgb: speck color multiplied by life and visibility, w: speck radius (0 when hidden)
+        // What falls in, from where it is to where it was a moment before, then its color times its life and its radius (0 when hidden)
+        uniform vec4 uDustPath[${faceDustCount}];
         uniform vec4 uDustMeta[${faceDustCount}];
+        // A swallowed message: the disk's flare, how far its ring of light has gone out, that ring's brightness and the hole's swelling
+        uniform vec4 uSwallow;
         varying vec2 vUv;
 
         const vec4 glassBox = ${facePartRect("glass")};
@@ -117,12 +176,13 @@ export const faceShader = {
         const vec4 crescentsBox = ${facePartRect("crescents")};
         const vec4 sheenBox = ${facePartRect("sheen")};
 
-        // The void, from the PSD: its center and radius. The disk's center and its plane, tilted as painted and seen nearly edge on
-        const vec2 hole = vec2(1050.0, 1466.5);
-        const float horizon = 82.0;
-        const vec2 diskCenter = vec2(1062.0, 1473.0);
-        const float diskFlat = 0.33;
-        const mat2 diskInvTurn = mat2(${invDiskCos.toFixed(8)}, ${(-invDiskSin).toFixed(8)}, ${invDiskSin.toFixed(8)}, ${invDiskCos.toFixed(8)});
+        // The void, from the PSD: its center and radius. The disk's plane, tilted as painted and seen nearly edge on
+        const vec2 hole = vec2(${holeX.toFixed(1)}, ${holeY.toFixed(1)});
+        const float horizon = ${horizon.toFixed(1)};
+        const float unit = ${unit.toFixed(4)};
+        const float diskFlat = ${diskFlat};
+        const float leanTan = ${leanTan.toFixed(6)};
+        const mat2 diskUpright = mat2(${diskCos.toFixed(8)}, ${diskSin.toFixed(8)}, ${(-diskSin).toFixed(8)}, ${diskCos.toFixed(8)});
         // Where the face's parts hinge: each eye's middle, each brow's, each crescent's. Between the strokes of the waves
         const vec2 eyeCenter0 = vec2(761.5, 1080.5);
         const vec2 eyeCenter1 = vec2(1268.5, 1056.5);
@@ -140,6 +200,7 @@ export const faceShader = {
 
         const vec3 cyan = vec3(0.36, 0.92, 1.0);
         const vec3 violet = vec3(0.62, 0.42, 1.0);
+        const vec3 gold = vec3(1.0, 0.84, 0.52);
         const float tau = 6.28318530718;
 
         float hash(float n) {
@@ -169,14 +230,6 @@ export const faceShader = {
 
         vec4 over(vec4 under, vec4 top) {
             return top + under * (1.0 - top.a);
-        }
-
-        // Clumps of matter on a spiral: around the angle and in along the log of the radius. They only ever move on, angle and
-        // radius falling with time, which on the near side of this disk is left to right
-        float clumps(float angle, float logRadius, float speed) {
-            float big = 0.5 + 0.5 * sin(3.0 * angle + 7.0 * logRadius + uTime * speed + 1.6 * sin(2.0 * angle + 4.0 * logRadius + uTime * 0.37));
-            float fine = 0.5 + 0.5 * sin(8.0 * angle + 17.0 * logRadius + uTime * speed * 1.7 + 2.1);
-            return big * big * (0.45 + 0.55 * fine);
         }
 
         void main() {
@@ -212,8 +265,8 @@ export const faceShader = {
                 float wind = 0.95 * pull;
                 vec2 farA = hole + turn((cycleA - 0.5) * wind) * (fromHole + fall * (cycleA - 0.5));
                 vec2 farB = hole + turn((cycleB - 0.5) * wind) * (fromHole + fall * (cycleB - 0.5));
-                // A still bend on top of that, as light passing a mass: the sky beside the horizon comes from further out
-                bend = outward * pull * 2600.0 / max(radius, horizon);
+                // And its light bends round the mass, which draws the stars beside the hole out into arcs
+                bend = -outward * pull * 7000.0 / max(radius, horizon);
                 far = mix(part(uFar, farBox, farB + bend + window, -0.25), part(uFar, farBox, farA + bend + window, -0.25), weightA);
             } else {
                 far = part(uFar, farBox, p + window, -0.25);
@@ -240,100 +293,109 @@ export const faceShader = {
             }
             #endif
 
-            // Black hole disk, lens, arms, ring and dust sit strictly below p.y = 1336; skip ~63% of visor pixels above it
+            // The black hole and all its light lie below this line, so most of the glass skips it
             if (p.y > 1310.0) {
-                float holeAngle = atan(fromHole.y, fromHole.x);
+                // Upright with the disk's plane, and swelling a little as it swallows
+                vec2 level = diskUpright * fromHole;
+                float from = radius / (1.0 + uSwallow.w * wake);
 
-                // The disk's plane: flat coordinates around its center
-                vec2 flat2 = diskInvTurn * (p - diskCenter);
-                flat2.y /= diskFlat;
-                float diskRadius = length(flat2);
-                float diskAngle = atan(flat2.y, flat2.x);
-                float diskLog = log(max(diskRadius, 8.0));
-                float hotFlow = clumps(diskAngle, diskLog, 2.6);
-                float side = 0.5 + 0.5 * cos(diskAngle - 3.4);
-                vec3 hotColor = mix(violet, cyan, side);
-
-                // The far side of the disk, behind the void. It passes round from the near side and lights up as it comes
-                float farSide = smoothstep(14.0, -30.0, flat2.y);
-                float annulus = smoothstep(104.0, 126.0, diskRadius) * smoothstep(232.0, 168.0, diskRadius);
-                color.rgb += hotColor * farSide * annulus * (0.14 + 0.85 * hotFlow) * wake;
-
-                // And its light bent up and over the top of the void, the sign of a black hole. A hair off the ring, thickest on top
-                float over_top = smoothstep(0.35, -0.75, outward.y);
-                float arc = smoothstep(11.0 + 5.0 * over_top, 0.0, abs(radius - (horizon + 9.0 + 7.0 * over_top + 1.6 * sin(holeAngle * 7.0 + t * 1.2))));
-                float arcFlow = 0.42 + 0.58 * clumps(holeAngle, 0.0, 2.8);
-                color.rgb += mix(violet, cyan, 0.5 - 0.5 * outward.x) * arc * over_top * arcFlow * 0.95 * wake;
-
-                // The far arm and the lens as painted
+                // Awake, light in motion takes the place of the painted lens and disk, and the painted arms run into it
+                float painted = 1.0 - wake;
                 vec2 tailAt = p;
                 float tailRight = smoothstep(150.0, 400.0, fromHole.x);
                 tailAt.y += tailRight * (6.0 * sin(fromHole.x * 0.021 + t * 1.5) + 2.4 * sin(fromHole.x * 0.05 + t * 2.4)) * wake;
                 bool inTailBox = inBox(holeBox, tailAt);
-                if (inTailBox) {
-                    color = over(color, part(uLens, holeBox, tailAt, -0.25));
+                if (inTailBox && painted > 0.0) {
+                    color = over(color, part(uLens, holeBox, tailAt, -0.25) * painted);
                 }
 
-                // Inside the horizon: the last light winds down into the middle and never comes out
-                if (radius < horizon) {
-                    color.rgb *= mix(1.0, 0.42, smoothstep(horizon - 1.0, horizon - 9.0, radius) * wake);
-                    float depth = smoothstep(horizon - 2.0, horizon - 22.0, radius) * smoothstep(6.0, 34.0, radius);
-                    float veil = clumps(holeAngle, log(max(radius, 4.0)) * 1.3, 0.95);
-                    color.rgb += mix(vec3(0.1, 0.34, 0.72), vec3(0.34, 0.2, 0.74), side) * veil * depth * 0.3 * wake;
-                    color.rgb *= 1.0 - 0.75 * smoothstep(46.0, 8.0, radius) * wake;
-                }
+                // Nothing comes back from inside
+                color.rgb *= 1.0 - smoothstep(horizon + 2.0, horizon - 5.0, from) * wake;
 
-                // The ring: a hairline that burns, brightest on the side coming toward the viewer, with a bright knot that goes round
-                float ring = smoothstep(7.5, 0.5, abs(radius - (horizon + 1.5)));
-                if (ring > 0.001) {
-                    float approaching = 0.32 + 0.68 * smoothstep(0.6, -0.8, outward.x);
-                    float knot = pow(0.5 + 0.5 * cos(holeAngle + t * 1.9), 10.0) + 0.6 * pow(0.5 + 0.5 * cos(holeAngle * 2.0 - t * 1.1 + 1.0), 14.0);
-                    color.rgb += mix(vec3(0.5, 0.42, 1.0), vec3(0.82, 1.0, 1.0), approaching) * ring * (0.08 + approaching * 0.24 + knot * 0.6) * wake;
-                }
-                // A soft breath of light around it
-                color.rgb += cyan * smoothstep(horizon + 46.0, horizon + 3.0, radius) * step(horizon, radius) * (0.045 + 0.03 * sin(t * 0.9)) * wake;
-
-                // The disk and the teal arm, whose free end ripples as it comes. Hot matter runs through what is painted
+                // The teal arm, whose free end ripples as it comes, its light running in long soft swells toward the hole
                 vec2 flowAt = p;
                 float tailLeft = smoothstep(120.0, 400.0, -fromHole.x);
                 flowAt.y += tailLeft * (9.0 * sin(fromHole.x * 0.017 + t * 1.25) + 3.2 * sin(fromHole.x * 0.043 + t * 2.1)) * wake;
                 if (inBox(holeBox, flowAt)) {
-                    vec4 flow = part(uFlow, holeBox, flowAt, -0.25);
-                    // Round the hole it winds with the disk. Out on the arm it runs along the arm toward the hole, in long soft swells
+                    vec4 flow = part(uFlow, holeBox, flowAt, -0.25) * (1.0 - wake * max(smoothstep(245.0, 190.0, length(vec2(level.x, level.y * 3.0))), smoothstep(118.0, 88.0, radius)));
                     float armFlow = 0.5 + 0.5 * sin(fromHole.x * 0.021 - t * 2.1 + 1.8 * sin(fromHole.y * 0.024 + t * 0.47));
-                    float through = mix(hotFlow, armFlow * armFlow, tailLeft);
-                    flow.rgb *= 1.0 + (0.72 * through - 0.2) * wake;
-                    flow.rgb += flow.a * vec3(0.5, 0.9, 1.0) * pow(through, 3.0) * 0.32 * wake;
+                    flow.rgb *= 1.0 + (0.6 * armFlow * armFlow - 0.26) * wake;
+                    flow.rgb += flow.a * vec3(0.5, 0.9, 1.0) * pow(armFlow, 6.0) * 0.32 * wake;
                     color = over(color, flow);
                 }
 
-                // The near side of the disk, coming round from behind the void and crossing in front of its lower part
-                float nearSide = smoothstep(-14.0, 30.0, flat2.y);
-                float nearBand = smoothstep(90.0, 108.0, diskRadius) * smoothstep(214.0, 150.0, diskRadius);
-                color.rgb += hotColor * nearSide * nearBand * hotFlow * hotFlow * 0.8 * wake;
-
-                // The near violet arm, its light running in toward the hole
+                // The violet arm on the other side
                 if (inTailBox) {
-                    vec4 near = part(uViolet, holeBox, tailAt, -0.25);
+                    vec4 near = part(uViolet, holeBox, tailAt, -0.25) * (1.0 - wake * smoothstep(205.0, 145.0, radius));
                     float violetFlow = 0.5 + 0.5 * sin(fromHole.x * 0.034 + t * 3.1 + 2.0 * sin(fromHole.y * 0.05 + t * 0.6));
-                    near.rgb *= 1.0 + (0.42 * violetFlow - 0.12) * wake;
+                    near.rgb *= 1.0 + (0.42 * violetFlow - 0.2) * wake;
                     near.rgb += near.a * vec3(0.8, 0.66, 1.0) * pow(violetFlow, 4.0) * 0.2 * wake;
                     color = over(color, near);
                 }
 
-                // Dust spiraling down, each speck faster as it nears the horizon. It goes out there, or passes behind the void
-                if (wake > 0.0 && abs(flat2.x) < 290.0 && abs(flat2.y) < 290.0) {
-                    vec3 dust = vec3(0.0);
-                    for (int i = 0; i < ${faceDustCount}; i++) {
-                        vec4 meta = uDustMeta[i];
-                        if (meta.w <= 0.0) continue;
-                        vec2 delta = p - uDustPos[i];
-                        float dist2 = dot(delta, delta);
-                        if (dist2 < meta.w * meta.w) {
-                            dust += meta.rgb * smoothstep(meta.w, meta.w * 0.2, sqrt(dist2));
-                        }
+                float nearby = 1.0 - length(level / vec2(400.0, 140.0));
+                if (wake > 0.0 && nearby > 0.0) {
+                    // Where on the disk the light at this pixel comes from: its distance from the hole in units and its direction. The far
+                    // side's light is bent up and over the hole, after Beloborodov, and pressed together there to stay clear of the mouth
+                    float up = -level.y / max(radius, 1.0);
+                    float above = smoothstep(0.0, 0.6, up);
+                    float under = max(-up, 0.0);
+                    float light = (from + max(from - horizon, 0.0) * ${archPress} * above) / unit;
+                    float lean = leanTan * up;
+                    float across = 1.0 / sqrt(1.0 + lean * lean);
+                    float behind = lean * across;
+                    float bent = 0.5 * (1.0 + behind) / max(1.0 - behind, 0.001);
+                    float orbit = sqrt(bent * bent + light * light / (across * across)) - bent;
+                    vec2 facing = vec2(across * level.x / max(radius, 1.0), across * up / diskFlat);
+                    float angle = atan(facing.y, facing.x);
+
+                    // The side coming toward the viewer burns brighter, as on every disk that turns
+                    float toward = 0.5 - 0.5 * facing.x;
+                    float beam = 0.42 + 0.95 * toward * toward;
+
+                    // Two arms of matter winding in, grooves between its lanes, and one hot clump on its way round with a tail behind it
+                    float wound = angle - 2.6 * log(max(orbit, 1.0)) - t * 1.5;
+                    float arms = 0.5 + 0.5 * sin(2.0 * wound);
+                    float lanes = 0.5 + 0.5 * sin(orbit * 5.2 + 0.8 * sin(3.0 * wound));
+                    float lap = fract((angle - t * 1.9) / tau);
+                    float clump = lap * lap * lap * lap * lap * lap * smoothstep(1.0, 0.86, lap) * smoothstep(1.3, 0.2, abs(orbit - 3.9));
+                    float body = smoothstep(2.75, 3.25, orbit) * smoothstep(8.4, 3.2, orbit);
+                    float disk = body * (0.34 + 0.5 * arms * arms + 0.24 * lanes) * beam + clump * (0.35 + 0.75 * toward);
+                    disk *= 1.0 + 0.7 * uSwallow.x;
+                    float heat = smoothstep(4.6, 3.0, orbit);
+                    vec3 tone = mix(violet, cyan, smoothstep(0.2, 0.75, toward));
+                    tone = mix(tone, mix(vec3(0.86, 0.95, 1.0), gold, 0.45 + 0.55 * uSwallow.x), heat * (0.55 + 0.45 * uSwallow.x));
+                    vec3 shine = tone * disk * (1.3 + 0.8 * under);
+
+                    // The ring of light the message leaves goes out over the disk's plane, and over the hole as the disk's light does
+                    if (uSwallow.z > 0.0) {
+                        float wave = (orbit - uSwallow.y) / 0.75;
+                        shine += vec3(0.66, 0.92, 1.0) * exp(-wave * wave) * uSwallow.z * 0.8;
                     }
-                    color.rgb += dust * 1.35 * wake;
+
+                    // The photon ring: light that went round the hole before it left
+                    float ring = smoothstep(9.0, 0.0, abs(from - horizon - 4.0));
+                    shine += mix(vec3(0.66, 0.56, 1.0), vec3(0.86, 1.0, 1.0), toward) * ring * (0.2 + 0.6 * toward + 0.08 * under + 0.35 * uSwallow.x);
+                    // A soft breath of light around it all
+                    shine += mix(violet, cyan, toward) * exp(-max(from - horizon, 0.0) / 30.0) * smoothstep(0.0, 0.25, nearby) * step(horizon, from) * (0.13 + 0.03 * sin(t * 0.9) + 0.2 * uSwallow.x);
+
+                    // What falls in: specks drawn out as they speed up, and a swallowed message
+                    vec3 falling = vec3(0.0);
+                    for (int i = 0; i < ${faceDustCount}; i++) {
+                        vec4 speck = uDustMeta[i];
+                        if (speck.w <= 0.0) break;
+                        vec4 path = uDustPath[i];
+                        vec2 back = path.zw - path.xy;
+                        vec2 apart = p - path.xy;
+                        float along = clamp(dot(apart, back) / max(dot(back, back), 0.01), 0.0, 1.0);
+                        apart -= back * along;
+                        float dist2 = dot(apart, apart);
+                        if (dist2 < speck.w * speck.w) falling = max(falling, speck.rgb * smoothstep(speck.w, speck.w * 0.2, sqrt(dist2)) * (i < ${dustCount} ? 1.0 - 0.8 * along : 1.0));
+                    }
+                    shine += falling * 1.1 * max(step(up, 0.0), smoothstep(horizon - 4.0, horizon + 2.0, from));
+
+                    // The disk's near side hides what it crosses
+                    color.rgb = color.rgb * (1.0 - 0.85 * wake * min(1.0, 1.3 * disk)) + shine * wake;
                 }
             }
 
