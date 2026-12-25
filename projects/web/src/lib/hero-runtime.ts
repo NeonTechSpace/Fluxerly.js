@@ -82,10 +82,10 @@ export function startHero(hero: HTMLElement) {
         unsubscribeWake()
         window.removeEventListener("scroll", onScrollWake)
     }
-    void nextFrame().then(() => {
-        if (booted) return
-        const sceneMod = preloadScene(getExperience())
-        void Promise.all([mascotHere, firstPicture(), sceneMod.catch(() => {})]).then(boot)
+    // The code starts on its way at once, behind everything the first picture needs. Only putting it to work waits for that picture
+    const sceneMod = preloadScene(getExperience())
+    void Promise.all([mascotHere, firstPicture(), sceneMod.catch(() => {})]).then(() => {
+        if (!booted) boot()
     })
 }
 

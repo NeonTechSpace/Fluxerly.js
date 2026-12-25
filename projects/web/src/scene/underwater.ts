@@ -14,14 +14,15 @@ import {
     setBlendMode,
     uniform1f,
     uniform2f,
-    uniform4f,
+    uniform4fv,
     uniformMat4,
     type GLMesh,
     type GLProgram,
     type GLRenderTarget,
 } from "./gl"
 import { createHeroUiTwin, uiTwinShader } from "./hero-ui-twin"
-import { underwaterFrame, UW_K_ARCH, UW_PITCH_TILT, type HeroLayout } from "./layout"
+import { underwaterFrame, UW_K_ARCH, UW_NEARER, UW_PITCH_TILT, type HeroLayout } from "./layout"
+import { ringGlsl, rippleRows, rippleSpan, rippleTexels } from "./ripples.ts"
 import { dither } from "./shaders"
 
 // Precomputes dimensionless domain-warped liquid-glass wave constants for submergeShader's 3D ocean ceiling.
@@ -76,12 +77,17 @@ export const submergeShader = {
         uniform float uRimPx1;
         uniform float uKArch;
         uniform float uPitchTilt;
-        // The waves on the surface overhead: how far the front of a message's wave has run and its strength, then the same for a press
-        uniform vec4 uRing;
-        // The pressed place, in hero pixels
-        uniform vec2 uTouchAt;
+        // The waves on the water, the same ones waterShader draws from above, see there
+        uniform sampler2D tRipples;
+        uniform vec4 uRipples[${rippleRows}];
+        uniform vec4 uRippleSizes[${rippleRows}];
+        uniform float uRippleCount;
+        uniform float uFocal;
+        // How far a message's wave has run along the waterline, in pixels, and how bright it still is
+        uniform vec2 uRun;
 
         ${dither}
+        ${ringGlsl}
 
         const float keyX = 0.62;
         const vec3 cyan = vec3(0.275, 0.89, 0.937);
@@ -163,17 +169,6 @@ export const submergeShader = {
             shadingSlope = swellSlope + midSlope + capSlope;
             // Water (n = 1.333) bulging convexly into air (crest, d2h < 0) is a converging plano-convex optical lens
             focusCurv = -curvAcc;
-        }
-
-        // A wave running out over the surface overhead as rings, as waterShader has it from above. In xy which way and how steeply it tips
-        // the surface, in z how high it stands
-        vec3 ceilingWave(vec2 from, float front, float strength, float footprint) {
-            float away = max(length(from), 1e-4);
-            float behind = (front - away) / max(0.75 + front * 0.07, footprint * 2.4);
-            if (strength <= 0.0 || behind < -0.8 || behind > 5.5) return vec3(0.0);
-            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.55) * strength;
-            float turn = 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0));
-            return vec3(from / away * sin(turn), cos(turn)) * envelope;
         }
 
         // Full-bleed optical refraction lookup with subtle underwater spectral chromatic dispersion (n_B > n_R)
@@ -331,21 +326,32 @@ export const submergeShader = {
                     activeCurv = focusCurv * (waveSlopeScale.y * optLocal);
                 }
 
-                // The waves overhead: a message's starts right above the conductor's bow tie, a press's where the surface was pressed.
-                // They tip the surface, so everything seen through it is carried along
+                // The waves on the water as they look from below. A place overhead is first found on the water waterShader draws, so a wave
+                // keeps its place on the screen from side to side as the view sinks through the surface, and lies as far over the horizon
+                // as it lay under it. They tip the surface, so everything seen through it is carried along
                 vec3 wave = vec3(0.0);
-                if (uRing.y + uRing.w > 0.0 && optLocal > 0.001) {
-                    float footprint = length(dPdY);
+                if (uRippleCount > 0.0 && optLocal > 0.001) {
                     float sXRing = mix(1.0, uInvScaleXBot1, snellT);
-                    float ringDxPx = ((uConductorX - 0.5) * uSize.x - uShiftX) * sXRing;
-                    float ringDxNorm = ringDxPx / max(uSize.x * 0.5, 1.0);
+                    float ringDxNorm = ((uConductorX - 0.5) * uSize.x - uShiftX) * sXRing / max(uSize.x * 0.5, 1.0);
                     float ringRim = (uRimPx1 + uKArch * uLandHorY * ringDxNorm * ringDxNorm) * snellT;
                     float invARing = depthFrac / (max(6.0, ringRim + uLandHorY * 0.010 * snellT) + aFloor);
-                    vec2 message = vec2(ringDxPx * invARing + shiftW, -fWater1 * invARing) * wScale1;
-                    float invATouch = depthFrac / (max(1.0, uHorScreenY - uTouchAt.y - uHeroTop) + aFloor);
-                    vec2 press = vec2((uTouchAt.x - uSize.x * 0.5) * invATouch + shiftW, -fWater1 * invATouch) * wScale1;
-                    wave = ceilingWave(pWater - message, uRing.x, uRing.y, footprint) + ceilingWave(pWater - press, uRing.z, uRing.w, footprint);
-                    wave *= smoothstep(0.008, 0.055, ceilShare) * optLocal;
+                    float nearer = pow(invA / invARing, ${UW_NEARER.toFixed(2)});
+                    vec2 onWater = vec2(dxPx / sXRing, -uFocal) * nearer + vec2(uShiftX, 0.0);
+                    float footprint = max(1.0 / sXRing, ${UW_NEARER.toFixed(2)} * uFocal * invA / depthFrac * 0.3) * nearer;
+                    for (int i = 0; i < ${rippleRows}; i++) {
+                        if (float(i) >= uRippleCount) break;
+                        vec4 ripple = uRipples[i];
+                        vec2 from = fromCenter(onWater, ripple.xy, uShiftX, uRippleSizes[i].z);
+                        float away = max(length(from), 0.001);
+                        float at = away * ripple.z;
+                        if (at >= ripple.w) continue;
+                        float fine = min(1.0, (ripple.w - at) * 28.0);
+                        fine *= 1.0 - smoothstep(${(0.5 / rippleSpan).toFixed(5)}, ${(1.5 / rippleSpan).toFixed(5)}, footprint * ripple.z);
+                        vec2 row = textureLod(tRipples, vec2((at * ${(rippleTexels - 1).toFixed(1)} + 0.5) / ${rippleTexels.toFixed(1)}, (float(i) + 0.5) / ${rippleRows.toFixed(1)}), 0.0).rg;
+                        wave += vec3(from / away * row.y, row.x) * uRippleSizes[i].x * fine;
+                    }
+                    // What wells up first stays within what the surface can bend, and a low ring late on its way shows as long as from above
+                    wave *= 1.9 / (0.13 + length(wave) * 1.5) * smoothstep(0.0, 0.03, ceilShare) * optLocal;
                     refractSlope += wave.xy * 1.25;
                     activeSlope += wave.xy * 0.7;
                     activeCurv += wave.z * 0.9;
@@ -491,8 +497,8 @@ export const submergeShader = {
                 // Their crests gather the light from above, their troughs let less of it down
                 float waveSoft = mix(1.0, 0.6, heroCore);
                 float waveCrest = max(wave.z, 0.0);
-                color *= 1.0 - 0.34 * max(-wave.z, 0.0) * waveSoft;
-                color += mix(vec3(0.42, 0.91, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.6) * waveCrest * waveCrest * 0.42 * waveSoft;
+                color *= 1.0 - 0.26 * max(-wave.z, 0.0) * waveSoft;
+                color += mix(vec3(0.42, 0.91, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.6) * pow(waveCrest, 1.3) * 0.62 * waveSoft;
 
                 // Continuous horizon fog dissolves the far receding rim cleanly into horizonMist (tighter while emerging)
                 float distFog = 1.0 - exp(-max(tHit - 5.2, 0.0) * 0.052);
@@ -524,10 +530,14 @@ export const submergeShader = {
             uwColor += horGlowCol * softHorGlow * (0.40 + 0.60 * spread) * breathe * rimMist;
 
             // A message's wave also runs along the waterline to both sides, and its light sinks a little way into the deep
-            if (uRing.y > 0.0) {
-                float along = (abs(pixel.x - uConductorX * uSize.x) - uRing.x * uSize.x * 0.045) / (uSize.x * (0.03 + uRing.x * 0.003));
+            if (uRun.y > 0.0) {
+                // It starts where the conductor stands in this view, which draws together with the hero
+                float drawn = mix(1.0, uInvScaleXBot1, snellT);
+                float center = ((uConductorX - 0.5) * uSize.x - uShiftX) * drawn + 0.5 * uSize.x;
+                float run = uRun.x * drawn;
+                float along = (abs(pixel.x - center) - run) / (uSize.x * 0.03 + run * 0.12);
                 float sunk = exp(-distToHor / max(9.0, uSize.y * 0.012)) * 0.34 + exp(-distToHor / max(40.0, uSize.y * 0.07)) * 0.16;
-                uwColor += horGlowCol * exp(-along * along) * sunk * uRing.y * rimMist;
+                uwColor += horGlowCol * exp(-along * along) * sunk * uRun.y * rimMist;
             }
 
             // Keep underwater light shafts and marine motes strictly inside the water/underwater region (zero bleed into dry sky)
@@ -585,8 +595,16 @@ export interface UnderwaterPose {
     readonly heroTop: number
     readonly drownedBand: number
     readonly gliding: boolean
-    readonly touchX: number
-    readonly touchY: number
+}
+
+/** The waves on the water as waterShader draws them from above, so both show the same ones, and a message's light on the waterline */
+export interface Waves {
+    readonly rows: WebGLTexture
+    readonly count: number
+    readonly places: Float32Array
+    readonly sizes: Float32Array
+    readonly focal: number
+    readonly run: Float32Array
 }
 
 export type RefractionSceneDrawer = (
@@ -625,7 +643,7 @@ export interface Underwater {
         layout: HeroLayout,
         pixelRatio: number,
         useSubmergeSky: boolean,
-        ring: Float32Array,
+        waves: Waves,
         quad: GLMesh,
     ): void
     dispose(): void
@@ -740,9 +758,7 @@ export async function createUnderwater(
         rimPx1: number,
         layout: HeroLayout,
         pixelRatio: number,
-        ring: Float32Array | null,
-        touchX = 0,
-        touchY = 0,
+        waves: Waves | null,
     ) => {
         gl.useProgram(submergeProgram.program)
         setBlendMode(gl, "straight")
@@ -765,9 +781,14 @@ export async function createUnderwater(
         uniform1f(gl, submergeProgram, "uRimPx1", rimPx1)
         uniform1f(gl, submergeProgram, "uKArch", UW_K_ARCH)
         uniform1f(gl, submergeProgram, "uPitchTilt", UW_PITCH_TILT)
-        if (ring) uniform4f(gl, submergeProgram, "uRing", ring[0]!, ring[1]!, ring[2]!, ring[3]!)
-        else uniform4f(gl, submergeProgram, "uRing", 0, 0, 0, 0)
-        uniform2f(gl, submergeProgram, "uTouchAt", touchX, touchY)
+        uniform1f(gl, submergeProgram, "uRippleCount", waves?.count ?? 0)
+        uniform2f(gl, submergeProgram, "uRun", waves?.run[0] ?? 0, waves?.run[1] ?? 0)
+        if (waves?.count) {
+            bindTextureUnit(gl, submergeProgram, "tRipples", 1, waves.rows)
+            uniform4fv(gl, submergeProgram, "uRipples[0]", waves.places)
+            uniform4fv(gl, submergeProgram, "uRippleSizes[0]", waves.sizes)
+            uniform1f(gl, submergeProgram, "uFocal", waves.focal)
+        }
     }
 
     return {
@@ -949,7 +970,7 @@ export async function createUnderwater(
             uiTwin.y = restHeight + layout.horizon - heroUiTwinHeight / 2
             uiTwin.z = -focal
         },
-        drawSubmerge(pose, layout, pixelRatio, useSubmergeSky, ring, drawQuad) {
+        drawSubmerge(pose, layout, pixelRatio, useSubmergeSky, waves, drawQuad) {
             if (disposed) return
             if (!cachedFrame || Math.abs(pose.drownedBand - cachedFrameBand) > 0.5) {
                 cachedFrameBand = pose.drownedBand
@@ -969,9 +990,7 @@ export async function createUnderwater(
                 frame.rimPx1,
                 layout,
                 pixelRatio,
-                ring,
-                pose.touchX,
-                pose.touchY,
+                waves,
             )
             drawQuad.draw()
         },

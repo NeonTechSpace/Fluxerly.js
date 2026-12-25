@@ -471,6 +471,8 @@ export async function optimizeHomeBuild(distDir) {
             .filter((href) => !existingPreloads.has(href))
             .map((href) => `<link rel="modulepreload" fetchpriority="low" href="${href}">`),
     ].join("")
+    // The hero's script stands after its markup, so it can start there and then instead of after the whole page has arrived
+    if (heroChunk) html = html.replace(`<script type="module" src="/_astro/${heroChunk}">`, `<script type="module" async src="/_astro/${heroChunk}">`)
     if (modulePreloadTags) {
         html = html.replace("</head>", `${modulePreloadTags}</head>`)
     }

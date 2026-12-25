@@ -1,6 +1,8 @@
 // GLSL for the hero scene. Colors are written as sRGB values, the same numbers as the CSS,
 // and the shaders skip color space conversion so the live sky matches the still one.
 
+import { ringGlsl, rippleRows, rippleSpan, rippleTexels } from "./ripples.ts"
+
 export const dither = /* glsl */ `
     float hash12(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -650,12 +652,28 @@ export const waterShader = {
         uniform float uDip;
         // Continuous optical surface-break factor (0 -> 1) so ripples dissolve the mirror smoothly into liquid light
         uniform float uSubmerge;
-        // The wave a message sends out from under the conductor, and the one a press on the water starts: its center on the
-        // water, how far its front has run in world units, and its strength
-        uniform vec4 uRing;
-        uniform vec4 uTouch;
-        // Where the viewer stands over the water, sideways
-        uniform float uEyeX;
+        #ifdef WAVES
+        // The waves on the water, see ripples.ts: a row of heights and slopes for each. Where its center is on the water, how its row is
+        // scaled to the water and how much of the row moves, then how high a height of 1 is as a share of the viewer's height, and how
+        // steep a slope of 1 is, how flat its ring looks and how brightly its crest still glows from the start
+        uniform sampler2D tRipples;
+        uniform vec4 uRipples[${rippleRows}];
+        uniform vec4 uRippleSizes[${rippleRows}];
+        uniform float uRippleCount;
+        // How high the water stands at most, as a share of the viewer's height
+        uniform float uRippleTop;
+        // And how deep it lies at most
+        uniform float uRippleLow;
+        // Into how many steps the line of sight is cut to find it
+        uniform float uRippleSteps;
+        // Where the viewer stands over the water, sideways and up
+        uniform vec2 uEye;
+        // Where a place in the scene shows in the mirror image, and the highest row that image holds
+        uniform mat4 mirrorMatrix;
+        uniform float uMirrorEnd;
+        // Where a message went into the water: the place, how wide its light is and how bright
+        uniform vec4 uSplash;
+        #endif
         varying vec4 vUv;
         varying vec3 vWorld;
 
@@ -693,59 +711,81 @@ export const waterShader = {
             return slope;
         }
 
-        // How far apart the rings of a wave stand: wider the further it has run, never finer than the pixels can hold
-        float ringWidth(vec4 ring, float footprint) {
-            return max(15.0 + ring.z * 0.13, footprint * 3.0);
+        #ifdef WAVES
+        ${ringGlsl}
+
+        // The height and the slope of one wave at a distance from its center. Rings finer than the pixels can hold lie flat
+        vec2 rippleRow(int index, float away, float footprint) {
+            vec4 ripple = uRipples[index];
+            float at = away * ripple.z;
+            if (at >= ripple.w) return vec2(0.0);
+            // The front runs out softly into the calm water
+            float fine = min(1.0, (ripple.w - at) * 28.0);
+            fine *= 1.0 - smoothstep(${(0.5 / rippleSpan).toFixed(5)}, ${(1.5 / rippleSpan).toFixed(5)}, footprint * ripple.z);
+            return textureLod(tRipples, vec2((at * ${(rippleTexels - 1).toFixed(1)} + 0.5) / ${rippleTexels.toFixed(1)}, (float(index) + 0.5) / ${rippleRows.toFixed(1)}), 0.0).rg * fine;
         }
 
-        // Where a place stands in a wave running out over the water as rings. In x the height of its envelope, in y the turn within its
-        // ring. The front is the highest, and the rings behind it stand closer together and lower the further back they are
-        vec2 ringPhase(float away, vec4 ring, float footprint) {
-            float behind = (ring.z - away) / ringWidth(ring, footprint);
-            if (ring.w <= 0.0 || behind < -0.8 || behind > 5.5) return vec2(0.0);
-            float envelope = smoothstep(-0.8, 0.1, behind) * exp(-max(behind, 0.0) * 0.58) * ring.w;
-            return vec2(envelope * (1.0 - smoothstep(120.0, 320.0, footprint)), 6.28318 * behind * (1.0 + 0.07 * max(behind, 0.0)));
-        }
+        // Which waves can reach the line of sight of this pixel
+        bool reaches[${rippleRows}];
 
-        // How high the waves lift the water at a place, up to 1 at a crest. Troughs are shallower than crests are high
+        // How high the water stands at a place, as a share of the viewer's height
         float lifted(vec2 p, float footprint) {
-            vec2 message = ringPhase(distance(p, uRing.xy), uRing, footprint);
-            vec2 press = ringPhase(distance(p, uTouch.xy), uTouch, footprint);
-            float high = message.x * cos(message.y) + press.x * cos(press.y);
-            return clamp(max(high, high * 0.4), -1.0, 1.0);
-        }
-
-        // Which way and how steeply a wave tips the water in xy, and how high it stands in z. Adds how far it carries the water outward
-        vec3 ringWave(vec2 p, vec4 ring, float footprint, inout vec2 carried) {
-            vec2 out2 = p - ring.xy;
-            float away = max(length(out2), 0.001);
-            vec2 phase = ringPhase(away, ring, footprint);
-            float high = cos(phase.y) * phase.x;
-            carried += out2 / away * high * ringWidth(ring, footprint) * 0.4;
-            return vec3(out2 / away * sin(phase.y) * phase.x, high);
-        }
-
-        // The place on the lifted water that a pixel really shows. Its line of sight meets the flat water at flat2 and passes over places
-        // closer to the viewer on the way there, so a crest stands up in front of the water behind it. Heights are shares of the viewer's.
-        // Far out, where a crest would stand no taller than a few pixels, the water stays flat, since its edge would only show steps
-        vec2 liftedPlace(vec2 flat2, float footprint) {
-            vec2 eye = vec2(uEyeX, 0.0);
-            float crestLift = 0.1 * (1.0 - smoothstep(6.0, 22.0, footprint));
-            if (crestLift <= 0.0) return flat2;
-            float at = crestLift;
-            float gap = 1.0;
-            for (int i = 0; i < 12; i++) {
-                float next = crestLift * (1.0 - float(i) * 0.125);
-                float left = next - crestLift * lifted(mix(flat2, eye, next), footprint);
-                if (left <= 0.0) {
-                    if (i == 0) return mix(flat2, eye, next);
-                    return mix(flat2, eye, mix(next, at, -left / max(gap - left, 1e-5)));
-                }
-                at = next;
-                gap = left;
+            float high = 0.0;
+            for (int i = 0; i < ${rippleRows}; i++) {
+                if (float(i) >= uRippleCount) break;
+                if (!reaches[i]) continue;
+                float tilt = uRippleSizes[i].z;
+                vec2 center = uRipples[i].xy;
+                high += rippleRow(i, length(fromCenter(p, center, uEye.x, tilt)), footprint * tilt * center.y / p.y).x * uRippleSizes[i].x;
             }
-            return flat2;
+            return high;
         }
+
+        // The place on the moving water that a pixel really shows. Its line of sight meets the flat water at level and passes over places
+        // closer to the viewer on the way down, so a crest stands up in front of the water behind it and a crater shows its far wall
+        vec2 seenPlace(vec2 level, float footprint, out float high) {
+            high = 0.0;
+            vec2 toEye = vec2(uEye.x, 0.0) - level;
+            bool moves = false;
+            for (int i = 0; i < ${rippleRows}; i++) {
+                if (float(i) >= uRippleCount) break;
+                // The part of the line of sight that lies between the highest crest and the flat water, where it comes closest to the center
+                vec2 low = fromCenter(level, uRipples[i].xy, uEye.x, uRippleSizes[i].z);
+                vec2 top = fromCenter(level + toEye * uRippleTop, uRipples[i].xy, uEye.x, uRippleSizes[i].z);
+                vec2 closest = vec2(low.x * top.x < 0.0 ? 0.0 : min(abs(low.x), abs(top.x)), clamp(0.0, low.y, top.y));
+                reaches[i] = length(closest) * uRipples[i].z < uRipples[i].w;
+                moves = moves || reaches[i];
+            }
+            if (!moves) return level;
+            if (uRippleSteps < 1.0) {
+                high = lifted(level, footprint);
+                return level;
+            }
+            // Big steps while the water is far below the line of sight, small ones as it comes close
+            float above = uRippleTop;
+            float under = -uRippleLow;
+            float next = uRippleTop;
+            for (int i = 0; i < 40; i++) {
+                if (float(i) >= uRippleSteps) break;
+                float gap = next - lifted(level + toEye * next, footprint);
+                if (gap <= 0.0) {
+                    under = next;
+                    break;
+                }
+                above = next;
+                // Never so big that a peak fits in between
+                next -= max(min(gap * 0.45, 0.04), max(0.022, (uRippleTop + uRippleLow) / uRippleSteps));
+                if (next < -uRippleLow) break;
+            }
+            for (int i = 0; i < 6; i++) {
+                float middle = (above + under) * 0.5;
+                if (middle <= lifted(level + toEye * middle, footprint)) under = middle;
+                else above = middle;
+            }
+            high = under;
+            return level + toEye * under;
+        }
+        #endif
 
         void main() {
             vec2 pixel = vec2(gl_FragCoord.x, uSize.y * uPixelRatio - gl_FragCoord.y) / uPixelRatio;
@@ -755,16 +795,29 @@ export const waterShader = {
             float footprint = length(fwidth(vWorld.xz));
 
             vec2 place = vWorld.xz;
-            vec3 wave = vec3(0.0);
+            float high = 0.0;
+            vec2 wave = vec2(0.0);
             vec2 carried = vec2(0.0);
-            float splash = 0.0;
-            if (uRing.w + uTouch.w > 0.0) {
-                place = liftedPlace(place, footprint);
-                wave = ringWave(place, uRing, footprint, carried) + ringWave(place, uTouch, footprint, carried);
-                // Where the message goes in, the water lights up for a moment
-                vec2 from = place - uRing.xy;
-                splash = exp(-dot(from, from) / (400.0 + uRing.z * uRing.z * 0.5)) * exp(-uRing.z * 0.011) * uRing.w;
+            float fresh = 0.0;
+            #ifdef WAVES
+            if (uRippleCount > 0.0) {
+                place = seenPlace(place, footprint, high);
+                for (int i = 0; i < ${rippleRows}; i++) {
+                    if (float(i) >= uRippleCount) break;
+                    if (!reaches[i]) continue;
+                    float tilt = uRippleSizes[i].z;
+                    vec2 center = uRipples[i].xy;
+                    vec2 from = fromCenter(place, center, uEye.x, tilt);
+                    vec2 row = rippleRow(i, length(from), footprint * tilt * center.y / place.y);
+                    vec2 outward = uphill(from, place, center, uEye.x, tilt);
+                    wave += outward * row.y * uRippleSizes[i].y;
+                    fresh += max(row.x, 0.0) * uRippleSizes[i].x * uRippleSizes[i].w;
+                    carried += outward * row.x * uRippleSizes[i].x * uEye.y;
+                }
             }
+            #endif
+            // How much of what this pixel shows is the wave's doing
+            float stirred = clamp(length(wave) * 42.0 + abs(high) * 26.0, 0.0, 1.0);
             // The small ripples ride on the wave: a crest takes them along, away from its center
             vec2 ripple = rippleSlope(place - carried, uTime, footprint);
             vec2 swell = swellSlope(place - carried, uTime, footprint);
@@ -783,16 +836,60 @@ export const waterShader = {
             // Reflection: projected lookup, nudged by ripples, swells and the ring, softened with a 5-tap bilinear Gaussian blur.
             // Skip all 5 texture taps completely in deep water or post-break where Fresnel mirror weight is zero
             vec3 reflection = vec3(0.0);
+            vec2 waveUv = vec2(0.0);
+            float glint = 0.0;
+            float facing = 0.0;
+            float sunk = 0.0;
+            float squeezed = 0.0;
+            float skyward = 0.0;
+            #ifdef WAVES
+            if (stirred > 0.0) {
+                // On a wave the mirror obeys its slope: the line of sight bounces off the water as it stands there and meets the scene
+                // where the conductor is. The steeper the look down into the water, the less it mirrors and the more of its own dark shows
+                vec3 look = normalize(vec3(place.x - uEye.x, uEye.y * (high - 1.0), place.y));
+                vec3 up = normalize(vec3(-wave.x - ripple.x - swell.x, 1.0, -wave.y - ripple.y - swell.y));
+                facing = clamp(-dot(look, up), 0.0, 1.0);
+                vec3 bounce = reflect(look, up);
+                // A slope that leans far enough away mirrors other water instead of the sky, which is darker
+                sunk = smoothstep(0.0, 0.3, 0.02 - bounce.y);
+                bounce.y = max(bounce.y, 0.0) + 0.004 + sunk * 0.05;
+                bounce.z = min(bounce.z, -0.25);
+                vec4 met = mirrorMatrix * vec4(vec3(place.x, 0.0, place.y) + bounce * max((-uFocal * 1.02 - place.y) / bounce.z, 1.0), 1.0);
+                waveUv = met.xy / met.w;
+                skyward = bounce.y;
+                float away = 1.0 - facing;
+                mirror = mix(mirror, 0.02 + 0.98 * away * away * away * away * away, stirred * (1.0 - surfBreak));
+                // The light over the horizon flashes where the bounce points at it
+                vec3 key = normalize(vec3((keyX - 0.5) * uSize.x, uFocal * 0.07, -uFocal));
+                float toKey = max(dot(normalize(bounce), key), 0.0);
+                glint = (pow(toKey, 420.0) * 0.5 + pow(toKey, 60.0) * 0.09) * stirred;
+            }
+            if (uRippleCount > 0.0) {
+                // Where a slope turns so fast that one pixel sweeps over much of the scene, it shows no detail, only the night's color
+                vec2 sweep = fwidth(waveUv) / uTexel;
+                squeezed = smoothstep(5.0, 26.0, length(sweep));
+            }
+            #endif
             if (mirror > 0.001) {
                 vec2 bend = ripple + swell * 0.6;
                 float rippleSpread = mix(0.038, 0.095, smoothstep(0.16, 0.84, depth)) + surfBreak * 0.14;
-                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread + wave.x * 0.03, bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06) + wave.y * 0.05 + wave.z * 0.02);
-                float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth)) + surfBreak * 2.8;
+                vec2 uv = vUv.xy / vUv.w + vec2(bend.x * rippleSpread , bend.y * (0.075 + depth * 0.045 + surfBreak * 0.06));
+                #ifdef WAVES
+                uv = mix(uv, waveUv, stirred);
+                // Past the edges of the scene there is only night
+                float inside = (1.0 - squeezed) * smoothstep(uMirrorEnd, uMirrorEnd + 0.3, uv.y) * smoothstep(-0.12, 0.1, uv.x) * smoothstep(-0.12, 0.1, 1.0 - uv.x);
+                uv = clamp(uv, vec2(0.004, uMirrorEnd + 0.02), vec2(0.996, 0.999));
+                #endif
+                float blurScale = mix(0.35, 2.35, smoothstep(0.0, 0.78, depth) * (1.0 - stirred * 0.75)) + surfBreak * 2.8;
                 vec2 step1 = vec2(0.0, uTexel.y * 2.251735 * blurScale);
                 vec2 step2 = vec2(0.0, uTexel.y * 5.270798 * blurScale);
                 reflection = texture2D(tDiffuse, uv).rgb * 0.204164
                     + (texture2D(tDiffuse, uv + step1).rgb + texture2D(tDiffuse, uv - step1).rgb) * 0.304005
                     + (texture2D(tDiffuse, uv + step2).rgb + texture2D(tDiffuse, uv - step2).rgb) * 0.093913;
+                #ifdef WAVES
+                vec3 night = mix(vec3(0.020, 0.042, 0.125), vec3(0.045, 0.035, 0.150), smoothstep(0.14, 0.48, abs(px - keyX))) * mix(1.7, 0.55, smoothstep(0.1, 0.9, skyward));
+                reflection = mix(reflection, mix(night, reflection, inside) * (1.0 - 0.7 * sunk), stirred);
+                #endif
             }
 
             // Shared dark midnight ocean handoff matched pixel-for-pixel with Night.astro's top ocean water
@@ -826,7 +923,7 @@ export const waterShader = {
 
             // Light path: the horizon key light reaches toward the viewer on facets tipped just right,
             // so the ripples break it into a column of glitter
-            vec2 slope = ripple + swell + wave.xy * 0.055;
+            vec2 slope = ripple + swell + wave;
             vec2 need = vec2((pixel.x - keyX * uSize.x) * 0.5, below * 0.3) / uFocal;
             vec2 miss = (slope - need) / 0.036;
             float glitter = exp(-dot(miss, miss));
@@ -851,22 +948,23 @@ export const waterShader = {
                 }
             }
 
-            // The side of a ring that faces the viewer shows the water's body: dark at its foot, with light coming through it higher up.
-            // Its lip and the side toward the horizon catch the light, broken up by the small ripples running across
-            float crest = clamp(wave.z, 0.0, 1.0);
-            float face = max(-wave.y, 0.0);
-            float back = max(wave.y, 0.0);
-            float broken = 0.72 + 0.28 * clamp(ripple.y * 26.0, -1.0, 1.0);
-            float near = 1.0 - smoothstep(0.7, 1.0, depth) * 0.6;
-            vec3 waveLight = mix(vec3(0.5, 0.95, 1.0), vec3(0.62, 0.52, 1.0), edgeViolet * 0.7);
-            color *= 1.0 - clamp(0.5 * face * (1.0 - crest) + 0.3 * max(-wave.z, 0.0), 0.0, 0.7);
-            color += mix(vec3(0.03, 0.3, 0.42), vec3(0.14, 0.14, 0.44), edgeViolet * 0.7) * (face * 0.55 + crest * 0.45) * crest * near;
-            color += waveLight * (pow(crest, 5.0) * 0.5 + back * back * 0.9) * broken * near;
-            color += vec3(0.6, 0.97, 1.0) * splash * 0.6;
+            #ifdef WAVES
+            // Light comes through the water where a wave stands up and turns its face to the viewer, and a hollow lies darker
+            vec3 throughWater = mix(vec3(0.02, 0.26, 0.36), vec3(0.10, 0.12, 0.38), edgeViolet * 0.7);
+            color += throughWater * stirred * facing * smoothstep(-0.03, 0.12, high) * 0.5;
+            color *= 1.0 - 0.45 * smoothstep(0.0, 0.12, -high);
+            color += mix(vec3(0.72, 0.97, 1.0), vec3(0.78, 0.72, 1.0), edgeViolet * 0.6) * glint * glitterFade;
+            // The crest is thin and lets the most light through, a fine line that draws the ring all the way around
+            float level2 = dot(wave, wave) / 0.0036;
+            color += mix(vec3(0.34, 0.84, 0.98), vec3(0.50, 0.44, 1.0), edgeViolet * 0.6) * smoothstep(0.004, 0.13, high) * exp(-level2) * (0.34 + min(fresh * 3.0, 0.9));
+            color += mix(vec3(0.10, 0.46, 0.62), vec3(0.24, 0.20, 0.62), edgeViolet * 0.6) * min(fresh * 1.6, 0.6);
+            vec2 fromSplash = (place - uSplash.xy) / max(uSplash.z, 1.0);
+            color += vec3(0.6, 0.97, 1.0) * exp(-dot(fromSplash, fromSplash)) * uSplash.w;
+            #endif
 
             // Smooth handoff into Night's dark midnight ocean column (rgb(4 7 23) -> rgb(6 12 34)),
             // keeping live ocean swells alive right up to the dive crossing so scroll-up never shows a dead void
-            color = mix(color, shallowOcean, smoothstep(0.72, 0.98, depth));
+            color = mix(color, shallowOcean, smoothstep(mix(0.72, 0.9, stirred), 0.98, depth));
             if (uSubmerge > 0.55) {
                 float subBreathe = 1.0 + 0.055 * sin(uTime * 0.45);
                 float subScatter = exp(-below / max(13.0, uSize.y * 0.015)) * 0.72
@@ -880,6 +978,9 @@ export const waterShader = {
         }
     `,
 }
+
+// The same water with waves on it. It takes much longer to get ready, so the scene starts with the calm one and has this one follow
+export const wavesShader = { vertexShader: waterShader.vertexShader, fragmentShader: `#define WAVES\n${waterShader.fragmentShader}` }
 
 // Fine dust in the sky: specks at two depths drifting slowly toward the conductor's side, wrapping
 // around the hero. Everything moves in the shader from the scene time, so the points never change

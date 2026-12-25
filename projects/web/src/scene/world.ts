@@ -24,6 +24,7 @@ import {
     createProgramBatch,
     createQuadMesh,
     createRenderTarget,
+    createRowsTexture,
     createWaterMesh,
     decodeBitmap,
     decodeElement,
@@ -40,6 +41,7 @@ import {
     uniform2f,
     uniform3f,
     uniform4f,
+    uniform4fv,
     uniformMat4,
     uploadBitmapTexture,
     type DecodedBitmap,
@@ -50,11 +52,13 @@ import {
     type GLTexture,
     type ProgramSpec,
 } from "./gl"
-import { computeVeilFrame, findHeroParts, measureHero, stackedQuery, type HeroLayout } from "./layout"
+import { computeVeilFrame, findHeroParts, measureHero, stackedQuery, underwaterFrame, UW_K_ARCH, UW_NEARER, type HeroLayout } from "./layout"
 import { placePulses, sinceArrival } from "./pulses"
-import { domeShader, dustShader, shootingStarShader, skyShader, starShader, twinShader, veilShader, waterShader, companionShader } from "./shaders"
+import { domeShader, dustShader, shootingStarShader, skyShader, starShader, twinShader, veilShader, waterShader, wavesShader, companionShader } from "./shaders"
 import { createShootingStar, type ShootingStar } from "./shooting-star"
+import { lasts, rippleRows, rippleSpan, rippleTexels, writeRipple, type Push } from "./ripples.ts"
 import { frameKey, scenePixelRatio } from "./still-frame"
+import { createSpray, spraySeconds, sprayShader } from "./spray"
 import type { Underwater } from "./underwater"
 
 export interface Pose {
@@ -182,18 +186,35 @@ const softwareReflectionScale = 0.45
 const softwareMaxReflectionPixels = 100_000
 
 const yieldTask = () => new Promise<void>((done) => window.setTimeout(done, 0))
-// A message that reaches the conductor sends a wave over the whole water, and a press sends out a smaller one. A message's front is
-// steered by where it is on the screen, down to this share of the water, since an even pace on the water itself would hang at the
-// horizon for most of the way. A press runs for this share of its distance from the viewer
-const waveReach = 0.86
-const waveSeconds = 3.4
-const touchReach = 0.6
-const touchSeconds = 2.8
-// Where a wave starts, as a share of the conductor's width
-const waveFrom = 0.12
-// The surface as it looks from below: how far off a place is that shows at this share of the way up from the horizon, in the units
-// submergeShader measures its waves in
-const ceilingDistance = (share: number) => 6.7 / (share + 0.28)
+// What a message does to the water under the conductor, and what a press does: how wide the push is, as a share of the conductor's
+// width and of the hero's height, how high it would raise the water, as a share of the viewer's height over it, and how it runs
+const messageWidth = 0.19
+const messageHeight = 1.25
+const messageTilt = 0.2
+// Seconds a message falls from the bow tie into the lake
+const messageFall = 0.34
+const messagePush: Push = { builds: 0.55, speed: 5 }
+const pressWidth = 0.062
+const pressHeight = 0.75
+const pressTilt = 0.34
+const pressPush: Push = { builds: 0.36, speed: 4 }
+// Where the horizon lies in the mirror image under the water, from its bottom. The rest below it is sky for the waves to mirror
+const mirrorHorizon = 0.955
+
+interface Wave {
+    // When it began, in scene seconds
+    readonly from: number
+    // Where its center is on the water, how wide the push is there and how high it raises the water
+    readonly x: number
+    readonly z: number
+    readonly width: number
+    readonly height: number
+    // How much flatter than wide its ring looks, see ripples.ts
+    readonly tilt: number
+    readonly push: Push
+    // What it throws up, in shares of a press's splash
+    readonly power: number
+}
 
 const smoothstep = (edge0: number, edge1: number, x: number) => {
     const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
@@ -358,16 +379,44 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const reflView = mat4Create()
     const reflProj = mat4Create()
     const textureMatrix = mat4Create()
+    const mirrorMatrix = mat4Create()
     const waterModelMat = mat4Create()
     const modelMat = mat4Create()
     const mvMat = mat4Create()
-    const tmpMat = mat4Create()
     const pulseAlong = new Float32Array([-1, -1, -1])
     const pulseStrength = new Float32Array(3)
-    const wave = new Float32Array(4)
-    const touch = new Float32Array(4)
-    const ceilingWaves = new Float32Array(4)
+    // The waves on the water now, the newest last, and what the shaders need of them, see ripples.ts
+    const waves: Wave[] = []
+    const rippleData = new Float32Array(rippleRows * rippleTexels * 2)
+    const rippleSize = new Float32Array(3)
+    const ripples = new Float32Array(rippleRows * 4)
+    const rippleSizes = new Float32Array(rippleRows * 4)
+    const splash = new Float32Array(4)
+    let rippleRowsTexture: ReturnType<typeof createRowsTexture> | null = null
+    let rippleCount = 0
+    let rippleTop = 0
+    let rippleLow = 0
+    let sprayProg: GLProgram | null = null
+    let wavesProg: GLProgram | null = null
+    let spray: ReturnType<typeof createSpray> | null = null
+    let lastScroll = 0
+    // How far a message has fallen from the bow tie to the water, or -1
+    let falling = -1
+    let scrolls = false
+    let lastArrival = -1
     let lastTouchFor = Infinity
+    // How far a message's wave has run along the waterline seen from below, and how bright its light still is
+    const run = new Float32Array(2)
+    const wavesBelow = () => {
+        rippleRowsTexture ??= createRowsTexture(gl, rippleTexels, rippleRows)
+        return { rows: rippleRowsTexture.texture, count: rippleCount, places: ripples, sizes: rippleSizes, focal, run }
+    }
+    const startWave = (wave: Wave) => {
+        rippleRowsTexture ??= createRowsTexture(gl, rippleTexels, rippleRows)
+        // Waves run on while new ones start. Only when there are too many does the oldest make room
+        if (waves.length === rippleRows) waves.shift()
+        waves.push(wave)
+    }
 
     // GPU programs and meshes (allocated during load() or lazily on demand)
     let skyProg: GLProgram | null = null
@@ -651,14 +700,21 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     const ensureShootingStarProgram = () => {
         if (stillOnly || released || shootingStarProg || shootingStarLoading) return
         shootingStarLoading = true
-        void createProgramBatch(gl, [{ name: "shootingStar", ...shootingStarShader }] as const, { software, isCancelled: () => released }).then(
+        void createProgramBatch(gl, [{ name: "shootingStar", ...shootingStarShader }, { name: "spray", ...sprayShader }, { name: "waves", ...wavesShader }] as const, { software, isCancelled: () => released }).then(
             (progs) => {
                 shootingStarLoading = false
                 if (released) {
                     progs.shootingStar.dispose()
+                    progs.spray.dispose()
+                    progs.waves.dispose()
                     return
                 }
                 shootingStarProg = progs.shootingStar
+                sprayProg = progs.spray
+                wavesProg = progs.waves
+                spray = createSpray(gl, sprayProg)
+                // The first wave would otherwise stop to work out what all of them share
+                writeRipple(rippleData, 0, 0, pressPush, rippleSize)
             },
             () => {
                 shootingStarLoading = false
@@ -772,6 +828,67 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         quad.draw()
     }
 
+    // The lowest row of the mirror image that shows the scene: the hero's top edge, or less of the sky where the processor draws it
+    const mirrorEnd = () => (layout ? Math.max(0.01, mirrorHorizon - (layout.horizon / layout.height) * (software ? 0.55 : 1) + 0.01) : 0)
+
+    // The place on the water under a pressed pixel. From above, the further below the horizon, the closer to the viewer. From below,
+    // the further above it, as submergeShader has the surface overhead
+    const pressedPlace = (pose: Readonly<Pose>, camY: number): { x: number; z: number } | null => {
+        if (!layout) return null
+        const across = pose.touchX - layout.width / 2
+        if (!pose.touchUnder) {
+            const below = pose.touchY - (layout.horizon - lift)
+            if (below <= 6) return null
+            const away = (focal * camY) / below
+            return { x: pose.shiftX + (across * away) / focal, z: -away }
+        }
+        const above = pose.horizonScreenY - pose.touchY - pose.heroTop
+        if (above <= 2) return null
+        const { landHorY, rimPx1, invScaleXBot1 } = underwaterFrame(layout, pose.drownedBand)
+        const overhead = twinX / (layout.width / 2)
+        const nearer = ((rimPx1 + UW_K_ARCH * landHorY * overhead * overhead + landHorY * 0.29) / (above + landHorY * 0.28)) ** UW_NEARER
+        return { x: pose.shiftX + (across * nearer) / invScaleXBot1, z: -focal * nearer }
+    }
+
+    // Works out every wave's row for this moment and drops the ones that have calmed down
+    const layWaves = (time: number, camY: number) => {
+        for (let index = waves.length - 1; index >= 0; index--) {
+            const age = time - waves[index]!.from
+            // A message's wave waits for the drop to land. One further ahead means that the time jumped back
+            if (age < -1 || age >= lasts(waves[index]!.push)) waves.splice(index, 1)
+        }
+        rippleTop = 0
+        rippleLow = 0
+        let index = 0
+        const spent: Wave[] = []
+        for (const wave of waves) {
+            const age = time - wave.from
+            if (age < 0) continue
+            writeRipple(rippleData, index, age, wave.push, rippleSize)
+            // Once it is too low to see, it only costs time
+            if (age > 0.8 && Math.max(rippleSize[1]!, rippleSize[2]!) * wave.height < 0.004) {
+                spent.push(wave)
+                continue
+            }
+            ripples[index * 4] = wave.x
+            ripples[index * 4 + 1] = wave.z
+            ripples[index * 4 + 2] = 1 / (wave.width * rippleSpan)
+            ripples[index * 4 + 3] = rippleSize[0]!
+            rippleSizes[index * 4] = wave.height
+            rippleSizes[index * 4 + 1] = (wave.height * camY) / wave.width
+            rippleSizes[index * 4 + 2] = wave.tilt
+            rippleSizes[index * 4 + 3] = Math.exp(-Math.max(0, time - wave.from) * 1.5)
+            rippleTop += rippleSize[1]! * wave.height
+            rippleLow += rippleSize[2]! * wave.height
+            index++
+        }
+        for (const wave of spent) waves.splice(waves.indexOf(wave), 1)
+        rippleCount = index
+        rippleTop = Math.min(0.85, rippleTop)
+        rippleLow = Math.max(0.001, rippleLow)
+        rippleRowsTexture?.update(rippleData, rippleCount)
+    }
+
     const drawWater = (
         viewMat: Float32Array,
         projMat: Float32Array,
@@ -808,19 +925,22 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
                 reflView[14] = 0
                 reflView[15] = 1
 
-                mat4Multiply(tmpMat, reflView, waterModelMat)
-                mat4Multiply(textureMatrix, projMat, tmpMat)
-                mat4Multiply(textureMatrix, biasMat, textureMatrix)
-
+                // The mirror image hangs down from the horizon near its top edge, so there is room for all the sky a wave can mirror
                 mat4Copy(reflProj, projMat)
+                reflProj[9] = reflProj[9]! - 2 * (mirrorHorizon - waterShare)
+                mat4Multiply(mirrorMatrix, reflProj, reflView)
+                mat4Multiply(mirrorMatrix, biasMat, mirrorMatrix)
+                mat4Multiply(textureMatrix, mirrorMatrix, waterModelMat)
                 applyObliqueClipPlane(reflProj, 0, -1, 0, -camY)
 
                 const rtW = reflectionTarget.width
                 const rtH = reflectionTarget.height
-                const scissorH = Math.min(rtH, Math.ceil((waterShare + 0.05) * rtH) + 10)
+                // Flat water mirrors only as much sky as it is tall
+                const shown = rippleCount > 0 && wavesProg && !scrolls ? mirrorHorizon - mirrorEnd() : waterShare + 0.05
+                const scissorY = Math.max(0, Math.floor((mirrorHorizon - shown) * rtH) - 10)
                 reflectionTarget.bind()
                 gl.enable(gl.SCISSOR_TEST)
-                gl.scissor(0, 0, rtW, scissorH)
+                gl.scissor(0, scissorY, rtW, rtH - scissorY)
                 gl.clear(gl.COLOR_BUFFER_BIT)
 
                 drawSky(reflView, reflProj, time, 1)
@@ -840,25 +960,37 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             }
         }
 
-        gl.useProgram(waterProg.program)
+        const program = rippleCount > 0 && wavesProg ? wavesProg : waterProg
+        gl.useProgram(program.program)
         setBlendMode(gl, "none")
-        uniformMat4(gl, waterProg, "modelMatrix", waterModelMat)
-        uniformMat4(gl, waterProg, "viewMatrix", viewMat)
-        uniformMat4(gl, waterProg, "projectionMatrix", projMat)
-        uniformMat4(gl, waterProg, "textureMatrix", textureMatrix)
-        bindTextureUnit(gl, waterProg, "tDiffuse", 0, reflectionTarget.texture)
-        uniform1f(gl, waterProg, "uTime", time)
-        uniform2f(gl, waterProg, "uSize", layout.width, layout.height)
-        uniform1f(gl, waterProg, "uPixelRatio", pixelRatio)
-        uniform1f(gl, waterProg, "uHorizon", layout.horizon - lift)
-        uniform1f(gl, waterProg, "uWaterBand", waterBand)
-        uniform1f(gl, waterProg, "uFocal", focal)
-        uniform2f(gl, waterProg, "uTexel", waterTexelX, waterTexelY)
-        uniform1f(gl, waterProg, "uDip", dip)
-        uniform1f(gl, waterProg, "uSubmerge", waterBreak)
-        uniform4f(gl, waterProg, "uRing", wave[0]!, wave[1]!, wave[2]!, wave[3]!)
-        uniform4f(gl, waterProg, "uTouch", touch[0]!, touch[1]!, touch[2]!, touch[3]!)
-        uniform1f(gl, waterProg, "uEyeX", camX)
+        uniformMat4(gl, program, "modelMatrix", waterModelMat)
+        uniformMat4(gl, program, "viewMatrix", viewMat)
+        uniformMat4(gl, program, "projectionMatrix", projMat)
+        uniformMat4(gl, program, "textureMatrix", textureMatrix)
+        bindTextureUnit(gl, program, "tDiffuse", 0, reflectionTarget.texture)
+        uniform1f(gl, program, "uTime", time)
+        uniform2f(gl, program, "uSize", layout.width, layout.height)
+        uniform1f(gl, program, "uPixelRatio", pixelRatio)
+        uniform1f(gl, program, "uHorizon", layout.horizon - lift)
+        uniform1f(gl, program, "uWaterBand", waterBand)
+        uniform1f(gl, program, "uFocal", focal)
+        uniform2f(gl, program, "uTexel", waterTexelX, waterTexelY)
+        uniform1f(gl, program, "uDip", dip)
+        uniform1f(gl, program, "uSubmerge", waterBreak)
+        uniformMat4(gl, program, "mirrorMatrix", mirrorMatrix)
+        uniform1f(gl, program, "uMirrorEnd", mirrorEnd())
+        uniform2f(gl, program, "uEye", camX, camY)
+        uniform1f(gl, program, "uRippleCount", rippleCount)
+        uniform1f(gl, program, "uRippleTop", rippleTop)
+        uniform1f(gl, program, "uRippleLow", rippleLow)
+        // Nobody sees the finest edge of a wave while the page runs past, so scrolling keeps its pace instead
+        uniform1f(gl, program, "uRippleSteps", software ? (scrolls ? 0 : 6) : scrolls ? 7 : 26)
+        uniform4f(gl, program, "uSplash", splash[0]!, splash[1]!, splash[2]!, splash[3]!)
+        if (rippleRowsTexture && program === wavesProg) {
+            bindTextureUnit(gl, program, "tRipples", 1, rippleRowsTexture.texture)
+            uniform4fv(gl, program, "uRipples[0]", ripples)
+            uniform4fv(gl, program, "uRippleSizes[0]", rippleSizes)
+        }
         waterMesh.draw()
     }
 
@@ -876,6 +1008,20 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         }
     }
 
+    // The droplets over the water and the drop a message falls as, drawn last so they fly in front of everything. The surface squeezes
+    // what is seen through it from below, so they are bigger there
+    const drawSpray = (viewProjection: Float32Array, time: number, fromBelow = false) => {
+        if (!spray) return
+        const ratio = pixelRatio * (fromBelow ? 1.9 : 1)
+        for (const wave of waves) {
+            const age = time - wave.from
+            if (age < 0 || age >= spraySeconds) continue
+            spray.draw(viewProjection, ratio, { x: wave.x, z: wave.z, unit: -wave.z / focal, power: wave.power }, age, -1, 0, fromBelow)
+        }
+        if (falling >= 0) spray.draw(viewProjection, ratio, { x: twinX, z: -focal, unit: 1, power: 1 }, 0, falling, twinPosY - twinScaleY / 2, fromBelow)
+    }
+    const sprayViewProj = mat4Create()
+
     const makeRefractionDrawer = (time: number, glow: number, liveFace: boolean) => {
         return (viewMat: Float32Array, projMat: Float32Array, drawUiTwin: () => void, hairlineFade: number) => {
             drawSky(viewMat, projMat, time, hairlineFade)
@@ -887,6 +1033,8 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             drawTwin(viewMat, projMat, glow, liveFace)
             drawUiTwin()
             if (companionProg) companions.drawDepth(gl, companionProg, quad, "near", viewMat, projMat, modelMat, mvMat)
+            mat4Multiply(sprayViewProj, projMat, viewMat)
+            drawSpray(sprayViewProj, time, true)
         }
     }
 
@@ -1095,9 +1243,11 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             ensureUnderwater(false)
         }
         // Lazily compile the tiny shootingStar program in wide live mode well before the first star at t >= 7.6s
-        if (!stillOnly && !layout.stacked && pose.time >= 3 && !shootingStarProg) {
+        if (!stillOnly && !layout.stacked && pose.time >= 0.8 && !shootingStarProg) {
             ensureShootingStarProgram()
         }
+        scrolls = pose.gliding || Math.abs(pose.heroTop - lastScroll) > 0.5
+        lastScroll = pose.heroTop
 
         // One continuous physical plunge (zero cross-fade swap, zero dry-air UI swap):
         // - Phase 1 (0.001 < dive < 0.195): real live WebGL sky + real crisp DOM UI stay untouched above uwHorizonY while
@@ -1159,39 +1309,31 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             const maxAbsorbSpan = (box.width * 0.5) / layout.width
             const hitEnd = (pulseHitPixel - pose.shiftX * (1 - 1 / veilRatio)) / layout.width
             placePulses(pose.time, hitEnd, pulseAlong, pulseStrength, minAbsorbSpan, maxAbsorbSpan)
-            // Both waves, on the water from above and on the surface overhead from below
-            const sent = sinceArrival(pose.time) / waveSeconds
-            wave[3] = 0
-            ceilingWaves[1] = 0
-            if (sent >= 0 && sent < 1) {
-                const strength = (1 - sent ** 2.4) * Math.min(1, sent / 0.03)
-                const start = waterCamY + 2
-                const front = start + Math.max(0, waterBand * waveReach - start) * sent ** 1.25
-                wave[0] = twinX
-                wave[1] = -focal
-                wave[2] = box.width * waveFrom * Math.min(1, sent * 6) + focal * (1 - waterCamY / front)
-                wave[3] = strength
-                ceilingWaves[0] = ceilingDistance(0) - ceilingDistance(0.95 * sent ** 1.25)
-                ceilingWaves[1] = strength
+            // A message that has just reached the conductor wells the water up under it
+            const since = sinceArrival(pose.time)
+            const arrival = pose.time - since
+            if (since >= 0 && since < 2 && Math.abs(arrival - lastArrival) > 0.01) {
+                lastArrival = arrival
+                startWave({ from: arrival + messageFall, power: 1.5, x: twinX, z: -focal, width: box.width * messageWidth, height: messageHeight, tilt: messageTilt, push: messagePush })
             }
-            const pressed = pose.touchFor / touchSeconds
-            const isPressed = pressed < 1
-            const left = Math.max(0, 1 - pressed)
-            const pressReach = 1 - left ** 1.8
-            const pressStrength = left ** 1.2 * Math.min(1, pressed / 0.03)
-            // The place on the water under the pressed pixel, found once: the further below the horizon, the closer to the viewer
-            const below = pose.touchY - (layout.horizon - lift)
-            if (isPressed && pose.touchFor < lastTouchFor) {
-                const away = below > 3 ? (focal * waterCamY) / below : 0
-                touch[0] = pose.shiftX + ((pose.touchX - layout.width / 2) * away) / focal
-                touch[1] = -away
+            if (pose.touchFor < lastTouchFor) {
+                const place = pressedPlace(pose, waterCamY)
+                if (place) {
+                    const width = (Math.min(84, Math.max(40, layout.height * pressWidth)) * -place.z) / focal
+                    startWave({ from: pose.time - pose.touchFor, power: 1, ...place, width, height: pressHeight, tilt: pressTilt, push: pressPush })
+                }
             }
             lastTouchFor = pose.touchFor
-            touch[2] = -touch[1]! * touchReach * pressReach
-            touch[3] = isPressed && !pose.touchUnder && touch[1]! < 0 ? 1.1 * pressStrength : 0
-            const above = (pose.horizonScreenY - pose.touchY - pose.heroTop) / Math.max(1, pose.horizonScreenY)
-            ceilingWaves[2] = above > 0 ? ceilingDistance(above) * 0.85 * pressReach : 0
-            ceilingWaves[3] = isPressed && pose.touchUnder && above > 0 ? 1.1 * pressStrength : 0
+            layWaves(pose.time, waterCamY)
+            splash[0] = twinX
+            splash[1] = -focal
+            const inWater = since - messageFall
+            splash[2] = box.width * 0.2 + Math.max(0, inWater) * 160
+            splash[3] = inWater >= 0 ? 0.7 * Math.exp(-inWater * 2.4) * Math.min(1, inWater / 0.06) : 0
+            run[0] = Math.max(0, inWater - messagePush.builds / 2) * messagePush.speed * box.width * messageWidth
+            // The light stays bright until it leaves the view to the sides
+            run[1] = inWater >= 0 ? Math.min(1, inWater / 0.1) * 0.8 * Math.max(0, 1 - (run[0] / (layout.width * 0.85)) ** 4) : 0
+            falling = since >= 0 && since < messageFall ? since / messageFall : -1
         }
 
         const liveFace = Boolean(faceTexture && faceCanvas && pose.drift > 0 && faceCanvas.width > 0 && faceCanvas.height > 0)
@@ -1257,12 +1399,12 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
 
         if (fullSubmerge && uw) {
             gl.clear(gl.COLOR_BUFFER_BIT)
-            uw.drawSubmerge(pose, layout, pixelRatio, true, ceilingWaves, quad)
+            uw.drawSubmerge(pose, layout, pixelRatio, true, wavesBelow(), quad)
         } else if (useSubmergeSky && uw) {
             // Crossing handoff: draw dissolving reflective water below horizon + refracting submerge overhead
             gl.clear(gl.COLOR_BUFFER_BIT)
             if (hasWater) drawWater(mainView, mainProj, pose.shiftX, waterCamY, pose.time, pose.dip, waterBreak, pose.glow, liveFace)
-            uw.drawSubmerge(pose, layout, pixelRatio, true, ceilingWaves, quad)
+            uw.drawSubmerge(pose, layout, pixelRatio, true, wavesBelow(), quad)
         } else if (showSubmerge && uw) {
             // Phase 1 dry air: keep real live WebGL sky at refractCamY (matching real DOM UI 1:1),
             // then render the rising compressed Hero lake at waterCamY, then scissor submerge to the band below waterBotY
@@ -1270,6 +1412,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             gl.clear(gl.COLOR_BUFFER_BIT)
             drawMainAbove(dryAirView, mainProj, pose.time)
             if (hasWater) drawWater(mainView, mainProj, pose.shiftX, waterCamY, pose.time, pose.dip, waterBreak, pose.glow, liveFace)
+            drawSpray(mainViewProj, pose.time)
             const subTopLocal = Math.max(0, Math.floor(phase1SubTopY - pose.heroTop))
             const rawSubH = Math.max(0, Math.min(layout.height, Math.ceil(layout.height - subTopLocal)))
             const rawSubPxH = Math.min(canvas.height, Math.ceil(rawSubH * pixelRatio))
@@ -1277,7 +1420,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             if (subPxH > 0) {
                 gl.enable(gl.SCISSOR_TEST)
                 gl.scissor(0, 0, canvas.width, subPxH)
-                uw.drawSubmerge(pose, layout, pixelRatio, false, ceilingWaves, quad)
+                uw.drawSubmerge(pose, layout, pixelRatio, false, wavesBelow(), quad)
                 if (scissorBand) {
                     gl.scissor(0, 0, canvas.width, mainScissorPxH)
                 } else {
@@ -1288,6 +1431,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             gl.clear(gl.COLOR_BUFFER_BIT)
             drawMainAbove(mainView, mainProj, pose.time)
             if (hasWater) drawWater(mainView, mainProj, pose.shiftX, waterCamY, pose.time, pose.dip, waterBreak, pose.glow, liveFace)
+            if (hasWater) drawSpray(mainViewProj, pose.time)
         }
 
         if (scissorBand) {
@@ -1488,6 +1632,10 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
         shootingStar?.dispose()
         companions.dispose()
         waterMesh.dispose()
+        rippleRowsTexture?.dispose()
+        spray?.dispose()
+        sprayProg?.dispose()
+        wavesProg?.dispose()
         quad.dispose()
         skyProg?.dispose()
         starProg?.dispose()

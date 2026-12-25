@@ -111,6 +111,9 @@ export function veilThreadY(xPixel: number, frame: Readonly<VeilFrame>, viewWidt
 
 export const UW_HORIZON_SHARE = 0.85
 export const UW_RIM_FRAC = 0.08
+// How quickly the water overhead comes closer to the viewer toward the top of the view. Chosen so that a wave seen from above stays in
+// view as the view sinks through the surface
+export const UW_NEARER = 2.6
 export const UW_K_ARCH = 0.04
 export const UW_PITCH_TILT = 0.14
 
