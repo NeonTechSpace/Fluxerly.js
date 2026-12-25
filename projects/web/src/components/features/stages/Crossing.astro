@@ -34,22 +34,25 @@ import Icon from "../../Icon.astro"
 
 <style>
     .crossing {
+        --tall: clamp(130px, calc(24 * var(--h)), 270px);
+        --size: clamp(84px, min(calc(12 * var(--w)), calc(19 * var(--h))), 190px);
+
         position: relative;
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         align-items: start;
         min-height: clamp(220px, calc(36 * var(--h)), 420px);
-        /* Room for the plane over the top of the line, clear of the words above */
-        margin-top: 28px;
+        /* How far the plane rises over the drawing where the line is highest, and room between it and the title */
+        margin-top: calc(var(--size) * 0.66 - var(--tall) * 0.26 + 20px);
         /* The names stand under the whole line, where the plane never comes */
-        padding-top: calc(clamp(130px, calc(24 * var(--h)), 270px) + 14px);
+        padding-top: calc(var(--tall) + 14px);
     }
 
     .way {
         position: absolute;
         inset: 0 0 auto;
         width: 100%;
-        height: clamp(130px, calc(24 * var(--h)), 270px);
+        height: var(--tall);
         overflow: visible;
         fill: none;
         stroke: rgb(165 124 255 / 0.5);
@@ -146,11 +149,9 @@ import Icon from "../../Icon.astro"
 
     /* Without the act the plane waits where the way begins */
     .plane {
-        --size: clamp(84px, min(calc(12 * var(--w)), calc(19 * var(--h))), 190px);
-
         position: absolute;
         /* Its middle stands a little above the line, so its tail stays off the names under it */
-        top: calc(clamp(130px, calc(24 * var(--h)), 270px) * 0.6 - var(--size) * 0.66);
+        top: calc(var(--tall) * 0.6 - var(--size) * 0.66);
         left: calc(8.333% - var(--size) / 2);
         width: var(--size);
         height: var(--size);
