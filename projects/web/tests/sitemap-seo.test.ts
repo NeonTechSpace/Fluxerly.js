@@ -122,8 +122,8 @@ test("sitemap focuses on rich unique pages and uses accurate per-route lastmod w
         ],
         resolveDate,
     )
-    // The rolling download counter doesn't change the homepage's editorial content
-    assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-20<\/lastmod>/)
+    // The homepage changes with its art, so it claims no date
+    assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><\/url>/)
     // Editing links.ts must not bump untouched feature pages
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/commands\/<\/loc><lastmod>2026-11-24<\/lastmod>/)
     assert.match(perRouteXml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/testing\/<\/loc><lastmod>2026-11-10<\/lastmod>/)
@@ -193,7 +193,7 @@ test("publisher and graph changes update only affected site pages and never reda
         ["projects/web/content/guides/testing.md", "2026-11-01"],
     ])
     const date = routeLastmodResolver(site, undefined, snapshot)
-    assert.equal(date("/"), "2026-11-03")
+    assert.equal(date("/"), undefined)
     assert.equal(date("/playground/"), "2026-11-02")
     assert.equal(date("/testing/"), "2026-11-02")
     assert.equal(date("/docs/"), "2026-11-02")

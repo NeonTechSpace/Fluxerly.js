@@ -433,16 +433,8 @@ export function routeDateRangeResolver(siteDates, fallback, docsDates = siteDate
     if (!siteDates && !docsDates) return () => fallbackRange
     return (pathname) => {
         const clean = pathname.replace(/^\/|\/$/g, "")
-        if (!clean) {
-            return (
-                dateRangeFor(siteDates, [
-                    "projects/web/src/pages/index.astro",
-                    "projects/web/src/components/Hero.astro",
-                    "projects/web/src/components/sections/",
-                    ...schema("homeTitle", "homeDescription", "website", "sdk", "homeGraph"),
-                ]) ?? fallbackRange
-            )
-        }
+        // The homepage changes with every bit of its art, and a search engine stops trusting dates that move without new words
+        if (!clean) return undefined
         if (clean === "playground") {
             return (
                 dateRangeFor(siteDates, [

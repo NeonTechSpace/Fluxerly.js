@@ -758,7 +758,7 @@ test("sitemap defers Git lookups and shares the release history with articles ac
         assert.ok(gitCalls.length >= 2)
         assert.ok(gitCalls.some((call) => call[0] === "git" && call[1] === "log"))
         const xml = await readFile(join(outDir, "sitemap.xml"), "utf8")
-        assert.match(xml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
+        assert.match(xml, /<loc>https:\/\/fluxerly\.neontechspace\.com\/<\/loc><\/url>/)
         assert.match(xml, /\/commands\/<\/loc><lastmod>2026-11-26<\/lastmod>/)
         assert.match(xml, /\/testing\/<\/loc><lastmod>2026-10-10<\/lastmod>/)
         assert.match(

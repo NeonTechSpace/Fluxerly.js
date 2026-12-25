@@ -20,6 +20,7 @@ type Line = {
 
 const you = 190
 const people = { Mia: 285, Ben: 215, Kira: 20 }
+const feature = (name: string) => `${links.neonfluxHome}/features/${name}/`
 const file = (name: string) => `${links.neonflux}/blob/main/projects/bot/src/${name}`
 
 const scenes = [
@@ -136,7 +137,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
     <div class="page-grid stage" data-halves data-neonflux>
         <div class="server" data-half="left" data-rise>
             <h2 class="section-title" id="neonflux-title"><span class="station" data-station="neonflux" aria-hidden="true"></span>Meet <span class="hi">NeonFlux</span></h2>
-            <p class="lead">An open Fluxer bot for moderation, tickets, roles and voice rooms, running on Fluxerly.js</p>
+            <p class="lead">An open Fluxer bot for <a href={feature("moderation")} target="_blank" rel="noopener">moderation</a>, <a href={feature("tickets")} target="_blank" rel="noopener">tickets</a>, <a href={feature("roles")} target="_blank" rel="noopener">roles</a> and <a href={feature("voice")} target="_blank" rel="noopener">voice rooms</a>, running on Fluxerly.js</p>
             <div class="ways">
                 <a class="visit" href={links.neonfluxHome} target="_blank" rel="noopener">
                     Visit NeonFlux
@@ -438,6 +439,17 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
 
     .section-title {
         position: relative;
+    }
+
+    .lead a {
+        text-decoration: underline;
+        text-decoration-color: rgb(196 170 255 / 0.4);
+        text-underline-offset: 0.22em;
+        transition: text-decoration-color var(--speed-fast) var(--ease-out);
+    }
+
+    .lead a:is(:hover, :focus-visible) {
+        text-decoration-color: var(--color-violet-light);
     }
 
     .ways {
