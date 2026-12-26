@@ -132,6 +132,33 @@ test("a release run reuses only a recent pass on the same inputs, and --fresh re
 const hashes = Object.fromEntries(names.map((name) => [name, `hash-${name}`]))
 const passing = (...units) => units.map((name) => ({ name, status: "pass" }))
 
+test("a release run keeps a recent pass on other code only for categories the changes do not reach", () => {
+    const hashes = { reactions: "new", threads: "new", expressions: "new", members: "new" }
+    const passes = {
+        reactions: { hash: "old", passedAt: new Date(now - day).toISOString(), commit: "a" },
+        threads: { hash: "old", passedAt: new Date(now - day).toISOString(), commit: "a" },
+        expressions: { hash: "old", passedAt: new Date(now - passMaxAgeMs - 1).toISOString(), commit: "a" },
+    }
+    const unaffected = (category, pass) => pass.commit === "a" && category !== "reactions"
+    expect(reuseDecisions(passes, hashes, { now, unaffected })).toEqual([
+        { category: "reactions", run: true, reason: "inputs changed" },
+        { category: "threads", run: false, passedAt: passes.threads.passedAt, unaffected: true },
+        { category: "expressions", run: true, reason: "expired" },
+        { category: "members", run: true, reason: "no pass" },
+    ])
+    // Without that knowledge, as with --full, only the same inputs count
+    expect(reuseDecisions(passes, hashes, { now }).every((decision) => decision.run)).toBe(true)
+    expect(reuseDecisions(passes, hashes, { now, unaffected, fresh: true })[1].reason).toBe("fresh")
+})
+
+test("a pass names the commit it ran on only when the run knew one", () => {
+    const [category, members] = Object.entries(categories)[0]
+    const results = members.map((name) => ({ name, status: "pass" }))
+    const record = (commit) => updatePasses({}, { hashes: { [category]: "h" }, results, commit, now })[category]
+    expect(record("a".repeat(40)).commit).toBe("a".repeat(40))
+    expect(record(undefined)).not.toHaveProperty("commit")
+})
+
 test("a category records a pass only when every member passed in a run that was not throttled", () => {
     const after = updatePasses({}, { hashes, results: passing("expressions", "reactions@default"), now })
     expect(after).toEqual({

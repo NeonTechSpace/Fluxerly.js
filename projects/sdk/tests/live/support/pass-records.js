@@ -4,7 +4,10 @@
 // SDK source counts for every category, because the changed-file mapping picks likely categories, not every category
 // whose checks run that code. A pass counts only while that hash still matches and for at most 14 days, so Fluxer-side
 // changes are still caught. A failed, timed-out, recovered-only, skipped or throttled run of a category removes its
-// pass. The record is the ignored `.env.test.passes.json` in the SDK folder
+// pass. The record is the ignored `.env.test.passes.json` in the SDK folder.
+// A pass also names the commit it ran on when nothing was uncommitted. A release run keeps such a pass on newer code
+// while the changed-file mapping finds nothing since that commit that reaches the category, so every category still
+// runs at least once in 14 days
 import { createHash } from "node:crypto"
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -22,6 +25,11 @@ export const commonInputs = Object.freeze([
     /^projects\/sdk\/tsconfig[^/]*\.json$/,
     /^projects\/sdk\/package\.json$/,
     /^projects\/pnpm-lock\.yaml$/,
+    /^projects\/release\/upstream\/manifest\.json$/,
+])
+/** Inputs whose change can reach every category, so a release run keeps no pass from before it */
+export const wideInputs = Object.freeze([
+    /^projects\/sdk\/tsconfig[^/]*\.json$/,
     /^projects\/release\/upstream\/manifest\.json$/,
 ])
 /** Repository paths that can be inputs at all. Other paths, such as docs and the website, never select a category */
@@ -115,32 +123,40 @@ export function savePasses(passes, path = passRecordsPath) {
 
 /**
  * Which categories a release run can reuse and which it must run, with the reason: `fresh` when forced, `no pass`,
- * `inputs changed` or `expired`. A reused category carries the time of its pass
+ * `inputs changed` or `expired`. A reused category carries the time of its pass. A pass on other inputs is reused only
+ * when `unaffected(category, pass)` says that nothing changed since then reaches the category
  */
-export function reuseDecisions(passes, hashes, { now = Date.now(), fresh = false } = {}) {
+export function reuseDecisions(
+    passes,
+    hashes,
+    { now = Date.now(), fresh = false, unaffected = (_category, _pass) => false } = {},
+) {
     return Object.keys(hashes).map((category) => {
         const pass = passes[category]
         const at = Date.parse(pass?.passedAt)
+        const kept = pass && pass.hash !== hashes[category] && !fresh && unaffected(category, pass)
         const reason = fresh
             ? "fresh"
             : !pass || !Number.isFinite(at)
               ? "no pass"
-              : pass.hash !== hashes[category]
+              : pass.hash !== hashes[category] && !kept
                 ? "inputs changed"
                 : now - at > passMaxAgeMs || at > now
                   ? "expired"
                   : undefined
-        return reason ? { category, run: true, reason } : { category, run: false, passedAt: pass.passedAt }
+        if (reason) return { category, run: true, reason }
+        return { category, run: false, passedAt: pass.passedAt, ...(kept ? { unaffected: true } : {}) }
     })
 }
 
 /**
  * The passes after a run. `results` are the run's check results by unit name, such as `reactions` or
  * `reactions@default`, with their status. A category every member of which passed in this run records a pass with
- * its hash from the start of the run. A category with any member that ran or was skipped without passing loses its
- * pass, and a throttled run records no pass and removes the pass of every category it touched
+ * its hash from the start of the run, and with `commit` when the run used exactly that commit's files. A category with
+ * any member that ran or was skipped without passing loses its pass, and a throttled run records no pass and removes
+ * the pass of every category it touched
  */
-export function updatePasses(passes, { hashes, results, throttled = false, now = Date.now() }) {
+export function updatePasses(passes, { hashes, results, commit, throttled = false, now = Date.now() }) {
     const next = { ...passes }
     const status = new Map(results.map((result) => [result.name, result.status]))
     const memberStatus = (member) => status.get(member) ?? status.get(member.split("@")[0])
@@ -148,7 +164,11 @@ export function updatePasses(passes, { hashes, results, throttled = false, now =
         const statuses = members.map(memberStatus)
         if (statuses.every((value) => value === undefined)) continue
         if (!throttled && statuses.every((value) => value === "pass"))
-            next[category] = { hash: hashes[category], passedAt: new Date(now).toISOString() }
+            next[category] = {
+                hash: hashes[category],
+                passedAt: new Date(now).toISOString(),
+                ...(commit ? { commit } : {}),
+            }
         else if (throttled || statuses.some((value) => value !== undefined && value !== "pass")) delete next[category]
     }
     return next

@@ -16,7 +16,7 @@ Stable can only ship what a nightly already shipped. The tooling compares the tw
 
 1. Check that the newest nightly contains the intended changes. If `main` has changes the nightly lacks, [run a nightly](/docs/RELEASING.md#nightly-builds) first.
    Then run the live release run on a checkout of that source, as [release runs](/projects/sdk/tests/live/README.md#release-runs) describes, and fix any failure before going on.
-   It reruns only the categories that have not passed on the same code within 14 days and lists the passes it reuses. Add `--fresh` to rerun everything
+   It runs only the categories that changed since their last pass or have not passed within 14 days, and lists the passes it reuses. Where nightlies are [tested ahead](/projects/sdk/tests/live/README.md#test-ahead), usually nothing is left to run
 2. Run [Release version PR](/.github/workflows/release-version.yml) with `source_ref: main`.
    It opens a `release/version-VERSION` pull request with the new version and changelog, and starts [Check](/.github/workflows/ci.yml) on it. The version number comes from the release notes, so there's nothing to type
 3. Review the version and changelog, then merge after Check passes. Merging is the release decision

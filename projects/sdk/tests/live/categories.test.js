@@ -120,5 +120,5 @@ test("the runner refuses to run without a selection, so the full suite needs --f
     })
     expect(child.status).toBe(1)
     expect(child.stderr).toContain("--full")
-    expect(child.stderr).toContain("releases only")
+    expect(child.stderr).toContain("for releases")
 })

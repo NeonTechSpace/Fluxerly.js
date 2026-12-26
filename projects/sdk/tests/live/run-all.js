@@ -1,5 +1,5 @@
 // Runs SDK-work live checks with bounded concurrency: named categories from support/categories.js or checks, the
-// categories that changed files need, or for a release every SDK-work check. The SDK is compiled once into a private
+// categories that changed files or a release need, or every SDK-work check. The SDK is compiled once into a private
 // copy beside the logs and every harness runs from there, so the run never writes the repository's build and holds no
 // build lock. Every shared-state check runs alone before the read-only and test-owned checks, which run up to
 // --concurrency at once, two by default. Every check shares one request pacer, so a second lane spends no more requests
@@ -14,7 +14,8 @@
 // requests are logged to <check>.requests.jsonl next to its log, with when each request was ready, how long it waited
 // for its slot and how long its response took. Each command's start and end go to timeline.jsonl, and the time of each
 // harness stage line to <check>.stages.jsonl. A hosted 429 marks the run throttled: The running check finishes,
-// including its cleanup, and no further check starts
+// including its cleanup, and no further check starts. SIGTERM ends a run the same way: Passes so far stay recorded, and
+// the next run goes on with the rest
 import { execFileSync, spawn } from "node:child_process"
 import {
     appendFileSync,
@@ -40,6 +41,7 @@ import {
     reuseDecisions,
     savePasses,
     updatePasses,
+    wideInputs,
 } from "./support/pass-records.js"
 import { declaredCheck, strongestClass } from "./support/check-classes.js"
 import {
@@ -53,7 +55,7 @@ import { calibratedIntervalMs } from "./support/pace-calibration.js"
 import { recoveredOnlyExitCode } from "./support/reporting.js"
 import { readSandbox } from "./support/sandbox-api.js"
 import { createSessionStarts } from "./support/session-starts.js"
-import { stateRootVariable } from "./support/state-root.js"
+import { stateRoot, stateRootVariable } from "./support/state-root.js"
 import {
     contentionFactor,
     discoveryRedirects,
@@ -63,21 +65,25 @@ import {
 } from "./support/watchdogs.js"
 
 const sdkRoot = fileURLToPath(new URL("../../", import.meta.url))
+// The env file, locks, journals and pacing files of a run on another checkout stay in the SDK folder that starts it
+const stateFolder = fileURLToPath(stateRoot)
 export const usage = `Usage: node tests/live/run-all.js [options] <category or check>...
        node tests/live/run-all.js [options] --changed [--base <git ref>]
+       node tests/live/run-all.js [options] --release
        node tests/live/run-all.js [options] --full
 
 During work, run the categories that cover the change, each about three minutes or less: Name them, or let --changed
 pick them from the files changed since the base, by default where HEAD left the pushed main. Changes to documentation, the
-website or tooling outside the SDK run nothing. smoke is a quick two-minute confidence check. --full runs every
-category that has not passed on the same inputs within 14 days, and is for releases only. With --fresh it reruns all,
-about 42 minutes
+website or tooling outside the SDK run nothing. smoke is a quick two-minute confidence check. --release is for releases
+only and runs every category that changed since its last pass, or that has not passed within 14 days. --full runs every
+category that has not passed on exactly the same inputs, and with --fresh all of them, about 50 minutes
 
 Options:
   --changed              Select the categories that the changed files touch
   --base <git ref>       Compare with this ref instead of the merge base of HEAD and the pushed main
-  --full                 Run the whole suite, for a release, except categories that passed on the same inputs
-                         within 14 days
+  --release              Run the categories without a pass from the last 14 days, or with changes since that pass
+                         that --changed would select them for
+  --full                 Run the whole suite except categories that passed on the same inputs within 14 days
   --fresh                With --full, run every category, reusing no earlier pass
   --list                 Print the categories, or with a selection the checks it would run, and send nothing
   --concurrency <n>      Lanes for checks that share the sandbox lock, 2 by default
@@ -185,6 +191,7 @@ function parseArguments(argv) {
         calibratedPace: false,
         changed: false,
         base: undefined,
+        release: false,
         full: false,
         fresh: false,
         buildLock: undefined,
@@ -206,6 +213,7 @@ function parseArguments(argv) {
         else if (argument === "--calibrated-pace") options.calibratedPace = true
         else if (argument === "--changed") options.changed = true
         else if (argument === "--base") options.base = value()
+        else if (argument === "--release") options.release = true
         else if (argument === "--full") options.full = true
         else if (argument === "--fresh") options.fresh = true
         else if (argument === "--build-lock") options.buildLock = value()
@@ -218,8 +226,8 @@ function parseArguments(argv) {
     if (!Number.isSafeInteger(options.concurrency) || options.concurrency < 1)
         throw new Error("--concurrency must be a positive integer")
     if (!(options.timeoutMinutes > 0)) throw new Error("--timeout-minutes must be positive")
-    if ([options.changed, options.full, options.names.length > 0].filter(Boolean).length > 1)
-        throw new Error("Use one of: category or check names, --changed or --full")
+    if ([options.changed, options.release, options.full, options.names.length > 0].filter(Boolean).length > 1)
+        throw new Error("Use one of: category or check names, --changed, --release or --full")
     if (options.base !== undefined && !options.changed) throw new Error("--base needs --changed")
     if (options.fresh && !options.full) throw new Error("--fresh needs --full")
     return options
@@ -231,7 +239,7 @@ function parseArguments(argv) {
  * where every harness fails on its own configuration check, and null when the identity does not match
  */
 async function runIdentity(out) {
-    if (!existsSync(join(sdkRoot, ".env.test.local"))) return undefined
+    if (!existsSync(join(stateFolder, ".env.test.local"))) return undefined
     process.env.FLUXERLY_LIVE_REQUEST_LOG = join(out, "run.requests.jsonl")
     try {
         const sandbox = loadSandboxEnvironment()
@@ -269,6 +277,52 @@ function changedPaths(base) {
             ),
         ]),
     ]
+}
+
+/**
+ * HEAD when no file that can reach a live check differs from it, so a pass can name the commit it ran on, or undefined
+ * with uncommitted changes and outside a Git checkout
+ */
+function cleanCommit() {
+    const git = (...args) =>
+        execFileSync("git", args, { cwd: sdkRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+    try {
+        const inputs = [":/projects/sdk", ":/projects/pnpm-lock.yaml", ":/projects/release/upstream/manifest.json"]
+        return git("status", "--porcelain", "--", ...inputs) === "" ? git("rev-parse", "HEAD") : undefined
+    } catch {
+        // allow-silent: Without a commit the pass counts only for the same inputs
+        return undefined
+    }
+}
+
+/**
+ * Tells for a category and its earlier pass whether nothing changed since that pass reaches the category. The mapping of
+ * `--changed` decides. A new Fluxer pin, compiler setting or runtime dependency reaches every category, and so does a
+ * pass whose commit is unknown
+ */
+function unaffectedSince(checks) {
+    const runtime = (text) => {
+        const { dependencies, peerDependencies, devDependencies } = JSON.parse(text)
+        return JSON.stringify([dependencies, peerDependencies, devDependencies?.effect])
+    }
+    const reached = (commit) => {
+        try {
+            const paths = changedPaths(commit)
+            if (paths.some((path) => wideInputs.some((pattern) => pattern.test(path)))) return undefined
+            const before = execFileSync("git", ["show", `${commit}:./package.json`], { cwd: sdkRoot, encoding: "utf8" })
+            if (runtime(before) !== runtime(readFileSync(join(sdkRoot, "package.json"), "utf8"))) return undefined
+            return new Set(categoriesForChanges(paths, checks).categories)
+        } catch {
+            // allow-silent: A commit this checkout does not have proves nothing, so the category runs
+            return undefined
+        }
+    }
+    const commits = new Map()
+    return (category, { commit }) => {
+        if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) return false
+        if (!commits.has(commit)) commits.set(commit, reached(commit))
+        return commits.get(commit)?.has(category) === false
+    }
 }
 
 /**
@@ -335,7 +389,7 @@ async function buildCopy(copy, log, buildLock) {
 
 /** Lock files and journals in the SDK directory, by name only. Their contents are never read here */
 function sandboxFiles() {
-    const names = readdirSync(sdkRoot)
+    const names = readdirSync(stateFolder)
     return {
         locks: names.filter((name) => name.startsWith(".env.test.local.lock")),
         journals: names.filter((name) => /^\.env\.test\.[a-z0-9-]+\.local$/.test(name)),
@@ -558,38 +612,42 @@ async function main() {
         console.log(`Categories: ${picked.join(" ")}`)
         names = picked
     }
-    if (options.list && !options.full && names.length === 0) {
+    const suite = options.full || options.release
+    if (options.list && !suite && names.length === 0) {
         for (const [category, members] of Object.entries(categories)) console.log(`${category}\t${members.join(" ")}`)
         console.log("")
         for (const check of checks.values())
             console.log(`${check.name}\t${check.lockClass}\t${check.sdkWork ? "SDK work" : "manual"}`)
         return 0
     }
-    if (!options.full && names.length === 0) {
+    if (!suite && names.length === 0) {
         console.error(usage)
         return 1
     }
     // Hashes are taken before the compile, so a recorded pass describes the files the run compiled and checked.
-    // Non---full --list skips hashing completely
+    // --list without --release or --full skips hashing completely
     let hashes
     let selected
-    if (options.full) {
+    if (suite) {
         hashes = categoryHashes(checks)
         if (hashes === undefined) console.log("Not a Git checkout, so no earlier pass is reused")
         const decisions =
             hashes === undefined
                 ? Object.keys(categories).map((category) => ({ category, run: true, reason: "no Git checkout" }))
-                : reuseDecisions(loadPasses(), hashes, { fresh: options.fresh })
+                : reuseDecisions(loadPasses(), hashes, {
+                      fresh: options.fresh,
+                      ...(options.release ? { unaffected: unaffectedSince(checks) } : {}),
+                  })
         for (const decision of decisions)
             console.log(
                 decision.run
                     ? `run       ${decision.category} (${decision.reason})`
-                    : `reuse     ${decision.category} (passed ${decision.passedAt} on the same inputs)`,
+                    : `reuse     ${decision.category} (passed ${decision.passedAt}${decision.unaffected ? ", and no change since then reaches it" : " on the same inputs"})`,
             )
         const run = decisions.filter((decision) => decision.run).map((decision) => decision.category)
         if (run.length === 0) {
             console.log(
-                "Every category passed on the same inputs within 14 days, so nothing runs. Use --fresh to rerun",
+                "Every category has a pass from the last 14 days that still counts, so nothing runs. Use --full --fresh to rerun",
             )
             return 0
         }
@@ -600,6 +658,7 @@ async function main() {
         return 0
     }
     hashes ??= categoryHashes(checks)
+    const commit = cleanCommit()
     const before = sandboxFiles()
     if (before.locks.length > 0) {
         console.error(`A live lock exists (${before.locks.join(", ")}). Confirm its run has stopped before retrying`)
@@ -649,7 +708,7 @@ async function main() {
     }
     const checkEnv = {
         ...paceEnv,
-        [stateRootVariable]: sdkRoot,
+        [stateRootVariable]: stateFolder,
         ...(identity === undefined ? {} : { [runIdentityVariable]: identity }),
     }
 
@@ -661,10 +720,18 @@ async function main() {
     let stopped = false
     let throttled
     let exclusiveLockRetained = false
+    let interrupted = false
+    process.once("SIGTERM", () => {
+        interrupted = true
+        stopped = true
+        console.log("Asked to stop, so no further check starts and the running ones finish with their cleanup")
+    })
     const checkpointPasses = () => {
         if (hashes === undefined) return
         const current = loadPasses()
-        const next = updatePasses(current, { hashes, results, throttled: Boolean(throttled) })
+        // A check that a stop request kept from starting says nothing about its earlier pass
+        const ran = interrupted ? results.filter((result) => result.status !== "skipped") : results
+        const next = updatePasses(current, { hashes, results: ran, commit, throttled: Boolean(throttled) })
         if (JSON.stringify(next) !== JSON.stringify(current)) savePasses(next)
     }
     const record = (check, result) => {
@@ -678,7 +745,7 @@ async function main() {
         if (result.timedOut) stopped = true
         throttled ??= readState().throttled
         if (throttled) stopped = true
-        if (existsSync(join(sdkRoot, ".env.test.local.lock"))) {
+        if (existsSync(join(stateFolder, ".env.test.local.lock"))) {
             exclusiveLockRetained = true
             stopped = true
         }
@@ -720,7 +787,7 @@ async function main() {
         },
     })
 
-    if (hashes !== undefined) savePasses(updatePasses(loadPasses(), { hashes, results, throttled: Boolean(throttled) }))
+    checkpointPasses()
     const after = sandboxFiles()
     const withStatus = (...statuses) => results.filter((result) => statuses.includes(result.status))
     const passed = withStatus("pass")
@@ -737,7 +804,7 @@ async function main() {
                 `${result.status.padEnd(9)} ${result.lockClass.padEnd(12)} ${formatSeconds(result.seconds).padStart(7)} ${String(result.requests).padStart(5)} ${result.name}`,
         ),
         "",
-        `Wall time ${formatSeconds(Math.round((performance.now() - started) / 1000))}, ${passed.length} passed, ${recovered.length} recovered only, ${failed.length} failed, ${skipped.length} skipped after a timeout or throttle, concurrency ${options.concurrency}`,
+        `Wall time ${formatSeconds(Math.round((performance.now() - started) / 1000))}, ${passed.length} passed, ${recovered.length} recovered only, ${failed.length} failed, ${skipped.length} skipped after a timeout, throttle or stop request, concurrency ${options.concurrency}`,
         `Requests ${requests}, hosted 429s ${limited}, pace ${intervalMs} ms`,
         ...(throttled
             ? [

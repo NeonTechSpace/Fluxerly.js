@@ -32,7 +32,7 @@ The SDK follows Fluxer's server code at the [pinned commit](/projects/release/up
 Hosted Fluxer limits requests per route and per address, likely across all its hosts. The [live check guide](/projects/sdk/tests/live/README.md) owns pacing, 429 handling and calibration
 
 - Builds, generators, offline tests and the screen check never contact Fluxer. Read its documents from the pinned source, downloaded only when the pin changes
-- Only live checks talk to Fluxer, one run at a time, in the designated sandbox, verifying their target and cleaning up what they create. Send no manual requests alongside a run, and give a one-off diagnostic the same pacing and stop it at the first 429. During work, run only the affected categories with `pnpm --filter @neontechspace/fluxerly test:live:all -- --changed`. Run `--full` only before a release
+- Only live checks talk to Fluxer, one run at a time, in the designated sandbox, verifying their target and cleaning up what they create. Send no manual requests alongside a run, and give a one-off diagnostic the same pacing and stop it at the first 429. During work, run only the affected categories with `pnpm --filter @neontechspace/fluxerly test:live:all -- --changed`. Run `--release` only before a release, and leave `--full` to the maintainer's [test-ahead](/projects/sdk/tests/live/README.md#test-ahead) schedule. When that schedule holds the sandbox, stop it as described there instead of waiting for it or removing its lock
 - After a 429, stop and wait at least its `Retry-After`. Never retry in a loop or probe for the limit
 - The default pace is 80 requests a minute. Passing `--calibrated-pace` uses a pace a calibration stored within 14 days, and calibrations run only when a maintainer asks
 
