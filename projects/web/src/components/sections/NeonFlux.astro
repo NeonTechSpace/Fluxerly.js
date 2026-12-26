@@ -286,9 +286,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
         <div class="engine" data-half="right" data-rise>
             <div class="bot">
                 <span class="wire arrives" aria-hidden="true"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 100C55 100 45 0 100 0" /></svg><i></i>{scenes.map((scene, index) => <code data-event={scene.id} data-active={index === 0 ? "" : undefined}>{scene.event}</code>)}</span>
-                <a class="robot" href={links.neonfluxHome} target="_blank" rel="noopener" aria-label="Visit NeonFlux">
-                    <Companion toy resting name="neonflux-bot" alt="NeonFlux, a small angular robot with a wind-up key" size={400} small="min(62vw, 300px)" />
-                </a>
+                <Companion toy resting name="neonflux-bot" alt="NeonFlux, a small angular robot with a wind-up key" size={400} small="min(62vw, 300px)" />
             </div>
             <div class="plinth glass">
                 <span class="wire answers" aria-hidden="true"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M100 0C45 0 55 100 0 100" /></svg><i></i></span>
@@ -833,20 +831,10 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
         min-height: 0;
     }
 
-    .robot {
-        margin-bottom: -2.2%;
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        transform-origin: 50% 96%;
-        transition: scale var(--speed-fast) var(--ease-out);
-    }
-
-    .robot:is(:hover, :focus-visible) {
-        scale: 1.04;
-    }
-
-    .robot :global(.companion) {
+    .bot :global(.companion) {
         --depth: 0;
+
+        margin-bottom: -2.2%;
     }
 
     .plinth {
