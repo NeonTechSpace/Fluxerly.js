@@ -618,7 +618,8 @@ export interface CacheDiagnostic {
 export interface RestRateLimitHold {
     /** Why they wait: "global" for a global limit Fluxer declared, which a supervisor shares with its other children,
      * "client" for a pause of this client after a 429 that named no limit, such as one from a proxy, including the wait
-     * for the one request that shows whether it has passed, and "route" when only learned route limits hold them
+     * for the one request that shows whether it has passed and the slower pace after it, and "route" when only learned
+     * route limits hold them
      */
     readonly reason: "global" | "client" | "route"
     /** Queued requests that wait for any rate limit, including route limits during a global or client pause */

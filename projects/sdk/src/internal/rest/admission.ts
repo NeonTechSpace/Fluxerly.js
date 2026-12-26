@@ -3,7 +3,7 @@
  * shared global pause.
  * Invariant: Admission coordinates requests and rate state within one client. The only state that crosses processes is
  * a global pause Fluxer declared, which a supervised child shares with the other children of its supervisor. A 429 that
- * names no limiter pauses this client only. A request waits in the
+ * names no limiter pauses this client only and slows it down for a while after that. A request waits in the
  * queue only while count and JSON-byte budgets allow it and no learned wait outlasts its deadline or leaves it less time
  * than the fastest recent answer took, media transfers use their own slots so upload sources cannot starve their own
  * reads, and closure fails every waiting request.
@@ -19,6 +19,7 @@ import type { LogicalScheduler, LogicalTimer } from "../logical-scheduler.js"
 import { RateLimits, type RateReservation } from "../rate-limits.js"
 import { RestFailure, restFailures } from "./classify.js"
 import { concurrencyPerShard, defaultRestConfiguration, maximumConcurrency, type RestConfiguration } from "./options.js"
+import { SlowerPace } from "./slower-pace.js"
 
 /** Longest client pause that repeated unidentified 429s grow to, unless a 429 itself asks for longer */
 const maximumUnidentifiedPauseMs = 60_000
@@ -111,6 +112,9 @@ export interface RateLimitHold {
     readonly route: string | null
 }
 
+/** A hold by the slower pace after an unidentified limit is reported apart from the pause itself, which also has reason client */
+type HoldKind = RateLimitHold["reason"] | "slowed"
+
 export class RestAdmission {
     readonly #queue: (Pending | undefined)[] = []
     #head = 0
@@ -134,9 +138,11 @@ export class RestAdmission {
      * waits for a rate limit. A hold whose reason changes, such as a global pause that starts during a route backlog,
      * waits its own second and is reported again
      */
-    #holdReason: RateLimitHold["reason"] | undefined
+    #holdReason: HoldKind | undefined
     /** After an unidentified pause, one request probes before the queue is released */
     #probe: ProbeState = { kind: "none" }
+    /** After an unidentified pause, requests go on more slowly than the speed that met the limit */
+    readonly #pace = new SlowerPace()
     /** API request slots: The configured concurrency, or the default scaled with the local shard count */
     #concurrency: number
     /** Learned buckets and aliases for this client's routes */
@@ -150,8 +156,11 @@ export class RestAdmission {
         private readonly onBusy: () => void = () => {},
         /** Receives each longer global pause learned from Fluxer, in milliseconds from now, to share with other processes */
         private readonly shareGlobalPause?: (waitMs: number) => void,
-        /** Called once for each time rate limits hold queued requests for rateLimitHoldReportMs or longer */
-        private readonly onHold: (hold: RateLimitHold) => void = () => {},
+        /**
+         * Called once for each time rate limits hold queued requests for rateLimitHoldReportMs or longer, with the most
+         * requests a minute when only the slower pace after an unidentified limit holds them
+         */
+        private readonly onHold: (hold: RateLimitHold, slowedTo?: number) => void = () => {},
     ) {
         this.#concurrency = settings.concurrency
     }
@@ -178,6 +187,12 @@ export class RestAdmission {
         }
     }
 
+    /** Most requests a minute after an unidentified limit, or undefined while this client is not slowed */
+    slowedTo(): number | undefined {
+        const perMinute = this.#pace.perMinute(this.logical.now())
+        return perMinute === undefined ? undefined : Math.floor(perMinute)
+    }
+
     /** Read-only view of the unidentified-limit probe state machine for verification */
     get probeState(): ProbeState {
         return this.#probe
@@ -193,6 +208,7 @@ export class RestAdmission {
         const now = this.logical.now()
         const paused = this.#globalUntil > now
         const probing = this.#probe.kind === "inFlight"
+        const paceUntil = this.#pace.until(now)
         let requests = 0
         let until = now
         let groups: Map<string, number> | undefined
@@ -200,9 +216,10 @@ export class RestAdmission {
             const item = this.#queue[index]
             if (item === undefined || !item.rateLimited) continue
             const routeUntil = this.rates.wait(item.route, now)
-            if (!paused && !probing && routeUntil === 0) continue
+            const slowed = item.probe && paceUntil > now
+            if (!paused && !probing && !slowed && routeUntil === 0) continue
             requests++
-            until = Math.max(until, this.#globalUntil, routeUntil)
+            until = Math.max(until, this.#globalUntil, routeUntil, slowed ? paceUntil : 0)
             if (routeUntil > now && item.group !== undefined) {
                 groups ??= new Map()
                 groups.set(item.group, (groups.get(item.group) ?? 0) + 1)
@@ -219,7 +236,7 @@ export class RestAdmission {
                 }
         }
         return Object.freeze({
-            reason: paused ? this.#pauseKind : probing ? "client" : "route",
+            reason: paused ? this.#pauseKind : probing || paceUntil > now ? "client" : "route",
             requests,
             waitMs: Math.ceil(until - now),
             route,
@@ -311,7 +328,8 @@ export class RestAdmission {
      * that meets another one before a probe succeeds doubles the
      * pause it asked for, up to a minute unless it asked for longer, and adds up to a tenth of the pause, at most one
      * second, of jitter drawn from random, a number from 0 up to 1. When the pause ends, one API request probes the limit
-     * and the others wait for its response. The attempt is the release function of the request that received the 429
+     * and the others wait for its response, then go on at the slower pace of SlowerPace. The attempt is the release
+     * function of the request that received the 429
      */
     pauseClient(until: number, random: number, attempt?: AdmissionRelease): number {
         const now = this.logical.now()
@@ -322,6 +340,7 @@ export class RestAdmission {
         switch (this.#probe.kind) {
             case "none":
                 repeats = 0
+                this.#pace.refused(now)
                 break
             case "needed":
                 this.#pauseUnidentified(until)
@@ -352,6 +371,7 @@ export class RestAdmission {
         if (attempt !== undefined) attempt.answered = true
         if (this.#probe.kind !== "inFlight" || attempt === undefined || attempt !== this.#probe.attempt) return
         this.#probe = { kind: "none" }
+        this.#pace.resumed(this.logical.now())
         this.#pump()
     }
 
@@ -364,6 +384,7 @@ export class RestAdmission {
             return false
         this.rates.reserve(route, now, attempt)
         this.rates.depart(route, attempt)
+        this.#pace.sent(now)
         return true
     }
 
@@ -412,7 +433,13 @@ export class RestAdmission {
         const coordinated = item.probe && this.settings.rateLimitCoordinator !== undefined
         const exhausted = item.rateLimited && this.rates.reserve(item.route, now, release, coordinated)
         // A signed storage PUT spends nothing at Fluxer, and a coordinated request departs once its grant is confirmed
-        if (item.rateLimited && item.probe && !coordinated) this.rates.depart(item.route, release)
+        if (item.rateLimited && item.probe) {
+            this.#pace.charge(now)
+            if (!coordinated) {
+                this.rates.depart(item.route, release)
+                this.#pace.sent(now)
+            }
+        }
         if (item.rateLimited && item.probe && this.#probe.kind === "needed") {
             this.#probe = { kind: "inFlight", repeats: this.#probe.repeats, attempt: release }
         }
@@ -451,20 +478,33 @@ export class RestAdmission {
         return start < item.deadline && start + expectedMs > item.deadline
     }
 
-    #updateHold(now: number, hasQueuedRateLimited: boolean, hasRouteWait: boolean, bucketExhausted: boolean) {
+    #updateHold(
+        now: number,
+        hasQueuedRateLimited: boolean,
+        hasPaceWait: boolean,
+        hasRouteWait: boolean,
+        bucketExhausted: boolean,
+    ) {
         if (!hasQueuedRateLimited) {
             this.#trackHold(undefined)
         } else if (this.#globalUntil > now) {
             this.#trackHold(this.#pauseKind)
         } else if (this.#probe.kind === "inFlight") {
             this.#trackHold("client")
+        } else if (hasPaceWait) {
+            this.#trackHold("slowed")
         } else if (hasRouteWait) {
             this.#trackHold("route")
         } else if (bucketExhausted) {
-            this.#trackHold(this.rateLimitHold()?.reason)
+            this.#trackHold(this.#holdKind(this.rateLimitHold()))
         } else {
             this.#trackHold(undefined)
         }
+    }
+
+    /** When the slower pace after an unidentified limit lets this request go. A signed storage PUT is not one of Fluxer's */
+    #paceUntil(item: Pending, now: number): number {
+        return item.rateLimited && item.probe ? this.#pace.until(now) : 0
     }
 
     #nextWakeupDelay(now: number): number | undefined {
@@ -479,7 +519,7 @@ export class RestAdmission {
             if (slotFull || probeHeld) continue
             const routeWait = item.rateLimited ? this.rates.wait(item.route, now) : 0
             const limited = item.rateLimited ? Math.max(this.#globalUntil, routeWait) : 0
-            const until = Math.max(item.until, limited)
+            const until = Math.max(item.until, limited, this.#paceUntil(item, now))
             earliest = Math.min(earliest, until)
         }
         return earliest === Infinity ? undefined : Math.min(maximumTimerMs, Math.max(1, earliest - now))
@@ -522,6 +562,7 @@ export class RestAdmission {
         }
         let earliest = Infinity
         let hasQueuedRateLimited = false
+        let hasPaceWait = false
         let hasRouteWait = false
         let bucketExhausted = false
         for (let index = this.#head; index < this.#queue.length; index++) {
@@ -530,7 +571,8 @@ export class RestAdmission {
             if (item === undefined) continue
             // A request that cannot enter in time for an answer would only time out, so it fails now with the remaining wait
             const routeFirm = item.rateLimited ? this.rates.wait(item.route, now, true) : 0
-            const held = item.rateLimited ? Math.max(this.#globalUntil, routeFirm) : 0
+            const paceUntil = this.#paceUntil(item, now)
+            const held = item.rateLimited ? Math.max(this.#globalUntil, routeFirm, paceUntil) : 0
             if (item.rateLimited && ((held > now && held >= item.deadline) || this.#tooLate(item, held, now))) {
                 this.#remove(item)
                 this.#bytes -= item.bytes
@@ -556,6 +598,7 @@ export class RestAdmission {
                     hasQueuedRateLimited = true
                     if (probeHeld && !slotFull && this.#globalUntil <= now && item.probeHeldAt === undefined)
                         item.probeHeldAt = now
+                    if (paceUntil > now) hasPaceWait = true
                     if (!hasRouteWait && (routeFirm > now || this.rates.wait(item.route, now) > now))
                         hasRouteWait = true
                 }
@@ -563,11 +606,12 @@ export class RestAdmission {
             }
             const routeWait = item.rateLimited ? this.rates.wait(item.route, now) : 0
             const limited = item.rateLimited ? Math.max(this.#globalUntil, routeWait) : 0
-            const until = Math.max(item.until, limited)
+            const until = Math.max(item.until, limited, paceUntil)
             if (until > now) {
                 earliest = Math.min(earliest, until)
                 if (item.rateLimited) {
                     hasQueuedRateLimited = true
+                    if (paceUntil > now) hasPaceWait = true
                     if (routeWait > now) hasRouteWait = true
                     this.#notifyProactiveWait(item, limited, now)
                 }
@@ -586,14 +630,14 @@ export class RestAdmission {
                       "REST admission queue",
                   )
         // The same rule as diagnostics, so a call that waits for both a slot and a rate limit counts as held
-        this.#updateHold(now, hasQueuedRateLimited, hasRouteWait, bucketExhausted)
+        this.#updateHold(now, hasQueuedRateLimited, hasPaceWait, hasRouteWait, bucketExhausted)
     }
 
     /**
      * Report a rate-limit hold once when it has lasted rateLimitHoldReportMs for one reason, and forget it once it
      * ends. A change of reason starts a new report timer, and the owner limits each reason to one log a minute
      */
-    #trackHold(reason: RateLimitHold["reason"] | undefined) {
+    #trackHold(reason: HoldKind | undefined) {
         if (reason === this.#holdReason) return
         this.logical.clear(this.#holdTimer)
         this.#holdTimer = undefined
@@ -605,16 +649,22 @@ export class RestAdmission {
                 const hold = this.rateLimitHold()
                 if (this.#closed) return
                 // The reason changed without a queue change, such as a pause that ended while every slot was busy
-                if (hold?.reason !== reason) {
+                const kind = this.#holdKind(hold)
+                if (hold === null || kind !== reason) {
                     this.#holdReason = undefined
-                    this.#trackHold(hold?.reason)
+                    this.#trackHold(kind)
                     return
                 }
-                this.onHold(hold)
+                this.onHold(hold, kind === "slowed" ? this.slowedTo() : undefined)
             },
             rateLimitHoldReportMs,
             "REST rate-limit hold report",
         )
+    }
+
+    #holdKind(hold: RateLimitHold | null): HoldKind | undefined {
+        const paused = this.#globalUntil > this.logical.now() || this.#probe.kind === "inFlight"
+        return hold?.reason === "client" && !paused ? "slowed" : hold?.reason
     }
 
     /** Wait for a slot. The returned function releases it, is safe to call more than once and identifies the attempt */

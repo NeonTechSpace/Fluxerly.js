@@ -3,8 +3,8 @@
  * Drives randomized sequences of begin, out-of-order observe, pause, reserve, acquire, cancellation,
  * pauseGlobal, pauseClient, responded, capacity overflow (> 2048), clock jumps and close, checking
  * universal state-machine invariants after every single step. Also runs RateLimits against a copy of Fluxer's bucket, for
- * one client and for a coordinator server that several hosts share, and compares how long RestAdmission holds requests back
- * with what version 1015.0.0 did
+ * one client and for a coordinator server that several hosts share, compares how long RestAdmission holds requests back
+ * with what version 1015.0.0 did, and runs a long job against a limit in front of Fluxer that does not identify itself
  */
 import { createHash } from "node:crypto"
 import { Cause, Effect, Exit, Fiber } from "effect"
@@ -1061,4 +1061,52 @@ test.each(Object.keys(published))("%s: requests fare no worse than with version 
         }),
     )
     expect(worse.flat()).toEqual([])
+})
+
+/**
+ * A long job of one client behind a proxy that lets an address send 300 requests a minute and then refuses all of them
+ * for five minutes, without naming its limit. Returns how often the job ran into the limit and how long it took
+ */
+async function jobBehindProxy(requests: number) {
+    const scheduler = new ManualLogicalScheduler()
+    const admission = new RestAdmission(scheduler.asLogicalScheduler())
+    const accepted: number[] = []
+    let blockedUntil = 0
+    let blocks = 0
+    let left = requests
+    const wait = (ms: number) => new Promise<void>((done) => scheduler.set(done, ms, "model"))
+    const worker = async () => {
+        while (left > 0) {
+            const release = await Effect.runPromise(admission.acquire({ route: "job", bytes: 0 }))
+            await wait(100)
+            const now = scheduler.now()
+            while (accepted.length > 0 && accepted[0]! <= now - 60_000) accepted.shift()
+            if (now >= blockedUntil && accepted.length >= 300) {
+                blockedUntil = now + 300_000
+                blocks++
+            }
+            if (now < blockedUntil) admission.pauseClient(blockedUntil, 0, release)
+            else {
+                accepted.push(now)
+                left--
+                admission.responded(release)
+            }
+            release()
+        }
+    }
+    let running = true
+    const job = Promise.all([worker(), worker(), worker(), worker()]).finally(() => (running = false))
+    while (running) {
+        await new Promise((next) => setImmediate(next))
+        if (running) scheduler.step()
+    }
+    await job
+    return { blocks, minutes: scheduler.now() / 60_000 }
+}
+
+test("a long job does not run into an unidentified limit again and again", async () => {
+    // At full speed, 2,000 requests would meet the limit six times and take over 30 minutes
+    const { blocks, minutes } = await jobBehindProxy(2_000)
+    expect(blocks).toBe(1)
+    expect(minutes).toBeLessThan(15)
 })

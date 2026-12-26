@@ -101,7 +101,7 @@ export class RestRuntime<M extends MessageCore> {
     /** Monotonic per-client request identifier for correlating REST attempts, retries, rate limits and payloads */
     #requestSequence = 0
     /** Logical time of the last ratelimit.queueHeld record per reason, repeated at most once per busyWarnIntervalMs */
-    readonly #heldLoggedAt = new Map<RateLimitHold["reason"], number>()
+    readonly #heldLoggedAt = new Map<RateLimitHold["reason"] | "slowed", number>()
     /**
      * Logical time of the last ratelimit.deadline Warn for requests refused before dispatch, per route template.
      * Each new Warn first removes entries older than busyWarnIntervalMs, which no longer hold back a Warn, so the map
@@ -116,7 +116,7 @@ export class RestRuntime<M extends MessageCore> {
             this.settings,
             () => this.busy("queue"),
             options.shareGlobalPause,
-            (hold) => this.held(hold),
+            (hold, slowedTo) => this.held(hold, slowedTo),
         )
         this.http = options.http ?? defaultHttpTransport
         this.cache = options.cache
@@ -168,13 +168,15 @@ export class RestRuntime<M extends MessageCore> {
     /**
      * Log why queued requests wait once a rate limit has held them for a second, at most once a minute per reason.
      * A global or client pause holds every rate-limited request and is a Warn. Route limits hold only their own routes
-     * during ordinary pacing, so they are a Debug
+     * during ordinary pacing, and the slower pace after a client pause lets requests through one by one, so both are a
+     * Debug
      */
-    held(hold: RateLimitHold) {
+    held(hold: RateLimitHold, slowedTo?: number) {
         const now = this.logical.now()
-        const last = this.#heldLoggedAt.get(hold.reason)
+        const kind = slowedTo === undefined ? hold.reason : "slowed"
+        const last = this.#heldLoggedAt.get(kind)
         if (last !== undefined && now - last < busyWarnIntervalMs) return
-        this.#heldLoggedAt.set(hold.reason, now)
+        this.#heldLoggedAt.set(kind, now)
         const waiting = hold.requests === 1 ? "1 REST request has" : `${hold.requests} REST requests have`
         // A broad pause can be shorter than a route wait of one of the requests it holds, so the longest wait is named on
         // its own rather than as the length of the pause
@@ -182,15 +184,17 @@ export class RestRuntime<M extends MessageCore> {
         const cause =
             hold.reason === "global"
                 ? `Fluxer declared a global rate limit, which holds every rate-limited request of this client${longest}`
-                : hold.reason === "client"
-                  ? `a 429 response that named no limit, such as one from a proxy, paused every rate-limited request of this client${
-                        hold.waitMs > 0
-                            ? longest
-                            : ", and they wait for one request to show whether the limit has passed"
-                    }`
-                  : `their routes' rate limits are used up${hold.route === null ? "" : `, most of them on ${hold.route}`}, for up to another ${hold.waitMs} ms`
+                : slowedTo !== undefined
+                  ? `a 429 response that named no limit, such as one from a proxy, slowed this client to ${slowedTo} requests a minute, which rises again over time`
+                  : hold.reason === "client"
+                    ? `a 429 response that named no limit, such as one from a proxy, paused every rate-limited request of this client${
+                          hold.waitMs > 0
+                              ? longest
+                              : ", and they wait for one request to show whether the limit has passed"
+                      }`
+                    : `their routes' rate limits are used up${hold.route === null ? "" : `, most of them on ${hold.route}`}, for up to another ${hold.waitMs} ms`
         this.logging?.log({
-            level: hold.reason === "route" ? "debug" : "warn",
+            level: kind === "route" || kind === "slowed" ? "debug" : "warn",
             category: "ratelimit",
             code: "ratelimit.queueHeld",
             message: `${waiting} waited over a second because ${cause}. The current hold is in diagnostics().rest.rateLimitHold, and later holds for the same reason within a minute are not logged`,

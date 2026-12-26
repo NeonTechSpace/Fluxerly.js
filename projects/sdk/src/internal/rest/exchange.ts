@@ -72,11 +72,14 @@ function reportedPause(response: RetryAttempt) {
     return response.pause === "client" ? "client" : "bucket"
 }
 
-/** The client-wide pause an unidentified limit applies, which a global limit's text already implies */
-function pauseText(response: RetryAttempt) {
-    return response.pause === "client" && !response.global
-        ? ". Every API request of this client waits too, because the limit may be shared"
-        : ""
+/** The client-wide pause an unidentified limit applies, which a global limit's text already implies, and the pace after it */
+function pauseText(response: RetryAttempt, slowedTo: number | undefined) {
+    if (response.pause !== "client" || response.global) return ""
+    const after =
+        slowedTo === undefined
+            ? ""
+            : `. After that, requests go on more slowly, at first at most ${slowedTo} a minute, and get faster over time`
+    return `. Every API request of this client waits too, because the limit may be shared${after}`
 }
 
 /**
@@ -292,7 +295,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: response.retry >= longRateLimitWaitMs ? "warn" : "debug",
                     category: "ratelimit",
                     code: "ratelimit.deadline",
-                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, which is past its timeout, so it fails without waiting${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, which is past its timeout, so it fails without waiting${pauseText(response, runtime.admission.slowedTo())}`,
                     requestId,
                     route: template,
                     status: 429,
@@ -315,7 +318,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: "warn",
                     category: "ratelimit",
                     code: "ratelimit.notResent",
-                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, and its upload body cannot be sent twice, so it fails without waiting${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)} for ${response.retry} ms, and its upload body cannot be sent twice, so it fails without waiting${pauseText(response, runtime.admission.slowedTo())}`,
                     requestId,
                     route: template,
                     status: 429,
@@ -356,7 +359,7 @@ export function runExchange<M extends MessageCore, A>(
                     level: response.retry >= longRateLimitWaitMs ? "warn" : "debug",
                     category: "ratelimit",
                     code: "ratelimit.wait",
-                    message: `${request.method} ${template} ${refusedText(response)}, so it waits ${response.retry} ms before retrying${pauseText(response)}`,
+                    message: `${request.method} ${template} ${refusedText(response)}, so it waits ${response.retry} ms before retrying${pauseText(response, runtime.admission.slowedTo())}`,
                     requestId,
                     route: template,
                     status: 429,

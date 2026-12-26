@@ -583,13 +583,13 @@ export const logCodes = {
     "ratelimit.wait": {
         levels: ["debug", "warn"],
         meaning:
-            "A request was rate-limited and waits delayMs before retrying, at Warn for a second or more. The fields repeat what the 429 response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one. fields.pause says what the SDK paused. It is client for a global limit or for a 429 that did not identify its limit, such as one from a proxy, and bucket for a route limit. It is also bucket when fields.apiError is RESOURCE_LOCKED, where another change holds the same item and only this request waits. fields.global is true only when Fluxer declared the limit global",
+            "A request was rate-limited and waits delayMs before retrying, at Warn for a second or more. The fields repeat what the 429 response sent, named like RateLimitObservation, and fields.apiError is Fluxer's code for the limit when the response named one. fields.pause says what the SDK paused. It is client for a global limit or for a 429 that did not identify its limit, such as one from a proxy, and bucket for a route limit. It is also bucket when fields.apiError is RESOURCE_LOCKED, where another change holds the same item and only this request waits. fields.global is true only when Fluxer declared the limit global. After a 429 that did not identify its limit, a client that sent over 60 requests in the last minute goes on more slowly for a while, and the message names its first pace",
         action: "Send fewer requests on that route if long waits repeat",
     },
     "ratelimit.queueHeld": {
         levels: ["debug", "warn"],
         meaning:
-            "Rate limits have held queued requests for a second. fields.reason says why. It is global for a global limit Fluxer declared, client for a pause after a 429 that named no limit, such as one from a proxy, and route for used-up route limits. fields.requests counts the held requests, delayMs is the longest known remaining wait and route names the route with the most requests waiting for its own limit. A global or client pause is a Warn and route limits a Debug. Each reason is logged at most once a minute, and diagnostics().rest.rateLimitHold shows the current hold",
+            "Rate limits have held queued requests for a second. fields.reason says why. It is global for a global limit Fluxer declared, client for a pause after a 429 that named no limit, such as one from a proxy, or for the slower pace that follows it, and route for used-up route limits. fields.requests counts the held requests, delayMs is the longest known remaining wait and route names the route with the most requests waiting for its own limit. A global or client pause is a Warn, and the slower pace and route limits are a Debug. Each reason is logged at most once a minute, and diagnostics().rest.rateLimitHold shows the current hold",
         action: "Send fewer requests at once if long holds repeat. A client pause that repeats points at a proxy or load balancer in front of Fluxer",
     },
     "ratelimit.deadline": {

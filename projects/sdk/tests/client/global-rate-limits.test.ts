@@ -229,6 +229,52 @@ for (const mode of modes) {
         expect(logs.withCode("ratelimit.wait").map((record) => record.delayMs)).toEqual([5_000, 10_500, 20_500, 40_500])
     })
 
+    // A limit that counts every request of an address says neither its size nor its window. Going on at the speed that met
+    // it only meets it again, and each time every request of the bot waits
+    test(`${mode}: a busy client goes on more slowly after an unidentified 429 and gets faster again`, async () => {
+        const logs = captureLogs()
+        const client = await setup(mode, { ...logs.logging, categories: { ratelimit: "debug" } })
+        const start = Date.now()
+        const sent: number[] = []
+        let refuse = false
+        stubFetchWithHostedDiscovery(async () => {
+            sent.push(Date.now() - start)
+            if (!refuse) return new Response(null, { status: 204 })
+            refuse = false
+            return new Response("429 - Ratelimited", { status: 429, headers: { "retry-after": "5" } })
+        })
+        const send = (count: number) =>
+            Promise.all(
+                Array.from({ length: count }, () => outcome(client.messages.typing("20", { timeoutMs: 600_000 }))),
+            )
+        await send(119)
+        refuse = true
+        // This one is refused, so 120 requests a minute met the limit
+        const job = [send(1)]
+        await vi.advanceTimersByTimeAsync(0)
+        job.push(send(250))
+        await vi.advanceTimersByTimeAsync(6_500)
+        expect(client.diagnostics().rest.rateLimitHold).toMatchObject({ reason: "client", route: null })
+        await vi.advanceTimersByTimeAsync(240_000)
+        expect((await Promise.all(job)).flat()).toEqual(Array.from({ length: 251 }, () => ({ value: undefined })))
+        // 90 a minute after the pause of five seconds, and a little more each minute
+        const perMinute = (from: number, count: number) => (count * 60_000) / (sent[from + count]! - sent[from]!)
+        expect(sent[120]).toBe(5_000)
+        expect(perMinute(122, 40)).toBeGreaterThan(89)
+        expect(perMinute(122, 40)).toBeLessThan(92)
+        expect(perMinute(320, 40)).toBeGreaterThan(perMinute(122, 40) + 2)
+        expect(perMinute(320, 40)).toBeLessThan(97)
+        expect(logs.withCode("ratelimit.wait")[0]!.message).toContain("at first at most 90 a minute")
+        const held = logs.withCode("ratelimit.queueHeld")
+        expect(held.filter((record) => record.level === "warn")).toHaveLength(1)
+        expect(held.find((record) => record.level === "debug")!.message).toContain("slowed this client to")
+        // An idle client keeps only a short burst, and after 38 minutes without another refusal it is free again
+        await vi.advanceTimersByTimeAsync(38 * 60_000)
+        const free = sent.length
+        await send(100)
+        expect(new Set(sent.slice(free)).size).toBe(1)
+    })
+
     // A request sent before the pause can answer after it, while the probe is still waiting. Only the probe's own
     // answer says whether the limit has passed, so the older answer must not release the queue
     test(`${mode}: an older response does not release the queue before the recovery probe answers`, async () => {
