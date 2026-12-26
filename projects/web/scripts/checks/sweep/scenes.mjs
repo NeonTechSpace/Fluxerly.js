@@ -10,8 +10,10 @@ export function watchShifts() {
     new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
             if (entry.hadRecentInput || entry.value < 0.001) continue
-            const source = entry.sources?.[0]?.node
-            const element = source?.nodeType === 1 ? source : source?.parentElement
+            const moved = (entry.sources ?? []).map(({ node }) => (node?.nodeType === 1 ? node : node?.parentElement))
+            // The lines of NeonFlux's chat move up for each new one. Anything that moves outside of it still counts
+            if (moved.length > 0 && moved.every((element) => element?.closest("#neonflux .log"))) continue
+            const element = moved[0]
             const box = entry.sources?.[0]?.previousRect
             // An element that is gone by now leaves only its place
             const place = box ? `something gone, ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.left)},${Math.round(box.top + scrollY)}` : "unknown"
