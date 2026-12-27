@@ -232,7 +232,7 @@
     },
     "dependencies": {
         "neverthrow": "8.2.0",
-        "ws": "8.23.2"
+        "ws": "8.23.4"
     },
     "peerDependencies": {
         "effect": "^4.1.2"
