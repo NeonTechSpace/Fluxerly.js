@@ -208,6 +208,66 @@ function pageInteractionTasks(ctx, screen) {
             },
         },
 
+        // On an open foldable a finger moves between the hero and the first section as the wheel does. However short the swipe, the
+        // dive never rests halfway, where the reflections are gone and nothing has come yet
+        ...sizes
+            .filter(({ name }) => name === "fold-8-ultra-main")
+            .map((fold) => ({
+                priority: 175,
+                webgl: true,
+                run: async () => {
+                    const { context, page } = await openPage({ ...fold, dpr: 1 }, "immersive")
+                    try {
+                        await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+                        await page.waitForSelector("[data-hero][data-scene-settled]", { timeout: 60000 })
+                        const cdp = await context.newCDPSession(page)
+                        const swipe = async (up, { rest = true } = {}) => {
+                            const send = (type, y) =>
+                                cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: fold.width / 3, y, id: 1 }] })
+                            const from = up > 0 ? fold.height * 0.7 : fold.height * 0.3
+                            await send("touchStart", from)
+                            for (let step = 1; step <= 6; step++) await send("touchMove", from - (up * step) / 6)
+                            await send("touchEnd")
+                            return rest ? resting() : undefined
+                        }
+                        // Where the page has stood for a while with no glide under way
+                        const resting = () =>
+                            page.evaluate(
+                                () =>
+                                    new Promise((done) => {
+                                        let last = -1
+                                        let since = performance.now()
+                                        const look = () => {
+                                            if (scrollY !== last || document.documentElement.dataset.heroGliding !== undefined) {
+                                                last = scrollY
+                                                since = performance.now()
+                                            }
+                                            if (performance.now() - since > 450) done(Math.round(scrollY))
+                                            else requestAnimationFrame(look)
+                                        }
+                                        look()
+                                    }),
+                            )
+                        const wrong = (what, y) => report(`${what}, the page rests at ${y} px`, "/")
+                        const land = await swipe(30)
+                        if (land < fold.height * 0.4) return wrong("a short swipe down from the hero doesn't lead to the first section", land)
+                        const back = await swipe(-30)
+                        if (back !== 0) wrong("a short swipe up from the first section doesn't lead back to the hero", back)
+                        await swipe(30, { rest: false })
+                        await page.touchscreen.tap(fold.width * 0.8, fold.height * 0.6)
+                        const tapped = await resting()
+                        if (tapped !== land) wrong("a tap during the dive stops it halfway", tapped)
+                        const on = await swipe(200)
+                        if (on < land + 80) wrong("a swipe on from the first section doesn't scroll the page", on)
+                        // The browser scrolls this one itself, from below the first section into the water
+                        const into = await swipe(land - on - fold.height * 0.25)
+                        if (into !== 0 && into !== land) wrong("a swipe from further down comes to rest halfway into the water", into)
+                    } finally {
+                        await context.close()
+                    }
+                },
+            })),
+
         // The focus a click leaves on the motion switch lets the header go. Keyboard focus keeps it
         {
             priority: 180,
@@ -646,14 +706,14 @@ function endingBlackHoleTasks(ctx, screen, getSharp) {
                             { timeout: 60000, polling: 100 },
                         )
                         .catch(() => {})
-                    // A non-passive listener on window would force every wheel event through the
+                    // A non-passive listener on window would force every wheel event and swipe through the
                     // main thread even here, far beyond the hero's scroll interaction.
                     const cdp = await context.newCDPSession(page)
                     try {
                         const { result } = await cdp.send("Runtime.evaluate", { expression: "window" })
                         const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId, depth: 0 })
-                        if (listeners.some((listener) => listener.type === "wheel" && !listener.passive))
-                            report("A blocking wheel listener is still attached at the footer", "/")
+                        for (const { type, passive } of listeners)
+                            if (/^(wheel|touchmove)$/.test(type) && !passive) report(`A blocking ${type} listener is still attached at the footer`, "/")
                     } finally {
                         await cdp.detach()
                     }

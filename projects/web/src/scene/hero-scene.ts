@@ -242,7 +242,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         delete document.documentElement.dataset.heroGliding
         delete hero.dataset.gliding
         lastHeaderTransform = ""
-        syncWheelListener()
+        syncSteering()
         if (partsDeferred && !partsStarted && inView) {
             partsDeferred = false
             scheduleParts()
@@ -258,7 +258,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         glideVel = 0
         glideFromVel = 0
         nativeScrollVel = 0
-        syncWheelListener()
+        syncSteering()
         if (wasActive) {
             delete document.documentElement.dataset.heroGliding
             delete hero.dataset.gliding
@@ -281,7 +281,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         const dir = goingDown ? 1 : -1
         const glideDir = goingDown ? "down" : "up"
         glideActive = true
-        syncWheelListener()
+        syncSteering()
         document.documentElement.dataset.heroGliding = glideDir
         hero.dataset.gliding = glideDir
         window.dispatchEvent(new Event("fluxerly:hero-glide"))
@@ -428,9 +428,27 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         if (trackPointer && immersive && inView && world.layout && pointer.inside) watchPointer()
         if (loaded && !disposed && !released && !world.underwaterReady && pageY > heroTop + 12) warmUnderwaterNow(true)
     }
+    // A swipe that ran up from further down, which the browser scrolls, does not come to rest halfway into the water either
+    let byFinger = false
+    let touching = false
+    let restTimer = 0
+    let scrollWay = 0
+    const restLater = () => {
+        window.clearTimeout(restTimer)
+        if (!byFinger || touching || glideActive) return
+        restTimer = window.setTimeout(() => {
+            if (touching || glideActive || !canSteer()) return
+            const land = landingY()
+            if (pageY <= heroTop + 2 || pageY >= land - 8) return
+            startGlideTo(scrollWay < 0 && pageY < land - 140 ? heroTop : land, nowSeconds(), true)
+        }, 130)
+    }
     const onScroll = () => {
         if (glideWriting) return
+        const before = pageY
         syncScroll(true)
+        if (pageY !== before) scrollWay = Math.sign(pageY - before)
+        restLater()
     }
     window.addEventListener("scroll", onScroll, { passive: true })
 
@@ -906,7 +924,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         } else if (prevStacked && faceDone) {
             scheduleWarmUnderwater()
         }
-        syncWheelListener()
+        syncSteering()
     }
 
     const start = () => {
@@ -933,7 +951,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         const didRelayout = needsRelayout && loaded && !released && !disposed
         if (didRelayout) applyRelayout()
         world.setInView(true)
-        syncWheelListener()
+        syncSteering()
         if (partsDeferred && !partsStarted && inView && !glideActive) {
             partsDeferred = false
             scheduleParts()
@@ -966,7 +984,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             } else {
                 world.setInView(false)
                 cancelGlide()
-                syncWheelListener()
+                syncSteering()
                 stop()
                 // Only park DOM back to rest when scrolled to top; never un-hide copy while scrolled below Hero
                 if (!disposed && conductorOwner === owner && pageY <= heroTop + 4 && Math.abs(pose.lift) > 1) {
@@ -1137,16 +1155,17 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         glanceUntil = -1
         watchPointer()
     }
-    const onWheel = (event: WheelEvent) => {
-        if (!inView && !glideActive) return
-        const layout = world.layout
-        if (!layout || layout.stacked || !supportsScrollTimeline || !immersive || disposed || released) return
-        if (event.ctrlKey || event.defaultPrevented) return
-        const deltaY = event.deltaMode === 1 ? event.deltaY * 36 : event.deltaMode === 2 ? event.deltaY * viewportHeight : event.deltaY
-        const deltaX = event.deltaMode === 1 ? event.deltaX * 36 : event.deltaMode === 2 ? event.deltaX * viewportHeight : event.deltaX
-        if (Math.abs(deltaY) < 1 || Math.abs(deltaX) > Math.abs(deltaY)) return
+    const canSteer = () =>
+        (inView || glideActive) &&
+        Boolean(world.layout && !world.layout.stacked) &&
+        supportsScrollTimeline &&
+        immersive &&
+        !disposed &&
+        !released &&
+        landingY() > heroTop + 80
+    // One scroll leads from the Hero to Your First Reply or back, never halfway. Returns false where the browser scrolls by itself
+    const steer = (deltaY: number): boolean => {
         const land = landingY()
-        if (land <= heroTop + 80) return
         const y = window.scrollY
         pageY = y
 
@@ -1155,7 +1174,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             if (deltaY > 0) {
                 if (glidePos >= land - 8) {
                     cancelGlide()
-                    return
+                    return false
                 }
                 if (glideTarget < land) {
                     startGlideTo(land, now, true, undefined, deltaY)
@@ -1171,7 +1190,6 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                     const extended = Math.min(maxScroll, glideTarget + deltaY)
                     startGlideTo(extended, now, false, Math.max(0.45, Math.min(0.85, Math.abs(extended - glidePos) / 1100)), deltaY)
                 }
-                event.preventDefault()
             } else if (glidePos <= land + 8) {
                 if (glideTarget !== heroTop) {
                     startGlideTo(heroTop, now, true, undefined, deltaY)
@@ -1184,28 +1202,95 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                         startGlideTo(heroTop, now, false, Math.max(0.32, remaining * 0.85), deltaY)
                     }
                 }
-                event.preventDefault()
             } else {
                 cancelGlide()
+                return false
             }
-            return
+            return true
         }
 
         if (deltaY > 0 && y >= heroTop - 2 && y < land - 8) {
             warmUnderwaterNow(true)
             startGlideTo(land, now, true, undefined, deltaY)
-            event.preventDefault()
-        } else if (deltaY < 0 && y > heroTop + 4) {
+            return true
+        }
+        if (deltaY < 0 && y > heroTop + 4) {
             // Let readers scrolling up from deeper sections pause naturally at Your First Reply instead of
             // catapulting to 0; suppress resurface while actively arriving from below with upward momentum
             const arrivingFromBelow =
                 nativeScrollVel < -80 && (now - lastScrollTime <= 0.18 || now - lastBelowLandAt <= 0.28)
-            if (arrivingFromBelow && y >= land - 140) return
+            if (arrivingFromBelow && y >= land - 140) return false
             if (y < land - 8 || (y <= land + 8 && !arrivingFromBelow)) {
                 startGlideTo(heroTop, now, true, undefined, deltaY)
-                event.preventDefault()
+                return true
             }
         }
+        return false
+    }
+
+    const onWheel = (event: WheelEvent) => {
+        byFinger = false
+        if (event.ctrlKey || event.defaultPrevented || !canSteer()) return
+        const unit = event.deltaMode === 1 ? 36 : event.deltaMode === 2 ? viewportHeight : 1
+        const deltaY = event.deltaY * unit
+        if (Math.abs(deltaY) < 1 || Math.abs(event.deltaX * unit) > Math.abs(deltaY)) return
+        if (steer(deltaY)) event.preventDefault()
+    }
+
+    // A finger steers the Hero like the wheel. The first move of a swipe decides, since a scroll the browser started cannot be taken back
+    const swipe = { x: 0, y: 0, way: 0, taken: false, free: false }
+    const scrollsItself = (target: EventTarget | null) => {
+        for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement)
+            if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return true
+        return false
+    }
+    const onTouchStart = (event: TouchEvent) => {
+        byFinger = true
+        touching = true
+        window.clearTimeout(restTimer)
+        const touch = event.touches[0]!
+        swipe.x = touch.clientX
+        swipe.y = touch.clientY
+        swipe.way = 0
+        swipe.taken = false
+        swipe.free = event.touches.length > 1 || (window.visualViewport?.scale ?? 1) > 1.01
+        if (swipe.free) cancelGlide()
+    }
+    const onTouchMove = (event: TouchEvent) => {
+        if (event.touches.length > 1) swipe.free = true
+        if (swipe.free) return
+        const touch = event.touches[0]!
+        if (!swipe.way) {
+            const moveX = swipe.x - touch.clientX
+            const moveY = swipe.y - touch.clientY
+            if (Math.max(Math.abs(moveX), Math.abs(moveY)) < 3) return
+            swipe.way = Math.sign(moveY)
+            swipe.taken =
+                event.cancelable &&
+                Math.abs(moveY) > Math.abs(moveX) &&
+                canSteer() &&
+                !scrollsItself(event.target) &&
+                steer(swipe.way * viewportHeight * 0.4)
+            swipe.free = !swipe.taken
+            swipe.y = touch.clientY
+        } else if ((swipe.y - touch.clientY) * swipe.way > 0) {
+            swipe.y = touch.clientY
+        } else if (Math.abs(swipe.y - touch.clientY) > 36 && canSteer()) {
+            // The same finger turned back
+            swipe.way = -swipe.way
+            swipe.y = touch.clientY
+            steer(swipe.way * viewportHeight * 0.4)
+        }
+        if (swipe.taken && event.cancelable) event.preventDefault()
+    }
+    const onTouchEnd = (event: TouchEvent) => {
+        touching = event.touches.length > 0
+        restLater()
+    }
+    const onPress = (event: PointerEvent) => {
+        if (event.pointerType === "touch") return
+        byFinger = false
+        cancelGlide()
     }
 
     const onGlideKey = (event: KeyboardEvent) => {
@@ -1231,8 +1316,10 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     const immersiveListeners: [EventTarget | null, string, EventListener][] = [
         [window, "pointermove", onPointerMove as EventListener],
-        [window, "touchstart", cancelGlide],
-        [window, "pointerdown", cancelGlide],
+        [window, "touchstart", onTouchStart as EventListener],
+        [window, "touchend", onTouchEnd as EventListener],
+        [window, "touchcancel", onTouchEnd as EventListener],
+        [window, "pointerdown", onPress as EventListener],
         [window, "pointerdown", onWaterPress as EventListener],
         [window, "keydown", onGlideKey as EventListener],
         [document.documentElement, "pointerleave", onPointerLeave],
@@ -1243,10 +1330,10 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
     ]
 
     let immersive = false
-    let wheelListening = false
-    // Attach the non-passive wheel listener only while the wide Hero is near the viewport or gliding, so
+    let steering = false
+    // Attach the non-passive wheel and touch listeners only while the wide Hero is near the viewport or gliding, so
     // scrolling anywhere down in Night or the footer stays on the compositor thread without main-thread hit-tests
-    const syncWheelListener = () => {
+    const syncSteering = () => {
         const want =
             immersive &&
             !disposed &&
@@ -1254,10 +1341,15 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             supportsScrollTimeline &&
             Boolean(world.layout && !world.layout.stacked) &&
             (inView || glideActive)
-        if (want === wheelListening) return
-        wheelListening = want
-        if (want) window.addEventListener("wheel", onWheel, { passive: false })
-        else window.removeEventListener("wheel", onWheel)
+        if (want === steering) return
+        steering = want
+        if (want) {
+            window.addEventListener("wheel", onWheel, { passive: false })
+            window.addEventListener("touchmove", onTouchMove, { passive: false })
+        } else {
+            window.removeEventListener("wheel", onWheel)
+            window.removeEventListener("touchmove", onTouchMove)
+        }
     }
 
     const setImmersive = (on: boolean) => {
@@ -1268,7 +1360,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             else target?.removeEventListener(type, listener)
         }
         if (!on) cancelGlide()
-        syncWheelListener()
+        syncSteering()
         tweenTo("immerse", on ? 1 : 0, 1.2, power2InOut)
         if (!on) {
             exploreHovered = false
@@ -1335,12 +1427,13 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
         cancelGlide()
         setImmersive(false)
-        syncWheelListener()
+        syncSteering()
         killAllTweens()
         document.removeEventListener("visibilitychange", onVisibility)
         viewObserver.disconnect()
         resizeObserver.disconnect()
         window.removeEventListener("scroll", onScroll)
+        window.clearTimeout(restTimer)
         canvas.removeEventListener("webglcontextlost", onContextLost)
         listening.abort()
         if (conductorOwner === owner) {

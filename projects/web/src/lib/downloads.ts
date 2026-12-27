@@ -1,7 +1,7 @@
 // The npm download history of the SDK package, shaped for the homepage chart. The build draws it from the
 // snapshot that scripts/fetch-downloads.mjs writes, so the build never reaches the network, and the page
 // draws a newer history from the edge endpoint with these same functions
-import { packageName, type DownloadDay } from "./npm-history"
+import { packageName, type DownloadDay } from "./npm-history.ts"
 
 export const packageUrl = `https://www.npmjs.com/package/${packageName}`
 
@@ -29,10 +29,12 @@ export interface DownloadHistory {
 }
 
 const dayMs = 86_400_000
-const monthName = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" })
-const dayName = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
+// Written out, since the browser takes several frames to start its own date format, right as the chart scrolls near
+const shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const monthName = (time: number) => shortMonths[new Date(time).getUTCMonth()]!
+const dayName = (time: number) => `${monthName(time)} ${new Date(time).getUTCDate()}`
 
-export const formatCount = (value: number) => value.toLocaleString("en-US")
+export const formatCount = (value: number) => String(value).replace(/\B(?=(\d{3})+$)/g, ",")
 
 // A round step for the value axis: 1, 2 or 5 times a power of ten, so the marks read as plain numbers
 function roundStep(raw: number) {
@@ -53,7 +55,7 @@ export function downloadHistory(days: DownloadDay[]): DownloadHistory {
         const bucket = days.slice(start, start + size)
         const count = bucket.reduce((sum, entry) => sum + entry.downloads, 0)
         total += count
-        const date = dayName.format(first + start * dayMs)
+        const date = dayName(first + start * dayMs)
         points.push({ at: start + bucket.length, label: unit === "week" ? `Week of ${date}` : date, count, total })
     }
 
@@ -75,9 +77,9 @@ export function downloadHistory(days: DownloadDay[]): DownloadHistory {
     const every = [1, 2, 3, 6, 12].find((candidate) => Math.ceil(starts.length / candidate) <= 7) ?? 12
     const months = starts
         .filter((start) => start.month % every === 0 && start.at / span < 0.94)
-        .map((start) => ({ at: start.at, label: start.month === 0 ? String(start.year) : monthName.format(Date.UTC(start.year, start.month, 1)) }))
+        .map((start) => ({ at: start.at, label: start.month === 0 ? String(start.year) : monthName(Date.UTC(start.year, start.month, 1)) }))
     // A short history also names the month it starts in, when its first new month is far enough along
-    if (every === 1 && (months.length === 0 || months[0].at / span > 0.18)) months.unshift({ at: 0, label: monthName.format(first) })
+    if (every === 1 && (months.length === 0 || months[0].at / span > 0.18)) months.unshift({ at: 0, label: monthName(first) })
 
     return { unit, span, total, points, months, top, ticks }
 }

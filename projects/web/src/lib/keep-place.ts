@@ -5,6 +5,9 @@
 
 const words = "h1, h2, h3, h4, p, li, dt, dd, pre, summary, figure, tr"
 
+// Where to look, as shares of the screen's height
+const lines = [0.24, 0.34, 0.44, 0.56, 0.7]
+
 interface Place {
     element: Element
     // Where on the screen the element starts, as a share of the screen's height
@@ -20,15 +23,23 @@ const staysOnScreen = (element: Element) => {
 }
 
 // The words from the upper part of the screen down, in the middle or near an edge, where a page of two columns has them. More than one,
-// since a heading of a phone's page can be the one that follows the reader in the next layout
+// since a heading of a phone's page can be the one that follows the reader in the next layout. Asking the browser what lies under a
+// point walks through everything the page paints, which held up a phone after every swipe. The boxes of the words cost next to nothing
 const findPlaces = (): Place[] => {
-    const main = document.querySelector("main")
     const { innerWidth: width, innerHeight: height } = window
+    const boxes: { element: Element; box: DOMRect }[] = []
+    for (const element of document.querySelectorAll(`main :is(${words})`)) {
+        const box = element.getBoundingClientRect()
+        if (box.width > 0 && box.bottom > height * lines[0]! && box.top < height * lines.at(-1)!) boxes.push({ element, box })
+    }
     const found = new Map<Element, Place>()
-    for (const down of [0.24, 0.34, 0.44, 0.56, 0.7]) {
+    for (const down of lines) {
         for (const across of [0.5, 0.28, 0.72]) {
-            const element = document.elementFromPoint(width * across, height * down)?.closest(words)
-            if (element && !found.has(element) && main?.contains(element)) found.set(element, { element, at: element.getBoundingClientRect().top / height })
+            const x = width * across
+            const y = height * down
+            // The innermost one comes last in the page's order
+            const hit = boxes.findLast(({ box }) => box.left <= x && box.right > x && box.top <= y && box.bottom > y)
+            if (hit && !found.has(hit.element) && !hit.element.closest("[aria-hidden=true]")) found.set(hit.element, { element: hit.element, at: hit.box.top / height })
         }
     }
     return [...found.values()]

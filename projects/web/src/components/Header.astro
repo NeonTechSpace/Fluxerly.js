@@ -755,8 +755,8 @@ const inPlayground = current === "/playground"
         }
     }
 
-    /* No room beside the others, so the Discover menu holds it here */
-    @media (max-width: 819px) {
+    /* No room beside the others, or on one of two screens beside the hinge, so the Discover menu holds it here */
+    @media (max-width: 819px), (max-width: 1279px) and (horizontal-viewport-segments: 2) {
         .nav-wide {
             display: none;
         }
