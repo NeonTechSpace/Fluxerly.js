@@ -53,6 +53,8 @@ export const links = {
     firstReply: "#first-reply",
     neonflux: "https://github.com/NeonTechSpace/NeonFlux",
     neonfluxHome: "https://neonflux.neontechspace.com",
+    // NeonSpace, the community on Fluxer
+    community: "https://fluxer.gg/3mLzbf87",
 } as const
 
 // Until a Stable is out, npm's plain install isn't what the site describes, so the public build names the channel here

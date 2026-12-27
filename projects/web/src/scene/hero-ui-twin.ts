@@ -1,5 +1,5 @@
 // Paints a DPR-crisp, glass-accurate 2D twin of the full Hero UI (wordmark, tagline, subline, CTA pills,
-// GitHub coin and npm install waterline bar) onto a WebGL2 quad at the Conductor's depth (z = -focal).
+// server and GitHub coins and npm install waterline bar) onto a WebGL2 quad at the Conductor's depth (z = -focal).
 // Visible only to the underwater refraction pass once the rising water crosses the horizon so underwater
 // refraction preserves every gradient, specular rim, shadow, SVG icon and exact DOM text line with zero shift
 
@@ -459,23 +459,23 @@ export function createHeroUiTwin(gl: WebGL2RenderingContext): HeroUiTwin {
             }
         }
 
-        // 5. GitHub glass coin: measure the actual inner .coin (not outer .control.github wrapper) + exact SVG rect
-        const githubCoinEl = stage.querySelector<HTMLElement>(".control.github .coin") ?? stage.querySelector<HTMLElement>(".control.github")
-        const githubBox = localBox(githubCoinEl, copyShiftY)
-        if (githubCoinEl && githubBox) {
-            const cx = githubBox.left + githubBox.width / 2
-            const cy = githubBox.top + githubBox.height / 2
-            const r = Math.min(githubBox.width, githubBox.height) / 2
+        // 5. Glass coins of the server and GitHub: measure the actual inner .coin (not its .control wrapper) + exact SVG rect
+        for (const coinEl of stage.querySelectorAll<HTMLElement>(".control.mark .coin")) {
+            const coinBox = localBox(coinEl, copyShiftY)
+            if (!coinBox) continue
+            const cx = coinBox.left + coinBox.width / 2
+            const cy = coinBox.top + coinBox.height / 2
+            const r = Math.min(coinBox.width, coinBox.height) / 2
             ctx.save()
             ctx.shadowColor = "rgba(0, 0, 0, 0.70)"
             ctx.shadowBlur = 18 * zoom
             ctx.shadowOffsetY = 6 * zoom
             ctx.beginPath()
             ctx.arc(cx, cy, r, 0, Math.PI * 2)
-            const ghGrad = ctx.createLinearGradient(0, githubBox.top, 0, githubBox.top + githubBox.height)
-            ghGrad.addColorStop(0, "rgba(24, 30, 72, 0.88)")
-            ghGrad.addColorStop(1, "rgba(10, 13, 40, 0.94)")
-            ctx.fillStyle = ghGrad
+            const coinFill = ctx.createLinearGradient(0, coinBox.top, 0, coinBox.top + coinBox.height)
+            coinFill.addColorStop(0, "rgba(24, 30, 72, 0.88)")
+            coinFill.addColorStop(1, "rgba(10, 13, 40, 0.94)")
+            ctx.fillStyle = coinFill
             ctx.fill()
             ctx.restore()
 
@@ -483,30 +483,30 @@ export function createHeroUiTwin(gl: WebGL2RenderingContext): HeroUiTwin {
             ctx.beginPath()
             ctx.arc(cx, cy, r, 0, Math.PI * 2)
             ctx.clip()
-            const sx = githubBox.left + githubBox.width * 0.36
-            const sy = githubBox.top + githubBox.height * 0.28
-            const ghSpec = ctx.createRadialGradient(sx, sy, 0, sx, sy, r * 0.92)
-            ghSpec.addColorStop(0, "rgba(255, 255, 255, 0.20)")
-            ghSpec.addColorStop(1, "rgba(255, 255, 255, 0)")
-            ctx.fillStyle = ghSpec
-            ctx.fillRect(githubBox.left, githubBox.top, githubBox.width, githubBox.height)
+            const sx = coinBox.left + coinBox.width * 0.36
+            const sy = coinBox.top + coinBox.height * 0.28
+            const coinSpec = ctx.createRadialGradient(sx, sy, 0, sx, sy, r * 0.92)
+            coinSpec.addColorStop(0, "rgba(255, 255, 255, 0.20)")
+            coinSpec.addColorStop(1, "rgba(255, 255, 255, 0)")
+            ctx.fillStyle = coinSpec
+            ctx.fillRect(coinBox.left, coinBox.top, coinBox.width, coinBox.height)
             ctx.restore()
 
-            drawInsetRimHighlight(ctx, githubBox.left, githubBox.top, githubBox.width, githubBox.height, r, "rgba(255, 255, 255, 0.20)")
+            drawInsetRimHighlight(ctx, coinBox.left, coinBox.top, coinBox.width, coinBox.height, r, "rgba(255, 255, 255, 0.20)")
 
-            const ghRim = ctx.createLinearGradient(githubBox.left, githubBox.top, githubBox.left + githubBox.width, githubBox.top + githubBox.height)
-            ghRim.addColorStop(0, "rgba(238, 240, 255, 0.55)")
-            ghRim.addColorStop(0.55, "rgba(165, 124, 255, 0.30)")
-            ghRim.addColorStop(1, "rgba(70, 227, 239, 0.40)")
+            const coinRim = ctx.createLinearGradient(coinBox.left, coinBox.top, coinBox.left + coinBox.width, coinBox.top + coinBox.height)
+            coinRim.addColorStop(0, "rgba(238, 240, 255, 0.55)")
+            coinRim.addColorStop(0.55, "rgba(165, 124, 255, 0.30)")
+            coinRim.addColorStop(1, "rgba(70, 227, 239, 0.40)")
             ctx.beginPath()
             ctx.arc(cx, cy, r - 0.5, 0, Math.PI * 2)
             ctx.lineWidth = Math.max(1, 1.05 * zoom)
-            ctx.strokeStyle = ghRim
+            ctx.strokeStyle = coinRim
             ctx.stroke()
 
-            const ghSvg = githubCoinEl.querySelector<SVGElement>("svg")
-            const ghSvgBox = localBox(ghSvg, copyShiftY)
-            drawDomSvg(ctx, ghSvg, ghSvgBox, { fill: getComputedStyle(githubCoinEl).color || "rgba(238, 242, 255, 0.95)" })
+            const coinSvg = coinEl.querySelector<SVGElement>("svg")
+            const coinSvgBox = localBox(coinSvg, copyShiftY)
+            drawDomSvg(ctx, coinSvg, coinSvgBox, { fill: getComputedStyle(coinEl).color || "rgba(238, 242, 255, 0.95)" })
         }
 
         // 6. Waterline crimson npm coin: 3-stop gradient, specular spot, inset top/bottom bevels, glow and exact SVG mark

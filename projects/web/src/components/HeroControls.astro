@@ -1,5 +1,5 @@
 ---
-import { GithubLogoIcon } from "../lib/icons-ssr"
+import { ChatsCircleIcon, GithubLogoIcon } from "../lib/icons-ssr"
 import { links } from "../lib/links"
 ---
 
@@ -13,7 +13,12 @@ import { links } from "../lib/links"
             Get Started
         </a>
         <a class="control secondary" href={links.playground} data-explore>Try Playground</a>
-        <a class="control github" href={links.github} target="_blank" rel="noopener" aria-label="Fluxerly.js on GitHub">
+        <a class="control mark community" href={links.community} target="_blank" rel="noopener" aria-label="Join NeonSpace, the community on Fluxer">
+            <span class="coin" aria-hidden="true">
+                <ChatsCircleIcon size={23} weight="fill" aria-hidden="true" />
+            </span>
+        </a>
+        <a class="control mark github" href={links.github} target="_blank" rel="noopener" aria-label="Fluxerly.js on GitHub">
             <span class="coin" aria-hidden="true">
                 <GithubLogoIcon size={22} weight="fill" aria-hidden="true" />
             </span>
@@ -222,11 +227,15 @@ import { links } from "../lib/links"
         box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
     }
 
-    /* GitHub: a clear glass coin with the mark alone. Same family as the npm coin at the water */
-    .github {
+    /* The server and GitHub: clear glass coins with the mark alone. Same family as the npm coin at the water */
+    .mark {
         padding-inline: 2px;
         margin-left: clamp(4px, 0.6cqw, 10px);
         color: var(--color-muted);
+    }
+
+    .mark + .mark {
+        margin-left: 0;
     }
 
     .coin {
@@ -251,13 +260,13 @@ import { links } from "../lib/links"
         transition: filter var(--speed-normal) var(--ease-out);
     }
 
-    .github:hover,
-    .github:focus-visible {
+    .mark:hover,
+    .mark:focus-visible {
         color: var(--color-ink);
     }
 
-    .github:hover .coin,
-    .github:focus-visible .coin {
+    .mark:hover .coin,
+    .mark:focus-visible .coin {
         box-shadow:
             inset 0 1px 0 rgb(255 255 255 / 0.34),
             inset 0 -10px 18px -10px rgb(70 227 239 / 0.32),
@@ -265,8 +274,8 @@ import { links } from "../lib/links"
             0 6px 18px -12px rgb(70 227 239 / 0.32);
     }
 
-    .github:hover .coin::before,
-    .github:focus-visible .coin::before {
+    .mark:hover .coin::before,
+    .mark:focus-visible .coin::before {
         filter: brightness(1.38);
     }
 
@@ -275,8 +284,8 @@ import { links } from "../lib/links"
         transition: transform var(--speed-normal) var(--ease-spring);
     }
 
-    .github:hover .coin :global(svg),
-    .github:focus-visible .coin :global(svg) {
+    .mark:hover .coin :global(svg),
+    .mark:focus-visible .coin :global(svg) {
         transform: rotate(-12deg) scale(1.06);
     }
 
@@ -303,8 +312,8 @@ import { links } from "../lib/links"
     }
 
     :global(html[data-still]) .primary:hover .waves,
-    :global(html[data-still]) .github:hover .coin :global(svg),
-    :global(html[data-still]) .github:focus-visible .coin :global(svg) {
+    :global(html[data-still]) .mark:hover .coin :global(svg),
+    :global(html[data-still]) .mark:focus-visible .coin :global(svg) {
         transform: none;
     }
 
@@ -328,7 +337,7 @@ import { links } from "../lib/links"
             font-size: var(--type-small);
         }
 
-        .github {
+        .mark {
             padding-inline: 0;
         }
     }
@@ -346,9 +355,14 @@ import { links } from "../lib/links"
             font-size: var(--type-small);
         }
 
-        .github {
+        .mark {
             flex: none;
             padding-inline: 0;
+        }
+
+        /* One line holds one coin, and the header right above shows GitHub's mark */
+        .mark.github {
+            display: none;
         }
     }
 
@@ -362,7 +376,7 @@ import { links } from "../lib/links"
             padding-inline: 12px;
         }
 
-        .github {
+        .mark {
             margin-left: 0;
             padding-inline: 0;
         }

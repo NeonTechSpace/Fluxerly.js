@@ -1,8 +1,8 @@
 ---
-import { CaretDownIcon, CompassIcon } from "../../lib/icons-ssr"
+import { ArrowUpRightIcon, CaretDownIcon, CompassIcon } from "../../lib/icons-ssr"
 import Icon from "../Icon.astro"
 import type { IconName } from "../../lib/art"
-import { featurePages, type FeatureSlug } from "../../lib/links"
+import { featurePages, links, type FeatureSlug } from "../../lib/links"
 
 // The header's Discover menu: a button that opens a shelf across the page with the painted object of every feature page, large
 // enough to know each by its shape, with its name under it. A pressed object travels on to the opening of its
@@ -56,6 +56,11 @@ const icons = {
                 ))
             }
         </ul>
+        <!-- Only where the header has no room for it -->
+        <a class="outside" href={links.community} target="_blank" rel="noopener">
+            Community
+            <ArrowUpRightIcon size={15} weight="bold" aria-hidden="true" />
+        </a>
     </div>
 </div>
 
@@ -64,7 +69,7 @@ const icons = {
     const trigger = root?.querySelector<HTMLButtonElement>("[data-discover-trigger]")
     const panel = root?.querySelector<HTMLElement>("[data-discover-panel]")
     if (root && trigger && panel) {
-        const items = Array.from(panel.querySelectorAll<HTMLAnchorElement>("a"))
+        const items = Array.from(panel.querySelectorAll<HTMLAnchorElement>("li a"))
         const isOpen = () => trigger.getAttribute("aria-expanded") === "true"
 
         // The icons load once the reader shows interest in the menu, not with every page
@@ -344,8 +349,12 @@ const icons = {
         transform: translateX(-50%);
     }
 
+    .outside {
+        display: none;
+    }
+
     a:focus-visible {
-        outline: 2px solid var(--accent);
+        outline: 2px solid var(--accent, var(--color-cyan));
         outline-offset: -2px;
     }
 
@@ -417,6 +426,27 @@ const icons = {
     @media (max-width: 1100px) {
         .title {
             font-size: var(--type-small);
+        }
+    }
+
+    @media (max-width: 819px) {
+        .outside {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            justify-content: center;
+            min-height: 48px;
+            margin-top: 6px;
+            padding: 0;
+            font-size: var(--type-body);
+            font-weight: var(--weight-semibold);
+            color: var(--color-ink);
+            border-top: 1px solid rgb(160 190 255 / 0.14);
+            border-radius: 0;
+        }
+
+        .outside::before {
+            content: none;
         }
     }
 

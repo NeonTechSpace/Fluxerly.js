@@ -227,7 +227,7 @@ export function auditLayout(touch) {
             problems.push(`text ${Math.round(room * 10) / 10} px from its box's edge: ${name(element)}`)
     }
     for (const element of document.querySelectorAll(
-        "[data-waterline] .chip-wrap > .chip, .cmd-chip, .control:not(.github), [data-menu] .option, .fr-tab[aria-selected=true], .pager-link, .side-open, .code-more",
+        "[data-waterline] .chip-wrap > .chip, .cmd-chip, .control:not(.mark), [data-menu] .option, .fr-tab[aria-selected=true], .pager-link, .side-open, .code-more",
     )) {
         if (shown(element)) clearOfEdges(element, box(element), 6)
     }

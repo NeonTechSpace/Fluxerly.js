@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/@neontechspace/fluxerly"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/npm/v/@neontechspace/fluxerly/latest.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=npm&amp;labelColor=111827&amp;color=5c1028&amp;labelTextColor=ffffff&amp;valueColor=ffffff&amp;logo=npm&amp;mode=dark"><img src="https://shieldcn.dev/npm/v/@neontechspace/fluxerly/latest.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=npm&amp;labelColor=111827&amp;color=5c1028&amp;labelTextColor=ffffff&amp;valueColor=ffffff&amp;logo=npm&amp;mode=light" alt="npm version"></picture></a>
   <a href="https://ossinsight.io/analyze/NeonTechSpace/Fluxerly.js#overview"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/OSS%20Insight-Analytics-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=OSS%20Insight&amp;labelColor=111827&amp;color=0891b2&amp;logo=github&amp;mode=dark"><img src="https://shieldcn.dev/badge/OSS%20Insight-Analytics-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=OSS%20Insight&amp;labelColor=111827&amp;color=0891b2&amp;logo=github&amp;mode=light" alt="OSS Insight: Repository analytics"></picture></a>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Community-Invite%20coming%20soon-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=Community&amp;labelColor=111827&amp;color=0891b2&amp;logo=fluxer&amp;mode=dark"><img src="https://shieldcn.dev/badge/Community-Invite%20coming%20soon-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=Community&amp;labelColor=111827&amp;color=0891b2&amp;logo=fluxer&amp;mode=light" alt="Community: Public invite coming soon"></picture>
+  <a href="https://fluxer.gg/3mLzbf87"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Community-Join%20NeonSpace-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=Community&amp;labelColor=111827&amp;color=0891b2&amp;logo=fluxer&amp;mode=dark"><img src="https://shieldcn.dev/badge/Community-Join%20NeonSpace-0891b2.svg?variant=branded&amp;split=true&amp;size=sm&amp;label=Community&amp;labelColor=111827&amp;color=0891b2&amp;logo=fluxer&amp;mode=light" alt="Join NeonSpace, the community on Fluxer"></picture></a>
 </p>
 
 <p align="center">
@@ -35,7 +35,8 @@
   <a href="https://fluxerly.neontechspace.com/docs/faq/">FAQ</a> ·
   <a href="https://fluxerly.neontechspace.com/SKILL.md">Agent skill</a> ·
   <a href="https://fluxerly.neontechspace.com/llms.txt">llms.txt</a> ·
-  <a href="https://github.com/NeonTechSpace/NeonFlux">NeonFlux</a>
+  <a href="https://github.com/NeonTechSpace/NeonFlux">NeonFlux</a> ·
+  <a href="https://fluxer.gg/3mLzbf87">Community</a>
 </p>
 
 ## Test a Fluxer bot in the browser

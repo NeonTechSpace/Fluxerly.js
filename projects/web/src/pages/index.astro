@@ -9,6 +9,7 @@ import Grows from "../components/sections/Grows.astro"
 import Checked from "../components/sections/Checked.astro"
 import Questions from "../components/sections/Questions.astro"
 import Tools from "../components/sections/Tools.astro"
+import Community from "../components/sections/Community.astro"
 import Install from "../components/sections/Install.astro"
 import NeonFlux from "../components/sections/NeonFlux.astro"
 import { homeGraph } from "../lib/seo"
@@ -26,6 +27,7 @@ import { homeGraph } from "../lib/seo"
             { id: "quality", label: "Quality, Speed and Security" },
             { id: "why", label: "Why Fluxerly Was Built" },
             { id: "questions", label: "The Questions That Come Up First" },
+            { id: "community", label: "The NeonSpace Community" },
             { id: "install", label: "Install It" },
         ]}
     >
@@ -37,6 +39,7 @@ import { homeGraph } from "../lib/seo"
         <Checked />
         <Maker />
         <Questions />
+        <Community />
         <Install />
     </Night>
 </Site>

@@ -44,6 +44,7 @@ const inPlayground = current === "/playground"
             {inPlayground && <span class="nav-here" aria-hidden="true" />}
         </a>
         <a class="nav-item" href={links.docs} aria-current={inDocs ? "page" : undefined}>Docs{inDocs && <span class="nav-here" aria-hidden="true" />}</a>
+        <a class="nav-item nav-wide" href={links.community} target="_blank" rel="noopener">Community</a>
         <a class="nav-item" href={links.github} target="_blank" rel="noopener">
             <GithubLogoIcon className="nav-icon" size={22} aria-hidden="true" />
             <span class="nav-label">GitHub</span>
@@ -751,6 +752,13 @@ const inPlayground = current === "/playground"
     @media (max-width: 1440px), (max-height: 820px) {
         .site-header {
             height: 62px;
+        }
+    }
+
+    /* No room beside the others, so the Discover menu holds it here */
+    @media (max-width: 819px) {
+        .nav-wide {
+            display: none;
         }
     }
 
