@@ -1,5 +1,76 @@
 # @neontechspace/fluxerly
 
+## 1017.0.0
+
+### Major Changes
+
+- 3ef9ccc: ### Stop reporting made-up facts about people who log in
+
+    `OAuthClient.fetchUser` returned private fields that Fluxer fills with the same placeholder for everyone. A login page could read that a person has no two-factor authentication, is not staff or has an unverified address, although Fluxer had not said so. `OAuthUser` now has only the fields that carry real information:
+
+    - **Kept:** The public user fields, `bio`, `pronouns`, `accentColor`, `banner` and `bannerColor`, and `email`, which is null without the `email` scope
+    - **`verified`:** Present only together with an address, so request the `email` scope and check `email` first
+    - **`premiumType`:** Now the person's real value, or null when Fluxer withholds it
+    - **Removed:** `mfaEnabled`, `nsfwAllowed`, `premiumSince`, `isStaff` and the other private fields
+
+    The edge client's `fetchCurrentUser` also leaves out `verified` when there is no address
+
+    **Remove code that reads a removed field.** No scope provides them. Code that types the result as `SelfUser` still compiles, but those fields are now undefined, so change the type to `OAuthUser`
+
+### Minor Changes
+
+- 3ef9ccc: ### Understand joins and moves that Fluxer's new voice system refuses
+
+    Fluxer is testing its own voice system, which bots cannot join yet. A join there fails with `VOICE_E2EE_REQUIRED`, and the error used to suggest checking permissions and limits
+
+    - **Clear next step:** The hint of a refused `joinAndWait` now says that the channel runs on the new voice system and that retrying does not help. Peer-to-peer channels and missing voice servers have their own hints as well
+    - **Check before joining:** `VoiceState.isFluxerVoice` tells whether a connection is on the new system, and `GuildFeatures.FluxerVoice` marks communities whose empty channels start there. The resolved instance and `instance.fetchExperiments` report whether the new system is on as `fluxerVoice`, and the raw `gatewayError` data has `fluxer_voice`
+    - **Refused moves:** `members.move` reports `voiceMovePeerToPeer`, `voiceMoveTargetUnsupported` and `voiceMoveAgeRestricted` as `apiError.code`. **Code that checks for `userNotInVoice` to detect a peer-to-peer channel** has to check for `voiceMovePeerToPeer`, because Fluxer changed its answer
+    - **Stage voice states:** `gateway: { flags: { stageVoiceStates: true } }` asks for the voice state of every stage listener, where the instance has the new system on. `shardReady` reports in `stageVoiceStates` whether Fluxer honors it. A stage join can then wait up to 60 seconds in line, so give `joinAndWait` a longer `timeoutMs`
+    - **Quiet acceptance:** `voice.updateSelfState` accepts `silent`, which leaves out the stage's notice when it accepts an invite to speak. It acts only on the new system
+
+- 3ef9ccc: ### List, add and play soundboard sounds
+
+    The new `client.soundboard` manages a community's soundboard and plays its sounds:
+
+    ```ts
+    const sounds = await client.soundboard.fetchAll(guildId)
+    if (sounds.isOk() && sounds.value[0]) await client.soundboard.play(voiceChannelId, sounds.value[0])
+    ```
+
+    - **Methods:** `fetchDefaults`, `fetchAll`, `fetch`, `fetchSource`, `create`, `edit`, `delete` and `play`. New sounds are MP3 or OGG files of at most 512 KiB and 5.2 seconds. `assets.soundboardSound` builds the address of a sound's audio file
+    - **Events:** `voiceChannelEffectSend` arrives when someone plays a sound where the bot has a voice connection. `guildSoundboardSoundCreate`, `guildSoundboardSoundUpdate`, `guildSoundboardSoundDelete` and `guildSoundboardSoundsUpdate`, whose `changed` list holds only the changed sounds, report changes, and `guildCreate` lists a community's `soundboardSounds`
+    - **Is it on:** `soundboard` in the resolved instance, which `client.instance` and `discoverEdgeInstance` report
+    - **Permissions:** `UseSoundboard` and `UseExternalSounds`, with labels, audit log actions, community features, error codes and `errors.isNotFound(error, "soundboardSound")`
+
+    Fluxer switches the soundboard on for a whole instance and has it off on fluxer.app for now. Until then the methods fail with HTTP 404 and a hint that says so, and Fluxer accepts the two permissions in roles and overwrites without storing them. The methods follow Fluxer's server code and have not run against a live soundboard yet. To play a sound, the bot's own media client must be connected to the voice channel
+
+- 3ef9ccc: ### Start and recover bots with many shards
+
+    - **Automatic shard count:** `sharding: "auto"` and a supervisor with `totalShards: "auto"` now use the count Fluxer recommends, one shard for every 1,000 communities, instead of one for every 2,000. **A bot with more than 1,000 communities starts with more shards after this update**, so its saved sessions start new once. Set a number to keep a fixed count
+    - **Growing past the limit:** When Fluxer asks for more shards with close code 4011, the bot moves to at least two and a half times as many, so it does not have to move again soon
+    - **Startup of many shards:** A shard waits for its turn before it connects. Bots with more than about 40 shards lost connections with close code 4003 while they waited, and could fail to start
+    - **Coordinators:** `sharding.identify` and the supervisor's `identify.coordinator` are asked before a shard connects rather than right before Identify. A permit that has not settled after two minutes counts as failed, so one call that hangs cannot keep a bot offline
+    - **Sounds once per bot:** `entranceSoundPlay` arrives once, on the shard that owns the community, instead of once on every shard. A client that runs only some shards receives it for their communities. `raw` still has every copy
+
+### Patch Changes
+
+- 3ef9ccc: ### Correct limits and descriptions
+
+    - `members.timeout` accepts Fluxer's full limit of 365.25 days instead of 365
+    - `fluxerly verify` shows the shard count Fluxer recommends and no longer prints a number of remaining sessions, which Fluxer always reports as the same constant
+    - `fluxerly invite` and `fluxerly audit` ask to check permissions for `soundboard.edit` and `soundboard.delete`, and `createDryRunTransport` answers created emoji and stickers and all soundboard writes
+    - Comments now say that `members.setMute` and `members.setDeaf` work for members outside voice, that moving a member needs no permission of that member in the destination, that bots cannot take part in peer-to-peer voice, how many voice connections a channel allows, and when a stage speaker differs from an invited listener
+    - The stage example in the guides returns the grant that lets the bot speak. Promoting the bot replaces the first grant
+
+- 3ef9ccc: ### Match voice joins with their own answers
+
+    - **Refusals of other joins:** `voice.joinAndWait` could fail with the refusal of a `voice.join` or `voice.updateState` that the bot sent at the same time, and then drop its own grant. Fluxer's refusals name no channel, so while Fluxer has not answered another join yet, `joinAndWait` now waits until it is clear whose refusal it was, for at most 30 seconds, and reports it at its deadline at the latest
+    - **Busy stages:** When Fluxer queued a stage join, `joinAndWait` waited for a grant that never came. It now sends the join again when Fluxer asks for it, until `timeoutMs`. Code that did this by itself after a timeout can stop
+    - **Joins repeated after a timeout:** When Fluxer answered a timed-out join and its repeat with one grant, the repeat timed out as well. It now returns that grant three seconds later
+
+- 3ef9ccc: Update the SDK runtime dependency `ws` from `8.23.2` to `8.23.4`
+
 ## 1016.1.0
 
 ### Minor Changes
