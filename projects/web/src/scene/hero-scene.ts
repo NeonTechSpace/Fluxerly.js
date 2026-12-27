@@ -750,13 +750,6 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         pose.notice = immerse * motion
         pose.pointerX = pointer.inside ? pointer.x - heroLeft + pageX : -1e5
         pose.pointerY = pointer.inside ? pointer.y - stageTop : -1e5
-        if (pressed.fresh) {
-            pressed.fresh = false
-            pose.touchX = pressed.x - heroLeft + pageX
-            pose.touchY = pressed.y - stageTop
-            pose.touchUnder = activeDive > 0.5
-        }
-        pose.touchFor = t - pressed.at
 
         if (!disposed && !layout.stacked && pose.dive > 0.001 && !world.underwaterReady) {
             warmUnderwaterNow(true)
@@ -1138,17 +1131,6 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         pointerMoved = sceneTime
         watchPointer()
     }
-    // A click on the water sends a wave out from there. What can be pressed itself keeps its press. A finger sends none: Phones and tablets
-    // keep the one wave of the falling message, since several at once cost them their smooth picture
-    const pressed = { x: 0, y: 0, at: -Infinity, fresh: false }
-    const onWaterPress = (event: PointerEvent) => {
-        const target = event.target instanceof Element ? event.target : null
-        if (!inView || event.pointerType === "touch" || event.button !== 0 || !target?.closest("[data-hero]") || target.closest("a, button, input, [role=button]")) return
-        pressed.x = event.clientX
-        pressed.y = event.clientY
-        pressed.at = sceneTime
-        pressed.fresh = true
-    }
     const onPointerLeave = () => {
         followX(0)
         followY(0)
@@ -1321,7 +1303,6 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         [window, "touchend", onTouchEnd as EventListener],
         [window, "touchcancel", onTouchEnd as EventListener],
         [window, "pointerdown", onPress as EventListener],
-        [window, "pointerdown", onWaterPress as EventListener],
         [window, "keydown", onGlideKey as EventListener],
         [document.documentElement, "pointerleave", onPointerLeave],
         [explore, "pointerenter", onExploreEnter],

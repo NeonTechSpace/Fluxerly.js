@@ -52,7 +52,7 @@ import {
     type GLTexture,
     type ProgramSpec,
 } from "./gl"
-import { computeVeilFrame, findHeroParts, measureHero, stackedQuery, underwaterFrame, UW_K_ARCH, UW_NEARER, type HeroLayout } from "./layout"
+import { computeVeilFrame, findHeroParts, measureHero, stackedQuery, type HeroLayout } from "./layout"
 import { placePulses, sinceArrival } from "./pulses"
 import { domeShader, dustShader, shootingStarShader, skyShader, starShader, twinShader, veilShader, waterShader, wavesShader, companionShader } from "./shaders"
 import { createShootingStar, type ShootingStar } from "./shooting-star"
@@ -98,11 +98,6 @@ export interface Pose {
     notice: number
     pointerX: number
     pointerY: number
-    // Where the water was pressed last, in hero pixels, how many scene seconds ago, and whether that was from below the surface
-    touchX: number
-    touchY: number
-    touchFor: number
-    touchUnder: boolean
 }
 
 // The pose the Still frame shows and the live scene starts from
@@ -127,10 +122,6 @@ export const restPose: Readonly<Pose> = {
     notice: 0,
     pointerX: 0,
     pointerY: 0,
-    touchX: 0,
-    touchY: 0,
-    touchFor: Infinity,
-    touchUnder: false,
 }
 
 export interface World {
@@ -186,7 +177,7 @@ const softwareReflectionScale = 0.45
 const softwareMaxReflectionPixels = 100_000
 
 const yieldTask = () => new Promise<void>((done) => window.setTimeout(done, 0))
-// What a message does to the water under the conductor, and what a press does: how wide the push is, as a share of the conductor's
+// What a message does to the water under the conductor: how wide the push is, as a share of the conductor's
 // width and of the hero's height, how high it would raise the water, as a share of the viewer's height over it, and how it runs
 const messageWidth = 0.19
 const messageHeight = 1.25
@@ -194,10 +185,6 @@ const messageTilt = 0.2
 // Seconds a message falls from the bow tie into the lake
 const messageFall = 0.34
 const messagePush: Push = { builds: 0.55, speed: 5 }
-const pressWidth = 0.062
-const pressHeight = 0.75
-const pressTilt = 0.34
-const pressPush: Push = { builds: 0.36, speed: 4 }
 // Where the horizon lies in the mirror image under the water, from its bottom. The rest below it is sky for the waves to mirror
 const mirrorHorizon = 0.955
 
@@ -212,7 +199,7 @@ interface Wave {
     // How much flatter than wide its ring looks, see ripples.ts
     readonly tilt: number
     readonly push: Push
-    // What it throws up, in shares of a press's splash
+    // How much it throws up
     readonly power: number
 }
 
@@ -404,7 +391,6 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
     let falling = -1
     let scrolls = false
     let lastArrival = -1
-    let lastTouchFor = Infinity
     // How far a message's wave has run along the waterline seen from below, and how bright its light still is
     const run = new Float32Array(2)
     const wavesBelow = () => {
@@ -714,7 +700,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
                 wavesProg = progs.waves
                 spray = createSpray(gl, sprayProg)
                 // The first wave would otherwise stop to work out what all of them share
-                writeRipple(rippleData, 0, 0, pressPush, rippleSize)
+                writeRipple(rippleData, 0, 0, messagePush, rippleSize)
             },
             () => {
                 shootingStarLoading = false
@@ -830,25 +816,6 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
 
     // The lowest row of the mirror image that shows the scene: the hero's top edge, or less of the sky where the processor draws it
     const mirrorEnd = () => (layout ? Math.max(0.01, mirrorHorizon - (layout.horizon / layout.height) * (software ? 0.55 : 1) + 0.01) : 0)
-
-    // The place on the water under a pressed pixel. From above, the further below the horizon, the closer to the viewer. From below,
-    // the further above it, as submergeShader has the surface overhead
-    const pressedPlace = (pose: Readonly<Pose>, camY: number): { x: number; z: number } | null => {
-        if (!layout) return null
-        const across = pose.touchX - layout.width / 2
-        if (!pose.touchUnder) {
-            const below = pose.touchY - (layout.horizon - lift)
-            if (below <= 6) return null
-            const away = (focal * camY) / below
-            return { x: pose.shiftX + (across * away) / focal, z: -away }
-        }
-        const above = pose.horizonScreenY - pose.touchY - pose.heroTop
-        if (above <= 2) return null
-        const { landHorY, rimPx1, invScaleXBot1 } = underwaterFrame(layout, pose.drownedBand)
-        const overhead = twinX / (layout.width / 2)
-        const nearer = ((rimPx1 + UW_K_ARCH * landHorY * overhead * overhead + landHorY * 0.29) / (above + landHorY * 0.28)) ** UW_NEARER
-        return { x: pose.shiftX + (across * nearer) / invScaleXBot1, z: -focal * nearer }
-    }
 
     // Works out every wave's row for this moment and drops the ones that have calmed down
     const layWaves = (time: number, camY: number) => {
@@ -1316,14 +1283,6 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
                 lastArrival = arrival
                 startWave({ from: arrival + messageFall, power: 1.5, x: twinX, z: -focal, width: box.width * messageWidth, height: messageHeight, tilt: messageTilt, push: messagePush })
             }
-            if (pose.touchFor < lastTouchFor) {
-                const place = pressedPlace(pose, waterCamY)
-                if (place) {
-                    const width = (Math.min(84, Math.max(40, layout.height * pressWidth)) * -place.z) / focal
-                    startWave({ from: pose.time - pose.touchFor, power: 1, ...place, width, height: pressHeight, tilt: pressTilt, push: pressPush })
-                }
-            }
-            lastTouchFor = pose.touchFor
             layWaves(pose.time, waterCamY)
             splash[0] = twinX
             splash[1] = -focal
