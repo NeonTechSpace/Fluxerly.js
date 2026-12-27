@@ -1138,11 +1138,12 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         pointerMoved = sceneTime
         watchPointer()
     }
-    // A press on the water, by finger or mouse, sends a wave out from there. What can be pressed itself keeps its press
+    // A click on the water sends a wave out from there. What can be pressed itself keeps its press. A finger sends none: Phones and tablets
+    // keep the one wave of the falling message, since several at once cost them their smooth picture
     const pressed = { x: 0, y: 0, at: -Infinity, fresh: false }
     const onWaterPress = (event: PointerEvent) => {
         const target = event.target instanceof Element ? event.target : null
-        if (!inView || event.button !== 0 || !target?.closest("[data-hero]") || target.closest("a, button, input, [role=button]")) return
+        if (!inView || event.pointerType === "touch" || event.button !== 0 || !target?.closest("[data-hero]") || target.closest("a, button, input, [role=button]")) return
         pressed.x = event.clientX
         pressed.y = event.clientY
         pressed.at = sceneTime

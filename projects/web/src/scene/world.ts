@@ -1312,7 +1312,7 @@ export function createWorld(hero: HTMLElement, options: WorldOptions = {}): Worl
             // A message that has just reached the conductor wells the water up under it
             const since = sinceArrival(pose.time)
             const arrival = pose.time - since
-            if (since >= 0 && since < 2 && Math.abs(arrival - lastArrival) > 0.01) {
+            if (hasWater && since >= 0 && since < 2 && Math.abs(arrival - lastArrival) > 0.01) {
                 lastArrival = arrival
                 startWave({ from: arrival + messageFall, power: 1.5, x: twinX, z: -focal, width: box.width * messageWidth, height: messageHeight, tilt: messageTilt, push: messagePush })
             }

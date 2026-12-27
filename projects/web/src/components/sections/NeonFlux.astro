@@ -969,6 +969,12 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
         }
     }
 
+    /* Each message that comes in would have the browser draw the whole section again, so what moves stays on a surface of its own */
+    :global(html:not([data-still])) .stage :is(.chat, .plinth) {
+        contain: paint;
+        will-change: transform;
+    }
+
     :global(html:not([data-still])) .stage[data-step] {
         .log li {
             transition:

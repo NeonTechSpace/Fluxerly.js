@@ -2242,13 +2242,21 @@ const marineSnowDots = Array.from({ length: 4 }, (_, tx) =>
     }
 
     /* The stretches of line that cross between the sections on narrower screens, see src/acts/crossings.ts */
-    .night > :global(.rails) {
+    .night > :global(:is(.rails, .crossing)) {
         position: absolute;
         top: 0;
         left: 0;
         z-index: 1;
         width: 100%;
         pointer-events: none;
+    }
+
+    .night > :global(.rails) {
+        height: 40px;
+    }
+
+    .night > :global(.crossing[hidden]) {
+        display: none;
     }
 
     .night :global(:is(.rail, .rail-glow)) {
