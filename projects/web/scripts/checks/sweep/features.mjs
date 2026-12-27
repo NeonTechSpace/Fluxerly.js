@@ -30,8 +30,8 @@ const visits = {
         return [reply !== undefined && `a valid command answers ${reply}`, parts.length !== 4 && `a command splits into ${parts.join(" / ")}`, refused !== undefined && `a refused command answers ${refused}`]
     },
     "/production/": async (page) => {
-        await page.locator("[data-communities]").fill("14000")
-        const shards = await reads(page, "[data-total]", /^14,000 communities at startup, 7 shards$/)
+        await page.locator("[data-communities]").fill("7000")
+        const shards = await reads(page, "[data-total]", /^7,000 communities at startup, 7 shards$/)
         await page.click("[data-stop]")
         await look(page)
         const stopped = await reads(page, "[data-told]", /is stopped/)
@@ -40,7 +40,7 @@ const visits = {
         await page.click("[data-stop]")
         await look(page)
         const fresh = await reads(page, "[data-told]", /started a new session/, 45000)
-        return [shards !== undefined && `14,000 communities give ${shards}`, stopped !== undefined && `stopping a shard says ${stopped}`, resumed !== undefined && `after 15 seconds a shard says ${resumed}`, fresh !== undefined && `after 60 seconds a shard says ${fresh}`]
+        return [shards !== undefined && `7,000 communities give ${shards}`, stopped !== undefined && `stopping a shard says ${stopped}`, resumed !== undefined && `after 15 seconds a shard says ${resumed}`, fresh !== undefined && `after 60 seconds a shard says ${fresh}`]
     },
     "/data/": async (page) => {
         // The bot in the picture answers what the example under it returns, for every pair of choices
