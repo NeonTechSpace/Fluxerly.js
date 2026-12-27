@@ -423,6 +423,20 @@ export interface ResolvedInstance {
     readonly discoveryEnabled: boolean
     /** New discovery applications and listing edits are paused. Defaults to false */
     readonly discoveryApplicationsPaused: boolean
+    /** Whether this instance has its soundboard on. When false or absent, every client.soundboard method fails with HTTP
+     * 404, so check for true before offering soundboard commands.
+     * Fluxer leaves the flag out while the soundboard is off, as older servers always do. An invalid value is omitted.
+     * The value is a snapshot from when the client resolved the instance, so an operator's later change appears only in a new client
+     */
+    readonly soundboard?: boolean
+    /** Whether voice channels on this instance can run on Fluxer's new voice system, which bots cannot join yet.
+     * When true, client.voice.joinAndWait fails in such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED, while channels
+     * on the older system keep working. The flag does not say which channels are affected.
+     * Fluxer leaves the flag out while the new system is off, as older servers always do. An invalid value is omitted.
+     * The value is a snapshot from when the client resolved the instance, while instance.fetchExperiments reads the
+     * current state as assignments.fluxerVoice
+     */
+    readonly fluxerVoice?: boolean
     /** Pure asset URL helpers bound to this instance's media and static-CDN bases.
      * They follow the assets namespace's input-field and fallback rules, return URLs directly and throw AssetUrlError for invalid input
      */
@@ -724,6 +738,15 @@ export interface ExperimentAssignments {
     /** Legacy assignment for the Fluxer app's sign-in token warning. The SDK does not filter outgoing bot messages based on it */
     readonly tokenSendWarning?: {
         /** Current servers report true for everyone. Older instances can report false or omit the assignment */
+        readonly enabled: boolean
+    }
+    /** Assignment for Fluxer's new voice system, which bots cannot join yet. Fluxer leaves it out while the system is off,
+     * as older servers always do
+     */
+    readonly fluxerVoice?: {
+        /** Whether voice channels on the instance can run on the new system. When true, client.voice.joinAndWait fails in
+         * such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED. The value is the same for every account
+         */
         readonly enabled: boolean
     }
     /** Deeply frozen raw assignment object returned by Fluxer */

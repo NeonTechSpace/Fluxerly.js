@@ -14,9 +14,9 @@ const excludedNonApi = [
 const allowedApiRoutes = [
     /^\/docs\/api\/?$/i,
     /^\/docs\/api\/(?:tasks|endpoints)\/?$/i,
-    // Canonical default JS/TS entry point, its 18 vetted categories and 3 main builder/client class pages
+    // Canonical default JS/TS entry point, its 19 vetted categories and 3 main builder/client class pages
     /^\/docs\/api\/js-ts\/?$/i,
-    /^\/docs\/api\/js-ts\/(?:builders-and-formatting|caching|channels|client|client-and-lifecycle|commands|embedbuilder|emoji-and-stickers|errors|events-and-collectors|guilds-and-members|invites-and-webhooks|logging-and-diagnostics|messagebuilder|messages|oauth|options|rest-routes|roles-and-permissions|sharding-and-supervision|users-and-dms)\/?$/i,
+    /^\/docs\/api\/js-ts\/(?:builders-and-formatting|caching|channels|client|client-and-lifecycle|commands|embedbuilder|emoji-and-stickers|errors|events-and-collectors|guilds-and-members|invites-and-webhooks|logging-and-diagnostics|messagebuilder|messages|oauth|options|rest-routes|roles-and-permissions|sharding-and-supervision|soundboard|users-and-dms)\/?$/i,
     /^\/docs\/api\/effect\/(?:fluxerclient\/?)?$/i,
     /^\/docs\/api\/testing\/(?:testing\/?)?$/i,
     /^\/docs\/api\/effect-testing\/(?:fluxertestclient\/?)?$/i,

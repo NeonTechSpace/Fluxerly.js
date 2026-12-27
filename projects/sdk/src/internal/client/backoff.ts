@@ -16,7 +16,7 @@ export interface RecoveryConfiguration {
     readonly minDelayMs: number
     /** Largest backoff ceiling */
     readonly maxDelayMs: number
-    /** Budget for one recovery attempt, covering discovery and the handshake */
+    /** Budget for one recovery attempt, covering discovery and the handshake but not the wait for the shard's turn */
     readonly attemptTimeoutMs: number
     /** Connected time after which the next loss restarts the recovery sequence */
     readonly healthyResetMs: number
@@ -56,6 +56,15 @@ const startupBackoff = Object.freeze({ minDelayMs: 1_000, maxDelayMs: 30_000 })
 const maximumBackoffDoublings = 31
 /** Minimum spacing between Identify sends across this client's shards, unless an identify coordinator paces them */
 export const identifySpacingMs = 1_000
+/**
+ * Longest wait for one permit of an application's identify coordinator. Permits are asked for one at a time, so a call
+ * that never settles would keep every later shard offline. Pacing within Fluxer's 60-second Identify window needs less
+ */
+export const identifyPermitLimitMs = 120_000
+
+/** The failure of a permit call that did not settle within identifyPermitLimitMs */
+export const unsettledPermit = () =>
+    new Error(`The permit function did not settle within ${identifyPermitLimitMs / 1_000} seconds`)
 
 /**
  * Startup budget for one shard group: The configured deadline plus the Identify spacing the SDK itself adds between

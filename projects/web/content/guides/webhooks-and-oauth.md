@@ -142,7 +142,7 @@ Every step runs on the application server, which holds the client secret. The Ef
 | Get a new token pair before the access token expires | [`refresh`](/docs/api/js-ts/oauth/#oauthclient-refresh) |
 | End a user's tokens for the application | [`revoke`](/docs/api/js-ts/oauth/#oauthclient-revoke) |
 | Read who the user is (identity summary) | [`fetchIdentity`](/docs/api/js-ts/oauth/#oauthclient-fetchidentity) |
-| Read the delegated user's account (`GET /users/@me`, as `OAuthUser` / `SelfUser`) | [`fetchUser`](/docs/api/js-ts/oauth/#oauthclient-fetchuser) |
+| Read the user's profile, premium type and, with the `email` scope, email address (`GET /users/@me`, as `OAuthUser`) | [`fetchUser`](/docs/api/js-ts/oauth/#oauthclient-fetchuser) |
 | Check what a stored access token allows, without the client secret | [`fetchAuthorization`](/docs/api/js-ts/oauth/#oauthclient-fetchauthorization) |
 | List the user's communities | [`fetchGuilds`](/docs/api/js-ts/oauth/#oauthclient-fetchguilds) |
 | Read one community (`GET /guilds/{guild_id}`) | [`fetchGuild`](/docs/api/js-ts/oauth/#oauthclient-fetchguild) |
@@ -244,7 +244,9 @@ Revoking a token revokes every access and refresh token for that user and applic
 
 OAuth requests use the access token as a Bearer credential. Pass only the token, without the `Bearer` prefix. The SDK requires 1 through 4,096 printable ASCII characters without spaces. Unsupported HTTP header characters fail validation before dispatch
 
-The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`, returning `OAuthUser` / `SelfUser` with private fields supplied for the token's granted scopes), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` (returning `UserConnection[]`, aliased as `OAuthConnection`, with `ConnectionTypes` and `ConnectionVisibilityFlags`) into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
+The dedicated OAuth helpers decode `fetchIdentity`, `fetchUser` (`GET /users/@me`, returning `OAuthUser`), `fetchAuthorization`, `fetchGuilds`, `fetchGuild` (`GET /guilds/{guild_id}`), `fetchGuildRoles` (`GET /guilds/{guild_id}/roles`) and `fetchConnections` (returning `UserConnection[]`, aliased as `OAuthConnection`, with `ConnectionTypes` and `ConnectionVisibilityFlags`) into frozen SDK types. For any other compile-time checked OAuth2 route in `OAuthRestRoutes`, call `oauthClient.call(accessToken, route, ...)` instead of a bot client's `client.rest.call` (which always sends the bot token). For a route newer than the SDK, call `oauthClient.request(accessToken, { method: "GET", path })`
+
+`OAuthUser` holds only what Fluxer tells an application about the user: The public account, the profile and the premium type, plus the email address with the `email` scope. Without that scope, `email` is `null` and `verified` is absent. Fluxer leaves out every other private field or fills it with the same placeholder for every account, such as `false` for two-factor authentication, so `fetchUser` does not return them. A `call` to `GET /users/@me` still returns those placeholders
 
 ```ts
 import type { OAuthClient } from "@neontechspace/fluxerly"

@@ -956,7 +956,7 @@ test("native clients, schedulers, connect workers, discovery, supervisors and se
                                         instance: { url: instance, allowInsecure: true },
                                         transport: {
                                             fetch: (url, init) => {
-                                                if (url.includes("/users/@me/guilds")) {
+                                                if (url.includes("/gateway/bot")) {
                                                     recordFiber("supervisorCount", Fiber.getCurrent())
                                                     Deferred.doneUnsafe(countSeen, Effect.void)
                                                     return new Promise<Response>((_resolve, reject) => {

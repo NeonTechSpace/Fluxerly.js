@@ -1364,6 +1364,22 @@ describe("Round 2: DryRun write routes, replay monotonic timeout and TestWorld l
                 expect(editedStage.value.topic).toBe("Q&A Session")
             }
 
+            // Created expressions and every soundboard write
+            const image = "aW1hZ2U="
+            const createdEmoji = await client.emojis.create(guildId, { name: "party_blob", image })
+            expect(createdEmoji.isOk() && createdEmoji.value.name, String(createdEmoji)).toBe("party_blob")
+            const createdSticker = await client.stickers.create(guildId, { name: "wave", image })
+            expect(createdSticker.isOk() && createdSticker.value.name, String(createdSticker)).toBe("wave")
+            const createdSound = await client.soundboard.create(guildId, {
+                name: "Air horn",
+                sound: image,
+                volume: 0.5,
+            })
+            expect(createdSound.isOk() && createdSound.value).toMatchObject({ name: "Air horn", volume: 0.5, guildId })
+            const editedSound = await client.soundboard.edit({ guildId, id: emojiId }, { name: "Quack" })
+            expect(editedSound.isOk() && editedSound.value).toMatchObject({ id: emojiId, name: "Quack", guildId })
+            expect((await client.soundboard.play(guildId, { id: emojiId })).isOk()).toBe(true)
+
             // 15-16. emojis.edit & stickers.edit
             const editedEmoji = await client.emojis.edit({ guildId, id: emojiId }, { name: "party_blob" })
             expect(editedEmoji.isOk(), editedEmoji.isErr() ? String(editedEmoji.error) : "").toBe(true)

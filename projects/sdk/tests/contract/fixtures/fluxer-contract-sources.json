@@ -1,30 +1,30 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "dceea4e28fec4e0d38b37080374666520ed8e85d",
+    "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "a615ecf819ceb1ffec6859a1f46d7f94954b2cae0a8a5bcb6b008c014217e74b"
+        "sha256": "0348fe60874a1a1b4294599b8fde8a0bc105dd39a2698c8e5f573f851274a72c"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
-            "sha256": "e62d4468d21c63328e591a2a57f20f771f976d947f5ec1232033193f43a47e43"
+            "sha256": "a1b644b6f7a480e4e636ff6ebf7013da09932bde41145403cb4eff6115648b91"
         },
         {
             "key": "validationErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ValidationErrorCodes.ts",
-            "sha256": "676898af67a594d0e33900a7e0a7e5ec562fcc288b3b0a2c65262a7a26cddbac"
+            "sha256": "846bd430112b562e590d6414c3c7e9abb350d2f60597d40337539f4aee7ef771"
         },
         {
             "key": "channelConstants",
             "path": "fluxer_common/js/fluxer-constants/src/ChannelConstants.ts",
-            "sha256": "c60d7fab6233c446072752867d0d21480bdcf5a42bd13d684bbcb64285d44788"
+            "sha256": "32603537b9c2781ca1d72e309e702d5e94b0d435c362a5a5bbbbd7b67231cdf9"
         },
         {
             "key": "guildConstants",
             "path": "fluxer_common/js/fluxer-constants/src/GuildConstants.ts",
-            "sha256": "04ae6436aa4228241130f2d461fee959b4818a14f44c2b1ea0b236f9e5fe4fb2"
+            "sha256": "af75d7d84f57c88538a2ee439a0a2492acefa9186065bb9c849920c8350fcacd"
         },
         {
             "key": "threadConstants",
@@ -49,17 +49,17 @@
         {
             "key": "auditLogActionType",
             "path": "fluxer_common/js/fluxer-constants/src/AuditLogActionType.ts",
-            "sha256": "3d0a87b1fab17f40002f42ea988a4d8454b099a5b41d039e442919324c3a19b0"
+            "sha256": "795bf1a42b445a2372af87ac0af406a0c6c78ed6bd291f295e2cce221d0e3ce0"
         },
         {
             "key": "gatewayConstants",
             "path": "fluxer_common/js/fluxer-constants/src/GatewayConstants.ts",
-            "sha256": "446f29365cefc096104412a9bb38733c95f99b244803ce321d416858e0c81bd6"
+            "sha256": "d004520e429e97b9d2b33e550a8509d1149c7298877a31262fe822d1ce37f542"
         },
         {
             "key": "stageConstants",
             "path": "fluxer_common/js/fluxer-constants/src/StageConstants.ts",
-            "sha256": "c045a64548cc682d1fc3b5d26a567fd07a1d584d91170c99fbb04c0e9aa90a4d"
+            "sha256": "ce076b33c0320517a27488b6fb2ff6107087be3b801c11d6783286d977c5cb2a"
         },
         {
             "key": "discoveryConstants",
@@ -79,27 +79,27 @@
         {
             "key": "guildOperationsService",
             "path": "fluxer_api/src/api/guild/services/data/GuildOperationsService.ts",
-            "sha256": "45c9facafea8b4b5a91784f708d8af849de32e4ae6b15b926cf7081565f5753c"
+            "sha256": "0732da3989fc683c7c9238e8882316fab7e71c9de7e4621e3a6fb79bf1bfd88b"
         },
         {
             "key": "gatewayOpcode",
             "path": "fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam",
-            "sha256": "6f844b27a3957ad17748938f685fd32eea86894d22592818c102f0bcf9d9c79b"
+            "sha256": "28664e86467fdfc34d169825152ab6a461f0451dfccbccb505c4143f61334968"
         },
         {
             "key": "gatewayError",
             "path": "fluxer_gateway/src/fluxer_gateway/core/error.gleam",
-            "sha256": "3f2501c81c8c79075f32e1130c57c0393445f917f4f605504baa4856d764dcca"
+            "sha256": "65c67e92a169bde6499031284375ff656628d34963dbbe0ab6d95a6ff1c258b3"
         },
         {
             "key": "gatewayIdentify",
             "path": "fluxer_gateway/src/fluxer_gateway/gateway/identify.gleam",
-            "sha256": "7788917cfe0f49795a9b6119e7c8849785aa9561aa81828a51a74b261f08d33f"
+            "sha256": "a989b2b374540686fcdf2671c78df989ca42536f988ae9c4626c4f6941ba5e35"
         },
         {
             "key": "mediaAssetPath",
             "path": "fluxer_media_proxy/src/server/asset_path.rs",
-            "sha256": "365fd6ba13bc911dd71f2f144e7ca3a253450d46639fc3303544a58ec995a86d"
+            "sha256": "bece16a34796bfce86f005b5d0cc403d831b0081a77ba782195762f03125934e"
         },
         {
             "key": "mediaTransformParameters",
@@ -182,6 +182,7 @@
             "CONTENT_BLOCKED",
             "DATE_OF_BIRTH_ALREADY_SET",
             "DATE_OF_BIRTH_REQUIRED",
+            "DAVE_INVALID_PUBLIC_KEY_SELF_SIGNATURE",
             "DELETION_FAILED",
             "DIRECT_MESSAGES_DISABLED",
             "DIRECT_MESSAGE_EMAIL_VERIFICATION_REQUIRED",
@@ -303,6 +304,7 @@
             "MAX_GUILD_CHANNELS",
             "MAX_GUILD_MEMBERS",
             "MAX_GUILD_ROLES",
+            "MAX_GUILD_SOUNDBOARD_SOUNDS",
             "MAX_INVITES",
             "MAX_PINNED_THREADS_IN_FORUM",
             "MAX_POLL_VOTES",
@@ -488,11 +490,15 @@
             "UNKNOWN_REPORT",
             "UNKNOWN_ROLE",
             "UNKNOWN_SIGN_IN_TICKET",
+            "UNKNOWN_SOUNDBOARD_SOUND",
             "UNKNOWN_STAGE_INSTANCE",
             "UNKNOWN_STICKER",
             "UNKNOWN_THREAD_MEMBER",
             "UNKNOWN_USER",
             "UNKNOWN_USER_FLAG",
+            "UNKNOWN_VOICE_OPS_JOB",
+            "UNKNOWN_VOICE_OPS_PIN",
+            "UNKNOWN_VOICE_QOS_RULE",
             "UNKNOWN_VOICE_REGION",
             "UNKNOWN_VOICE_SERVER",
             "UNKNOWN_VOICE_STATE",
@@ -514,11 +520,24 @@
             "VOICE_JOIN_KEY_MISMATCH",
             "VOICE_JOIN_TOKEN_BUSY",
             "VOICE_JOIN_TOKEN_INVALID",
+            "VOICE_MIGRATION_API_NOT_READY",
+            "VOICE_MIGRATION_CONFLICT",
+            "VOICE_MOVES_DISABLED",
+            "VOICE_MOVE_P2P_CHANNEL",
+            "VOICE_MOVE_TARGET_AGE_RESTRICTED",
+            "VOICE_MOVE_TARGET_UNSUPPORTED",
             "VOICE_NODE_SIGNATURE_INVALID",
             "VOICE_NODE_TOKEN_EXPIRED",
             "VOICE_NODE_UNKNOWN",
+            "VOICE_OPS_CANARY_NOT_RUNNING",
+            "VOICE_OPS_JOB_STATE_CONFLICT",
+            "VOICE_OPS_PIN_VERSION_CONFLICT",
+            "VOICE_OPS_STATE_TRANSITION_INVALID",
+            "VOICE_OPS_TABLES_MISSING",
+            "VOICE_QOS_RULE_VERSION_CONFLICT",
             "VOICE_SERVER_API_KEY_IN_USE",
             "VOICE_SERVER_ID_IN_USE",
+            "VOICE_SERVER_UNSUPPORTED_BACKEND",
             "WEBAUTHN_CREDENTIAL_LIMIT_REACHED",
             "WEBHOOK_FORUM_TARGET_CONFLICT",
             "WEBHOOK_FORUM_TARGET_REQUIRED",
@@ -753,6 +772,10 @@
             "SETUP_TOKEN_REQUIRED",
             "SMTP_HOST_REQUIRED",
             "SNOWFLAKE_OUT_OF_RANGE",
+            "SOUNDBOARD_SOUND_DURATION_EXCEEDS_LIMIT",
+            "SOUNDBOARD_SOUND_INVALID_FORMAT",
+            "SOUNDBOARD_SOUND_SIZE_EXCEEDS_LIMIT",
+            "SOUNDBOARD_SOUND_UPLOAD_FAILED",
             "SSO_ACCOUNT_LINKED_TO_ANOTHER_IDENTITY",
             "SSO_ACCOUNT_LINK_REQUIRES_SIGN_IN",
             "SSO_DISCOVERY_FAILED",
@@ -864,7 +887,9 @@
                 "REQUEST_TO_SPEAK": "4294967296",
                 "USE_EXTERNAL_STICKERS": "137438953472",
                 "MODERATE_MEMBERS": "1099511627776",
+                "USE_SOUNDBOARD": "4398046511104",
                 "CREATE_EXPRESSIONS": "8796093022208",
+                "USE_EXTERNAL_SOUNDS": "35184372088832",
                 "SEND_POLLS": "562949953421312",
                 "PIN_MESSAGES": "2251799813685248",
                 "BYPASS_SLOWMODE": "4503599627370496",
@@ -986,7 +1011,10 @@
                 "STAGE_INSTANCE_DELETE": 85,
                 "THREAD_CREATE": 110,
                 "THREAD_UPDATE": 111,
-                "THREAD_DELETE": 112
+                "THREAD_DELETE": 112,
+                "SOUNDBOARD_SOUND_CREATE": 130,
+                "SOUNDBOARD_SOUND_UPDATE": 131,
+                "SOUNDBOARD_SOUND_DELETE": 132
             },
             "UserFlags": {
                 "STAFF": "1",
@@ -1039,6 +1067,8 @@
                 "HIDE_OWNER_CROWN": "HIDE_OWNER_CROWN",
                 "MORE_EMOJI": "MORE_EMOJI",
                 "MORE_STICKERS": "MORE_STICKERS",
+                "MORE_SOUNDBOARD": "MORE_SOUNDBOARD",
+                "SOUNDBOARD": "SOUNDBOARD",
                 "UNLIMITED_EMOJI": "UNLIMITED_EMOJI",
                 "UNLIMITED_STICKERS": "UNLIMITED_STICKERS",
                 "EXPRESSION_PURGE_ALLOWED": "EXPRESSION_PURGE_ALLOWED",
@@ -1048,6 +1078,7 @@
                 "VERIFIED": "VERIFIED",
                 "VIP_VOICE": "VIP_VOICE",
                 "VOICE_E2EE": "VOICE_E2EE",
+                "FLUXER_VOICE": "FLUXER_VOICE",
                 "UNAVAILABLE_FOR_EVERYONE": "UNAVAILABLE_FOR_EVERYONE",
                 "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF": "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF",
                 "UNAVAILABLE_HIDDEN": "UNAVAILABLE_HIDDEN",
@@ -1187,7 +1218,13 @@
                 "14": "LazyRequest",
                 "15": "RequestGuildCounts",
                 "16": "RequestChannelMemberCounts",
-                "28": "RequestForumUnreads"
+                "18": "StreamCreate",
+                "19": "StreamDelete",
+                "20": "StreamWatch",
+                "21": "StreamPing",
+                "22": "StreamSetPaused",
+                "28": "RequestForumUnreads",
+                "31": "RequestSoundboardSounds"
             },
             "gleamCloseCodes": {
                 "CloseUnknownError": 4000,
@@ -1210,7 +1247,8 @@
                 "flag_channel_threads": 4,
                 "flag_guild_visits": 8,
                 "flag_stage_channels": 16,
-                "flag_favorites": 32
+                "flag_favorites": 32,
+                "flag_stage_voice_states": 64
             },
             "tsOpcodes": {
                 "DISPATCH": 0,
@@ -1230,7 +1268,13 @@
                 "LAZY_REQUEST": 14,
                 "REQUEST_GUILD_COUNTS": 15,
                 "REQUEST_CHANNEL_MEMBER_COUNTS": 16,
-                "REQUEST_FORUM_UNREADS": 28
+                "STREAM_CREATE": 18,
+                "STREAM_DELETE": 19,
+                "STREAM_WATCH": 20,
+                "STREAM_PING": 21,
+                "STREAM_SET_PAUSED": 22,
+                "REQUEST_FORUM_UNREADS": 28,
+                "REQUEST_SOUNDBOARD_SOUNDS": 31
             },
             "tsCloseCodes": {
                 "UNKNOWN_ERROR": 4000,
@@ -1251,7 +1295,8 @@
                 "CHANNEL_THREADS": 4,
                 "GUILD_VISITS": 8,
                 "STAGE_CHANNELS": 16,
-                "FAVORITES": 32
+                "FAVORITES": 32,
+                "STAGE_VOICE_STATES": 64
             },
             "tsErrorCodes": [
                 "DM_INVALID_CHANNEL_TYPE",
@@ -1261,11 +1306,13 @@
                 "STAGE_FULL",
                 "UNKNOWN_ERROR",
                 "VOICE_ACCOUNT_VERIFICATION_REQUIRED",
+                "VOICE_AGE_RESTRICTED",
                 "VOICE_CHANNEL_FULL",
                 "VOICE_CHANNEL_NOT_FOUND",
                 "VOICE_CONNECTION_LIMIT_REACHED",
                 "VOICE_CONNECTION_NOT_FOUND",
                 "VOICE_E2EE_REQUIRED",
+                "VOICE_ENGINE_UNAVAILABLE",
                 "VOICE_GUILD_ID_MISSING",
                 "VOICE_GUILD_NOT_FOUND",
                 "VOICE_INVALID_CHANNEL_ID",
@@ -1276,6 +1323,7 @@
                 "VOICE_MEMBER_NOT_FOUND",
                 "VOICE_MEMBER_TIMED_OUT",
                 "VOICE_MISSING_CONNECTION_ID",
+                "VOICE_NOT_CONFIGURED",
                 "VOICE_P2P_CONSENT_REQUIRED",
                 "VOICE_P2P_UNAVAILABLE",
                 "VOICE_PERMISSION_DENIED",
@@ -1437,6 +1485,12 @@
                 "DELETE /guilds/{}/roles/{}": {
                     "method": "DELETE",
                     "path": "/guilds/{guild_id}/roles/{role_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "DELETE /guilds/{}/soundboard-sounds/{}": {
+                    "method": "DELETE",
+                    "path": "/guilds/{guild_id}/soundboard-sounds/{sound_id}",
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
@@ -1729,6 +1783,18 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
+                "GET /guilds/{}/soundboard-sounds": {
+                    "method": "GET",
+                    "path": "/guilds/{guild_id}/soundboard-sounds",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "GET /guilds/{}/soundboard-sounds/{}": {
+                    "method": "GET",
+                    "path": "/guilds/{guild_id}/soundboard-sounds/{sound_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "GET /guilds/{}/stickers": {
                     "method": "GET",
                     "path": "/guilds/{guild_id}/stickers",
@@ -1793,6 +1859,18 @@
                     "method": "GET",
                     "path": "/oauth2/applications/{id}/public",
                     "tokens": [],
+                    "query": []
+                },
+                "GET /soundboard-default-sounds": {
+                    "method": "GET",
+                    "path": "/soundboard-default-sounds",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "GET /soundboard-sounds/{}/guild/{}": {
+                    "method": "GET",
+                    "path": "/soundboard-sounds/{sound_id}/guild/{guild_id}",
+                    "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
                 "GET /stage-instances/{}": {
@@ -1921,6 +1999,12 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
+                "PATCH /guilds/{}/soundboard-sounds/{}": {
+                    "method": "PATCH",
+                    "path": "/guilds/{guild_id}/soundboard-sounds/{sound_id}",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "PATCH /guilds/{}/stickers/{}": {
                     "method": "PATCH",
                     "path": "/guilds/{guild_id}/stickers/{sticker_id}",
@@ -1984,6 +2068,12 @@
                 "POST /channels/{}/attachments/complete": {
                     "method": "POST",
                     "path": "/channels/{channel_id}/attachments/complete",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "POST /channels/{}/custom-call-sounds": {
+                    "method": "POST",
+                    "path": "/channels/{channel_id}/custom-call-sounds",
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
@@ -2052,6 +2142,12 @@
                     "path": "/channels/{channel_id}/post-data",
                     "tokens": ["botToken", "sessionToken"],
                     "query": ["with_saved"]
+                },
+                "POST /channels/{}/send-soundboard-sound": {
+                    "method": "POST",
+                    "path": "/channels/{channel_id}/send-soundboard-sound",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
                 },
                 "POST /channels/{}/tags": {
                     "method": "POST",
@@ -2122,6 +2218,12 @@
                 "POST /guilds/{}/roles": {
                     "method": "POST",
                     "path": "/guilds/{guild_id}/roles",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "POST /guilds/{}/soundboard-sounds": {
+                    "method": "POST",
+                    "path": "/guilds/{guild_id}/soundboard-sounds",
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
@@ -2673,6 +2775,7 @@
                     "name"
                 ],
                 "CrosspostSourceResponse": ["guild"],
+                "CustomCallSoundRequest": ["animation_id", "animation_type"],
                 "CustomStatusPayload": ["emoji_id", "emoji_name", "expires_at", "text"],
                 "CustomStatusResponse": ["emoji_animated", "emoji_id", "emoji_name", "expires_at", "text"],
                 "DateOfBirthUpdateRequest": ["date_of_birth"],
@@ -2875,6 +2978,7 @@
                 "FavoritesAssignmentResponse": ["enabled", "experiment_enabled"],
                 "FavoritesSearchResponse": ["items", "next_cursor", "partial", "scanned"],
                 "FavoritesStateResponse": ["mode", "ram_limit", "ready", "total", "version"],
+                "FluxerVoiceAssignmentResponse": ["enabled"],
                 "FollowedChannelResponse": ["channel_id", "webhook_id"],
                 "ForgotPasswordRequest": ["email"],
                 "ForumTagRequest": ["emoji_id", "emoji_name", "moderated", "name"],
@@ -3368,6 +3472,9 @@
                 "GuildSelfAssignableRoleResponse": ["description", "id"],
                 "GuildSelfAssignableRoleSectionResponse": ["content", "id", "max_roles", "required_role_ids", "roles"],
                 "GuildSelfAssignableRoleSectionsUpdateRequest": ["sections"],
+                "GuildSoundboardSoundCreateRequest": ["emoji_id", "emoji_name", "name", "sound", "volume"],
+                "GuildSoundboardSoundListResponse": ["items"],
+                "GuildSoundboardSoundUpdateRequest": ["emoji_id", "emoji_name", "name", "volume"],
                 "GuildStageVoiceChannelCreateRequest": [
                     "bitrate",
                     "content_warning_level",
@@ -3576,6 +3683,7 @@
                     "email_codes",
                     "email_delivery_state",
                     "emails_enabled",
+                    "fluxer_voice",
                     "guild_join_gate",
                     "identifier_first",
                     "instant_account_availability",
@@ -3586,6 +3694,7 @@
                     "presigned_attachment_uploads",
                     "proxy_attachments_through_api",
                     "self_hosted",
+                    "soundboard",
                     "stripe_enabled",
                     "stripe_serviceable",
                     "tag_style",
@@ -3627,6 +3736,8 @@
                 "InstatusWebhook": ["component", "component_update", "incident", "maintenance", "meta", "page"],
                 "IntrospectRequestForm": ["client_id", "client_secret", "token"],
                 "IpAuthorizationPollResponse": ["completed", "token", "user", "user_id"],
+                "JoinSound": ["guild_id", "sound_id"],
+                "JoinSoundInput": ["guild_id", "sound_id"],
                 "LibredeskWebhook": ["event", "payload"],
                 "ListPriceSwitchState": [
                     "available",
@@ -4410,6 +4521,18 @@
                     "upload_url"
                 ],
                 "SlackWebhookRequest": ["attachments", "icon_url", "text", "username"],
+                "SoundboardSoundResponse": [
+                    "available",
+                    "emoji_id",
+                    "emoji_name",
+                    "guild_id",
+                    "name",
+                    "sound_id",
+                    "user",
+                    "user_id",
+                    "volume"
+                ],
+                "SoundboardSoundSendRequest": ["sound_id", "source_guild_id"],
                 "SsoCompleteRequest": ["client_binding", "code", "state"],
                 "SsoStartRequest": ["redirect_to", "redirect_uri"],
                 "SsoStartResponse": ["authorization_url", "client_binding", "redirect_uri", "state"],
@@ -4659,11 +4782,14 @@
                 "UpdateVoiceNodeRequest": [
                     "draining",
                     "endpoint",
+                    "evacuate",
                     "latitude",
                     "longitude",
                     "public_ipv4",
                     "public_ipv6",
-                    "soft_connection_limit"
+                    "soft_connection_limit",
+                    "stop_grace_ms",
+                    "stopping"
                 ],
                 "UrlResponse": ["url"],
                 "UserAccountDeleteRequest": [
@@ -4695,6 +4821,7 @@
                     "channel_overrides",
                     "guild_id",
                     "hide_muted_channels",
+                    "join_sound",
                     "message_notifications",
                     "mobile_push",
                     "mute_config",
@@ -4707,6 +4834,7 @@
                 "UserGuildSettingsUpdateRequest": [
                     "channel_overrides",
                     "hide_muted_channels",
+                    "join_sound",
                     "message_notifications",
                     "mobile_push",
                     "mute_config",
@@ -5030,6 +5158,33 @@
                 "VerifyAndCreateConnectionRequest": ["initiation_token", "visibility_flags"],
                 "VerifyEmailRequest": ["token"],
                 "VoiceActivitySharingUpdateRequest": ["share_voice_activity"],
+                "VoiceDavePublicKeyMatchRequest": ["key_version", "public_key"],
+                "VoiceDavePublicKeyMatchResponse": ["is_match"],
+                "VoiceDavePublicKeyUploadRequest": ["key_version", "public_key", "signature"],
+                "VoiceFluxerVoiceOutcomeReportQoe": [
+                    "av_offset_p50_ms",
+                    "av_out_of_sync_ratio",
+                    "concealment_ratio",
+                    "freezes_per_minute",
+                    "harmonic_fps",
+                    "interruptions_per_minute",
+                    "mouth_to_ear_p50_ms",
+                    "mouth_to_ear_p95_ms"
+                ],
+                "VoiceFluxerVoiceOutcomeReportRequest": [
+                    "app_version",
+                    "connection_id",
+                    "desktop_version",
+                    "engine",
+                    "host_exit",
+                    "native_stop",
+                    "native_unavailable",
+                    "os",
+                    "outcome",
+                    "qoe"
+                ],
+                "VoiceFluxerVoiceServerCheckRequest": ["connection_id", "endpoint"],
+                "VoiceFluxerVoiceServerCheckResponse": ["status"],
                 "VoiceJoinPreviewRequest": [
                     "cpu_count",
                     "memory_bytes",
@@ -5040,6 +5195,7 @@
                 ],
                 "VoiceJoinPreviewResponse": [
                     "api_code_version",
+                    "events_url",
                     "expires_at",
                     "hostname",
                     "latitude",
@@ -5056,6 +5212,7 @@
                 "VoiceJoinRequest": [
                     "api_key",
                     "api_secret",
+                    "backend",
                     "endpoint",
                     "latitude",
                     "longitude",
@@ -5065,7 +5222,15 @@
                     "server_id",
                     "soft_connection_limit"
                 ],
-                "VoiceJoinResponse": ["endpoint", "node_url", "region_id", "server_id", "turn_servers", "webhook_url"],
+                "VoiceJoinResponse": [
+                    "endpoint",
+                    "events_url",
+                    "node_url",
+                    "region_id",
+                    "server_id",
+                    "turn_servers",
+                    "webhook_url"
+                ],
                 "VoiceNodeResponse": [
                     "draining",
                     "endpoint",
@@ -5088,6 +5253,7 @@
                     "connection_id",
                     "deaf",
                     "e2ee_capable",
+                    "fluxer_voice",
                     "guild_id",
                     "is_mobile",
                     "member",
@@ -5104,7 +5270,7 @@
                     "version",
                     "viewer_stream_keys"
                 ],
-                "VoiceStateUpdateSelfRequest": ["channel_id", "request_to_speak_timestamp", "suppress"],
+                "VoiceStateUpdateSelfRequest": ["channel_id", "request_to_speak_timestamp", "silent", "suppress"],
                 "VoiceStateUpdateUserRequest": ["channel_id", "suppress"],
                 "VoiceTurnServer": ["credential", "host", "port", "protocol", "secret", "ttl", "username"],
                 "WebAuthnAuthenticateRequest": ["challenge", "response"],

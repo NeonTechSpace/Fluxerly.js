@@ -192,6 +192,7 @@ describe("Public gateway protocol constants and close code 1002", () => {
             GuildVisits: 8,
             StageChannels: 16,
             Favorites: 32,
+            StageVoiceStates: 64,
         })
         expect(MemberListOps).toEqual({ Sync: 0, Ordered: 1 })
         expect(closeCodeInfo(CloseCode.protocolError)).toMatchObject({
@@ -866,6 +867,11 @@ describeBothApis("Phase 2: READY metadata, private_channels seeding, getSessionI
             label: "both flags omitted",
             wire: {},
             expected: { stageChannels: false, stageChannelsEveryone: false },
+        },
+        {
+            label: "every stage voice state granted",
+            wire: { stage_channels: true, stage_channels_everyone: true, stage_voice_states: true },
+            expected: { stageChannels: true, stageChannelsEveryone: true, stageVoiceStates: true },
         },
         {
             label: "stage_channels false clamps stage_channels_everyone true to false",

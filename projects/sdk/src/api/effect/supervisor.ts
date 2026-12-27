@@ -11,10 +11,10 @@ import { openClient } from "./client.js"
  * The snapshot is local, not a simultaneous health check across processes
  *
  * Each child module must execute supervisor.child.run, which owns a nested client and an inter-process communication (IPC) cleanup scope.
- * The helper preserves the caller's Effect services and Cause. It asks the parent for a permit immediately before each fresh gateway Identify.
+ * The helper preserves the caller's Effect services and Cause. It asks the parent for a permit before it opens a connection for each new session.
  * Identify authenticates a new gateway session. Resuming an existing session needs no permit.
- * Only one parent permit can be outstanding. The child confirms its synchronous Identify send or cancels before sending.
- * The parent spaces fresh sends by at least one second, unless identify.coordinator paces them.
+ * Only one parent permit can be outstanding. The child confirms it at once or cancels before that.
+ * The parent spaces permits by at least one second, unless identify.coordinator paces them.
  * A stalled child must stop and exit before another permit is issued, followed by a full spacing interval
  *
  * The supervisor can size the plan at start with totalShards "auto", share the Identify budget through identify.coordinator and

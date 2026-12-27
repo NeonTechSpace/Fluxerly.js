@@ -2,7 +2,8 @@
  * Shard plan: Validation of the fixed local shard assignment, automatic plan sizing, scaling hooks and guild-to-shard
  * routing.
  * Invariant: A plan is immutable once known and decides guild ownership, never cache contents or discovery hints. An
- * automatic plan is computed at the first connect from the bot's guild count, and omitted settings start with one shard.
+ * automatic plan is computed at the first connect from the shard count Fluxer recommends, and omitted settings start
+ * with one shard.
  * The client replaces either with a new, larger automatic plan only when Fluxer closes a shard with 4011 (sharding
  * required), and an explicit plan never changes.
  * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
@@ -10,21 +11,21 @@
 import { ConfigurationError } from "#sdk/errors"
 import type { IdentifyCoordinator, SessionSnapshot, SessionStore } from "#sdk/sharding"
 import { record } from "./decode/primitives.js"
-import { maxGuildsPerShard, sessionRetentionMs } from "./protocol/gateway.js"
+import { sessionRetentionMs } from "./protocol/gateway.js"
 import { unsupportedKeyHint } from "./suggest.js"
 
 /** Largest total shard count Fluxer accepts */
 export const maximumShardCount = 16_384
 
 /**
- * Average guilds per shard that automatic sharding aims for, four fifths of Fluxer's per-shard ceiling.
- * Fluxer counts the guilds routed to each shard, not the average. The shard guild limit in
- * fluxer_gateway/src/fluxer_gateway/session/seed.gleam:114, 148-151 at 66cede64
- * rejects Identify with 4011 when one shard's own guilds exceed 2,500. Routing by (id >> 22) % totalShards is uneven,
- * so a plan sized to the ceiling almost always overfills a shard above about 20,000 guilds. At 2,000 the fullest of
- * 16,384 shards stays near 2,200 and leaves room for growth before a 4011 closure makes the client move to a larger plan
+ * Smallest growth of an automatic plan after a 4011 closure. Fluxer recommends one shard per 1,000 guilds
+ * (fluxer_api/src/api/gateway/GatewayRequestService.ts:10 at 6aa78b49) and refuses one above 2,500
+ * (fluxer_gateway/src/fluxer_gateway/session/seed.gleam:118), so 2.5 times a plan whose shards are full brings them back to
+ * the recommended size. The recommendation alone is not enough: Older self-hosted servers divide by 2,500 and leave no
+ * headroom, although guild IDs do not split evenly and one full shard is all it takes, and they would answer the same
+ * total again
  */
-export const guildsPerShard = (maxGuildsPerShard * 4) / 5
+const reshardGrowth = 2.5
 
 export interface ShardPlan {
     readonly totalShards: number
@@ -180,21 +181,18 @@ export function parseSharding(input: unknown): ShardingConfiguration | Configura
     return Object.freeze({ plan: immutablePlan(totalShards, shardIds), reshard: false, ...hooks })
 }
 
-/** The plan automatic sharding picks for a guild count: Every shard, at most guildsPerShard guilds each on average */
-export function automaticShardPlan(guildCount: number): ShardPlan {
-    return fullShardPlan(Math.min(maximumShardCount, Math.max(1, Math.ceil(guildCount / guildsPerShard))))
+/** The plan automatic sharding picks for the shard count Fluxer recommends: Every shard, within Fluxer's largest total */
+export function automaticShardPlan(recommendedShards: number): ShardPlan {
+    return fullShardPlan(Math.min(maximumShardCount, Math.max(1, recommendedShards)))
 }
 
 /**
- * The plan an automatic client moves to after Fluxer closed one of its shards with 4011 (sharding required): The plan
- * for the new guild count, or one shard more than before when that count still fits the old total, because Fluxer
- * found a shard above its ceiling whatever the average. Callers check that the old total is below maximumShardCount
+ * The plan an automatic client moves to after Fluxer closed one of its shards with 4011 (sharding required): The newly
+ * recommended shard count or reshardGrowth times the old total, whichever is larger. Callers check that the old total is
+ * below maximumShardCount
  */
-export function largerShardPlan(guildCount: number, previousTotalShards: number): ShardPlan {
-    const counted = automaticShardPlan(guildCount)
-    return counted.totalShards > previousTotalShards
-        ? counted
-        : fullShardPlan(Math.min(maximumShardCount, previousTotalShards + 1))
+export function largerShardPlan(recommendedShards: number, previousTotalShards: number): ShardPlan {
+    return automaticShardPlan(Math.max(recommendedShards, Math.ceil(previousTotalShards * reshardGrowth)))
 }
 
 /** Moves to a larger automatic plan allowed within reshardWindowMs, for a client or a supervisor */

@@ -241,7 +241,7 @@ function readAutomaticPlan(
             ? undefined
             : new ConfigurationError(
                   supplied[0],
-                  `The supervisor option ${JSON.stringify(supplied[0])} is used only to count the bot's communities when totalShards is "auto"`,
+                  `The supervisor option ${JSON.stringify(supplied[0])} is used only to read the recommended shard count when totalShards is "auto"`,
                   { hint: 'Remove it, or set totalShards to "auto" to size the plan at start' },
               )
     }

@@ -115,7 +115,9 @@ test("the gate lets through what the SDK sends in the same second, and a 429 sen
 })
 
 test("the sky opens as many shards as automatic sharding and puts every community on the shard its ID picks", () => {
-    for (let communities = 500; communities <= 24_000; communities += 500) assert.equal(shardCount(communities), automaticShardPlan(communities).totalShards)
+    // Fluxer recommends one shard for every 1,000 communities, and automatic sharding uses that number
+    for (let communities = 500; communities <= 12_000; communities += 500)
+        assert.equal(shardCount(communities), automaticShardPlan(Math.ceil(communities / 1_000)).totalShards)
     for (const id of communityIds(200)) for (const shards of [1, 3, 7, 12]) assert.equal(shardOf(id, shards), guildShardId(String(id), shards))
     // Close to even, as real IDs are, so no shard of the sky stands empty
     const counts = Array.from({ length: 12 }, () => 0)

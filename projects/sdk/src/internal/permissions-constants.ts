@@ -73,7 +73,7 @@ export const Permissions: Readonly<{
     ManageRoles: bigint
     /** Create, edit or delete webhooks in the applicable community or channel */
     ManageWebhooks: bigint
-    /** Edit or delete custom emoji and stickers created by other members */
+    /** Edit or delete custom emoji, stickers and soundboard sounds created by other members */
     ManageExpressions: bigint
     /** Ask to speak in a stage channel, subject to stage moderator approval */
     RequestToSpeak: bigint
@@ -93,8 +93,14 @@ export const Permissions: Readonly<{
     SendMessagesInThreads: bigint
     /** Apply member timeouts that temporarily restrict messaging, reactions and voice participation */
     ModerateMembers: bigint
-    /** Upload custom emoji and stickers and manage the member's own creations */
+    /** Play soundboard sounds in a voice channel, together with Speak. While an instance has its soundboard off, Fluxer
+     * ignores changes to this bit in roles, channels and invites without an error
+     */
+    UseSoundboard: bigint
+    /** Upload custom emoji, stickers and soundboard sounds and manage the member's own creations */
     CreateExpressions: bigint
+    /** Play soundboard sounds owned by other communities. Fluxer leaves it out like UseSoundboard while the soundboard is off */
+    UseExternalSounds: bigint
     /** Send polls */
     SendPolls: bigint
     /** Pin or unpin messages, including messages written by other members */
@@ -149,7 +155,9 @@ export const Permissions: Readonly<{
     UseExternalStickers: 1n << 37n,
     SendMessagesInThreads: 1n << 38n,
     ModerateMembers: 1n << 40n,
+    UseSoundboard: 1n << 42n,
     CreateExpressions: 1n << 43n,
+    UseExternalSounds: 1n << 45n,
     SendPolls: 1n << 49n,
     PinMessages: 1n << 51n,
     BypassSlowmode: 1n << 52n,

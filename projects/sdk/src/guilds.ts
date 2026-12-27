@@ -450,6 +450,10 @@ export const GuildFeatures: Readonly<{
     MoreEmoji: "MORE_EMOJI"
     /** Community has an increased custom sticker limit */
     MoreStickers: "MORE_STICKERS"
+    /** Community has an increased soundboard sound limit */
+    MoreSoundboard: "MORE_SOUNDBOARD"
+    /** Community has at least one soundboard sound. Fluxer sets it with the first sound and removes it with the last */
+    Soundboard: "SOUNDBOARD"
     /** Community has no custom emoji count limit */
     UnlimitedEmoji: "UNLIMITED_EMOJI"
     /** Community has no custom sticker count limit */
@@ -468,6 +472,10 @@ export const GuildFeatures: Readonly<{
     VipVoice: "VIP_VOICE"
     /** Community supports end-to-end encrypted voice */
     VoiceE2ee: "VOICE_E2EE"
+    /** Fluxer starts this community's empty voice and stage channels on its new voice system, which bots cannot join yet.
+     * Joins then fail with VOICE_E2EE_REQUIRED, except in peer-to-peer voice channels
+     */
+    FluxerVoice: "FLUXER_VOICE"
     /** Community is temporarily unavailable to everyone */
     UnavailableForEveryone: "UNAVAILABLE_FOR_EVERYONE"
     /** Community is temporarily unavailable to everyone except staff */
@@ -519,6 +527,8 @@ export const GuildFeatures: Readonly<{
     HideOwnerCrown: "HIDE_OWNER_CROWN",
     MoreEmoji: "MORE_EMOJI",
     MoreStickers: "MORE_STICKERS",
+    MoreSoundboard: "MORE_SOUNDBOARD",
+    Soundboard: "SOUNDBOARD",
     UnlimitedEmoji: "UNLIMITED_EMOJI",
     UnlimitedStickers: "UNLIMITED_STICKERS",
     ExpressionPurgeAllowed: "EXPRESSION_PURGE_ALLOWED",
@@ -528,6 +538,7 @@ export const GuildFeatures: Readonly<{
     Verified: "VERIFIED",
     VipVoice: "VIP_VOICE",
     VoiceE2ee: "VOICE_E2EE",
+    FluxerVoice: "FLUXER_VOICE",
     UnavailableForEveryone: "UNAVAILABLE_FOR_EVERYONE",
     UnavailableForEveryoneButStaff: "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF",
     UnavailableHidden: "UNAVAILABLE_HIDDEN",
@@ -718,7 +729,7 @@ export interface VoiceConnectionReference extends MemberReference {
 }
 
 /**
- * The community mute state to set for a member connected to voice
+ * The community mute state to set for a member, whether or not they are connected to voice
  *
  * @category Guilds and members
  */
@@ -728,7 +739,7 @@ export interface VoiceMuteInput {
 }
 
 /**
- * The community deafen state to set for a member connected to voice
+ * The community deafen state to set for a member, whether or not they are connected to voice
  *
  * @category Guilds and members
  */
@@ -1151,7 +1162,9 @@ export interface RoleCreate {
     readonly name: string
     /** RGB integer 0–16,777,215, default 0 */
     readonly color?: number
-    /** Bigint from 0n through 9_223_372_036_854_775_807n, default 0n: Unlike raw Fluxer, never inherit everyone's grants implicitly. Explicit ViewChannelMembers replacements are advertised to Fluxer by the SDK */
+    /** Bigint from 0n through 9_223_372_036_854_775_807n, default 0n: Unlike raw Fluxer, never inherit everyone's grants implicitly. Explicit ViewChannelMembers replacements are advertised to Fluxer by the SDK.
+     * While the instance has its soundboard off, Fluxer ignores changes to UseSoundboard and UseExternalSounds without an error, so read the returned role
+     */
     readonly permissions?: bigint
     /** Base64 image data or data URI for the role's icon, or null or an empty string for none. Fluxer accepts a still image of at most
      * 256 KiB and from 32 through 1024 pixels on each side. Base64 with nonzero bits before its = padding fails locally.
@@ -1179,7 +1192,9 @@ export interface RoleEdit {
     readonly name?: string
     /** RGB integer 0–16,777,215 */
     readonly color?: number
-    /** Replace raw grants with a bigint from 0n through 9_223_372_036_854_775_807n, not an incremental grant. Explicit ViewChannelMembers replacements are advertised to Fluxer by the SDK */
+    /** Replace raw grants with a bigint from 0n through 9_223_372_036_854_775_807n, not an incremental grant. Explicit ViewChannelMembers replacements are advertised to Fluxer by the SDK.
+     * While the instance has its soundboard off, Fluxer ignores changes to UseSoundboard and UseExternalSounds without an error, so read the returned role
+     */
     readonly permissions?: bigint
     /** Display members separately */
     readonly hoist?: boolean
@@ -1251,6 +1266,7 @@ export type GuildOperation =
     | `discovery.${"search" | "fetchStatus" | "fetchCategories" | "apply" | "edit" | "withdraw"}`
     | `invites.${"fetch" | "create" | "fetchForChannel" | "fetchForGuild" | "delete"}`
     | `${"emojis" | "stickers"}.${"get" | "fetchAll" | "fetchMetadata" | "fetchSource" | "create" | "createMany" | "clone" | "edit" | "delete"}`
+    | `soundboard.${"fetchDefaults" | "fetchAll" | "fetch" | "fetchSource" | "create" | "edit" | "delete" | "play"}`
     | "instance.fetchBadges"
     | "instance.fetchExperiments"
     | "guilds.get"

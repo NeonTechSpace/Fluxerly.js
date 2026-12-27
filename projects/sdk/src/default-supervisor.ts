@@ -146,7 +146,7 @@ export interface Supervisor {
      * This is setup completion, not gateway readiness. Use waitForReady to observe connected gateway sessions.
      * Concurrent calls share startup. Calling again does not create extra children or await replacement startup.
      * Failure returns SupervisorError only after owned processes exit. Start during or after shutdown returns reason closed.
-     * With totalShards "auto" it first counts the bot's communities, and a failed count returns reason shardCount.
+     * With totalShards "auto" it first reads the shard count Fluxer recommends, and a failed read returns reason shardCount.
      * If a child remains alive after losing its message channel for shutdownTimeoutMs, pending startup fails with closed after cleanup
      */
     start(): ResultAsync<void, SupervisorError>

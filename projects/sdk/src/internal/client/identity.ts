@@ -147,6 +147,7 @@ export class BotIdentity {
             ...(longitude === undefined ? {} : { longitude }),
             stageChannels,
             stageChannelsEveryone,
+            stageVoiceStates: payload?.stage_voice_states === true,
             ...(shardTuple === undefined ? {} : { shard: shardTuple }),
         })
         this.#readyInfo.set(shardId, info)

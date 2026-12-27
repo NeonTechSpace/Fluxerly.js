@@ -78,6 +78,7 @@ const voiceState = (userId: string) => ({
     isSelfStreaming: false,
     isE2eeCapable: true,
     isPeerToPeer: false,
+    isFluxerVoice: false,
     version: 3,
     viewerStreamKeys: [],
     member: null,

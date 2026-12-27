@@ -281,7 +281,8 @@ export async function inspectForumUnreads(client: Client, guildId: string, chann
             threads: postIds.map((threadId) => ({ threadId })),
         })
         if (sent.isErr()) return sent
-        return await subscription.next()
+        // Fluxer drops requests above its limit without an answer
+        return await subscription.next({ signal: AbortSignal.timeout(10_000) })
     } finally {
         subscription.close()
         await subscription.waitForClose()

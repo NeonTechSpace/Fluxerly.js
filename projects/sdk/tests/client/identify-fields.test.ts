@@ -103,6 +103,11 @@ describeBothApis("Identify fields", (mode) => {
         expect(enabledIdentify!.flags).toBe(IdentifyFlag.stageChannels | IdentifyFlag.debounceMessageReactions)
     })
 
+    test("asks for every stage voice state only when the option is set", async () => {
+        const { server } = await start({ gateway: { flags: { stageVoiceStates: true } } }, mode)
+        expect(identifies(server)[0]!.flags).toBe((1 << 4) | (1 << 6))
+    })
+
     test("carries the latest presence.set intent in a later new session", async () => {
         const clock = sdkClock()
         const { server, client } = await start({ gateway: { presence: { status: "idle" } } }, mode)
@@ -209,6 +214,7 @@ describe("gateway option validation", () => {
         },
         { name: "an unknown flag", gateway: { flags: { compress: true } } },
         { name: "a non-boolean flag", gateway: { flags: { debounceMessageReactions: 1 } } },
+        { name: "a non-boolean stage flag", gateway: { flags: { stageVoiceStates: "yes" } } },
         { name: "an invalid presence", gateway: { presence: { status: "offline" } } },
         { name: "an unknown setting", gateway: { intents: 0 } },
     ])("rejects $name", ({ gateway }) => {

@@ -456,9 +456,29 @@ export function expressionDelete(
 /** Upper bound for a source guild's badge list. Fluxer currently sends at most three badges */
 const maximumSourceFeatures = 64
 
-/** Reads the public presentation of an expression's source guild. Every documented field is required. The response
- * carries nothing that ties it to the requested expression, so only its shape is checked. Unrecognized badge strings are
- * retained unchanged, so a badge added by Fluxer does not fail the read, while a non-string entry is malformed
+/** Decode an expression's source guild. Every documented field is required. Unrecognized badge strings are retained
+ * unchanged, so a badge added by Fluxer does not fail the read, while a non-string entry is malformed
+ */
+export function decodeExpressionSource(value: unknown): ExpressionSourceGuild | undefined {
+    if (
+        !record(value) ||
+        !identifier(value.id) ||
+        typeof value.name !== "string" ||
+        (value.icon !== null && typeof value.icon !== "string")
+    )
+        return undefined
+    const features = snapshotArray(value.features, maximumSourceFeatures)
+    if (!features?.every((feature) => typeof feature === "string")) return undefined
+    return Object.freeze({
+        id: value.id,
+        name: value.name,
+        icon: value.icon,
+        features: features as readonly string[],
+    })
+}
+
+/** Reads the public presentation of an expression's source guild. The response carries nothing that ties it to the
+ * requested expression, so only its shape is checked
  */
 export function expressionSource(
     kind: ExpressionKind,
@@ -477,22 +497,6 @@ export function expressionSource(
         path: `/${kind}/${id}/source`,
         method: "GET",
         status: 200,
-        decode: (value) => {
-            if (
-                !record(value) ||
-                !identifier(value.id) ||
-                typeof value.name !== "string" ||
-                (value.icon !== null && typeof value.icon !== "string")
-            )
-                return undefined
-            const features = snapshotArray(value.features, maximumSourceFeatures)
-            if (!features?.every((feature) => typeof feature === "string")) return undefined
-            return Object.freeze({
-                id: value.id,
-                name: value.name,
-                icon: value.icon,
-                features: features as readonly string[],
-            })
-        },
+        decode: decodeExpressionSource,
     }
 }

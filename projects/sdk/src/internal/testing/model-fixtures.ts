@@ -327,6 +327,7 @@ export function buildModelFixtures(source: {
                 isSelfStreaming: false,
                 isE2eeCapable: false,
                 isPeerToPeer: false,
+                isFluxerVoice: false,
                 version: 0,
                 viewerStreamKeys: Object.freeze([]),
             },

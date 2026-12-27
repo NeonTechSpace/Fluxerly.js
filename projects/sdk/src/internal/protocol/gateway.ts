@@ -23,7 +23,13 @@ export const Opcode = Object.freeze({
     memberSubscriptions: 14,
     requestGuildCounts: 15,
     requestChannelMemberCounts: 16,
+    streamCreate: 18,
+    streamDelete: 19,
+    streamWatch: 20,
+    streamPing: 21,
+    streamSetPaused: 22,
     requestForumUnreads: 28,
+    requestSoundboardSounds: 31,
 } as const)
 
 const opcodeNames = new Map<number, string>([
@@ -43,11 +49,22 @@ const opcodeNames = new Map<number, string>([
     [Opcode.memberSubscriptions, "MEMBER_SUBSCRIPTIONS"],
     [Opcode.requestGuildCounts, "REQUEST_GUILD_COUNTS"],
     [Opcode.requestChannelMemberCounts, "REQUEST_CHANNEL_MEMBER_COUNTS"],
+    // Opcodes 18 to 22 start, watch and end screen shares on Fluxer's new voice system. A bot never has a connection there,
+    // so Fluxer answers a bot's request with STREAM_DELETE, reason unauthorized (voice/stream/model.gleam:159-164), and
+    // closes with 4001 while the instance has that voice system off (session/server.gleam:649-656 at 6aa78b49)
+    [Opcode.streamCreate, "STREAM_CREATE"],
+    [Opcode.streamDelete, "STREAM_DELETE"],
+    [Opcode.streamWatch, "STREAM_WATCH"],
+    [Opcode.streamPing, "STREAM_PING"],
+    [Opcode.streamSetPaused, "STREAM_SET_PAUSED"],
     // Fluxer's gateway defines opcode 28 RequestForumUnreads (fluxer_gateway/src/fluxer_gateway/gateway/opcode.gleam:42
     // at b975baa5). It is bot-accessible without session flags, silently rate-limited at 5 per 5,000 ms, accepts up to 40
     // unique thread IDs and returns FORUM_UNREADS with counts capped at 25 (session/server.gleam:609-618,
     // gateway/rate_limit.gleam:108-112, config/settings.gleam:606, guild/requests/forum_unreads.gleam:31-33)
     [Opcode.requestForumUnreads, "REQUEST_FORUM_UNREADS"],
+    // Opcode 31 closes with 4001 while the instance has its soundboard off (gateway/codec.gleam:124-131 at 6aa78b49) and is
+    // dropped silently above 12 in 10,000 ms, so client.soundboard reads sounds over REST instead
+    [Opcode.requestSoundboardSounds, "REQUEST_SOUNDBOARD_SOUNDS"],
 ])
 
 /** Readable opcode name for logs, or null for an opcode this SDK does not know */
@@ -87,7 +104,8 @@ export const maxClientPayloadBytes = 16_384
 
 /**
  * Identify session flags defined by Fluxer.
- * The SDK always sets STAGE_CHANNELS (16), exposes DEBOUNCE_MESSAGE_REACTIONS (2) through gateway.flags, and keeps
+ * The SDK always sets STAGE_CHANNELS (16), exposes DEBOUNCE_MESSAGE_REACTIONS (2) and STAGE_VOICE_STATES (64) through
+ * gateway.flags, and keeps
  * CHANNEL_THREADS (4) and GUILD_VISITS (8) available as protocol constants for reference and raw Identify tooling
  */
 export const IdentifyFlag = Object.freeze({
@@ -100,6 +118,8 @@ export const IdentifyFlag = Object.freeze({
     /** STAGE_CHANNELS: Opt in to stage channel dispatches and stage voice joins */
     stageChannels: 16,
     favorites: 32,
+    /** STAGE_VOICE_STATES: Every stage voice state, the audience included, in place of the stage count, sync and queue events. Fluxer clears it while the instance has its new voice system off (session/seed.gleam:127-132 at 6aa78b49) */
+    stageVoiceStates: 64,
 } as const)
 
 /** Most ignored_events entries Fluxer accepts in one Identify. A longer array closes with 4002 */

@@ -692,8 +692,8 @@ export const MessageType: Readonly<{
     readonly StageEnd: 28
     /** A notice in a stage channel that a member became a speaker */
     readonly StageSpeaker: 29
-    /** Historical notice in a stage channel that a member raised a hand to speak. Fluxer no longer posts it, and older
-     * messages keep this type
+    /** A notice in a stage channel that a member raised a hand to speak. Fluxer posts it only in stages on its new voice
+     * system, at most once a minute for each member, and older messages can have this type as well
      */
     readonly StageRaiseHand: 30
     /** A notice in a stage channel that a live stage's topic changed */

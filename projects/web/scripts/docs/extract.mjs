@@ -238,6 +238,8 @@ const permissionGroupMap = {
     MuteMembers: "Voice",
     DeafenMembers: "Voice",
     MoveMembers: "Voice",
+    UseSoundboard: "Voice",
+    UseExternalSounds: "Voice",
     RequestToSpeak: "Voice",
     ModerateStage: "Voice",
     UpdateRtcRegion: "Voice",

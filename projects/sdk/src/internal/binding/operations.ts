@@ -78,6 +78,12 @@ import type {
     StickerCreate,
     StickerEdit,
 } from "#sdk/expressions"
+import type {
+    SoundboardPlayTarget,
+    SoundboardSoundCreate,
+    SoundboardSoundEdit,
+    SoundboardSoundReference,
+} from "#sdk/soundboard"
 import type { AuditLogIterationQuery, AuditLogQuery } from "#sdk/audit-logs"
 import type { InviteCreate } from "#sdk/invites"
 import type {
@@ -113,6 +119,16 @@ import type { ExperimentFetchOptions, InstanceBadgeQuery } from "#sdk/instance"
 import { instanceBadges } from "#sdk/internal/instance-badges"
 import { instanceExperiments } from "#sdk/internal/instance-experiments"
 import { giftFetch } from "#sdk/internal/gifts"
+import {
+    soundCreate,
+    soundDefaults,
+    soundDelete,
+    soundEdit,
+    soundFetch,
+    soundList,
+    soundPlay,
+    soundSource,
+} from "#sdk/internal/soundboard"
 import type { PermissionFetchOptions, PermissionInput, PermissionTarget, RolePermissionInput } from "#sdk/permissions"
 import type { Attachment, AttachmentDownloadOptions } from "#sdk/attachments"
 import type { ClientOwner } from "#sdk/internal/client"
@@ -649,6 +665,40 @@ function defineOperations<M extends MessageCore>() {
             ),
             delete: op(1, (owner: Owner, target: ExpressionReference, options?: ExpressionDeleteOptions) =>
                 owner.guild("stickers.delete", () => expressionDelete("stickers", target, options), options),
+            ),
+        },
+        soundboard: {
+            fetchDefaults: op(0, (owner: Owner, options?: RequestOptions) =>
+                owner.guild("soundboard.fetchDefaults", () => soundDefaults(), options),
+            ),
+            fetchAll: op(1, (owner: Owner, guildId: string, options?: RequestOptions) =>
+                owner.guild("soundboard.fetchAll", () => soundList(guildId), options),
+            ),
+            fetch: op(1, (owner: Owner, target: SoundboardSoundReference, options?: RequestOptions) =>
+                owner.guild("soundboard.fetch", () => soundFetch(target), options),
+            ),
+            fetchSource: op(1, (owner: Owner, target: SoundboardSoundReference, options?: RequestOptions) =>
+                owner.guild("soundboard.fetchSource", () => soundSource(target), options),
+            ),
+            create: op(
+                2,
+                (owner: Owner, guildId: string, input: SoundboardSoundCreate, options?: AuditedRequestOptions) =>
+                    owner.guild("soundboard.create", () => soundCreate(guildId, input, options), options),
+            ),
+            edit: op(
+                2,
+                (
+                    owner: Owner,
+                    target: SoundboardSoundReference,
+                    input: SoundboardSoundEdit,
+                    options?: AuditedRequestOptions,
+                ) => owner.guild("soundboard.edit", () => soundEdit(target, input, options), options),
+            ),
+            delete: op(1, (owner: Owner, target: SoundboardSoundReference, options?: AuditedRequestOptions) =>
+                owner.guild("soundboard.delete", () => soundDelete(target, options), options),
+            ),
+            play: op(2, (owner: Owner, channelId: string, sound: SoundboardPlayTarget, options?: RequestOptions) =>
+                owner.guild("soundboard.play", () => soundPlay(channelId, sound), options),
             ),
         },
         auditLogs: {

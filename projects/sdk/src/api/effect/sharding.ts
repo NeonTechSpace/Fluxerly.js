@@ -11,11 +11,13 @@ import type { SessionSnapshot, ShardingOptions } from "#sdk/sharding"
  */
 export interface EffectIdentifyCoordinator<E = unknown, R = never> {
     /**
-     * Complete when the shard may send Identify now. Return either an Effect or a Promise.
+     * Complete when the shard may start a new session now. The SDK runs this before it opens the shard's connection and
+     * sends Identify as soon as the connection is ready. Return either an Effect or a Promise.
+     * Only one permit per client is outstanding at a time. One that has not settled after two minutes counts as failed.
      * Abort promptly when signal aborts or the executing Effect fiber is interrupted.
      * Failures are logged at Error with code lifecycle.identifyPermitFailed and retried like transient connection failures
      *
-     * @param shardId The local shard about to Identify
+     * @param shardId The local shard about to start a new session
      * @param totalShards The plan's total shard count
      * @param signal Aborted when the SDK no longer needs this permit
      */

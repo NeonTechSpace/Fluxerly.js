@@ -295,6 +295,7 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
         (value.self_stream !== undefined && typeof value.self_stream !== "boolean") ||
         (value.e2ee_capable !== undefined && typeof value.e2ee_capable !== "boolean") ||
         (value.p2p !== undefined && typeof value.p2p !== "boolean") ||
+        (value.fluxer_voice !== undefined && typeof value.fluxer_voice !== "boolean") ||
         (value.version !== undefined && !nonNegativeInteger(value.version)) ||
         (value.viewer_stream_keys !== undefined &&
             value.viewer_stream_keys !== null &&
@@ -324,6 +325,7 @@ export function decodeVoiceState(value: unknown, expectedGuildId?: string): Voic
         isSelfStreaming: value.self_stream === true,
         isE2eeCapable: value.e2ee_capable === true,
         isPeerToPeer: value.p2p === true,
+        isFluxerVoice: value.fluxer_voice === true,
         ...(value.version === undefined ? {} : { version: value.version }),
         viewerStreamKeys: Object.freeze(
             Array.isArray(value.viewer_stream_keys) ? ([...value.viewer_stream_keys] as string[]) : [],

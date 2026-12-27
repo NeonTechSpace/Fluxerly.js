@@ -49,8 +49,8 @@ export interface ShardingOptions {
      * Immutable total gateway shards for this bot, an integer from 1 through 16,384 shared by every process serving it.
      * Fluxer closes a shard with 4011 (sharding required) when it serves more than 2,500 communities, and with an explicit
      * total that closure ends the client with a ConnectionError.
-     * The value "auto" lets this client size the plan itself and own every shard, as the sharding value "auto" does, while
-     * keeping identify and sessions available
+     * The value "auto" lets this client use the shard count Fluxer recommends and own every shard, as the sharding value
+     * "auto" does, while keeping identify and sessions available
      */
     readonly totalShards: number | "auto"
     /** Immutable non-empty local IDs, each unique integer from 0 through totalShards minus one.
@@ -59,8 +59,8 @@ export interface ShardingOptions {
     readonly shardIds?: readonly number[]
     /**
      * Coordinate new-session Identify commands with other processes, for example through a shared lock service.
-     * The coordinator then owns pacing: The SDK waits for permit before each Identify and adds no spacing of its own.
-     * Resume never waits for it. See IdentifyCoordinator
+     * The coordinator then owns pacing: The SDK waits for permit before it opens a connection for a new session and adds
+     * no spacing of its own. Resume never waits for it. See IdentifyCoordinator
      */
     readonly identify?: IdentifyCoordinator
     /**
@@ -95,18 +95,23 @@ export interface ShardingOptions {
  */
 export interface IdentifyCoordinator {
     /**
-     * Resolve when the shard may send Identify now. The SDK calls this once per new-session attempt and sends Identify as
-     * soon as the promise resolves, without spacing of its own, so pace permits within Fluxer's budget of 300 Identify
-     * and Resume commands together per source IP address in each 60-second window. Resume never asks for a permit, so
-     * leave room for it.
-     * Only one permit per client is outstanding at a time, so a slow permit delays this client's other shards.
-     * The wait counts against the startup deadline during startup and against the recovery attempt timeout during recovery.
-     * The signal aborts when the attempt ends first, for example on timeout or shutdown, so resolve or reject promptly then.
+     * Resolve when the shard may start a new session now. The SDK calls this once per new-session attempt, before it opens
+     * the shard's connection, because Fluxer closes a connection that sends no Identify within about 41 seconds. After the
+     * promise resolves it opens the connection and sends Identify as soon as the connection is ready, without spacing of
+     * its own, so pace permits within Fluxer's budget of 300 Identify and Resume commands together per source IP address in
+     * each 60-second window. Resume never asks for a permit, so leave room for it.
+     * Only one permit per client is outstanding at a time, so a slow permit delays this client's other shards. The SDK
+     * asks for the next one while at most four earlier connections have not sent Identify within the last five seconds.
+     * The wait counts against the startup deadline during startup. During recovery it uses none of the recovery attempt
+     * timeout. A permit that has not settled after two minutes counts as failed, and its signal aborts.
+     * The signal aborts when the SDK no longer needs the permit, for example when startup times out or the client shuts
+     * down, so resolve or reject promptly then. A permit is not kept when its connection fails before Identify, and the
+     * next attempt asks for another one.
      * A rejection or thrown error fails that connection attempt: The SDK logs the error in full at Error with code
      * lifecycle.identifyPermitFailed and retries like a transient connection failure, so repeated rejection can end
      * startup with a ConnectionError whose cause is the rejection
      *
-     * @param shardId The local shard about to Identify
+     * @param shardId The local shard about to start a new session
      * @param totalShards The plan's total shard count, useful for a bucket key such as shardId modulo a concurrency
      * @param signal Aborted when the SDK no longer needs this permit
      */
@@ -278,7 +283,10 @@ export interface ShardState {
     readonly state: ConnectionState
     /** Latest current-connection heartbeat round trip in milliseconds, or null when no measurement is current */
     readonly gatewayLatencyMs: number | null
-    /** Current safe connection attempt or retry snapshot, or null when this shard is not attempting or waiting */
+    /**
+     * Current safe connection attempt or retry snapshot, or null when this shard is not attempting or waiting to retry. It
+     * is also null while the shard waits for its turn to start a new session, before its connection opens
+     */
     readonly recovery: ShardRecoveryDiagnostic | null
     /**
      * Identifies this shard's current gateway session within the client. It is 0 until the shard's first new session and

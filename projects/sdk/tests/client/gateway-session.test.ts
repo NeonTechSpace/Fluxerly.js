@@ -229,28 +229,13 @@ describeBothApis("gateway session", (mode) => {
 
     test("retries close 4003 before READY or RESUMED, preserves Resume state, and fails permanently afterwards", async () => {
         const clock = sdkClock()
-        const server = await startGatewayServer()
+        // The first socket gets no HELLO, so the SDK cannot identify on it
+        let connections = 0
+        const server = await startGatewayServer({ hello: () => connections++ > 0 })
         stubFetchWithHostedDiscovery(async () => Response.json({}))
-        let attempts = 0
-        let releasePermit: (() => void) | undefined
-        const client = (await setup(mode, {
-            sharding: {
-                totalShards: 1,
-                identify: {
-                    permit: (_shardId, _totalShards, signal) => {
-                        attempts++
-                        if (attempts > 1) return Promise.resolve()
-                        return new Promise<void>((resolve, reject) => {
-                            releasePermit = resolve
-                            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
-                        })
-                    },
-                },
-            },
-        })) as AnyClient
+        const client = (await setup(mode)) as AnyClient
         const connecting = settle(client.connect())
         await vi.waitFor(() => expect(server.sockets).toHaveLength(1))
-        await vi.waitFor(() => expect(attempts).toBe(1))
         expect(server.commandsWithOp(Opcode.identify)).toEqual([])
         // Fluxer closes an unauthenticated socket with 4003 after one heartbeat interval without Identify
         server.closeCurrent(4003, "Not authenticated")
@@ -260,7 +245,6 @@ describeBothApis("gateway session", (mode) => {
         expect(client.state).toBe("Connected")
         expect(server.sockets).toHaveLength(2)
         expect(server.commandsWithOp(Opcode.identify)).toHaveLength(1)
-        releasePermit?.()
 
         // A late Identify crossing Fluxer's timeout close before READY also retries instead of failing permanently
         let identifyCloses = 0

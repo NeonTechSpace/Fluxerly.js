@@ -19,6 +19,7 @@ import * as Exit from "effect/Exit"
 import * as Pull from "effect/Pull"
 import * as Random from "effect/Random"
 import * as Schedule from "effect/Schedule"
+import * as Scope from "effect/Scope"
 import type { ConnectionState } from "#sdk/client"
 import type { GatewayErrorEvent, RawDispatchEvent, ShardReadyEvent } from "#sdk/events"
 import {
@@ -72,6 +73,12 @@ export interface ShardRuntime {
     sessionEpoch: number
 }
 
+/** A shard's turn to start a new session, taken before its socket opens and held until its Identify or the attempt's end */
+export interface IdentifyTurn {
+    /** Send Identify once the spacing after this client's previous one has passed, which ends the turn */
+    readonly identify: (send: () => void) => Effect.Effect<void>
+}
+
 /** What the shard loop needs from its client */
 export interface ShardLoopHost<M extends MessageCore> {
     readonly logging: ClientLogger
@@ -94,8 +101,8 @@ export interface ShardLoopHost<M extends MessageCore> {
     readonly newSession?: (shardId: number) => void
     /** The next client-wide session number, which never repeats within the client */
     readonly nextSessionEpoch: () => number
-    /** Pace a fresh Identify for this shard, or undefined when Identify needs no coordination */
-    readonly identify: ((shardId: number, send: () => void) => Effect.Effect<void, AttemptFailure>) | undefined
+    /** Wait for this shard's turn to start a new session. The turn ends with the scope at the latest */
+    readonly identifyTurn: (shardId: number) => Effect.Effect<IdentifyTurn, AttemptFailure, Scope.Scope>
     /** Optional Identify fields, computed when this shard sends Identify */
     readonly identifyFields: (shardId: number) => IdentifyFields
     /** Configured session persistence, loaded once at the first attempt */
@@ -113,6 +120,8 @@ export interface ShardLoopHost<M extends MessageCore> {
     readonly restored?: (shardId: number) => void
     /** Note that this shard resumed a session, after Fluxer replayed the missed dispatches it retained */
     readonly resumed?: (shardId: number) => void
+    /** Whether a waiting voice.joinAndWait call reports this Gateway Error frame, so the log can stay quiet about it */
+    readonly reportsVoiceRefusal?: (shardId: number, body: unknown, now: number) => boolean
     /** Track asynchronous gateway frame work (such as zstd compression or decompression) while in flight */
     readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
 }
@@ -206,13 +215,22 @@ function nextHandshake(failure: AttemptFailure, session: Session): "resume" | "i
     return !failure.resetSession && resumableSession(session) !== undefined ? "resume" : "identify"
 }
 
-/** Readable next step after a retryable failure as one sentence, following the handshake that nextHandshake reports */
-function nextAction(failure: AttemptFailure, session: Session, delayMs: number, established: boolean): string {
+/**
+ * Readable next step after a retryable failure, following the handshake that nextHandshake reports. With turns set, a
+ * new session can start later than the delay, because the shard then still waits for its turn
+ */
+function nextAction(
+    failure: AttemptFailure,
+    session: Session,
+    delayMs: number,
+    { established, turns }: { readonly established: boolean; readonly turns: boolean },
+): string {
     const resume = nextHandshake(failure, session) === "resume"
     // A rate-limit close and a rate-limited discovery request both arrive as RateLimitError, and the delay covers the wait.
     // This path always retries, so only the rate-limit wait changes the wording besides Resume or a new session
     const rateLimited = failure.failure instanceof RateLimitError
-    return closeActionText(rateLimited, resume, formatDuration(delayMs), established)
+    const action = closeActionText(rateLimited, resume, formatDuration(delayMs), established)
+    return resume || !turns ? action : `${action}, or later while other shards start theirs`
 }
 
 /** Whether a discovery failure is worth another attempt */
@@ -529,15 +547,28 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
         while (true) {
             attempts += 1
             const phase = established ? "recovery" : "startup"
-            const attemptStartedAt = now()
+            let attemptStartedAt = now()
             shard.recovery = { phase, attempt: attempts, retryDelayMs: null }
-            if (established) {
-                logger.count("reconnects")
-                emitObservation(logger, { type: "reconnect", shardId: shard.shardId })
-            }
             const budget = established ? recovery.attemptTimeoutMs : Math.max(0, deadline.at - now())
             const attempt = Effect.gen(function* () {
                 let attemptDeadline = now() + budget
+                const scope = yield* Effect.scope
+                /**
+                 * Leave the time since a clock reading, which the shard spent waiting for its turn, out of the attempt. A
+                 * recovery attempt keeps its whole time limit, while startup stays bounded by the group's deadline, which
+                 * has room for every turn the SDK spaces itself and can have moved while this shard waited
+                 */
+                const excludeWait = (since: number) => {
+                    attemptStartedAt += now() - since
+                    if (established) attemptDeadline += now() - since
+                    else attemptDeadline = Math.max(attemptDeadline, deadline.at)
+                }
+                const takeTurn = Effect.gen(function* () {
+                    const since = now()
+                    const turn = yield* host.identifyTurn(shard.shardId).pipe(Scope.provide(scope))
+                    excludeWait(since)
+                    return turn
+                })
                 if (!url) {
                     const endpoint = yield* host.instance.resolve().pipe(
                         mapFailureCause(
@@ -558,6 +589,19 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                 }
                 if (!sessionsLoaded) yield* loadSession(url)
                 const mode = resumableSession(shard.session) !== undefined ? "resume" : "identify"
+                let turn: IdentifyTurn | undefined
+                if (mode === "identify") {
+                    // Fluxer closes a socket that sends no Identify within one heartbeat interval, 41 seconds, with 4003
+                    // (fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:331-333, 1483-1485 at 6aa78b49), so the shard
+                    // waits for its turn before it opens one. No attempt runs and no retry is scheduled meanwhile
+                    shard.recovery = null
+                    turn = yield* takeTurn
+                    shard.recovery = { phase, attempt: attempts, retryDelayMs: null }
+                }
+                if (established) {
+                    logger.count("reconnects")
+                    emitObservation(logger, { type: "reconnect", shardId: shard.shardId })
+                }
                 log({
                     level: "debug",
                     code: "lifecycle.attempt",
@@ -680,6 +724,10 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     },
                     onGatewayError: (d, bytes) => {
                         const subscribed = host.events.hasSources("gatewayError")
+                        // A refused voice.join has no caller to tell, so only the log can show it
+                        const received =
+                            host.events.hasApplicationSources("gatewayError") ||
+                            host.reportsVoiceRefusal?.(shard.shardId, d, now()) === true
                         const code =
                             typeof d === "object" &&
                             d !== null &&
@@ -688,12 +736,12 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                             /^[A-Z0-9_]{1,64}$/.test(d.code)
                                 ? d.code
                                 : null
-                        if (logger.enabled(subscribed ? "debug" : "warn", "gateway"))
+                        if (logger.enabled(received ? "debug" : "warn", "gateway"))
                             logger.log({
-                                level: subscribed ? "debug" : "warn",
+                                level: received ? "debug" : "warn",
                                 category: "gateway",
                                 code: "gateway.gatewayError",
-                                message: subscribed
+                                message: received
                                     ? `Delivering a Gateway Error frame${code ? ` with code ${code}` : ""}`
                                     : `Fluxer sent a Gateway Error frame${code ? ` with code ${code}` : ""}, which reports a refused voice join, and no gatewayError subscription receives it`,
                                 shardId: shard.shardId,
@@ -736,7 +784,16 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                         rateLimited: (value) => host.memberChunks.rateLimited(value),
                     },
                     shard: plan.identifyShards ? [shard.shardId, plan.totalShards] : undefined,
-                    identify: host.identify && ((send) => host.identify!(shard.shardId, send)),
+                    identify: (send) =>
+                        Effect.gen(function* () {
+                            // A session that stopped being resumable after its socket opened still needs a turn
+                            const held = (turn ??= yield* takeTurn)
+                            const since = now()
+                            yield* held.identify(() => {
+                                excludeWait(since)
+                                send()
+                            })
+                        }),
                     inviteBase,
                     observer: {
                         logger,
@@ -747,7 +804,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     sockets: host.sockets,
                     preserveSessionOnInterrupt: () => host.saveSessionOnClose(shard.shardId),
                 })
-            })
+            }).pipe(Effect.scoped)
             const result = yield* Effect.uninterruptibleMask((restore) =>
                 Effect.exit(restore(attempt)).pipe(
                     Effect.flatMap((result) => {
@@ -824,7 +881,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
             log({
                 level: "warn",
                 code: lost ? "lifecycle.connectionLost" : "lifecycle.retry",
-                message: `${outcome}. ${nextAction(failure, shard.session, delay, established)}`,
+                message: `${outcome}. ${nextAction(failure, shard.session, delay, { established, turns: plan.shardIds.length > 1 })}`,
                 attempt: attempts,
                 delayMs: Math.round(delay),
                 ...closeFields(failure),

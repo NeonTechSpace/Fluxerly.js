@@ -1,11 +1,11 @@
-// Communities over shards, as automatic sharding places them: One shard for every 2,000 at startup, and each community on the
+// Communities over shards, as automatic sharding places them: One shard for every 1,000 at startup, which Fluxer recommends, and each community on the
 // shard its ID picks, which is uneven. tests/feature-models.test.ts holds both rules to the SDK
 
-export const communitiesPerShard = 2_000
+export const communitiesPerShard = 1_000
 /** How long Fluxer keeps a disconnected session */
 export const resumeWindowSeconds = 60
 /** How many communities one star stands for */
-export const communitiesPerStar = 50
+export const communitiesPerStar = 25
 
 export const shardCount = (communities: number) => Math.max(1, Math.ceil(communities / communitiesPerShard))
 export const shardOf = (id: bigint, shards: number) => Number((id >> 22n) % BigInt(shards))

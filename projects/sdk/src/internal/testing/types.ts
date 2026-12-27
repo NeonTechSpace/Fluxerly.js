@@ -59,7 +59,10 @@ export interface TestEmitOptions {
      * Local shard ID that receives the dispatch or Gateway Error frame.
      * By default a payload with a guild_id, or a guild create, update or delete payload, goes to the shard Fluxer routes
      * that community to, (guild_id >> 22) % totalShards, and any other payload goes to shard 0, which receives
-     * direct-message traffic. A Gateway Error frame goes to shard 0
+     * direct-message traffic. ENTRANCE_SOUND_PLAY and VOICE_CHANNEL_EFFECT_SEND with a guild_id go to every connected
+     * shard, because Fluxer sends them to the bot's account. The client delivers entranceSoundPlay and
+     * voiceChannelEffectSend once, on the community's shard, while raw receives every copy.
+     * A Gateway Error frame goes to shard 0
      */
     readonly shardId?: number
 }
@@ -233,7 +236,7 @@ export interface TestRequest {
     readonly files: readonly TestRequestFile[]
     /**
      * Whether a registered response answered the request. False means the test transport answered it itself, with the
-     * automatic reply to a message send or edit, or otherwise with the default 404
+     * automatic reply to a message send, a message edit or GET /gateway/bot, or otherwise with the default 404
      */
     readonly matched: boolean
     /** HTTP status before decoding, undefined when no response arrived */
@@ -314,7 +317,7 @@ export interface TestRoute {
      */
     next(options?: TestWaitOptions): Promise<TestRequest>
     /** Stop answering requests. Earlier matching registrations apply again. Without a match, message sends and edits
-     * receive automatic message replies, and other requests receive the default 404
+     * receive automatic message replies, GET /gateway/bot recommends one shard, and other requests receive the default 404
      */
     remove(): void
 }
@@ -509,7 +512,8 @@ export interface TestReactOptions extends TestWaitOptions {
  * Register fake Fluxer HTTP API responses for a test client.
  * Without a registration, message sends (POST /channels/:id/messages) and edits (PATCH /channels/:id/messages/:id)
  * receive an automatic reply: A message by the bot account that echoes the request's content, embeds, flags and tts,
- * with a new fixture ID for a send and the edited ID for an edit. Other unmatched requests receive a Fluxer-shaped 404.
+ * with a new fixture ID for a send and the edited ID for an edit. GET /gateway/bot, which sizes automatic sharding,
+ * recommends one shard. Other unmatched requests receive a Fluxer-shaped 404.
  * The echoed content is normalized as Fluxer stores it, without form feed (U+000C) or U+202E and with surrounding
  * whitespace trimmed. Decimal embed colors are returned as numbers, defaulting to zero. Invalid colors receive HTTP 400
  *
@@ -1005,7 +1009,10 @@ export interface TestWorldOptions extends TestWorldGuildOptions {
     readonly fixtures?: Fixtures
     /** Overrides merged into the seeded bot account */
     readonly botUser?: WireUser | WireOverrides<WireUser>
-    /** Additional communities seeded alongside the primary community, visible through GET /users/@me/guilds */
+    /**
+     * Additional communities seeded alongside the primary community, visible through GET /users/@me/guilds. Automatic
+     * sharding starts one shard per 1,000 communities of the world, as Fluxer recommends through GET /gateway/bot
+     */
     readonly guilds?: readonly TestWorldGuildOptions[]
     /** Built-in persona overrides or additional custom personas keyed by persona name */
     readonly personas?: Readonly<Record<string, TestWorldPersonaConfig>>

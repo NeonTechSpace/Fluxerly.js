@@ -247,6 +247,12 @@ export interface EdgeDiscoveredInstance {
     readonly discoveryEnabled: boolean
     /** Whether new listings and changes to existing listings are paused. Defaults to false */
     readonly discoveryApplicationsPaused: boolean
+    /** Whether the instance has its soundboard on. Absent while it is off, on older servers and for an invalid value */
+    readonly soundboard?: boolean
+    /** Whether voice channels on the instance can run on Fluxer's new voice system, which bots cannot join yet. Absent while
+     * it is off, on older servers and for an invalid value
+     */
+    readonly fluxerVoice?: boolean
     /** Pure asset URL builders bound to this instance's media and static CDN origins */
     readonly assets: AssetHelpers
     /** Pure app URL builders bound to this instance's web application origin */
@@ -466,9 +472,9 @@ export interface EdgeCurrentUser {
     readonly isSystem: boolean
     /** Public account flags when supplied */
     readonly flags?: number
-    /** Email address when the token includes the email scope */
+    /** Email address when the token includes the email scope, null otherwise */
     readonly email?: string | null
-    /** Whether the email address is verified */
+    /** Whether the email address is verified. Present only together with an address, because Fluxer reports false for everyone without the email scope */
     readonly verified?: boolean | null
     /** Optional banner asset hash */
     readonly banner?: string | null
@@ -1367,6 +1373,8 @@ function decodeDiscoveryDocument(value: unknown, allowInsecure: boolean): EdgeDi
         proxyAttachmentsThroughApi: value.features.proxy_attachments_through_api ?? false,
         discoveryEnabled: value.features.discovery_enabled ?? true,
         discoveryApplicationsPaused: value.features.discovery_applications_paused === true,
+        ...(typeof value.features.soundboard === "boolean" ? { soundboard: value.features.soundboard } : {}),
+        ...(typeof value.features.fluxer_voice === "boolean" ? { fluxerVoice: value.features.fluxer_voice } : {}),
         assets: createInstanceAssets(media, staticCdn),
         links: createInstanceLinks(webapp),
         domainMigration: parseDomainMigration(value.domain_migration),
@@ -2334,7 +2342,8 @@ function decodeEdgeCurrentUserExtras(
     return {
         ...(value.flags === undefined ? {} : { flags: value.flags }),
         ...(value.email === undefined ? {} : { email: value.email }),
-        ...(value.verified === undefined ? {} : { verified: value.verified }),
+        // Without the email scope, Fluxer sends email null and verified false for everyone
+        ...(value.verified === undefined || typeof value.email !== "string" ? {} : { verified: value.verified }),
         ...(value.banner === undefined ? {} : { banner: value.banner }),
         ...(value.accent_color === undefined ? {} : { accentColor: value.accent_color }),
         ...(value.bio === undefined ? {} : { bio: value.bio }),

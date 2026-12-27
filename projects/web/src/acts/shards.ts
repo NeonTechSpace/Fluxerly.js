@@ -32,7 +32,7 @@ interface Spark {
     readonly color: Ink
 }
 
-const mostStars = 24_000 / communitiesPerStar
+const mostStars = 12_000 / communitiesPerStar
 
 export function mount(section: HTMLElement) {
     const host = section.querySelector<HTMLElement>("[data-host]")!

@@ -833,7 +833,8 @@ test("an attached parent permit gates each fresh Identify and bypasses Resume", 
     })
     const connecting = Promise.all([Effect.runPromise(first.connect()), Effect.runPromise(second.connect())])
     await vi.waitFor(() => expect(permits).toHaveLength(2), { interval: 5 })
-    expect(fixture.identifies).toEqual([])
+    // Fluxer closes a socket that waits too long for its Identify, so none opens before its grant
+    expect(fixture.connections).toEqual([])
     permits[0]!.grant()
     await vi.waitFor(() => expect(fixture.identifies).toHaveLength(1), { interval: 5 })
     expect(shardTuple(fixture.identifies[0]!)[0]).toBe(permits[0]!.shardId)

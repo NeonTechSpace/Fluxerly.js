@@ -1,7 +1,8 @@
 /**
- * Shard coordination: Identify pacing and filtering, automatic shard sizing, 4011 resharding, restored-session cache
- * refill and shard-plan supervision.
- * Invariant: Automatic sharding sizes plans from the current-user community list under its own deadline, a 4011 move to
+ * Shard coordination: Turns and pacing for new sessions, Identify filtering, automatic shard sizing, 4011 resharding,
+ * restored-session cache refill and shard-plan supervision.
+ * Invariant: A shard opens a socket for a new session only once it has its turn, so no open socket waits long for its
+ * Identify. Automatic sharding sizes plans from the shard count Fluxer recommends under its own deadline, a 4011 move to
  * a larger plan releases old guild-scoped observations before adopting the new plan, and restored-session refills pace
  * through the REST scheduler one request at a time.
  * Implements [SDK contracts: Connection and recovery](/docs/SDK-CONTRACTS.md#connection-and-recovery)
@@ -11,6 +12,7 @@ import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import type { CacheSnapshotShardSession, CacheSnapshotSyncOptions } from "#sdk/cache-snapshot"
 import type { ChannelOperation, ChannelOperationError } from "#sdk/channels"
@@ -24,7 +26,8 @@ import {
     type ConnectError,
     type ConnectionFailure,
 } from "#sdk/errors"
-import { GuildOperationError, type GuildOperation } from "#sdk/guilds"
+import { GatewayOperationError, type GatewayBotInfo } from "#sdk/gateway"
+import type { GuildOperation, GuildOperationError } from "#sdk/guilds"
 import type { ShardReadyEvent } from "#sdk/events"
 import type { InputValidationFailure } from "#sdk/input-validation"
 import type { MessageCore, MessageField } from "#sdk/messages"
@@ -35,49 +38,52 @@ import { nowMs } from "../clock.js"
 import type { Configuration } from "../configuration.js"
 import type { CountOwner } from "../counts.js"
 import { record } from "../decode/primitives.js"
-import { failures, keepConvertedFailures, mapFailureCause } from "../effect-failures.js"
+import { failures, keepConvertedFailures, mapFailureCause, withDeadline } from "../effect-failures.js"
 import type { EventBus } from "../events.js"
 import { AttemptFailure } from "../gateway.js"
 import type { IdentifyFields } from "../gateway/commands.js"
 import { automaticIgnoredEvents, suppressedRegistrations } from "../gateway/event-dispatches.js"
 import type { GuildCache } from "../guild-cache.js"
-import { guildList } from "../guild-lifecycle.js"
 import type { GuildRequest } from "../guilds.js"
 import type { InstanceResolver } from "../instance.js"
 import type { ClientLogger } from "../logging.js"
 import type { LogicalScheduler } from "../logical-scheduler.js"
 import type { MemberChunkOwner } from "../member-chunks.js"
 import type { PresenceOwner } from "../presence.js"
-import {
-    admitReshard,
-    automaticShardPlan,
-    guildsPerShard,
-    guildShardId,
-    largerShardPlan,
-    type ShardPlan,
-} from "../sharding.js"
+import { admitReshard, automaticShardPlan, guildShardId, largerShardPlan, type ShardPlan } from "../sharding.js"
 import type { SocketFactory } from "../transport/index.js"
-import { identifySpacingMs, startupBudgetMs } from "./backoff.js"
+import { identifyPermitLimitMs, identifySpacingMs, startupBudgetMs, unsettledPermit } from "./backoff.js"
 import { refillRestoredCaches, type ClientCacheStores } from "./caches.js"
 import type { ClientCaches } from "./intake.js"
 import { formatDuration, superviseShards } from "./lifetime.js"
 import type { IdentifyGate } from "./setup.js"
-import { runShardLoop, type ShardLoopHost } from "./shard-loop.js"
+import { runShardLoop, type IdentifyTurn, type ShardLoopHost } from "./shard-loop.js"
 import { runShardingHook } from "./sharding-hook.js"
 import { hydrateClientSnapshot, type HydratedSnapshotRecord } from "./snapshot-lifecycle.js"
 import type { ClientState, WorkerRun } from "./state.js"
+import { reportsVoiceRefusal } from "../voice-workflow.js"
 
-/** Guild list page size used to count guilds for automatic sharding, the largest Fluxer accepts */
-const guildCountPageSize = 200
+/**
+ * Shards that may have a turn at once. Identify goes out once a second, so sockets open this far ahead absorb a slow
+ * handshake or one that hangs, and one normally waits no longer than about this many seconds between HELLO and its
+ * Identify, far below the 41 seconds after which Fluxer closes a socket without one (4003)
+ */
+const identifyTurns = 5
+/**
+ * Longest time an open connection keeps its place without sending Identify, so sockets that hang do not hold up the
+ * other shards. Five places freed this often open sockets no faster than Identify goes out. While the gateway greets no
+ * socket at all, later ones add up, and each waits for its Identify about as long as that pause was
+ */
+const identifyPlaceMs = 5_000
 
-/** A guild-count page refused by a rate limit whose wait fits the count deadline, so the same page is asked again */
-class CountRetry {
+/** A read of the recommended shard count refused by a rate limit whose wait fits the deadline, so it is asked again */
+class RecommendationRetry {
     constructor(readonly waitMs: number) {}
 }
 
-/** Translate a failed guild-count read into the startup failure that connect and run report */
+/** Translate a failed read of the recommended shard count into the startup failure that connect and run report */
 function automaticPlanFailure(
-    error: GuildOperationError | ClientClosedError,
+    error: GatewayOperationError | ClientClosedError,
     startupTimeoutMs: number,
 ): ConnectionFailure {
     // Closure during startup surfaces as ClientClosedError from connect, as for discovery
@@ -89,10 +95,10 @@ function automaticPlanFailure(
     const blocked = error.apiError?.code === "networkBlocked" ? error.apiError.explanation : undefined
     return new ConnectionError("discovery", error.reason === "response" ? "protocol" : "network", error.status, {
         cause: error,
-        details: { detail: blocked ?? "the community count for automatic sharding could not be read" },
+        details: { detail: blocked ?? "the shard count Fluxer recommends for automatic sharding could not be read" },
         hint:
             blocked === undefined || error.hint === undefined
-                ? "Check that the bot token can list the bot's communities, or set sharding.totalShards to a number"
+                ? "Check that the Fluxer instance answers GET /gateway/bot, or set sharding.totalShards to a number"
                 : error.hint,
     })
 }
@@ -113,6 +119,9 @@ export interface ShardCoordinatorHost<M extends MessageCore> {
     readonly identifyGate: IdentifyGate | undefined
     readonly onReshard?: (() => void) | undefined
     readonly shardHost: () => ShardLoopHost<M>
+    readonly gatewayBot: (
+        options?: RequestOptions,
+    ) => Effect.Effect<GatewayBotInfo, GatewayOperationError | ClientClosedError>
     readonly guild: <A>(
         operation: GuildOperation,
         build: () => GuildRequest<A> | InputValidationFailure,
@@ -125,8 +134,12 @@ export interface ShardCoordinatorHost<M extends MessageCore> {
     ) => Effect.Effect<A, ChannelOperationError | ClientClosedError>
 }
 
-/** Coordinates shard planning, Identify pacing, automatic resharding and restored-session refills */
+/** Coordinates shard planning, new-session turns, automatic resharding and restored-session refills */
 export class ShardCoordinator<M extends MessageCore> {
+    readonly #turns = Semaphore.makeUnsafe(identifyTurns)
+    /** Asks an application coordinator or the supervisor for one shard at a time */
+    readonly #permits = Semaphore.makeUnsafe(1)
+    /** Lets one shard at a time wait out the spacing and send its Identify */
     readonly #identify = Semaphore.makeUnsafe(1)
     /** Logical time before which the next fresh Identify may not be sent */
     #nextIdentifyAt = 0
@@ -153,21 +166,38 @@ export class ShardCoordinator<M extends MessageCore> {
     }
 
     /**
-     * Pace a fresh Identify across this client's shards, then wait for the supervisor's gate when one is configured.
-     * An application identify coordinator replaces the SDK's own spacing, and its permits are requested one at a time.
-     * A single unsharded, uncoordinated shard sends immediately
+     * Wait for a shard's turn to start a new session, before it opens a socket. A turn needs one of identifyTurns places
+     * and then the permit of the application's identify coordinator or of the supervisor, when there is one. The place
+     * goes to the next shard once this one's Identify was sent, when identifyPlaceMs passed or with the scope, so a
+     * socket that fails hands it on at once and the failed shard asks for a new turn with its next attempt
      */
-    identifyPermit(shardId: number, send: () => void): Effect.Effect<void, AttemptFailure> {
-        const coordinatorSelf = this
+    identifyTurn(shardId: number): Effect.Effect<IdentifyTurn, AttemptFailure, Scope.Scope> {
+        const coordinator = this
+        return Effect.gen(function* () {
+            const place = yield* Effect.flatMap(Effect.scope, (scope) => Scope.fork(scope))
+            yield* coordinator.#turns.takeScoped(1).pipe(Scope.provide(place))
+            yield* coordinator.#permits.withPermit(coordinator.#identifyPermit(shardId))
+            const sent = Deferred.makeUnsafe<void>()
+            yield* Effect.forkScoped(
+                Effect.raceFirst(Deferred.await(sent), Effect.sleep(identifyPlaceMs)).pipe(
+                    Effect.andThen(Scope.close(place, Exit.void)),
+                ),
+            )
+            return {
+                identify: (send) => coordinator.#spaced(send).pipe(Effect.andThen(Deferred.succeed(sent, undefined))),
+            }
+        })
+    }
+
+    /** Ask the application's identify coordinator and the supervisor whether a shard may start a new session */
+    #identifyPermit(shardId: number): Effect.Effect<void, AttemptFailure> {
         const { state, logging, identifyGate } = this.host
-        const plan = state.plan!
+        const totalShards = state.plan!.totalShards
         const coordinator = state.activeConfiguration()?.identifyCoordinator
         const permit = coordinator
-            ? runShardingHook<void>(
-                  (signal) => coordinator.permit(shardId, plan.totalShards, signal),
-                  logging.context,
-              ).pipe(
+            ? runShardingHook<void>((signal) => coordinator.permit(shardId, totalShards, signal), logging.context).pipe(
                   Effect.asVoid,
+                  withDeadline(identifyPermitLimitMs, unsettledPermit),
                   // The coordinator is application code, so its failures are unknown values and stay as raised
                   mapFailureCause(keepConvertedFailures, (error) => {
                       logging.log({
@@ -192,23 +222,34 @@ export class ShardCoordinator<M extends MessageCore> {
                   }),
               )
             : Effect.void
-        const grant = () =>
-            identifyGate
-                ? identifyGate
-                      .permit(shardId, send)
-                      .pipe(mapFailureCause(failures(ConnectionError), (error) => new AttemptFailure(error, true)))
-                : Effect.sync(send)
-        if (!plan.identifyShards) return permit.pipe(Effect.andThen(Effect.suspend(grant)))
-        if (coordinator) return this.#identify.withPermit(permit.pipe(Effect.andThen(Effect.suspend(grant))))
+        if (!identifyGate) return permit
+        return permit.pipe(
+            Effect.andThen(
+                Effect.suspend(() =>
+                    identifyGate
+                        // The socket opens after the grant, so nothing is ready to send yet
+                        .permit(shardId, () => {})
+                        .pipe(mapFailureCause(failures(ConnectionError), (error) => new AttemptFailure(error, true))),
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Send an Identify no sooner than identifySpacingMs after this client's previous one, including handshakes that
+     * finish out of order. An application identify coordinator replaces this spacing, and an unsharded client needs none
+     */
+    #spaced(send: () => void): Effect.Effect<void> {
+        const coordinator = this
+        const { state } = this.host
+        if (!state.plan!.identifyShards || state.activeConfiguration()?.identifyCoordinator) return Effect.sync(send)
         return this.#identify.withPermit(
             Effect.gen(function* () {
                 const clock = yield* Clock.Clock
                 const now = () => nowMs(clock)
-                // Pace actual Identify sends, including handshakes that finish out of order
-                while (coordinatorSelf.#nextIdentifyAt > now())
-                    yield* Effect.sleep(coordinatorSelf.#nextIdentifyAt - now())
-                yield* grant()
-                coordinatorSelf.#nextIdentifyAt = now() + identifySpacingMs
+                while (coordinator.#nextIdentifyAt > now()) yield* Effect.sleep(coordinator.#nextIdentifyAt - now())
+                send()
+                coordinator.#nextIdentifyAt = now() + identifySpacingMs
             }),
         )
     }
@@ -261,62 +302,39 @@ export class ShardCoordinator<M extends MessageCore> {
     }
 
     /**
-     * Count the bot's guilds by paging the current-user guild list within timeoutMs. Automatic sharding and the
-     * supervisor's automatic plan both size their plans from this count. A page that does not move past the previous
-     * one fails at once as a discovery ConnectionError, instead of paging until the deadline. A page refused by a rate
-     * limit with a wait that ends before the deadline, such as a rate-limited instance discovery, is asked again after
-     * that wait. The wait counts toward timeoutMs and is not a startup attempt. A longer or unknown wait fails at once
-     * with RateLimitError
+     * Read the shard count Fluxer recommends for this bot from GET /gateway/bot within timeoutMs. Automatic sharding and
+     * the supervisor's automatic plan both size their plans from it. Fluxer recommends one shard per 1,000 guilds
+     * (fluxer_api/src/api/gateway/GatewayRequestService.ts:10 at 6aa78b49), while its documentation still says 2,500
+     * (fluxer_docs/src/content/docs/http-api/gateway.mdx:18). A read refused by a rate limit with a wait that ends before
+     * the deadline, such as a rate-limited instance discovery, is asked again after that wait. The wait counts toward
+     * timeoutMs and is not a startup attempt. A longer or unknown wait fails at once with RateLimitError
      */
-    countGuilds(timeoutMs: number): Effect.Effect<number, ConnectionFailure> {
-        const { guild } = this.host
+    recommendedShards(timeoutMs: number): Effect.Effect<number, ConnectionFailure> {
+        const { gatewayBot } = this.host
         return Effect.gen(function* () {
             const clock = yield* Clock.Clock
             const deadline = nowMs(clock) + timeoutMs
-            let guilds = 0
-            let after: string | undefined
             while (true) {
                 const remaining = Math.floor(deadline - nowMs(clock))
                 if (remaining <= 0) return yield* Effect.fail(new ConnectionTimeoutError(timeoutMs))
-                const read = yield* guild(
-                    "guilds.fetchPage",
-                    () => guildList({ limit: guildCountPageSize, ...(after === undefined ? {} : { after }) }),
-                    { timeoutMs: remaining },
-                ).pipe(
-                    mapFailureCause(failures(GuildOperationError, ClientClosedError), (error) => {
-                        // Route limits on the page are already waited out by the request itself. A wait that
-                        // remains, such as one for instance discovery, is waited here when it fits the deadline
-                        const wait = error instanceof GuildOperationError ? error.retryAfterMs : null
-                        return error instanceof GuildOperationError &&
+                const read = yield* gatewayBot({ timeoutMs: remaining }).pipe(
+                    mapFailureCause(failures(GatewayOperationError, ClientClosedError), (error) => {
+                        // Route limits are already waited out by the request itself. A wait that remains, such as one
+                        // for instance discovery, is waited here when it fits the deadline
+                        const wait = error instanceof GatewayOperationError ? error.retryAfterMs : null
+                        return error instanceof GatewayOperationError &&
                             error.reason === "rateLimit" &&
                             wait !== null &&
                             wait > 0 &&
                             wait < deadline - nowMs(clock)
-                            ? new CountRetry(wait)
+                            ? new RecommendationRetry(wait)
                             : automaticPlanFailure(error, timeoutMs)
                     }),
                     Effect.result,
                 )
-                if (read._tag === "Failure") {
-                    if (!(read.failure instanceof CountRetry)) return yield* Effect.fail(read.failure)
-                    yield* Effect.sleep(read.failure.waitMs)
-                    continue
-                }
-                const page = read.success
-                // As in guilds.iterate, a page that repeats or goes back past the cursor would page until the deadline
-                const cursor = after
-                if (cursor !== undefined && page.some((item) => BigInt(item.id) <= BigInt(cursor)))
-                    return yield* Effect.fail(
-                        new ConnectionError("discovery", "protocol", null, {
-                            details: {
-                                detail: "the community list returned a page that did not move past the previous one, so the community count for automatic sharding could not be read",
-                            },
-                            hint: 'Set sharding.totalShards to a number instead of "auto"',
-                        }),
-                    )
-                guilds += page.length
-                if (page.length < guildCountPageSize) return guilds
-                after = page.at(-1)!.id
+                if (read._tag === "Success") return read.success.shards
+                if (!(read.failure instanceof RecommendationRetry)) return yield* Effect.fail(read.failure)
+                yield* Effect.sleep(read.failure.waitMs)
             }
         })
     }
@@ -343,7 +361,7 @@ export class ShardCoordinator<M extends MessageCore> {
             coordinator.#restoredShards.clear()
             coordinator.#restoredSessions.clear()
             const hadPlan = state.plan !== undefined
-            // Automatic sizing counts guilds under its own deadline, so the shard group always gets its full budget
+            // Automatic sizing has its own deadline, so the shard group always gets its full budget
             let plan = state.plan ?? (yield* coordinator.#automaticPlan(configuration))
             if (!hadPlan) {
                 const clientFingerprint = coordinator.host.clientFingerprint ?? state.clientFingerprint
@@ -387,24 +405,21 @@ export class ShardCoordinator<M extends MessageCore> {
         })
     }
 
-    /**
-     * Size the plan from the bot's guild count, read by paging the current-user guild list under the startup deadline.
-     * GET /gateway/bot is not used, because it divides by the 2,500-guild hard ceiling instead of keeping per-shard headroom
-     */
+    /** Size the plan from the shard count Fluxer recommends, read under the startup deadline */
     #automaticPlan(configuration: Configuration<M>): Effect.Effect<ShardPlan, ConnectionFailure> {
         const coordinator = this
         const { state, logging } = this.host
         return Effect.gen(function* () {
-            const guilds = yield* coordinator.countGuilds(configuration.startupTimeoutMs)
+            const recommendedShards = yield* coordinator.recommendedShards(configuration.startupTimeoutMs)
             if (state.plan !== undefined) return state.plan
-            const plan = automaticShardPlan(guilds)
+            const plan = automaticShardPlan(recommendedShards)
             state.adoptPlan(plan, "Connecting")
             logging.log({
                 level: "info",
                 category: "lifecycle",
                 code: "lifecycle.automaticSharding",
-                message: `Automatic sharding chose ${plan.totalShards} shard${plan.totalShards === 1 ? "" : "s"} for ${guilds} communit${guilds === 1 ? "y" : "ies"}, aiming for at most ${guildsPerShard} communities per shard on average`,
-                fields: { guilds, totalShards: plan.totalShards, guildsPerShard },
+                message: `Automatic sharding chose ${plan.totalShards} shard${plan.totalShards === 1 ? "" : "s"}, because Fluxer recommends ${recommendedShards} for this bot`,
+                fields: { recommendedShards, totalShards: plan.totalShards },
             })
             return plan
         })
@@ -467,7 +482,7 @@ export class ShardCoordinator<M extends MessageCore> {
     /**
      * Move every local shard to a larger automatic plan after Fluxer closed shardId with 4011, from an automatic plan or
      * the one-shard plan of omitted settings. The old sessions are already closed. Their guild-scoped observations are
-     * released under the old routing, the guilds are counted again and the new plan's shards start new sessions.
+     * released under the old routing, the recommended shard count is read again and the new plan's shards start new sessions.
      * Guild-scoped state observers see the waiting state, because the shard that served their guild is gone
      */
     #reshard(
@@ -494,8 +509,8 @@ export class ShardCoordinator<M extends MessageCore> {
             state.shardListeners.clear()
             state.setLiveState(waiting)
             for (const set of listeners) for (const listener of set) listener(waiting)
-            const guilds = yield* coordinator.countGuilds(configuration.startupTimeoutMs)
-            const plan = largerShardPlan(guilds, previous.totalShards)
+            const recommendedShards = yield* coordinator.recommendedShards(configuration.startupTimeoutMs)
+            const plan = largerShardPlan(recommendedShards, previous.totalShards)
             run.reshardShard = undefined
             state.adoptPlan(plan, "Connecting")
             presence.reroute()
@@ -505,9 +520,9 @@ export class ShardCoordinator<M extends MessageCore> {
                 level: "warn",
                 category: "lifecycle",
                 code: "lifecycle.resharded",
-                message: `Fluxer closed shard ${shardId} with close code 4011 (sharding required), so ${switched ? "the client without sharding settings switched to automatic sharding and moved" : "automatic sharding moved"} from ${previous.totalShards} to ${plan.totalShards} shards for ${guilds} communit${guilds === 1 ? "y" : "ies"}. Every shard starts a new session, so events sent during the move are missed${switched ? '. Set sharding to "auto" to start with enough shards next time' : ""}`,
+                message: `Fluxer closed shard ${shardId} with close code 4011 (sharding required), so ${switched ? "the client without sharding settings switched to automatic sharding and moved" : "automatic sharding moved"} from ${previous.totalShards} to ${plan.totalShards} shards, while Fluxer recommends ${recommendedShards}. Every shard starts a new session, so events sent during the move are missed${switched ? '. Set sharding to "auto" to start with enough shards next time' : ""}`,
                 shardId,
-                fields: { guilds, previousTotalShards: previous.totalShards, totalShards: plan.totalShards },
+                fields: { recommendedShards, previousTotalShards: previous.totalShards, totalShards: plan.totalShards },
             })
             return plan
         })
@@ -656,7 +671,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
             state.clearShardGuilds(shardId)
         },
         nextSessionEpoch: () => state.nextSessionEpoch(),
-        identify: (shardId, send) => sharding.identifyPermit(shardId, send),
+        identifyTurn: (shardId) => sharding.identifyTurn(shardId),
         identifyFields: (shardId) => sharding.identifyFields(configuration, shardId),
         sessions,
         saveSessionOnClose: (shardId) =>
@@ -677,6 +692,7 @@ export function createShardLoopHost<M extends MessageCore>(options: {
         // and thread member-list updates, so cached threads may be stale
         resumed: (shardId) => caches.channelCache?.dropThreads(state.shardGuilds(shardId)),
         readyUser,
+        reportsVoiceRefusal: (shardId, body, now) => reportsVoiceRefusal(state, shardId, body, now),
         onPendingGatewayFrame,
     }
 }

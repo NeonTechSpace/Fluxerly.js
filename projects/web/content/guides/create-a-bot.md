@@ -50,7 +50,7 @@ Together these make the permission value 68608. Paste the application ID into th
 
 {{invite-builder}}
 
-Fluxer asks which account to use, then which community to add the bot to, and shows the requested permissions. Choose **Authorise** on the last step. Fluxer creates a role named after the application with exactly these permissions and gives it to the bot
+Fluxer asks which account to use, then which community to add the bot to, and shows the requested permissions. Choose **Authorize** on the last step. Fluxer creates a role named after the application with exactly these permissions and gives it to the bot
 
 The application's page also has an **OAuth2 URL builder** section that builds such a link from chosen scopes and **Bot permissions**. Once the SDK is installed, [`fluxerly invite`](/docs/cli/#build-an-installation-url-with-invite) and `links.installation` validate the application ID and permission names locally so a typo fails instead of producing a broken link
 

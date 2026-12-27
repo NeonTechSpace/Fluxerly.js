@@ -1062,6 +1062,7 @@ const allowedConversions: Record<string, readonly string[]> = {
         "internal/member-search.ts JSON.stringify wireFields(checked, wireNames)",
         "internal/message.ts JSON.stringify",
         "internal/oauth.ts join request.scopes",
+        "internal/soundboard.ts JSON.stringify { name, sound, volume: level, emoji_id: emoji, emoji_name:",
         "internal/rest/download.ts JSON.stringify payload",
         "internal/rest/http-coordinator.ts JSON.stringify payload",
         "internal/rest/owner.ts JSON.stringify payload",

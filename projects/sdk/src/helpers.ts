@@ -269,7 +269,7 @@ const defaultHelperHint: Readonly<Record<HelperError["reason"], string>> = {
     limit: "Pass { maxLength } with a positive safe integer, at least 2 when the text contains emoji or other surrogate pairs. With keepCodeBlocks: true, use a larger value, such as MessageLimits.content",
     shardCount: "Pass the positive integer total shard count, from 1 through 16,384",
     resource:
-        "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, sticker, threadMember, user or webhook",
+        "Pass one of the NotFoundResource strings, namely application, ban, channel, emoji, forumTag, guild, invite, member, message, role, soundboardSound, stageInstance, sticker, threadMember, user or webhook",
     audio: "Pass a Float32Array or number array of finite audio samples and a positive finite sampleRate in hertz, such as 48000",
 }
 

@@ -13,6 +13,7 @@ import { maxGatewayMessageBytes } from "#sdk/internal/gateway/frames"
 import { createZstdCodec, ZstdCodecError, type ZstdCodec } from "#sdk/internal/gateway/zstd"
 import type { WebSocketLike, WebSocketOptions } from "#sdk/rest"
 import type { GatewayErrorData } from "../../gateway-payloads.js"
+import { identifier } from "../decode/primitives.js"
 import { CloseCode, maxClientPayloadBytes, Opcode } from "../protocol/gateway.js"
 import { SocketState } from "../transport/index.js"
 import { guildShardId } from "../sharding.js"
@@ -206,6 +207,13 @@ function mentionedMessage(type: string, payload: unknown, userId: string): boole
     )
 }
 
+/**
+ * Dispatches Fluxer sends to the bot's account, so every shard receives a copy when the payload names a community.
+ * Pinned to EntranceSoundPlayService.ts:56-60, SoundboardSendService.ts:199-208 and session/dispatch.gleam:160-189 at
+ * fluxerapp/fluxer commit 6aa78b49
+ */
+const accountWideTypes: ReadonlySet<string> = new Set(["ENTRANCE_SOUND_PLAY", "VOICE_CHANNEL_EFFECT_SEND"])
+
 /** Dispatches whose payload names the community in id rather than guild_id, as Fluxer routes them */
 const guildPayloadTypes: ReadonlySet<string> = new Set(["GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE", "GUILD_SYNC"])
 
@@ -219,6 +227,11 @@ function routedShard(type: string, payload: unknown, totalShards: number): numbe
         typeof payload === "object" && payload !== null ? (payload as { guild_id?: unknown; id?: unknown }) : {}
     const guildId = fields.guild_id ?? (guildPayloadTypes.has(type) ? fields.id : undefined)
     return typeof guildId === "string" && /^[0-9]+$/.test(guildId) ? guildShardId(guildId, totalShards) : 0
+}
+
+/** Whether a payload carries a community in guild_id */
+function namesGuild(payload: unknown): boolean {
+    return typeof payload === "object" && payload !== null && identifier((payload as { guild_id?: unknown }).guild_id)
 }
 
 function compileCommandMatcher(matcher: TestGatewayCommandMatcher): (command: TestGatewayCommand) => boolean {
@@ -517,7 +530,10 @@ export class TestGatewayTransport implements TestGateway {
         return active
     }
 
-    /** Deliver one dispatch to a connected shard with the next sequence number */
+    /**
+     * Deliver one dispatch to its shard with the next sequence number. A dispatch Fluxer sends to the account reaches every
+     * connected shard when it names a community, unless the options name one shard
+     */
     emit(type: unknown, payload: unknown, options: TestEmitOptions | undefined) {
         this.#deliverDispatch(type, payload, options, { skipIgnored: false, ignoreDisconnected: false })
     }
@@ -558,13 +574,33 @@ export class TestGatewayTransport implements TestGateway {
         const requested = options?.shardId
         if (requested !== undefined && (!Number.isSafeInteger(requested) || requested < 0))
             throw new ConfigurationError("shardIds", "Emit shardId must be a non-negative integer")
-        const shardId = requested ?? routedShard(type, payload, this.#totalShards)
         let text: string | undefined
         try {
             text = JSON.stringify(payload)
         } catch (cause) {
             throw new ConfigurationError("event", "Emitted payloads must be JSON-serializable wire data", { cause })
         }
+        const body = text === undefined ? {} : { d: payload }
+        const routed = requested ?? routedShard(type, payload, this.#totalShards)
+        const copies =
+            requested === undefined && accountWideTypes.has(type) && namesGuild(payload)
+                ? this.connectedSessions().map((session) => session.shardId)
+                : []
+        // Without a connected shard, the community's own shard answers as for any other dispatch
+        if (copies.length === 0) return this.#deliverTo(routed, type, payload, body, policy)
+        const quiet = { ...policy, skipIgnored: true }
+        const delivered = copies.filter((shardId) => this.#deliverTo(shardId, type, payload, body, quiet))
+        // Suppressed on every shard, the dispatch fails or is skipped like any other
+        return delivered.length > 0 || this.#deliverTo(copies[0]!, type, payload, body, policy)
+    }
+
+    #deliverTo(
+        shardId: number,
+        type: string,
+        payload: unknown,
+        body: { readonly d?: unknown },
+        policy: { readonly skipIgnored: boolean; readonly ignoreDisconnected: boolean },
+    ): boolean {
         let session: ShardSession & { socket: FakeSocket }
         if (policy.ignoreDisconnected) {
             if (this.#closed) return false
@@ -593,13 +629,7 @@ export class TestGatewayTransport implements TestGateway {
             })
         }
         session.sequence += 1
-        const frame = {
-            op: Opcode.dispatch,
-            s: session.sequence,
-            t: type,
-            ...(text === undefined ? {} : { d: payload }),
-        }
-        session.socket.deliver(frame)
+        session.socket.deliver({ op: Opcode.dispatch, s: session.sequence, t: type, ...body })
         return true
     }
 

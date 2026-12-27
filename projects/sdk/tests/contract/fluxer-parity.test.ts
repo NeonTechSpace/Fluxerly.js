@@ -70,18 +70,18 @@ describe("unified offline Fluxer contract verifier", () => {
             upstreamValidationCodes: expect.any(Number),
         })
         expect(byName.get("Domain Constants and Media Proxy")?.stats).toMatchObject({
-            permissionsCount: 45,
-            auditLogActionsCount: 41,
+            permissionsCount: 47,
+            auditLogActionsCount: 44,
             mediaQualitiesUpstream: 4,
         })
         expect(byName.get("Gateway Protocol and Ledger Truthfulness")?.stats).toMatchObject({
-            opcodesVerified: 17,
+            opcodesVerified: 23,
             closeCodesVerified: 12,
         })
         expect(byName.get("OpenAPI Bot Routes and Schema Fields")?.stats).toMatchObject({
-            botRoutesVerified: 156,
+            botRoutesVerified: 165,
             oauthRoutesVerified: 7,
-            internalRoutesCovered: 142,
+            internalRoutesCovered: 150,
         })
 
         const report = formatParityReport(result, { report: true })

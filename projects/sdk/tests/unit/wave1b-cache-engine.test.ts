@@ -167,6 +167,7 @@ const voiceStateFixture = (
         isSelfStreaming: false,
         isE2eeCapable: false,
         isPeerToPeer: false,
+        isFluxerVoice: false,
         viewerStreamKeys: Object.freeze([]),
         version: 1,
     })

@@ -189,6 +189,10 @@ export const apiErrorMappings = {
     UNKNOWN_MESSAGE: { code: "unknownResource", explanation: "The requested message was not found" },
     UNKNOWN_ROLE: { code: "unknownResource", explanation: "The requested role was not found" },
     UNKNOWN_STICKER: { code: "unknownResource", explanation: "The requested sticker was not found" },
+    UNKNOWN_SOUNDBOARD_SOUND: {
+        code: "unknownResource",
+        explanation: "The requested soundboard sound was not found or is not available",
+    },
     UNKNOWN_THREAD_MEMBER: { code: "unknownResource", explanation: "The requested thread member was not found" },
     UNKNOWN_USER: { code: "unknownResource", explanation: "The requested user was not found" },
     UNKNOWN_WEBHOOK: { code: "unknownResource", explanation: "The requested webhook was not found" },
@@ -284,6 +288,18 @@ export const apiErrorMappings = {
     USER_NOT_IN_VOICE: {
         code: "userNotInVoice",
         explanation: "Fluxer reports that the member is not connected to voice",
+    },
+    VOICE_MOVE_TARGET_UNSUPPORTED: {
+        code: "voiceMoveTargetUnsupported",
+        explanation: "The member's app cannot join the voice system that the destination channel currently uses",
+    },
+    VOICE_MOVE_P2P_CHANNEL: {
+        code: "voiceMovePeerToPeer",
+        explanation: "Fluxer moves nobody into an occupied channel whose participants all use peer-to-peer voice",
+    },
+    VOICE_MOVE_TARGET_AGE_RESTRICTED: {
+        code: "voiceMoveAgeRestricted",
+        explanation: "The member is not eligible for the adult content of the destination channel",
     },
     CHANNEL_MUST_BE_STAGE: {
         code: "stageChannelRequired",
@@ -388,6 +404,7 @@ export const apiErrorMappings = {
     },
     MAX_REACTIONS: { code: "resourceLimit", explanation: "Fluxer's reaction limit was reached" },
     MAX_STICKERS: { code: "resourceLimit", explanation: "Fluxer's sticker limit was reached" },
+    MAX_GUILD_SOUNDBOARD_SOUNDS: { code: "resourceLimit", explanation: "Fluxer's soundboard sound limit was reached" },
     MAX_THREAD_MEMBERS: { code: "resourceLimit", explanation: "Fluxer's thread member limit was reached" },
     MAX_WEBHOOKS_PER_CHANNEL: {
         code: "resourceLimit",
@@ -604,6 +621,10 @@ export const validationErrorMappings = {
     RECIPIENT_IDS_CANNOT_BE_EMPTY: "At least one recipient identifier is required",
     REFERENCED_ATTACHMENT_NOT_FOUND: "A referenced attachment was not found in the request",
     ROLE_ICON_AND_EMOJI_EXCLUSIVE: "A role cannot set both an image icon and a Unicode emoji icon",
+    SOUNDBOARD_SOUND_DURATION_EXCEEDS_LIMIT: "The soundboard sound is longer than 5.2 seconds",
+    SOUNDBOARD_SOUND_INVALID_FORMAT: "The soundboard sound is not a readable MP3 or OGG file",
+    SOUNDBOARD_SOUND_SIZE_EXCEEDS_LIMIT: "The soundboard sound is larger than 512 KiB",
+    SOUNDBOARD_SOUND_UPLOAD_FAILED: "Fluxer could not store the soundboard sound",
     SNOWFLAKE_OUT_OF_RANGE: "A submitted identifier is outside the allowed snowflake range",
     STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER: "A stage channel cannot use peer-to-peer voice",
     STRING_LENGTH_INVALID: "A submitted string has an invalid length",
@@ -727,6 +748,9 @@ export type ApiErrorCode =
     | "invitesDisabled"
     | "featureNotAvailableSelfHosted"
     | "userNotInVoice"
+    | "voiceMoveTargetUnsupported"
+    | "voiceMovePeerToPeer"
+    | "voiceMoveAgeRestricted"
     | "stageChannelRequired"
     | "stageAlreadyOpen"
     | "unknownStageInstance"
@@ -848,6 +872,7 @@ export type ApiProviderCode =
     | "UNKNOWN_MESSAGE"
     | "UNKNOWN_ROLE"
     | "UNKNOWN_STICKER"
+    | "UNKNOWN_SOUNDBOARD_SOUND"
     | "UNKNOWN_THREAD_MEMBER"
     | "UNKNOWN_USER"
     | "UNKNOWN_WEBHOOK"
@@ -890,6 +915,9 @@ export type ApiProviderCode =
     | "INVITES_DISABLED"
     | "FEATURE_NOT_AVAILABLE_SELF_HOSTED"
     | "USER_NOT_IN_VOICE"
+    | "VOICE_MOVE_TARGET_UNSUPPORTED"
+    | "VOICE_MOVE_P2P_CHANNEL"
+    | "VOICE_MOVE_TARGET_AGE_RESTRICTED"
     | "CHANNEL_MUST_BE_STAGE"
     | "STAGE_ALREADY_OPEN"
     | "UNKNOWN_STAGE_INSTANCE"
@@ -923,6 +951,7 @@ export type ApiProviderCode =
     | "MAX_PINNED_THREADS_IN_FORUM"
     | "MAX_REACTIONS"
     | "MAX_STICKERS"
+    | "MAX_GUILD_SOUNDBOARD_SOUNDS"
     | "MAX_THREAD_MEMBERS"
     | "MAX_WEBHOOKS_PER_CHANNEL"
     | "MAX_WEBHOOKS_PER_GUILD"
@@ -1032,6 +1061,10 @@ export type ApiValidationCode =
     | "RECIPIENT_IDS_CANNOT_BE_EMPTY"
     | "REFERENCED_ATTACHMENT_NOT_FOUND"
     | "ROLE_ICON_AND_EMOJI_EXCLUSIVE"
+    | "SOUNDBOARD_SOUND_DURATION_EXCEEDS_LIMIT"
+    | "SOUNDBOARD_SOUND_INVALID_FORMAT"
+    | "SOUNDBOARD_SOUND_SIZE_EXCEEDS_LIMIT"
+    | "SOUNDBOARD_SOUND_UPLOAD_FAILED"
     | "SNOWFLAKE_OUT_OF_RANGE"
     | "STAGE_CHANNEL_CANNOT_BE_PEER_TO_PEER"
     | "STRING_LENGTH_INVALID"
@@ -1351,7 +1384,12 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     explicitContentCannotBeSent:
         "Fluxer's media check found explicit content in an attachment, and this community's explicit content filter blocks it, or the recipient of a direct message blocks sensitive media. Send different media. In a community, an admin can give the bot a role or change the filter. A discoverable community always blocks it",
     userNotInVoice:
-        "Check that the member is connected to voice before moving or disconnecting them. Fluxer also refuses a move into an occupied channel whose participants all use peer-to-peer voice, and retrying does not help while it stays that way",
+        "Check that the member is connected to voice before moving or disconnecting them. To play a soundboard sound, the bot itself must be connected to that channel",
+    voiceMoveTargetUnsupported:
+        "Choose an empty channel or one whose participants use the older voice system, or ask the member to update their app. Bots cannot join the new voice system yet",
+    voiceMovePeerToPeer:
+        "Ask the member to join the channel themselves, for example by sending them its mention. Retrying does not help while everyone in the channel uses peer-to-peer voice",
+    voiceMoveAgeRestricted: "Choose a channel without an age restriction for this member",
     stageChannelRequired: "Use a community stage channel for this operation",
     stageAlreadyOpen: "Read the live stage with stages.fetch or update it with stages.edit instead of starting another",
     unknownStageInstance: "Start a live stage with stages.create first, or check that the stage has not already ended",
@@ -1725,6 +1763,7 @@ export function operationErrorMessage(input: {
  * missing permission names the permissions of a supplied requirement
  */
 export function operationFailureHint(input: {
+    readonly operation?: string
     readonly reason: string
     readonly outcome: string
     readonly status?: number | null
@@ -1764,6 +1803,10 @@ export function operationFailureHint(input: {
             ? `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again with a new stream or with the file as bytes`
             : `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again`
     }
+    // A missing sound, community or channel has its own code, so the bare one means the route itself is off
+    // (fluxer_api/src/api/voice/soundboard/SoundboardSwitch.ts:13-16 at 6aa78b49)
+    if (input.operation?.startsWith("soundboard.") === true && input.apiError?.providerCode === "NOT_FOUND")
+        return "This Fluxer instance has its soundboard switched off. Read soundboard from client.instance.resolve before using it"
     if (reason === "rejected" || reason === "notFound")
         return (
             (input.requirement === undefined ? undefined : requiredPermissionsHint(input.requirement)) ??

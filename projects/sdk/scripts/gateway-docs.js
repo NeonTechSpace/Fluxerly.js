@@ -84,7 +84,11 @@ export function parseType(cell, where) {
         kind = local
             ? { kind: "ref", object: local[1] }
             : { kind: "rest", name: match[1].toLowerCase(), link: match[2] }
-    } else if (text === "ISO8601 timestamp") kind = { kind: "timestamp" }
+    } else if ((match = /^partial \[([^\]]+)\]\([^)]+\) object$/.exec(text)))
+        // The table does not say which fields a partial object keeps, so the type claims none until a correction gives them
+        kind = { kind: "named", name: `partial ${match[1].toLowerCase()}` }
+    else if (text === "ISO8601 timestamp") kind = { kind: "timestamp" }
+    else if (text === "float") kind = { kind: "number" }
     else if (text === "decimal string") kind = { kind: "decimal" }
     else if (scalars.has(text)) kind = /** @type {Kind} */ ({ kind: text })
     else if ((match = /^([A-Za-z0-9][A-Za-z0-9 ]*) (object|value)$/.exec(text)))
@@ -146,14 +150,14 @@ const anchor = (/** @type {string} */ title) =>
 
 /**
  * What an event's prose says its payload is, before resolving the link: "The payload is the [message object](link)",
- * "an array of every [object](link)", "the [invite object](link) with its [invite metadata](link)" or "has the same
+ * "The data is the new [sound](link)", "an array of every [object](link)", "the [invite object](link) with its [invite metadata](link)" or "has the same
  * fields as [Call Create](link)". Undefined when the section says none of these
  * @param {string} text
  * @returns {{ link: string, array?: true, with?: string, like?: true } | undefined}
  */
 function payloadOf(text) {
     const match =
-        /[Tt]he payload (is|has the same fields as) (an array of every )?(?:the full |the |a |an |that guild's )?\[[^\]]+\]\(([^)]+)\)(?:(?: object)? with its \[[^\]]+\]\(([^)]+)\))?/.exec(
+        /[Tt]he (?:payload|data) (is|has the same fields as) (an array of every )?(?:the (?:full |new |updated )?|a |an |that guild's )?\[[^\]]+\]\(([^)]+)\)(?:(?: object)? with its \[[^\]]+\]\(([^)]+)\))?/.exec(
             text,
         )
     if (!match) {

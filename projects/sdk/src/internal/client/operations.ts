@@ -52,7 +52,9 @@ import { calculatePermissions } from "../permissions.js"
 import { evaluateMemberHierarchy } from "../role-hierarchy.js"
 import { fetchCanManageBoth, type HierarchyOwner } from "../role-hierarchy-workflow.js"
 import { validateRequestOptions } from "../request-options.js"
+import type { EventBus } from "../events.js"
 import type { VoiceStateCache } from "../voice-cache.js"
+import { submitVoiceState } from "../voice-workflow.js"
 import { isSubmitFailure, type SubmitFailure } from "../gateway/commands.js"
 import type { GuildCache, ResourceKind, Resources } from "../guild-cache.js"
 import { ownDeletionOptions } from "../guild-lifecycle.js"
@@ -74,6 +76,7 @@ const typingRefreshMs = 8_000
 /** What validated client operations need from their owning client */
 export interface ClientOperationHost<M extends MessageCore> {
     readonly state: ClientState<M>
+    readonly events: EventBus<M>
     readonly logical: LogicalScheduler
     readonly logging: ClientLogger
     readonly rest: RestOwner<M>
@@ -626,7 +629,7 @@ export function sendVoiceState<M extends MessageCore>(
         if (!shard) return Effect.fail(new VoiceError({ operation, reason: "notOwned", guildId, shardId }))
         if (shard.state !== "Connected" || shard.submit === undefined)
             return Effect.fail(new VoiceError({ operation, reason: "notReady", guildId, shardId }))
-        return shard.submit(Opcode.voiceStateUpdate, payload, undefined, false).pipe(
+        return submitVoiceState(host, shardId, shard.submit, payload).pipe(
             mapFailureCause(isSubmitFailure, (reason): VoiceFailure => {
                 if (reason === "busy") return new VoiceError({ operation, reason: "busy", guildId, shardId })
                 return host.state.closingOrClosed()

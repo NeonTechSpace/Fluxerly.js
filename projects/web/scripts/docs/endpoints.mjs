@@ -120,8 +120,9 @@ export function typedRestRoutes(source) {
 
 // Empty anchor spans such as `<span id="locale"></span>` contribute no text to rehypeHeadingIds
 const emptyAnchorSpan = /<span\s+id="[A-Za-z0-9_-]+"\s*><\/span>/g
-// Heading text the docs site would change before slugging: code, emphasis, links, tags, expressions, escapes and entities
-const markedUp = /[`*_[\]<>{}\\&]/
+// Heading text the docs site would change before slugging: code, emphasis, links, tags, expressions, escapes and entities.
+// An underscore between letters or digits, as in fluxer_voice, starts no emphasis
+const markedUp = /[`*[\]<>{}\\&]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/
 
 /**
  * One docs page from its source: its title and the endpoint sections, each level two heading followed by RouteHeader
@@ -245,6 +246,8 @@ export const routeExceptions = new Map([
         route,
         { fallback: "rest", note: "Only for people's chat apps. A bot has no use for it" },
     ]),
+    // Entrance sounds are set in UserAccountController.ts, which accepts only people's accounts
+    ["POST /channels/{}/custom-call-sounds", { fallback: "rest", note: "Plays the caller's own entrance sound, which only people can set. For a bot it does nothing" }],
     ["POST /channels/{}/messages/purge", { fallback: "rest", note: "Only for the caller's personal notes channel. A bot has no use for it" }],
     // fluxer_api/src/api/channel/controllers/ChannelController.ts guards it with a captcha check that has no bot exemption, and
     // GroupDmOperationsService.ts requires a friendship, which a bot cannot ask for

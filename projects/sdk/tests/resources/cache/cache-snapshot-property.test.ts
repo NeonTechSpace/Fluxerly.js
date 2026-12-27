@@ -229,6 +229,7 @@ function makeVoiceState(guildId: string, connectionId: string, channelId: string
         isSelfStreaming: false,
         isE2eeCapable: false,
         isPeerToPeer: false,
+        isFluxerVoice: false,
         viewerStreamKeys: Object.freeze([]),
     })
 }

@@ -176,7 +176,7 @@ The [Fluxerly CLI](https://fluxerly.neontechspace.com/docs/cli/) runs from the i
 | `fluxerly init` | Creates a JavaScript, TypeScript or Effect starter or bundled example bot with a working test and `AGENTS.md`, then installs dependencies | `[dir]`, `--template js\|ts\|effect`, `--example starter\|small-bot\|moderation\|reaction-roles\|tickets\|welcome`, `--dir <folder>`, `--pm npm\|pnpm\|bun`, `--no-install` |
 | `fluxerly doctor` | Checks local setup, installed dependencies, source imports and settings | `--offline`, `--launch`, `--strict`, `--json` |
 | `fluxerly audit` | Combines strict offline checks and permission inspection. Only `--script` executes the bot | `[entry]`, `--dir <folder>`, `--script <file>`, `--timeout <duration>`, `--json` |
-| `fluxerly verify` | Runs one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) to verify the token and shard guidance without retrying 429s | `--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json` |
+| `fluxerly verify` | Runs one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) to verify the token and show the shard count Fluxer recommends, without retrying 429s | `--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json` |
 | `fluxerly simulate` | Rehearses commands in a terminal, with different personas, channels, faults and export to a `node:test` file | `[entry]`, `--persona owner\|moderator\|member\|dm`, `--script <file>`, `--timeout <duration>`, `--strict`, `--json`, `--export <file>` |
 | `fluxerly dev` | Opens the local Playground with automatic reloads, permission checks and REST cost warnings | `[entry]`, `--port <number>`, `--no-open` |
 | `fluxerly codes` | Looks up errors, operation reasons and log codes offline | `[query]`, `--kind <kind>`, `--json` |
@@ -260,7 +260,7 @@ Fluxerly is tested against the lowest version in that range and against its Effe
 
 Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work out of the box for both community channels and private calls (`guildId: null`). Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen, disconnect and atomic `members.edit`), voice notes and audio or video attachments also work today
 
-Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Built-in audio and video transport waits for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer. Bots that need live media today can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
+Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Fluxer is testing its own voice system, which bots cannot join yet, and built-in audio and video transport waits until they can. In every other voice channel, bots that need live media can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
 
 ## Repository activity
 

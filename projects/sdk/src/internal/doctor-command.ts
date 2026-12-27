@@ -1565,7 +1565,7 @@ function checkSourceImports(
             id: "source-deep-import",
             status: "fail",
             message: `Deep internal SDK import (/dist/ or /src/) found in ${deepMatches.slice(0, 3).join(", ")}`,
-            fix: 'Import only from "@neontechspace/fluxerly", "@neontechspace/fluxerly/effect", "@neontechspace/fluxerly/testing" or "@neontechspace/fluxerly/effect/testing"',
+            fix: 'Import from "@neontechspace/fluxerly" or one of its documented entry points, such as "@neontechspace/fluxerly/effect", "@neontechspace/fluxerly/testing" or "@neontechspace/fluxerly/panels"',
         })
     if (effectMatches.length > 0 && manifest !== undefined && dependencyRange(manifest, "effect") === undefined)
         checks.push({

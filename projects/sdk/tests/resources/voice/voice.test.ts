@@ -931,6 +931,129 @@ describeBothApis("client.voice signaling", (mode) => {
     })
 })
 
+// SDK time stands still unless a test advances it, so a call that settles without that settled at once
+describeBothApis("client.voice.joinAndWait beside other voice commands", (mode) => {
+    const guildId = "1189375284394692608"
+    const waited = "1189375284394692610"
+    const other = "1189375284394692611"
+
+    async function start() {
+        const clock = sdkClock()
+        const { server, client } = await connected(mode)
+        const voice = (client as Client).voice
+        const sent = () => server.commandsWithOp(Opcode.voiceStateUpdate).map((command) => command.d)
+        /** Run one voice command until the gateway received its frame */
+        const send = async <T>(command: () => T): Promise<{ readonly running: T }> => {
+            const before = sent().length
+            const running = command()
+            await vi.waitFor(() => expect(sent()).toHaveLength(before + 1))
+            return { running }
+        }
+        return {
+            clock,
+            client,
+            sent,
+            join: (channelId: string) => send(() => settle(voice.join({ guildId, channelId }))),
+            update: (channelId: string, connectionId: string) =>
+                send(() => settle(voice.updateState({ guildId, channelId, connectionId, selfMute: true }))),
+            joinAndWait: (channelId: string, timeoutMs = 15_000) =>
+                send(() =>
+                    settle(voice.joinAndWait({ guildId, channelId }, { timeoutMs })).then(
+                        (grant) => ({ grant }),
+                        (error: unknown) => ({ error }),
+                    ),
+                ),
+            grant: (channelId: string, connectionId: string) =>
+                server.dispatch("VOICE_SERVER_UPDATE", {
+                    connection_id: connectionId,
+                    channel_id: channelId,
+                    guild_id: guildId,
+                    endpoint: "wss://voice.example.invalid",
+                    token: "voice-token",
+                }),
+            queued: (retryAfterMs: number) =>
+                server.dispatch("VOICE_JOIN_QUEUED", {
+                    guild_id: guildId,
+                    channel_id: waited,
+                    retry_after_ms: retryAfterMs,
+                }),
+            refuse: (code: string) => server.send({ op: Opcode.gatewayError, d: { code, message: code } }),
+        }
+    }
+
+    test("takes its own grant after another join was refused", async () => {
+        const shard = await start()
+        await shard.join(other)
+        const wait = await shard.joinAndWait(waited)
+        shard.refuse("VOICE_PERMISSION_DENIED")
+        shard.grant(waited, "conn-waited")
+        expect(await wait.running).toMatchObject({ grant: { connectionId: "conn-waited", channelId: waited } })
+    })
+
+    test("takes its own grant after a channel move was refused", async () => {
+        const shard = await start()
+        await shard.update(other, "conn-moving")
+        const wait = await shard.joinAndWait(waited)
+        shard.refuse("VOICE_PERMISSION_DENIED")
+        shard.grant(waited, "conn-waited")
+        expect(await wait.running).toMatchObject({ grant: { connectionId: "conn-waited", channelId: waited } })
+    })
+
+    test("fails at once on a refusal while no other join is open", async () => {
+        const shard = await start()
+        const wait = await shard.joinAndWait(waited)
+        shard.refuse("VOICE_CHANNEL_FULL")
+        expect(await wait.running).toMatchObject({
+            error: { reason: "refused", gatewayErrorCode: "VOICE_CHANNEL_FULL" },
+        })
+    })
+
+    test("fails at once on a refusal after a mute change of a joined connection", async () => {
+        const shard = await start()
+        const joined = await shard.joinAndWait(waited)
+        shard.grant(waited, "conn-joined")
+        expect(await joined.running).toMatchObject({ grant: { connectionId: "conn-joined" } })
+        await shard.update(waited, "conn-joined")
+        expect(shard.client.diagnostics().events.subscriptions).toBe(0)
+
+        const wait = await shard.joinAndWait(other)
+        shard.refuse("VOICE_CHANNEL_FULL")
+        expect(await wait.running).toMatchObject({
+            error: { reason: "refused", gatewayErrorCode: "VOICE_CHANNEL_FULL" },
+        })
+    })
+
+    test("sends a queued stage join again and returns the grant of the second send", async () => {
+        const shard = await start()
+        const wait = await shard.joinAndWait(waited)
+        shard.queued(1_000)
+        // Half of the 250 ms random range, as the SDK clock fixes randomness at 0.5
+        await shard.clock.waiting(1_125)
+        expect(shard.sent()).toHaveLength(1)
+        await shard.clock.advance(1_125)
+        await vi.waitFor(() => expect(shard.sent()).toHaveLength(2))
+        expect(shard.sent()[1]).toEqual(shard.sent()[0])
+        shard.grant(waited, "conn-seated")
+        expect(await wait.running).toMatchObject({ grant: { connectionId: "conn-seated" } })
+        expect(shard.client.diagnostics().events.subscriptions).toBe(0)
+    })
+
+    test("fails with timeout when a stage join is still queued at the deadline", async () => {
+        const shard = await start()
+        const wait = await shard.joinAndWait(waited, 3_000)
+        shard.queued(1_000)
+        await shard.clock.waiting(1_125)
+        await shard.clock.advance(1_125)
+        await vi.waitFor(() => expect(shard.sent()).toHaveLength(2))
+        shard.queued(5_000)
+        await shard.clock.waiting(5_125)
+        await shard.clock.advance(1_875)
+        expect(await wait.running).toMatchObject({ error: { reason: "timeout" } })
+        expect(shard.sent()).toHaveLength(2)
+        expect(shard.client.diagnostics().events.subscriptions).toBe(0)
+    })
+})
+
 describe("voice signaling default options, decoder bounds and secret masking", () => {
     test("default API checks options.signal and rejects unknown voice command options", async () => {
         await using harness = createTestClient()

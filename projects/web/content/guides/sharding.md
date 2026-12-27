@@ -4,11 +4,11 @@ navTitle: Sharding
 description: Split a large bot across gateway connections and processes, and resume sessions after a restart
 ---
 
-A [shard](/docs/glossary/#shard) is one [gateway](/docs/glossary/#gateway) connection that carries the events of part of the bot's communities, which Fluxer's API calls [guilds](/docs/glossary/#guild). A bot starts with one connection, which is enough for about 2,000 communities. Fluxer allows at most 2,500 communities per shard and refuses to start a new session, the gateway login of one shard, above that with close code 4011 (sharding required)
+A [shard](/docs/glossary/#shard) is one [gateway](/docs/glossary/#gateway) connection that carries the events of part of the bot's communities, which Fluxer's API calls [guilds](/docs/glossary/#guild). A bot starts with one connection, which is enough for up to 2,500 communities. Fluxer allows at most 2,500 communities per shard and refuses to start a new session, the gateway login of one shard, above that with close code 4011 (sharding required)
 
 ## Let the SDK choose the shard count
 
-Set `sharding: "auto"` and keep everything else the same. At the first connect, the SDK counts the bot's communities and opens one shard for every 2,000, all in this process. The lower target leaves room below Fluxer's ceiling, because communities do not split evenly across shards
+Set `sharding: "auto"` and keep everything else the same. At the first connect, the SDK asks Fluxer how many shards it recommends for the bot and opens that many, all in this process. Fluxer recommends one shard for every 1,000 communities, which leaves room below its ceiling, because communities do not split evenly across shards. The [`fluxerly verify`](/docs/cli/) command shows the same number
 
 ```ts
 import { runBot } from "@neontechspace/fluxerly"
@@ -38,17 +38,21 @@ The `EventContext` also carries `sessionEpoch`, fixed when the client accepted t
 <details>
 <summary>Details of automatic sizing</summary>
 
-The count pages through the bot's community list under its own deadline, as long as `connection.startupTimeoutMs`, and supports 1 through 16,384 shards. The shards then start one second apart, and the startup deadline grows by one second for each shard after the first
+The SDK reads the recommended number from `GET /gateway/bot` under its own deadline, as long as `connection.startupTimeoutMs`, and supports 1 through 16,384 shards. The shards then start one second apart, and the startup deadline grows by one second for each shard after the first. A shard opens its connection shortly before its turn to start a session, so a bot with hundreds of shards does not keep connections waiting until Fluxer closes them
 
-Until the count completes, `client.shards` and `diagnostics().shards` are empty. A failed count fails startup like a connection failure, and a page that does not move past the previous one fails it at once with a `ConnectionError` instead of waiting for the deadline
+Until the number is known, `client.shards` and `diagnostics().shards` are empty. A failed read fails startup like a connection failure
 
-When Fluxer closes a shard with 4011 while the client runs, the SDK counts again and moves every shard to the plan for the new count, or to one more shard when the count still fits the old plan. Every shard then starts a new session, so events sent during the move are missed, and the community caches fill again from the new sessions
+When Fluxer closes a shard with 4011 while the client runs, the SDK asks for the number again and moves every shard to a larger plan: The recommended number or 2.5 times the old one, whichever is larger. An older self-hosted server recommends one shard for every 2,500 communities, which leaves no room, so the second rule keeps such a bot running too. Every shard then starts a new session, so events sent during the move are missed, and the community caches fill again from the new sessions
 
 The move is logged once at Warn with code `lifecycle.resharded` and the old and new totals. After 3 moves within an hour, or at 16,384 shards, the next 4011 closure ends the client with a `ConnectionError`, as it does for an explicit `totalShards`
 
 Automatic sizing suits one process that owns every shard. Processes that split shards between them need an explicit total, unless the [supervisor](/docs/sharding/#run-shards-in-several-processes) sizes the plan for them
 
 </details>
+
+## Events every shard receives
+
+Fluxer sends an entrance sound (`entranceSoundPlay`) and a sound played in a call (`voiceChannelEffectSend`) to the bot's account, so every shard of a sharded bot receives a copy. The SDK delivers each of them once, on the shard that owns the community, and on shard 0 for a private call. A client that runs only some shards receives them for the communities of its own shards. The `raw` event still shows every copy
 
 ## Command pacing across reconnects
 
@@ -211,9 +215,11 @@ To find the process that owns a community, pass its guild ID and the total to `s
 <details>
 <summary>Coordinate new sessions across processes</summary>
 
-Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other. When Fluxer rate-limits Identify (opcode 2) with a `RATE_LIMITED` dispatch carrying `retry_after` followed by close code 4008, the SDK emits the typed `rateLimited` event, waits at least that delay and reconnects cleanly rather than counting it as a protocol failure
+Fluxer limits how quickly a bot may start or resume sessions: 300 Identify and Resume commands together per IP address and 6 new sessions per shard in each 60 seconds. One client spaces its own shards' Identify commands by one second, but not its Resume commands, and separate processes do not know about each other. When Fluxer rate-limits Identify (opcode 2) with a `RATE_LIMITED` dispatch carrying `retry_after` followed by close code 4008, the SDK emits the typed `rateLimited` event, waits at least that delay and reconnects cleanly rather than counting it as a protocol failure
 
-Pass `sharding.identify` with a `permit(shardId, totalShards, signal)` function, backed for example by a shared lock service, to make every process wait for its turn. The SDK calls it before each new session, never before a resume. Resumes still count toward Fluxer's limit, so leave room for them when spacing permits. The SDK sends Identify as soon as the permit resolves. The coordinator then owns the pacing, so it should space its permits
+Pass `sharding.identify` with a `permit(shardId, totalShards, signal)` function, backed for example by a shared lock service, to make every process wait for its turn. The SDK calls it before it opens a shard's connection for a new session, never before a resume. Resumes still count toward Fluxer's limit, so leave room for them when spacing permits. After the permit resolves, the SDK opens the connection and sends Identify as soon as that connection is ready. The coordinator then owns the pacing, so it should space its permits
+
+Once the bot has started, waiting for a permit does not count against a reconnection attempt. During startup it counts against `connection.startupTimeoutMs`. The SDK asks for one permit at a time, so a slow one also holds up the shards behind it, and one that has not settled after two minutes counts as rejected. Give the lock service call its own shorter timeout and reject the permit when it runs out
 
 Other gateway limits are shared by every client on one source IP address. Each Fluxer gateway node allows 256 open connections and 6,000 client payloads in each fixed 60-second window, counting heartbeats, session commands and traffic from other bots on that address. The SDK paces application commands per session, so many busy shards on one address can reach the payload limit together. Fluxer closes such a connection with code 4008. When a close with that code repeats, spread shards across outbound addresses or lower their combined traffic before adding more workers
 
@@ -225,7 +231,7 @@ A rejected permit is logged at Error and retried like a connection failure. The 
 
 The [supervisor](/docs/glossary/#supervisor) starts several Node.js child processes, gives each its shards, restarts children that crash and stops them all on shutdown. Use it when one process is not enough, for example to spread a large bot over several CPU cores. One process can already own several shards, so smaller bots do not need it
 
-Save the parent as `supervisor.js`. With `totalShards: "auto"` it counts the bot's communities at start, as `sharding: "auto"` does, and splits the shards evenly across up to `processes` children, with at least one shard per child. The count needs the bot token in the parent too
+Save the parent as `supervisor.js`. With `totalShards: "auto"` it asks Fluxer for the recommended number of shards at start, as `sharding: "auto"` does, and splits them evenly across up to `processes` children, with at least one shard per child. That needs the bot token in the parent too
 
 ```ts
 import { describeError, supervisor } from "@neontechspace/fluxerly"
@@ -339,9 +345,9 @@ export async function inspectAndRoll(workers: Supervisor) {
 
 A numeric `totalShards` fixes the total. Use `processes` for a number of children, `shardsPerProcess` for a number of shards per child, or `assignments` to name each child and its shards, such as `[{ id: "a", shardIds: [0, 1] }, { id: "b", shardIds: [2, 3] }]`
 
-Children created by `processes` or `shardsPerProcess` are named `process-0`, `process-1` and so on, and each owns a contiguous block of shards. An automatic plan is counted at `start()`, and restarts keep it. A failed count fails `start()` with `SupervisorError` reason `shardCount`
+Children created by `processes` or `shardsPerProcess` are named `process-0`, `process-1` and so on, and each owns a contiguous block of shards. An automatic plan is sized at `start()`, and restarts keep it. When the recommended number cannot be read, `start()` fails with `SupervisorError` reason `shardCount`
 
-With `totalShards: "auto"`, a child's close code 4011 makes the supervisor stop every child, count again and start children for a larger plan, logging a `supervisor.resharded` record. A numeric total stays fixed and follows the restart policy. After 3 such moves within an hour the supervisor fails instead. With `totalShards: "auto"`, the `instance` and `transport` options select the Fluxer instance and HTTP implementation for the count, as they do for a client
+With `totalShards: "auto"`, a child's close code 4011 makes the supervisor stop every child, read the recommended number again and start children for a larger plan, logging a `supervisor.resharded` record. A numeric total stays fixed and follows the restart policy. After 3 such moves within an hour the supervisor fails instead. With `totalShards: "auto"`, the `instance` and `transport` options select the Fluxer instance and HTTP implementation for the count, as they do for a client
 
 </details>
 

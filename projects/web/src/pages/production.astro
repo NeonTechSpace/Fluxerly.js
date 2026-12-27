@@ -37,8 +37,8 @@ const stops = {
         <Sky slot="stage" />
         <div class="moving-only sky-hands" slot="hands">
             <label class="slider">
-                <span data-total>6,000 communities at startup, 3 shards</span>
-                <input type="range" min="500" max="24000" step="500" value="6000" aria-label="Communities at Startup" data-communities />
+                <span data-total>3,000 communities at startup, 3 shards</span>
+                <input type="range" min="500" max="12000" step="500" value="3000" aria-label="Communities at Startup" data-communities />
             </label>
             <button class="act-button" type="button" data-main data-stop>Stop a Shard</button>
             <p class="told" role="status" data-told>Every shard is connected</p>
@@ -48,7 +48,7 @@ const stops = {
     <div class="rack" data-act="rack" data-act-media="(min-width: 900px)">
     <Step id="sharding" title={stops.sharding} layout="unit" light="cyan" {accent} guide={guide("sharding", "let-the-sdk-choose-the-shard-count")} guideLabel="Sharding in the Docs">
         <Fragment slot="text">
-            <p data-lines="5">Each shard is a gateway connection for part of the bot’s communities. With <code class="inline-code">sharding: "auto"</code>, the SDK counts communities at the first connection and aims for an average of up to 2,000 per shard</p>
+            <p data-lines="5">Each shard is a gateway connection for part of the bot’s communities. With <code class="inline-code">sharding: "auto"</code>, the SDK starts with the number of shards Fluxer recommends, one for every 1,000 communities</p>
             <p data-lines="5">If Fluxer requires more shards and closes a session with code 4011, automatic sharding can move the bot to a larger plan in the same process</p>
         </Fragment>
         <CodePanel file="bot.ts" label="A bot that chooses its own shard count" code={shardingAuto} />

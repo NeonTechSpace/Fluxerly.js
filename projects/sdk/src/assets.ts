@@ -5,6 +5,7 @@ import type { Guild, GuildMember, GuildRole } from "./guilds.js"
 import { pureErr, pureOk, valueOrThrow, type PureResult } from "./helpers.js"
 import { inputId } from "./internal/decode/primitives.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
+import type { SoundboardSound } from "./soundboard.js"
 import type { DirectMessageChannel, ProfileBadge, User, UserProfileFields } from "./users.js"
 import type { Webhook } from "./webhooks.js"
 
@@ -201,7 +202,8 @@ export class AssetUrlError extends FluxerlyError {
             | "assets.guildEmbedSplash"
             | "assets.roleIcon"
             | "assets.emoji"
-            | "assets.sticker",
+            | "assets.sticker"
+            | "assets.soundboardSound",
         /** Whether the structural target, decimal ID, asset hash, or transform options were invalid */
         readonly reason: "target" | "id" | "hash" | "options",
         /** Optional underlying failure retained as the error's cause */
@@ -553,7 +555,7 @@ function memberProfileFlags(
 }
 
 /**
- * Methods of the assets helper, which builds image URLs for avatars, banners, community images, emoji and stickers.
+ * Methods of the assets helper, which builds URLs for avatars, banners, community images, emoji, stickers and soundboard sounds.
  * Each method returns its URL, null or undefined directly and throws AssetUrlError for an invalid target, ID, hash or option
  *
  * @category Builders and formatting
@@ -695,6 +697,11 @@ export type AssetHelpers = Readonly<{
      * Sticker format is intentionally absent, because Fluxer returns WebP except an animated sticker's GIF source
      */
     sticker(sticker: Pick<GuildSticker, "id" | "animated">, options?: StickerAssetUrlOptions): string
+    /**
+     * Build the address of a soundboard sound's audio file from its ID, for a community sound or one of Fluxer's default sounds.
+     * Fluxer serves the uploaded MP3 or OGG file
+     */
+    soundboardSound(sound: Pick<SoundboardSound, "id">): string
 }>
 
 /** PureResult-returning URL builders behind the public asset and tryAssets helpers */
@@ -1001,6 +1008,13 @@ const assetUrls = /* @__PURE__ */ Object.freeze({
             mediaUrl(`/stickers/${resolved.value.id}.webp`, assetOptions),
         )
     },
+    soundboardSound(sound: Pick<SoundboardSound, "id">): PureResult<string, AssetUrlError> {
+        const resolved = target(sound, "assets.soundboardSound")
+        if (!resolved.ok) return resolved
+        return mapPure(id(resolved.value.id, "assets.soundboardSound"), (soundId) =>
+            mediaUrl(`/soundboard-sounds/${soundId}`, {}),
+        )
+    },
 })
 
 /**
@@ -1027,6 +1041,7 @@ export type PureTryAssetHelpers = Readonly<{
     guildEmbedSplash: typeof assetUrls.guildEmbedSplash
     emoji: typeof assetUrls.emoji
     sticker: typeof assetUrls.sticker
+    soundboardSound: typeof assetUrls.soundboardSound
 }>
 
 /**
@@ -1087,6 +1102,8 @@ export const assets: AssetHelpers = /* @__PURE__ */ Object.freeze({
         valueOrThrow(assetUrls.guildEmbedSplash(...input)),
     emoji: (...input: Parameters<typeof assetUrls.emoji>) => valueOrThrow(assetUrls.emoji(...input)),
     sticker: (...input: Parameters<typeof assetUrls.sticker>) => valueOrThrow(assetUrls.sticker(...input)),
+    soundboardSound: (...input: Parameters<typeof assetUrls.soundboardSound>) =>
+        valueOrThrow(assetUrls.soundboardSound(...input)),
 })
 
 /**
@@ -1131,6 +1148,8 @@ export function createInstanceAssets(media: string, staticCdn: string): AssetHel
             project(assets.guildEmbedSplash(...input)),
         emoji: (...input: Parameters<typeof assets.emoji>) => project(assets.emoji(...input)),
         sticker: (...input: Parameters<typeof assets.sticker>) => project(assets.sticker(...input)),
+        soundboardSound: (...input: Parameters<typeof assets.soundboardSound>) =>
+            project(assets.soundboardSound(...input)),
     })
 }
 
@@ -1183,5 +1202,7 @@ export function createPureInstanceTryAssets(media: string, staticCdn: string): P
             project(assetUrls.guildEmbedSplash(...input)),
         emoji: (...input: Parameters<typeof assetUrls.emoji>) => project(assetUrls.emoji(...input)),
         sticker: (...input: Parameters<typeof assetUrls.sticker>) => project(assetUrls.sticker(...input)),
+        soundboardSound: (...input: Parameters<typeof assetUrls.soundboardSound>) =>
+            project(assetUrls.soundboardSound(...input)),
     })
 }

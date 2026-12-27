@@ -20,9 +20,9 @@ import type {
  * `voiceServerUpdate` grants, `voiceSignal` peer relays, `voiceStateUpdate` observations and opcode 12 `gatewayError`
  * refusals while keeping `gateway.ignoredEvents: "auto"` active
  *
- * Built-in audio transport and playback are planned for Fluxer's own voice engine so bots avoid lock-in to a
- * temporary media layer. Bots needing audio today can pass the typed `VoiceServerUpdate` grant straight to their own
- * media client.
+ * Built-in audio transport waits until bots can join Fluxer's new voice system, which Fluxer is testing. Until then a
+ * join to a channel on that system fails with `VOICE_E2EE_REQUIRED`. In every other channel, bots needing audio can pass
+ * the typed `VoiceServerUpdate` grant straight to their own media client.
  * Voice-state caching is opt-in through `cache.voiceStates`. When disabled, cache lookup methods return `undefined` or
  * an empty list without making network requests
  *
@@ -100,30 +100,36 @@ export interface Voice {
      * matching `VoiceServerUpdate` connection grant.
      * Concurrent `joinAndWait` calls on the same shard are serialized so uncorrelated opcode 12 refusals never fail
      * another join, and waiting in the shard queue counts toward `options.timeoutMs`.
-     * Receiving `VOICE_JOIN_QUEUED` releases the shard queue permit immediately so a stage retry after `retryAfterMs`
-     * or another join on the same shard is not blocked while waiting.
+     * When Fluxer answers a join to a busy stage with `VOICE_JOIN_QUEUED`, this call sends the same join again after
+     * `retryAfterMs` plus a random delay of up to 250 ms, as often as needed until `options.timeoutMs` expires, so the
+     * caller sends no retry. Other joins on the same shard run during that wait. Fluxer keeps the place in line for 30
+     * seconds past `retryAfterMs`, so a new call soon after a timeout continues from it.
      * Active join listeners for `voiceServerUpdate`, `voiceJoinQueued`, opcode 12 `gatewayError` refusals and shard
      * disconnects are registered before sending opcode 4 and torn down on every exit path, including grants, refusals,
-     * timeouts, disconnects, closure and cancellation. A lightweight passive shard watcher is retained when a join
-     * expires or is cancelled after sending opcode 4 without receiving a matching grant, `VOICE_JOIN_QUEUED` or an
-     * immediate refusal (including when a deferred refusal is reported at `options.timeoutMs`), and is detached as
-     * soon as the unmatched gateway response arrives, the shard disconnects or the client closes (a queued join
-     * already received its opcode 4 response and leaves no watcher).
+     * timeouts, disconnects, closure and cancellation. A lightweight passive shard watcher stays while an earlier join
+     * on the shard is unanswered: One that expired or was cancelled after sending opcode 4 (including when a deferred
+     * refusal is reported at `options.timeoutMs`), or one sent by `join` or `updateState`. It is detached once the last of those joins is answered or, 30 seconds after it was sent, with
+     * the next voice event, and at once when the shard disconnects or the client closes. A join waiting to be sent
+     * again after `VOICE_JOIN_QUEUED` was answered and leaves no watcher.
      * Automatic `gateway.ignoredEvents: "auto"` keeps `VOICE_SERVER_UPDATE` and `VOICE_JOIN_QUEUED`, so this call
      * works without pre-registering a voice listener.
      * Fails with `VoiceError` reason `input`, `notOwned`, `notReady` or `busy` before sending.
      * Fails with `refused` (with `gatewayErrorCode`) on a `VOICE_*` or `STAGE_*` opcode 12 refusal on the target shard
      * after sending, `timeout` when `options.timeoutMs` (default 15,000 ms) expires while queued or waiting for a
-     * response, or `connectionLost` when the target shard leaves Connected after sending. An opcode 12 refusal arriving
-     * while an earlier timed-out or cancelled join on the same shard is still unresolved is deferred until a matching
-     * grant, `VOICE_JOIN_QUEUED` or another refusal resolves the active join, and is reported as `refused` if
-     * `options.timeoutMs` expires with no further reply.
+     * response, or `connectionLost` when the target shard leaves Connected after sending. A refusal names no channel,
+     * so one arriving while an earlier join on the same shard is still unanswered is deferred until the answers
+     * that follow show whose it was. It is reported as `refused` at the latest when `options.timeoutMs` expires or when
+     * Fluxer no longer answers the earlier join. Earlier joins are timed-out or cancelled `joinAndWait` calls
+     * and joins or channel moves sent by `join` and `updateState`, each for at most 30 seconds. An `updateState` call
+     * that keeps the channel counts as well when this client did not see the grant for its `connectionId`.
+     * A grant from `join` to the same channel also resolves this call. A repeated call to the channel of a timed-out
+     * one leaves the first grant to that call and waits for its own, but returns the first after three seconds without
+     * another, because Fluxer can answer both with one grant.
      * Fails with `ClientClosedError` when the client closes. No media connection is opened by the SDK
      *
      * @remarks
      * Interrupting the Effect withdraws an unsent command or stops waiting and tears down active join listeners at
-     * once, retaining only the passive shard watcher when opcode 4 was already sent without receiving
-     * `VOICE_JOIN_QUEUED`. Unexpected defects remain in the Effect Cause
+     * once, retaining only the passive shard watcher when an opcode 4 was sent and not yet answered. Unexpected defects remain in the Effect Cause
      */
     joinAndWait(input: VoiceJoinInput, options?: VoiceJoinWaitOptions): Effect.Effect<VoiceServerUpdate, VoiceFailure>
 
@@ -232,8 +238,8 @@ export interface Voice {
      * request.
      * Returns `undefined` when `cache.voiceStates` is disabled, the client is closed, or no unexpired entry is retained
      * for that pair.
-     * One user can hold up to 100 simultaneous voice connections in a community, each identified by its own
-     * `connectionId` of 1 through 32 Unicode code points.
+     * One user can hold several voice connections in a channel, 5 by default and up to 100 where the channel allows it,
+     * each identified by its own `connectionId` of 1 through 32 Unicode code points.
      * Invalid IDs fail locally as input errors
      *
      * @remarks
@@ -267,7 +273,7 @@ export interface Voice {
     /**
      * Look up every unexpired cached voice connection held by one user in one community, or across private calls when
      * `guildId` is `null`, without a request.
-     * Fluxer allows up to 100 simultaneous voice connections per user in a community, so this returns a frozen list.
+     * Fluxer allows several simultaneous voice connections per user and channel, so this returns a frozen list.
      * Returns an empty frozen list when `cache.voiceStates` is disabled, the client is closed, or no voice connections
      * are cached for that user.
      * Invalid IDs fail locally as input errors

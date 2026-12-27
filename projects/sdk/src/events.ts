@@ -2,6 +2,7 @@ import type { Message, MessageCore, MessageDeletion, MessageBulkDeletion } from 
 import type { ChannelPinsUpdate } from "./pins.js"
 import type { Guild, GuildDeletion, GuildMember, GuildRole, MemberReference } from "./guilds.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
+import type { GuildSoundboardSound, SoundboardSoundReference } from "./soundboard.js"
 import type { MessageReaction, MessageReactionBatch, MessageReactionEmojiRemoval, ReactionTarget } from "./reactions.js"
 import type { InviteMetadata } from "./invites.js"
 import type { AuditLogEntry } from "./audit-logs.js"
@@ -117,6 +118,65 @@ export interface GuildStickersUpdate {
     readonly items: readonly GuildSticker[]
 }
 
+/** Identity of a soundboard sound that was deleted from a community, frozen and without the sound itself
+ *
+ * @category Events and collectors
+ */
+export interface GuildSoundboardSoundDelete extends SoundboardSoundReference {}
+
+/** Soundboard sounds of one community that changed at once, frozen in received order.
+ * Fluxer sends it when a community's sound limit or a deletion above that limit changes which sounds are available, and
+ * with every sound the community has after an instance switches its soundboard on. Update the listed sounds and keep the
+ * others, unlike guildEmojisUpdate and guildStickersUpdate, whose items replace the whole collection
+ *
+ * @category Events and collectors
+ */
+export interface GuildSoundboardSoundsUpdate {
+    /** Community that owns these sounds, as a decimal ID */
+    readonly guildId: string
+    /** Only the changed sounds, in Fluxer's received order */
+    readonly changed: readonly GuildSoundboardSound[]
+}
+
+/** Emoji Fluxer shows while a soundboard sound plays
+ *
+ * @category Events and collectors
+ */
+export interface VoiceChannelEffectEmoji {
+    /** Custom emoji ID, or null for a Unicode emoji */
+    readonly id: string | null
+    /** Custom emoji name, or the Unicode emoji itself */
+    readonly name: string
+    /** Whether the custom emoji is animated, false for a Unicode emoji */
+    readonly animated: boolean
+}
+
+/** A soundboard sound or entrance sound that someone played in a voice channel or call this account is connected to.
+ * Fluxer sends it to every connected account, including the one that played the sound, and only while the instance has
+ * its soundboard on. Each client fetches and plays the audio itself, so the SDK downloads and plays nothing.
+ * Build the address of the audio file with assets.soundboardSound
+ *
+ * @category Events and collectors
+ */
+export interface VoiceChannelEffect {
+    /** Voice channel or private call channel ID */
+    readonly channelId: string
+    /** Community that owns the voice channel, or null for a private call */
+    readonly guildId: string | null
+    /** Account that played the sound */
+    readonly userId: string
+    /** Played sound ID */
+    readonly soundId: string
+    /** Playback volume from 0 through 1 */
+    readonly volume: number
+    /** Emoji of the sound, or null without one */
+    readonly emoji: VoiceChannelEffectEmoji | null
+    /** Fluxer's animation type for an entrance sound, 0 for premium or 1 for basic, or null for a soundboard sound */
+    readonly animationType: number | null
+    /** Fluxer's animation ID from 0 through 20, 0 for a soundboard sound */
+    readonly animationId: number
+}
+
 /** Frozen community-server health notice, without a cache write or automatic reconnect.
  * A degraded community server is lagging, not disconnected or unavailable
  *
@@ -162,6 +222,10 @@ export interface GuildSnapshotCollections {
     readonly emojis?: readonly GuildEmoji[]
     /** Custom stickers included in the snapshot, omitted when absent or malformed */
     readonly stickers?: readonly GuildSticker[]
+    /** Soundboard sounds included in the snapshot, omitted when malformed, when the community has none or while the
+     * instance has its soundboard off
+     */
+    readonly soundboardSounds?: readonly GuildSoundboardSound[]
     /** Active threads included in the snapshot, omitted when absent or non-array */
     readonly threads?: readonly GuildThreadChannel[]
     /** Community members included in the snapshot, omitted when absent or non-array */
@@ -668,9 +732,12 @@ export interface VoiceState {
     readonly isSelfDeafened: boolean
     /** Whether Fluxer identifies this connection as mobile */
     readonly isMobile: boolean
-    /** Whether Fluxer reports this connection as prevented from speaking. Fluxer names it suppress */
+    /** Whether Fluxer reports this connection as prevented from speaking. Fluxer names it suppress.
+     * In a stage channel, a speaker has false together with a null requestToSpeakTimestamp. False with a timestamp marks
+     * an audience member who was invited to speak and has not accepted yet
+     */
     readonly isSuppressed: boolean
-    /** ISO 8601 timestamp when the participant requested to speak in a stage channel, or null when not requesting */
+    /** ISO 8601 timestamp when the participant requested to speak in a stage channel or was invited to, or null for neither */
     readonly requestToSpeakTimestamp: string | null
     /** Whether the participant is publishing camera video. An omitted flag reads as false */
     readonly isSelfVideoOn: boolean
@@ -691,6 +758,14 @@ export interface VoiceState {
      * omitted flag reads as false
      */
     readonly isPeerToPeer: boolean
+    /**
+     * Whether this connection is on Fluxer's new voice system. While anyone in a channel is, bots cannot join it, and
+     * voice.join and voice.joinAndWait there are refused with VOICE_E2EE_REQUIRED. An empty channel can refuse bots as
+     * well, which no voice state shows: GuildFeatures.FluxerVoice marks some of those communities. On the new system a
+     * voice state can arrive before the participant's join completes, and arrive again with a null channelId if it does
+     * not. An omitted flag reads as false
+     */
+    readonly isFluxerVoice: boolean
     /**
      * Fluxer's monotonic version of this participant's voice state, omitted when Fluxer sends none.
      * It versions one participant's state only, so values of different participants are not comparable
@@ -1222,6 +1297,16 @@ export interface EventMap<out M extends MessageCore = Message> extends GuildLife
      * Invalidates the enabled expression cache before delivery. Fetch explicitly when current state matters after a connection gap
      */
     readonly guildStickersUpdate: GuildStickersUpdate
+    /** A soundboard sound was added to a community, without a cache write */
+    readonly guildSoundboardSoundCreate: GuildSoundboardSound
+    /** A community's soundboard sound changed its name, volume or emoji, without a cache write. A changed availability
+     * arrives as guildSoundboardSoundsUpdate
+     */
+    readonly guildSoundboardSoundUpdate: GuildSoundboardSound
+    /** A soundboard sound was deleted from a community */
+    readonly guildSoundboardSoundDelete: GuildSoundboardSoundDelete
+    /** Several of a community's soundboard sounds changed at once. The list holds only the changed sounds */
+    readonly guildSoundboardSoundsUpdate: GuildSoundboardSoundsUpdate
     /** A ban was recorded for these community and account IDs, without full ban details or proof that member removal finished.
      * Fluxer sends it only to a bot with Ban Members.
      * Evicts the enabled member cache entry
@@ -1367,8 +1452,16 @@ export interface EventMap<out M extends MessageCore = Message> extends GuildLife
     readonly messageReactionRemoveAll: ReactionTarget
     /** All reactions using one emoji were cleared from the target message, without a list of affected users */
     readonly messageReactionRemoveEmoji: MessageReactionEmojiRemoval
-    /** Another participant's entrance sound started playing where this account has a voice connection, without a download or cache write */
+    /** Another participant's entrance sound started playing where this account has a voice connection, without a download or cache write.
+     * Fluxer sends it to every shard, and the SDK delivers it once, on the shard that owns the community, or on shard 0
+     * for a private call
+     */
     readonly entranceSoundPlay: EntranceSoundPlay
+    /** Someone, this account included, played a soundboard or entrance sound where this account has a voice connection.
+     * Fluxer sends it to every shard, and the SDK delivers it once, on the shard that owns the community, or on shard 0
+     * for a private call
+     */
+    readonly voiceChannelEffectSend: VoiceChannelEffect
     /** A private-channel call began or became visible, including initial and recovered call state, without a call cache */
     readonly callCreate: CallCreate
     /** An active private-channel call's ringing set, participants or region changed. This is the full current state, not a patch */
@@ -1503,7 +1596,7 @@ export interface UndocumentedRawDispatch extends RawDispatch {
  * refuses the join. At the SDK's reviewed Fluxer commit the gateway sends VOICE_PERMISSION_DENIED,
  * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
  * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,
- * VOICE_P2P_UNAVAILABLE, VOICE_TOKEN_FAILED and stage-channel refusals such as STAGE_FULL,
+ * VOICE_P2P_UNAVAILABLE, VOICE_TOKEN_FAILED, VOICE_ENGINE_UNAVAILABLE, VOICE_NOT_CONFIGURED and stage-channel refusals such as STAGE_FULL,
  * STAGE_CHANNELS_UNAVAILABLE and STAGE_CLIENT_UNSUPPORTED, while other refused joins get no frame.
  * The connection stays open, and the frame does not stop or reconnect the shard
  *
@@ -1513,7 +1606,7 @@ export interface UndocumentedRawDispatch extends RawDispatch {
  * Each subscription has its own queue and limits, like every event. Frames reach a subscription in the order the shard
  * received them, but a gatewayError handler and a raw handler run independently, so either can finish first.
  * Nothing is built while no subscription exists. Each frame is logged with code gateway.gatewayError, at Debug while a
- * subscription receives it and at Warn otherwise.
+ * subscription receives it or a voice.joinAndWait call reports it, and at Warn otherwise.
  * The data is not validated. Its type is the documented one, so check code before relying on it
  *
  * @example

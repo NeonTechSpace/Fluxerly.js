@@ -16,6 +16,7 @@ import {
 } from "./assets.js"
 import { colors as pureColors, type ColorInput, type RgbColor } from "./colors.js"
 import type { GuildEmoji, GuildSticker } from "./expressions.js"
+import type { SoundboardSound } from "./soundboard.js"
 import { GuildOperationError, type Guild, type GuildMember, type GuildRole } from "./guilds.js"
 import {
     format as pureFormat,
@@ -264,6 +265,8 @@ export type CoreTryAssetHelpers = Readonly<{
         sticker: Pick<GuildSticker, "id" | "animated">,
         options?: StickerAssetUrlOptions,
     ): CoreResult<string, AssetUrlError>
+    /** Build the address of a soundboard sound's audio file, returning CoreResult instead of throwing AssetUrlError */
+    soundboardSound(sound: Pick<SoundboardSound, "id">): CoreResult<string, AssetUrlError>
 }>
 
 /**
@@ -659,6 +662,7 @@ export type {
 } from "./users.js"
 
 export type { ExpressionBase, ExpressionReference, GuildEmoji, GuildSticker } from "./expressions.js"
+export type { SoundboardSound } from "./soundboard.js"
 
 export { AuditLogActions, auditLogChanges } from "./audit-logs.js"
 export type {

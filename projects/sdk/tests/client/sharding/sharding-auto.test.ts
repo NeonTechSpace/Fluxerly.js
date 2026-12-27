@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest"
 import { AuthenticationError, ConnectionError, RateLimitError, type Client } from "../../../src/index.js"
 import type { Client as NativeClient } from "../../../src/effect.js"
 import { Opcode } from "../../../src/internal/protocol/gateway.js"
+import { gatewayBotAnswer } from "../../../src/internal/testing/discovery.js"
 import { describeBothApis, setup, type Mode } from "../../support/both-apis.js"
 import { sdkClock } from "../../support/client-clock.js"
 import type { GatewayServerOptions } from "../../support/gateway-server.js"
@@ -18,30 +19,22 @@ afterEach(() => {
 
 type AnyClient = Client | NativeClient
 
-/** A bot that belongs to the given number of guilds, listed in ascending ID pages as Fluxer returns them */
-function guildPages(count: number) {
-    return (request: RecordedRequest, response: import("node:http").ServerResponse) => {
-        const limit = Number(request.query.get("limit"))
-        const after = Number(request.query.get("after") ?? 0)
-        const ids = Array.from({ length: Math.max(0, Math.min(limit, count - after)) }, (_, index) => after + index + 1)
-        sendJson(
-            response,
-            ids.map((id) => ({ id: String(id), name: "fixture", owner_id: "90", features: [] })),
-        )
-    }
-}
-
 type Route = (request: RecordedRequest, response: import("node:http").ServerResponse) => void
+
+/** Fluxer's GET /gateway/bot answer when it recommends this many shards */
+function recommends(shards: number): Route {
+    return (_request, response) => sendJson(response, { ...gatewayBotAnswer(0), shards })
+}
 
 async function start(
     mode: Mode,
-    guilds: Route,
+    recommendation: Route,
     gateway: Omit<GatewayServerOptions, "server" | "redirect"> = {},
     discovery?: Route,
 ) {
     const fixture = await startInstance({
         routes: {
-            "GET /v1/users/@me/guilds": guilds,
+            "GET /v1/gateway/bot": recommendation,
             ...(discovery === undefined ? {} : { "GET /.well-known/fluxer": discovery }),
         },
         gateway: { ready: (identify) => (identify.d.shard ? { shard: identify.d.shard } : {}), ...gateway },
@@ -57,9 +50,9 @@ async function start(
 }
 
 describeBothApis("automatic sharding", (mode) => {
-    test("sizes the plan from the guild count at 2,000 guilds per shard and owns every shard", async () => {
+    test("starts the shards Fluxer recommends and owns every one", async () => {
         const clock = sdkClock()
-        const { rest, gateway, client, logs } = await start(mode, guildPages(2_001))
+        const { rest, gateway, client, logs } = await start(mode, recommends(2))
         expect(client.shards).toEqual([])
         const connecting = settle((client as Client).connect())
         // The SDK starts the second shard's session one second after the first
@@ -79,31 +72,26 @@ describeBothApis("automatic sharding", (mode) => {
             [0, 2],
             [1, 2],
         ])
-        // Every page request walks forward from the previous page's last ID, and GET /gateway/bot is never read
-        const pages = rest.requestsTo("GET /v1/users/@me/guilds")
-        expect(pages.map((request) => request.query.get("after"))).toEqual([
-            null,
-            ...Array.from({ length: 10 }, (_, index) => String((index + 1) * 200)),
-        ])
-        expect(rest.requests.some((request) => request.path.endsWith("/gateway/bot"))).toBe(false)
+        // One read, whatever the number of communities
+        expect(rest.requestsTo("GET /v1/gateway/bot")).toHaveLength(1)
         expect(logs.withCode("lifecycle.automaticSharding")).toEqual([
-            expect.objectContaining({ fields: { guilds: 2_001, totalShards: 2, guildsPerShard: 2_000 } }),
+            expect.objectContaining({ fields: { recommendedShards: 2, totalShards: 2 } }),
         ])
     })
 
-    test("uses one unsharded connection for a bot with few guilds", async () => {
-        const { gateway, client } = await start(mode, guildPages(3))
+    test("uses one unsharded connection when Fluxer recommends one shard", async () => {
+        const { gateway, client } = await start(mode, recommends(1))
         await settle((client as Client).connect())
         expect(client.shards.map((shard) => shard.shardId)).toEqual([0])
         expect(gateway.commandsWithOp(Opcode.identify)[0]!.d).not.toHaveProperty("shard")
     })
 
-    test("gives the shards their full startup deadline after a slow guild count", async () => {
+    test("gives the shards their full startup deadline after a slow read of the shard count", async () => {
         const clock = sdkClock()
         const { gateway, client } = await start(
             mode,
-            // The count uses 9 of its 10 seconds
-            (request, response) => void clock.advance(9_000).then(() => guildPages(3)(request, response)),
+            // The read uses 9 of its 10 seconds
+            (request, response) => void clock.advance(9_000).then(() => recommends(1)(request, response)),
             { autoReady: false },
         )
         const connecting = settle((client as Client).connect())
@@ -115,7 +103,7 @@ describeBothApis("automatic sharding", (mode) => {
         expect(client.state).toBe("Connected")
     })
 
-    test("fails startup without a gateway connection when the guild count cannot be read", async () => {
+    test("fails startup without a gateway connection when Fluxer rejects the token", async () => {
         const { gateway, client } = await start(mode, (_request, response) =>
             sendJson(response, { code: "UNAUTHORIZED", message: "Unauthorized" }, 401),
         )
@@ -125,26 +113,12 @@ describeBothApis("automatic sharding", (mode) => {
         expect(gateway.sockets).toEqual([])
     })
 
-    test("fails startup at once when the community list repeats a full page, instead of timing out", async () => {
-        // A full page of 200 communities, returned again whatever cursor the SDK sends
-        const page = Array.from({ length: 200 }, (_, index) => ({
-            id: String(index + 1),
-            name: "fixture",
-            owner_id: "90",
-            features: [],
-        }))
-        let listRequests = 0
-        const { gateway, client } = await start(mode, (_request, response) => {
-            listRequests += 1
-            // Bounds an SDK that keeps paging, so the test fails on the request count rather than waiting for the deadline
-            if (listRequests > 2) return sendJson(response, { code: "MISSING_ACCESS", message: "Missing access" }, 403)
-            sendJson(response, page)
-        })
+    test("fails startup without a gateway connection when the answer names no usable shard count", async () => {
+        const { gateway, client } = await start(mode, recommends(0))
         const failure = await expectErr((client as Client).connect())
         expect(failure).toBeInstanceOf(ConnectionError)
-        expect(failure).toMatchObject({ phase: "discovery", reason: "protocol", status: null })
-        expect(listRequests).toBe(2)
-        expect(client.state).toBe("Disconnected")
+        expect(failure).toMatchObject({ phase: "discovery", reason: "protocol" })
+        expect(client.shards).toEqual([])
         expect(gateway.sockets).toEqual([])
     })
 
@@ -163,10 +137,10 @@ describeBothApis("automatic sharding", (mode) => {
             return discovery
         }
 
-        test("waits out a short Retry-After within the startup deadline, then counts the guilds", async () => {
+        test("waits out a short Retry-After within the startup deadline, then reads the shard count", async () => {
             const clock = sdkClock()
             const discovery = discoveryRefusedOnce(1)
-            const { client } = await start(mode, guildPages(3), {}, discovery.route)
+            const { client } = await start(mode, recommends(1), {}, discovery.route)
             const connecting = settle((client as Client).connect())
             await clock.waiting(1_000)
             expect(discovery.requests).toBe(1)
@@ -179,7 +153,7 @@ describeBothApis("automatic sharding", (mode) => {
         test("fails at once with the wait when it does not fit the remaining startup deadline", async () => {
             sdkClock()
             const discovery = discoveryRefusedOnce(30)
-            const { gateway, client } = await start(mode, guildPages(3), {}, discovery.route)
+            const { gateway, client } = await start(mode, recommends(1), {}, discovery.route)
             const failure = await expectErr((client as Client).connect())
             expect(failure).toBeInstanceOf(RateLimitError)
             expect(failure).toMatchObject({ source: "http", retryAfterMs: 30_000 })
@@ -190,7 +164,7 @@ describeBothApis("automatic sharding", (mode) => {
         test("stops waiting when the client shuts down", async () => {
             const clock = sdkClock()
             const discovery = discoveryRefusedOnce(5)
-            const { gateway, client } = await start(mode, guildPages(3), {}, discovery.route)
+            const { gateway, client } = await start(mode, recommends(1), {}, discovery.route)
             const connecting = settle((client as Client).connect()).then(
                 () => undefined,
                 (error: unknown) => error,

@@ -280,6 +280,7 @@ export class ClientOwner<M extends MessageCore = Message> {
             onPendingGatewayFrame: (delta) => {
                 this.#pendingGatewayFrames += delta
             },
+            gatewayBot: (options) => this.gatewayBot(options),
             guild: (operation, build, options) => this.guild(operation, build, options),
             channel: (operation, build, options) => this.channel(operation, build, options),
         })
@@ -1303,8 +1304,8 @@ export class ClientOwner<M extends MessageCore = Message> {
         return ops.getCachedMessage(this.#operations, target)
     }
 
-    countGuilds(timeoutMs: number): Effect.Effect<number, ConnectionFailure> {
-        return this.#sharding.countGuilds(timeoutMs)
+    recommendedShards(timeoutMs: number): Effect.Effect<number, ConnectionFailure> {
+        return this.#sharding.recommendedShards(timeoutMs)
     }
     connect(): Effect.Effect<void, ConnectError> {
         return connectClient(this.#lifecycleHost)

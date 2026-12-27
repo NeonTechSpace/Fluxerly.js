@@ -168,6 +168,10 @@ export interface SelfVoiceStateUpdate {
      * and a live stage) or decline an open invite on a live stage, or null to lower a hand or accept an invite to speak
      */
     readonly requestToSpeakTimestamp?: string | null
+    /** Whether Fluxer leaves out the notice in the stage channel when this call accepts an invite to speak. It only acts
+     * in stages on Fluxer's new voice system, which bots cannot join yet
+     */
+    readonly silent?: boolean
 }
 
 /**

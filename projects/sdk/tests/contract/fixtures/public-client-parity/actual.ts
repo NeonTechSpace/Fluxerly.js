@@ -28,6 +28,7 @@ export type Paired = {
     AuditLogs: [Default.AuditLogs, Native.AuditLogs]
     Emojis: [Default.Emojis, Native.Emojis]
     Stickers: [Default.Stickers, Native.Stickers]
+    Soundboard: [Default.Soundboard, Native.Soundboard]
     Channels: [Default.Channels, Native.Channels]
     Stages: [Default.Stages, Native.Stages]
     Threads: [Default.Threads, Native.Threads]

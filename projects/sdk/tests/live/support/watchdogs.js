@@ -77,7 +77,7 @@ export const harnessWatchdogs = Object.freeze({
     // 3 identity, 1 discovery, the channel, 20 invite requests and 10 cleanup, plus invites a failed run left
     "invites.js": { "": { baseMs: 180_000, requests: 32, clients: 1 } },
     // 3 identity, 2 discoveries, 15 requests per expression kind, the webhook section and 14 cleanup
-    "expressions.js": { "": { baseMs: 240_000, requests: 59, clients: 2 } },
+    "expressions.js": { "": { baseMs: 240_000, requests: 61, clients: 2 } },
     // 3 identity, 2 discoveries, the webhook, message, edit, delete and lost-send sections, a CDN read and 7 cleanup,
     // plus a webhook a failed run left, and the empty-body forwards of 3 requests for each API
     "webhooks.js": { "": { baseMs: 180_000, requests: 60, clients: 2 } },

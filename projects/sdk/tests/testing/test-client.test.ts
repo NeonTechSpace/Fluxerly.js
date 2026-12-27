@@ -561,6 +561,26 @@ describe.each(modes)("%s test client", (mode) => {
         await vi.waitFor(() => expect(shards).toEqual({ guildCreate: [1], guildUpdate: [1], guildDelete: [1] }))
     })
 
+    test("automatic sharding starts one shard without a registered response", async () => {
+        const driver = await open(mode, { sharding: "auto" })
+        await driver.ready()
+        expect(driver.test.client.shards.map((shard) => shard.shardId)).toEqual([0])
+        expect(driver.test.logs()).not.toContainEqual(expect.objectContaining({ code: "testing.unmatchedRequest" }))
+    })
+
+    test("a dispatch to the bot's account goes to one shard only when the options name it", async () => {
+        const driver = await open(mode, { sharding: { totalShards: 2, identify: { permit: async () => {} } } })
+        const shards: number[] = []
+        await driver.on("raw", (event) => {
+            if (event.t === "ENTRANCE_SOUND_PLAY") shards.push(event.shardId)
+        })
+        await driver.ready()
+        const sound = { user_id: "30", channel_id: "20", guild_id: "4", sound_id: "90" }
+        await driver.emit("ENTRANCE_SOUND_PLAY", sound, { shardId: 1 })
+        await driver.emit("ENTRANCE_SOUND_PLAY", sound)
+        await vi.waitFor(() => expect(shards).toEqual([1, 0, 1]))
+    })
+
     test("a disconnect resumes the same session, even with 4007, while endSession identifies a new one", async () => {
         const clock = sdkClock()
         const driver = await open(mode)

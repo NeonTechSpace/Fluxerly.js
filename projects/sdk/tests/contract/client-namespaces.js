@@ -21,6 +21,7 @@ export const clientNamespaces = Object.freeze(
         { type: "AuditLogs", member: "auditLogs" },
         { type: "Emojis", member: "emojis" },
         { type: "Stickers", member: "stickers" },
+        { type: "Soundboard", member: "soundboard" },
         { type: "Channels", member: "channels" },
         { type: "Stages", member: "stages" },
         { type: "Threads", member: "threads", typeArguments: "<M>" },

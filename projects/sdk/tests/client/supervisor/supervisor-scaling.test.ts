@@ -18,7 +18,8 @@ import { forkScripted as forkScriptedChildren, type ScriptedChild as Child } fro
 import { instanceDocument, startInstance } from "../../support/instance.js"
 import { captureLogs } from "../../support/log-capture.js"
 import { fakeHostTime, hostTurnsUntil, sdkClock } from "../../support/client-clock.js"
-import { sendJson, type RecordedRequest, type RouteHandler } from "../../support/rest-server.js"
+import { sendJson, type RouteHandler } from "../../support/rest-server.js"
+import { gatewayBotAnswer } from "../../../src/internal/testing/discovery.js"
 
 const forkScripted = (holdShutdown?: (index: number) => boolean) => forkScriptedChildren(fork, 200, holdShutdown)
 
@@ -141,24 +142,16 @@ test.each(modes)("%s processes and shardsPerProcess split every shard into conti
     expect(fork).not.toHaveBeenCalled()
 })
 
-/** A bot in the given number of communities, listed in ascending ID pages as Fluxer returns them */
-function guildPages(count: number) {
-    return (request: RecordedRequest, response: import("node:http").ServerResponse) => {
-        const limit = Number(request.query.get("limit"))
-        const after = Number(request.query.get("after") ?? 0)
-        const ids = Array.from({ length: Math.max(0, Math.min(limit, count - after)) }, (_, index) => after + index + 1)
-        sendJson(
-            response,
-            ids.map((id) => ({ id: String(id), name: "fixture", owner_id: "90", features: [] })),
-        )
-    }
+/** Fluxer's GET /gateway/bot answer when it recommends this many shards */
+function recommends(shards: number): RouteHandler {
+    return (_request, response) => sendJson(response, { ...gatewayBotAnswer(0), shards })
 }
 
 test.each(modes)(
-    "%s totalShards auto counts the communities at start and splits the plan across processes",
+    "%s totalShards auto starts the shards Fluxer recommends and splits them across processes",
     async (mode) => {
         try {
-            const { instance } = await startInstance({ routes: { "GET /v1/users/@me/guilds": guildPages(4_001) } })
+            const { instance } = await startInstance({ routes: { "GET /v1/gateway/bot": recommends(3) } })
             const children = forkScripted()
             const logs = captureLogs()
             const owner = await managed(mode, {
@@ -171,7 +164,7 @@ test.each(modes)(
             })
             expect(owner.status().children).toEqual([])
             expect(await owner.start()).toBeUndefined()
-            // 4,001 communities need three shards at 2,000 each, split into blocks of two and one
+            // Three shards split into blocks of two and one
             expect(owner.status().children.map((child) => [child.id, child.assignment])).toEqual([
                 ["process-0", { totalShards: 3, shardIds: [0, 1] }],
                 ["process-1", { totalShards: 3, shardIds: [2] }],
@@ -185,7 +178,7 @@ test.each(modes)(
             expect(logs.withCode("supervisor.automaticSharding")).toEqual([
                 expect.objectContaining({
                     level: "info",
-                    fields: expect.objectContaining({ guilds: 4_001, totalShards: 3, children: 2 }),
+                    fields: expect.objectContaining({ recommendedShards: 3, totalShards: 3, children: 2 }),
                 }),
             ])
             await owner.shutdown()
@@ -203,7 +196,7 @@ test.each(modes)(
             let discoveries = 0
             const { instance } = await startInstance({
                 routes: {
-                    "GET /v1/users/@me/guilds": guildPages(1),
+                    "GET /v1/gateway/bot": recommends(1),
                     "GET /.well-known/fluxer": (request, response) =>
                         ++discoveries === 1
                             ? sendJson(response, { code: "RATE_LIMITED", message: "Rate limited", retry_after: 1 }, 429)
@@ -241,7 +234,7 @@ test.each(modes)(
         try {
             const { instance } = await startInstance({
                 routes: {
-                    "GET /v1/users/@me/guilds": (_request, response) =>
+                    "GET /v1/gateway/bot": (_request, response) =>
                         sendJson(response, { code: 0, message: "401: Unauthorized" }, 401),
                 },
             })
@@ -270,8 +263,8 @@ test.each(modes)("%s shutdown during the automatic count stops it without starti
         const counting = new Promise<void>((resolve) => (entered = resolve))
         const { instance } = await startInstance({
             routes: {
-                // The page never answers, so only shutdown can end the count
-                "GET /v1/users/@me/guilds": () => entered(),
+                // The request never gets an answer, so only shutdown can end the read
+                "GET /v1/gateway/bot": () => entered(),
             },
         })
         const owner = await managed(mode, {
@@ -343,6 +336,49 @@ test.each(modes)(
                 [0, 2],
             ])
             expect(owner.status().state).toBe("running")
+            await owner.shutdown()
+        } finally {
+            vi.useRealTimers()
+            vi.restoreAllMocks()
+            fork.mockReset()
+        }
+    },
+)
+
+test.each(modes)(
+    "%s a permit that never settles is denied after two minutes and frees the other child",
+    async (mode) => {
+        try {
+            const children = forkScripted()
+            const logs = captureLogs()
+            const signals: AbortSignal[] = []
+            const owner = await managed(mode, {
+                ...base,
+                totalShards: 2,
+                processes: 2,
+                identify: {
+                    coordinator: {
+                        permit: (_shardId: number, _totalShards: number, signal: AbortSignal) => {
+                            signals.push(signal)
+                            return signals.length === 1 ? new Promise<void>(() => {}) : Promise.resolve()
+                        },
+                    },
+                },
+                logging: logs.logging,
+            })
+            expect(await owner.start()).toBeUndefined()
+            const [first, second] = children as [Child, Child]
+            fakeHostTime()
+            first.emit("message", { type: "identify", generation: 1, requestId: 0, shardId: 0 })
+            second.emit("message", { type: "identify", generation: 1, requestId: 0, shardId: 1 })
+            await vi.advanceTimersByTimeAsync(119_000)
+            expect(first.received.some((message) => message.type === "denied")).toBe(false)
+            expect(signals).toHaveLength(1)
+            await vi.advanceTimersByTimeAsync(1_000)
+            expect(first.received.find((message) => message.type === "denied")).toMatchObject({ requestId: 0 })
+            expect(signals[0]!.aborted).toBe(true)
+            expect(logs.withCode("supervisor.identifyPermitFailed")).toHaveLength(1)
+            await hostTurnsUntil(() => second.received.some((message) => message.type === "grant"))
             await owner.shutdown()
         } finally {
             vi.useRealTimers()
@@ -479,7 +515,7 @@ test.each(modes)(
     "%s totalShards auto answers a child's 4011 by restarting every child under a larger plan, three times an hour",
     async (mode) => {
         try {
-            const { instance } = await startInstance({ routes: { "GET /v1/users/@me/guilds": guildPages(1) } })
+            const { instance } = await startInstance({ routes: { "GET /v1/gateway/bot": recommends(1) } })
             const children = forkScripted()
             const logs = captureLogs()
             const owner = await managed(mode, {
@@ -498,8 +534,8 @@ test.each(modes)(
             })
             const totals = () => owner.status().children.map((child) => child.assignment.totalShards)
             expect(totals()).toEqual([1])
-            // One community still fits one shard, so each move adds a shard, as a client with sharding "auto" does
-            for (const expected of [2, 3, 4]) {
+            // Fluxer still recommends one shard, so each move multiplies the total by 2.5, as a client with sharding "auto" does
+            for (const expected of [3, 8, 20]) {
                 const running = children.filter((child) => child.connected)
                 running[0]!.emit("message", { type: "failed", generation: 1, reason: "sharding" })
                 await vi.waitFor(() => expect(totals()).toEqual(Array(Math.min(2, expected)).fill(expected)))
@@ -511,13 +547,13 @@ test.each(modes)(
             }
             expect(logs.withCode("supervisor.resharded")).toEqual(
                 [
-                    [1, 2],
-                    [2, 3],
-                    [3, 4],
+                    [1, 3],
+                    [3, 8],
+                    [8, 20],
                 ].map(([previousTotalShards, totalShards]) =>
                     expect.objectContaining({
                         level: "warn",
-                        fields: expect.objectContaining({ guilds: 1, previousTotalShards, totalShards }),
+                        fields: expect.objectContaining({ recommendedShards: 1, previousTotalShards, totalShards }),
                     }),
                 ),
             )
@@ -556,9 +592,9 @@ test.each(modes)("%s a 4011 report under a numeric totalShards restarts only tha
     }
 })
 
-/** A supervisor with totalShards "auto" over two processes, whose community count the given route answers */
+/** A supervisor with totalShards "auto" over two processes, whose recommended shard count the given route answers */
 async function automaticOwner(mode: Mode, count: RouteHandler, options: Partial<SupervisorOptions> = {}) {
-    const { instance, rest } = await startInstance({ routes: { "GET /v1/users/@me/guilds": count } })
+    const { instance, rest } = await startInstance({ routes: { "GET /v1/gateway/bot": count } })
     const owner = await managed(mode, {
         ...base,
         totalShards: "auto",
@@ -568,7 +604,7 @@ async function automaticOwner(mode: Mode, count: RouteHandler, options: Partial<
         logging: { level: "silent" },
         ...options,
     })
-    return { owner, counts: () => rest.requestsTo("GET /v1/users/@me/guilds").length }
+    return { owner, counts: () => rest.requestsTo("GET /v1/gateway/bot").length }
 }
 
 const totals = (status: SupervisorStatus) => status.children.map((child) => child.assignment.totalShards)
@@ -578,8 +614,8 @@ test.each(modes)("%s an Identify request from an old child during a reshard leav
     // so the supervisor shut down instead of moving to the larger plan
     try {
         const children = forkScripted((index) => index === 1)
-        // 2,001 communities need two shards, one per process
-        const { owner } = await automaticOwner(mode, guildPages(2_001))
+        // One shard per process
+        const { owner } = await automaticOwner(mode, recommends(2))
         expect(await owner.start()).toBeUndefined()
         const [reporting, stopping] = children as [Child, Child]
         reporting.emit("message", { type: "failed", generation: 1, reason: "sharding" })
@@ -590,7 +626,7 @@ test.each(modes)("%s an Identify request from an old child during a reshard leav
         // Stopping withdraws the request
         stopping.emit("message", { type: "cancel", generation: 1, requestId: 0 })
         stopping.exit(0)
-        await vi.waitFor(() => expect(totals(owner.status())).toEqual([3, 3]))
+        await vi.waitFor(() => expect(totals(owner.status())).toEqual([5, 5]))
         await vi.waitFor(() => expect(owner.status().children.every((child) => child.state === "running")).toBe(true))
         expect(stopping.received.some((message) => message.type === "grant")).toBe(false)
         expect(owner.status().state).toBe("running")
@@ -608,7 +644,7 @@ test.each(modes)(
         // larger plan's first Identify followed that one without the minimum spacing
         try {
             const children = forkScripted((index) => index === 1)
-            const { owner } = await automaticOwner(mode, guildPages(2_001))
+            const { owner } = await automaticOwner(mode, recommends(2))
             expect(await owner.start()).toBeUndefined()
             fakeHostTime()
             const [reporting, sending] = children as [Child, Child]
@@ -648,14 +684,14 @@ test.each(modes)(
         // new plans overlapped
         try {
             const children = forkScripted((index) => index === 1)
-            const { owner, counts } = await automaticOwner(mode, guildPages(2_001))
+            const { owner, counts } = await automaticOwner(mode, recommends(2))
             expect(await owner.start()).toBeUndefined()
             const counted = counts()
             const [reporting, slow] = children as [Child, Child]
             const fetches = vi.spyOn(globalThis, "fetch")
             reporting.emit("message", { type: "failed", generation: 1, reason: "sharding" })
             expect(reporting.connected).toBe(false)
-            // A count would request the community list within these turns, since it waits on no timer or network first
+            // A read would request the shard count within these turns, since it waits on no timer or network first
             for (let index = 0; index < 100; index++) await turn()
             expect(fetches).not.toHaveBeenCalled()
             expect(counts()).toBe(counted)
@@ -666,7 +702,7 @@ test.each(modes)(
                 { pid: slow.pid, state: "stopping" },
             ])
             slow.exit(0)
-            await vi.waitFor(() => expect(totals(owner.status())).toEqual([3, 3]))
+            await vi.waitFor(() => expect(totals(owner.status())).toEqual([5, 5]))
             expect(counts()).toBeGreaterThan(counted)
             expect(fork).toHaveBeenCalledTimes(4)
             await owner.shutdown()
@@ -677,12 +713,12 @@ test.each(modes)(
     },
 )
 
-/** A community count that answers the first count with one community and later ones as the test chooses */
+/** A route that recommends one shard at first and answers later reads as the test chooses */
 function recount(later: RouteHandler): RouteHandler {
     let calls = 0
     return (request, response) => {
         calls += 1
-        return calls === 1 ? guildPages(1)(request, response) : later(request, response)
+        return calls === 1 ? recommends(1)(request, response) : later(request, response)
     }
 }
 
@@ -729,7 +765,7 @@ test.each(modes)(
             const { owner } = await automaticOwner(
                 mode,
                 recount((_request, response) => {
-                    // This page never answers, so only shutdown can end the count
+                    // This read never gets an answer, so only shutdown can end it
                     response.on("close", () => abandoned.resolve())
                     entered.resolve()
                 }),

@@ -200,7 +200,8 @@ export interface PermissionOverwrite {
     readonly id: string
     /** Whether id identifies a role or a community member */
     readonly type: "role" | "member"
-    /** Permissions explicitly granted here. Writes accept 0n through 9_223_372_036_854_775_807n, and responses can use unsigned 64-bit values. 0n grants nothing explicitly */
+    /** Permissions explicitly granted here. While the instance has its soundboard off, Fluxer ignores changes to
+     * UseSoundboard and UseExternalSounds in both fields without an error, a denial included. Writes accept 0n through 9_223_372_036_854_775_807n, and responses can use unsigned 64-bit values. 0n grants nothing explicitly */
     readonly allow: bigint
     /** Permissions explicitly denied here. Writes accept 0n through 9_223_372_036_854_775_807n, and responses can use unsigned 64-bit values. 0n denies nothing explicitly */
     readonly deny: bigint

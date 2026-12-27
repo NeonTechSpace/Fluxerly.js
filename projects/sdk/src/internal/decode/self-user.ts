@@ -1,8 +1,10 @@
 /**
- * Tolerant decoder for Fluxer's GET /users/@me (UserPrivateResponse) returning a frozen SelfUser.
- * Invariant: Keeps all public User checks strict while decoding private fields tolerantly when present, so both bot
- * tokens and scope-limited OAuth bearer tokens decode cleanly.
+ * Decoders for Fluxer's GET /users/@me (UserPrivateResponse): A frozen SelfUser for the bot token and a frozen OAuthUser
+ * for a user's access token.
+ * Invariant: Public User checks stay strict. SelfUser keeps private fields tolerant for older servers, and OAuthUser
+ * never carries a field that Fluxer fills with a placeholder for access tokens
  */
+import type { OAuthUser } from "#sdk/oauth"
 import type { PendingBulkMessageDeletion, SelfUser, UserAuthenticatorType, UserPremiumType } from "#sdk/users"
 import { decodeUser } from "./user.js"
 import { nullableText, record, safeInteger as integer } from "./primitives.js"
@@ -169,7 +171,7 @@ function decodeSelfComplianceFields(value: Record<string, unknown>) {
     }
 }
 
-/** Decode GET /users/@me into a frozen SelfUser while keeping all private fields tolerant for scoped tokens */
+/** Decode GET /users/@me for a bot token into a frozen SelfUser while keeping all private fields tolerant */
 export function decodeSelfUser(value: unknown): SelfUser | undefined {
     const base = decodeUser(value)
     if (!base || !record(value)) return undefined
@@ -180,5 +182,42 @@ export function decodeSelfUser(value: unknown): SelfUser | undefined {
         ...decodeSelfAccountFields(value),
         ...decodeSelfPremiumFields(value),
         ...decodeSelfComplianceFields(value),
+    })
+}
+
+/**
+ * Decode GET /users/@me for a user's access token into a frozen OAuthUser. Fluxer answers with the whole
+ * UserPrivateResponse, but stripBearerSensitiveFields overwrites or drops every private field except the ones read here
+ * (fluxer_api/src/api/user/services/UserAccountRequestService.ts:170-183, 514-559 at 6aa78b49). The two it leaves alone,
+ * has_verified_phone and required_actions, are deprecated constants, so they are left out as well.
+ * Without the email scope Fluxer sends email null and verified false, so verified counts only beside an address.
+ * Deliberate difference from Fluxer's docs: They still list premium_type as null for access tokens
+ * (fluxer_docs/src/content/docs/http-api/users.mdx:114, note 1), but the server sends the real value since 32ecdb0e.
+ * Older servers send null
+ */
+export function decodeOAuthUser(value: unknown): OAuthUser | undefined {
+    const base = decodeUser(value)
+    if (
+        !base ||
+        !record(value) ||
+        !nullableText(value.email) ||
+        typeof value.verified !== "boolean" ||
+        !nullableText(value.bio) ||
+        !nullableText(value.pronouns) ||
+        !(value.accent_color === null || integer(value.accent_color)) ||
+        !nullableText(value.banner) ||
+        !(value.banner_color === null || integer(value.banner_color))
+    )
+        return undefined
+    return Object.freeze({
+        ...base,
+        email: value.email,
+        ...(value.email === null ? {} : { verified: value.verified }),
+        bio: value.bio,
+        pronouns: value.pronouns,
+        accentColor: value.accent_color,
+        banner: value.banner,
+        bannerColor: value.banner_color,
+        premiumType: premiumTypeValue(value.premium_type) ? value.premium_type : null,
     })
 }

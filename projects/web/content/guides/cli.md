@@ -74,7 +74,7 @@ For a trusted project, add `--script session.sim` to also [simulate a recorded s
 
 ## Verify credentials on demand with verify
 
-Perform one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) using `FLUXER_BOT_TOKEN` from the environment or `.env` to confirm the bot account, recommended shard count and session start limits before deploying:
+Perform one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) using `FLUXER_BOT_TOKEN` from the environment or `.env` to confirm the bot account, that the gateway answers and which shard count Fluxer recommends before deploying:
 
 ```command
 {"kind":"exec","command":"fluxerly verify"}

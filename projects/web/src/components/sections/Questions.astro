@@ -53,7 +53,7 @@ const questions: Question[] = [
     {
         id: "voice",
         question: "What Voice Features Work Today?",
-        answer: 'Gateway voice signaling via <code class="inline-code">client.voice.joinAndWait</code>, voice-state caching, stage channels through <code class="inline-code">client.stages</code>, member voice controls and voice notes work today. Built-in audio transport is planned for Fluxer\'s native voice engine, and bots needing audio now can pass the typed grant straight to their own media client',
+        answer: 'Gateway voice signaling via <code class="inline-code">client.voice.joinAndWait</code>, voice-state caching, stage channels through <code class="inline-code">client.stages</code>, member voice controls and voice notes work today. Fluxer is testing its own voice system, which bots cannot join yet, and built-in audio transport waits until they can. In every other channel, bots needing audio can pass the typed grant straight to their own media client',
         href: guide("guilds-and-permissions", "voice-controls-versus-a-voice-connection"),
         link: "Voice Controls and Signaling",
     },

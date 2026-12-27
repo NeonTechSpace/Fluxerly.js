@@ -77,14 +77,15 @@ export interface SupervisorRestartOptions {
 /**
  * Space out new gateway session starts across the children owned by one supervisor.
  * A new gateway Identify command starts a session. Resuming an existing session does not use this spacing.
- * The parent waits for a child to confirm its send before granting the next permit.
+ * A child asks for a permit before the shard opens its connection and sends Identify as soon as that connection is ready.
+ * The parent waits for a child to confirm its permit before granting the next one.
  * Without a coordinator this does not coordinate another supervisor or an application-owned client.
  * Unknown option keys fail with ConfigurationError, with a suggested name when one is close
  *
  * @category Sharding and supervision
  */
 export interface SupervisorIdentifyOptions {
-    /** Minimum interval between child-confirmed fresh Identify sends in milliseconds, an integer from 1,000 through 2,147,483,647.
+    /** Minimum interval between child-confirmed permits for new sessions in milliseconds, an integer from 1,000 through 2,147,483,647.
      * Cannot be combined with coordinator
      * @defaultValue 1000
      */
@@ -94,8 +95,10 @@ export interface SupervisorIdentifyOptions {
      * same IdentifyCoordinator a client accepts in sharding.identify.
      * Before each grant the parent calls permit with the child's shard ID, the supervisor's total shard count and a
      * signal, and grants the child only after the promise resolves. The coordinator then owns pacing, so the parent adds
-     * no spacing of its own. The signal aborts when the child no longer needs the permit, for example when its connection
-     * attempt times out, it exits or the supervisor stops.
+     * no spacing of its own. The signal aborts when the child no longer needs the permit, for example when its startup
+     * times out, it exits or the supervisor stops.
+     * The parent waits for one permit at a time, so a slow one delays every child. One that has not settled after two
+     * minutes counts as failed, and its signal aborts.
      * A rejection or thrown error is logged in full at Error with code supervisor.identifyPermitFailed, and the child
      * retries its connection attempt as after a network failure.
      * Creation copies the permit function, bound to its object
@@ -116,7 +119,7 @@ export interface SupervisorIdentifyOptions {
  * shardsPerProcess, each child owns that many consecutive shards and the last owns the remainder. Children are named
  * process-0, process-1 and so on.
  * With totalShards set to "auto" the supervisor sizes the plan at start as a client with sharding "auto" does, from the
- * number of communities the bot is in. Communities are what the API calls guilds.
+ * shard count Fluxer recommends for the bot.
  * Assignments stay fixed across replacements. Without an identify coordinator, this supervisor does not coordinate other parents.
  * Its children share a global rate-limit pause and the count of member requests through it, while per-route REST rate
  * limits stay per child unless a shared rest.rateLimitCoordinator is configured
@@ -128,14 +131,15 @@ export interface SupervisorOptions {
     readonly entry: string | SupervisorFileUrl
     /**
      * Total gateway shard count for this bot, an integer from 1 through 16,384. Other processes serving it must use the same total.
-     * The value "auto" counts the bot's communities once, at start, by paging GET /users/@me/guilds within
-     * startupTimeoutMs, and uses one shard per 2,000 communities, from 1 through 16,384 shards. The count needs the
-     * token option, and it works only with processes or shardsPerProcess, because fixed assignments need a known total.
-     * A failed count fails start with SupervisorError reason shardCount, whose cause is the AuthenticationError,
-     * RateLimitError, ConnectionTimeoutError or ConnectionError of the count. Until the count completes, status lists no children.
+     * The value "auto" uses the shard count Fluxer recommends for the bot, from 1 through 16,384, which the supervisor reads
+     * once, at start, from GET /gateway/bot within startupTimeoutMs. Fluxer recommends one shard per 1,000 communities. The
+     * read needs the token option, and it works only with processes or shardsPerProcess, because fixed assignments need a
+     * known total.
+     * A failed read fails start with SupervisorError reason shardCount, whose cause is the AuthenticationError,
+     * RateLimitError, ConnectionTimeoutError or ConnectionError of the read. Until the read completes, status lists no children.
      * Restarts keep the plan. When Fluxer closes a child's shard with 4011 (sharding required) because the bot outgrew
-     * the plan, the supervisor stops every child, counts again and starts children for a larger plan, as a client with
-     * sharding "auto" does, logging a supervisor.resharded Warn record. Events sent during the move are missed.
+     * the plan, the supervisor stops every child, reads the count again and starts children for a larger plan, as a client
+     * with sharding "auto" does, logging a supervisor.resharded Warn record. Events sent during the move are missed.
      * After 3 moves within an hour, or at 16,384 shards, a further 4011 fails the supervisor with reason closed instead
      */
     readonly totalShards: number | "auto"
@@ -152,13 +156,13 @@ export interface SupervisorOptions {
      * does not divide evenly
      */
     readonly shardsPerProcess?: number
-    /** Bot token used only to count the bot's communities when totalShards is "auto", such as `process.env.FLUXER_BOT_TOKEN`.
+    /** Bot token used only to read the recommended shard count when totalShards is "auto", such as `process.env.FLUXER_BOT_TOKEN`.
      * Children still receive their own token through supervisor.child.run. Required with "auto" and rejected otherwise
      */
     readonly token?: string | undefined
-    /** Fluxer instance for the community count when totalShards is "auto", as the client option instance. Rejected otherwise */
+    /** Fluxer instance for reading the recommended shard count when totalShards is "auto", as the client option instance. Rejected otherwise */
     readonly instance?: InstanceOptions
-    /** HTTP implementation and User-Agent for the community count when totalShards is "auto", as the client option transport.
+    /** HTTP implementation and User-Agent for reading the recommended shard count when totalShards is "auto", as the client option transport.
      * Rejected otherwise
      */
     readonly transport?: TransportOptions
@@ -182,7 +186,7 @@ export interface SupervisorOptions {
     /** Time allowed for each child to receive its assignment and finish configure, in milliseconds, including replacement children.
      * This does not wait for the gateway READY event that establishes a connected session.
      * The parent's Identify queue counts against each child's connection.startupTimeoutMs instead. With many shards, set it in the child's clientOptions to at least 55,000 ms, which covers Fluxer's 25-second session start, plus the total shard count times identify.minimumSpacingMs.
-     * With totalShards "auto" the community count before the first child starts has its own deadline of the same length.
+     * With totalShards "auto" the read of the recommended shard count before the first child starts has its own deadline of the same length.
      * A positive safe integer no greater than 2,147,483,647. Timeout fails the supervisor, which stops its children and awaits their exit
      * @defaultValue 30000
      */
@@ -364,7 +368,7 @@ export class SupervisorError extends FluxerlyError {
         /** The reason `closed` means the lifetime ended or coordination was lost. The reason `spawn` means a launch or IPC-send failure.
          * The reason `protocol` means invalid coordination data. The reason `restartLimit` means the child exhausted its replacement budget.
          * The reason `startupTimeout` means a child did not acknowledge assignment and configuration within its startup budget.
-         * The reason `shardCount` means the community count for totalShards "auto" failed, with that failure as the cause
+         * The reason `shardCount` means reading the recommended shard count for totalShards "auto" failed, with that failure as the cause
          */
         readonly reason: "closed" | "spawn" | "protocol" | "restartLimit" | "startupTimeout" | "shardCount",
         /** Optional underlying failure retained as the error's cause */
@@ -414,7 +418,7 @@ const supervisorFailures: Record<SupervisorError["reason"], { readonly text: str
         hint: "Check the child's output for errors, or raise the supervisor option startupTimeoutMs",
     },
     shardCount: {
-        text: "could not count the bot's communities to size its shard plan",
+        text: "could not read how many shards Fluxer recommends for the bot to size its shard plan",
         hint: 'Read the cause. Check that the supervisor option token is the bot token, or set totalShards to a number instead of "auto"',
     },
 }

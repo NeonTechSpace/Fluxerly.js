@@ -719,6 +719,23 @@ describe("1008.1.0 P1-Edge: strict guild permissions, OAuth identity and current
             bot: false,
             system: false,
         }
+        // Without the email scope, Fluxer sends email null and verified false for everyone
+        for (const [sent, shown] of [
+            [{ email: null, verified: false }, { email: null }],
+            [
+                { email: "person@example.com", verified: false },
+                { email: "person@example.com", verified: false },
+            ],
+        ] as const) {
+            const client = createEdgeOAuthClient({
+                clientId: "100",
+                fetch: async () => Response.json({ ...validUser, ...sent }),
+            })
+            const user = await client.fetchCurrentUser("acc_123")
+            if (!user.ok) return expect.fail(user.message)
+            const { email, verified } = user.data
+            expect({ email, ...(verified === undefined ? {} : { verified }) }).toEqual(shown)
+        }
         const badOverrides: Record<string, unknown>[] = [
             { bot: "false" },
             { bot: null },

@@ -256,11 +256,14 @@ export interface Members {
      * An empty channel ID, which Fluxer reads as null, disconnects the member as disconnect does.
      * The target.connectionId value selects one observed connection.
      * Omit it, or pass an empty string, which Fluxer reads as null, to move every active connection for that member.
-     * Fluxer requires MoveMembers and checks hierarchy, destination visibility and permission to connect.
-     * Fluxer refuses a move into an occupied voice channel whose participants all use peer-to-peer voice, and the member stays in its current channel.
-     * The call then fails with reason rejected, HTTP 400 and apiError.code userNotInVoice (Fluxer code USER_NOT_IN_VOICE) even though the member is in voice.
-     * A retry fails the same way while the destination stays in peer-to-peer mode.
-     * The frozen HTTP member result means Fluxer accepted the move, not that the participant has reconnected.
+     * Fluxer requires MoveMembers, checks hierarchy, and requires that the bot can view and connect to the destination. The member needs neither permission there.
+     * Fluxer refuses a move with reason rejected and HTTP 400, and the member stays in its current channel, when everyone in the
+     * destination uses peer-to-peer voice (apiError.code voiceMovePeerToPeer), the destination runs on Fluxer's new voice system and the member's app
+     * cannot join it (voiceMoveTargetUnsupported), or the destination is age-restricted and a member connected through the new voice system is not eligible (voiceMoveAgeRestricted).
+     * A full stage (stageFull) and an app without support for stages (stageClientUnsupported) are refused the same way.
+     * A retry fails the same way while that stays true.
+     * The frozen HTTP member result means Fluxer accepted the move, not that the participant has reconnected. An app that does not follow the move leaves voice
+     * a few seconds later, and Fluxer can put a member back when their app cannot join an empty destination.
      * A voiceStateUpdate event can first show channelId null, then a new connection ID in the destination.
      * Shared moderation deadlines, auditReason validation, confirmed HTTP 429 retries and member-cache invalidation apply.
      * A lost response or cancellation can leave the move applied.
@@ -291,7 +294,7 @@ export interface Members {
         options?: AuditedRequestOptions,
     ): Effect.Effect<GuildMember, GuildOperationFailure>
     /**
-     * Set or clear the community mute flag for a member currently connected to voice.
+     * Set or clear the community mute flag of a member, who does not have to be connected to voice. Fluxer keeps the flag for later connections.
      * Pass { muted: true } to mute or { muted: false } to unmute.
      * Fluxer requires MuteMembers and checks hierarchy.
      * The returned member contains isMuted, without waiting for a voice event.
@@ -304,7 +307,7 @@ export interface Members {
         options?: AuditedRequestOptions,
     ): Effect.Effect<GuildMember, GuildOperationFailure>
     /**
-     * Set or clear the community deafen flag for a member currently connected to voice.
+     * Set or clear the community deafen flag of a member, who does not have to be connected to voice. Fluxer keeps the flag for later connections.
      * Pass { deafened: true } to deafen or { deafened: false } to undeafen.
      * Fluxer requires DeafenMembers and checks hierarchy.
      * The returned member contains isDeafened, without waiting for a voice event.
@@ -318,7 +321,7 @@ export interface Members {
     ): Effect.Effect<GuildMember, GuildOperationFailure>
     /**
      * Temporarily restrict a community member for durationMs milliseconds.
-     * The duration must be an integer from 1 through 31,536,000,000 ms.
+     * The duration must be an integer from 1 through 31,557,600,000 ms.
      * The client's clock sets expiry when execution starts, so queue and network time consume part of the duration.
      * If expiry is past when Fluxer processes it, the request can clear the timeout.
      * ModerateMembers and Fluxer's hierarchy rules apply, and self and administrator targets are rejected.

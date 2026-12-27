@@ -44,7 +44,7 @@ import {
 import {
     buildPlannedSlots,
     childSlot,
-    countSupervisorGuilds,
+    readSupervisorShardCount,
     supervisorStatusSnapshot,
     type AutomaticPlan,
     type ChildRestartState,
@@ -548,11 +548,11 @@ export class SupervisorOwner {
         this.#spawnAll()
     }
 
-    /** Count the communities in the background, for the first plan or, while resharding, a larger one */
+    /** Read the recommended shard count in the background, for the first plan or, while resharding, a larger one */
     #startCount(automatic: AutomaticPlan) {
         this.#countSettled = false
         const configuration = this.#configuration!
-        const counting = countSupervisorGuilds({
+        const counting = readSupervisorShardCount({
             automatic,
             native: this.#native,
             startupTimeoutMs: configuration.startupTimeoutMs,

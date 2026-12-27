@@ -58,10 +58,10 @@ Explained in: [Cache settings](/docs/configuration/#cache) · [Shutdown](/docs/d
 
 ## Before each deploy
 
-- **Run offline setup checks:** Gate CI with [`fluxerly doctor --strict`](/docs/cli/#check-setup-offline-with-doctor) to catch Node.js, ESM, TypeScript 7, `@types/node`, Effect peer range, `.gitignore`, `.env` permission and deep-import regressions
+- **Run offline setup checks:** Gate CI with [`fluxerly doctor --offline --strict`](/docs/cli/#check-setup-offline-with-doctor) to catch Node.js, ESM, TypeScript 7, `@types/node`, Effect peer range, `.gitignore`, `.env` permission and deep-import regressions
 - **Run deterministic offline tests:** Execute `node --test --test-timeout=30000 --test-force-exit` against `createTestBot` and `createTestWorld`, verifying command replies, missing-permission rejections, rate-limit handling and clean teardown without touching live Fluxer
 - **Rehearse high-risk flows locally:** Exercise new moderation commands, role checks and injected faults (`:fault 429`, `:fault 403`) interactively with [`fluxerly simulate`](/docs/cli/#simulate-a-bot-offline-with-simulate) before promoting a release
-- **Verify credentials and shard plans on demand:** Run [`fluxerly verify`](/docs/cli/#verify-credentials-on-demand-with-verify) (with `--instance <url>` for self-hosted deployments) when rotating tokens, changing instances or adjusting shard totals to confirm identity and recommended shards in one read-only pass
+- **Verify credentials on demand:** Run [`fluxerly verify`](/docs/cli/#verify-credentials-on-demand-with-verify) (with `--instance <url>` for self-hosted deployments) when rotating tokens or changing instances to confirm the bot account and that the gateway answers in one read-only pass
 - **Confirm clean shutdown logs in staging:** Send SIGTERM or Ctrl+C to a staging instance and confirm logs show `lifecycle.draining`, `lifecycle.drained` and `lifecycle.shutdownComplete` within the stop timeout without `lifecycle.drainTimedOut`
 
 Explained in: [CLI tools](/docs/cli/) · [Writing a first test](/docs/testing/#write-a-first-test) · [Effect application testing](/docs/effect-application-testing/) · [Troubleshooting](/docs/troubleshooting/)

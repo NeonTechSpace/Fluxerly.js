@@ -10,6 +10,7 @@ import {
 import { colors as sharedColors, type ColorInput, type RgbColor } from "#sdk/colors"
 import type { GuildEmoji, GuildSticker } from "#sdk/expressions"
 import type { Guild, GuildMember, GuildRole } from "#sdk/guilds"
+import type { SoundboardSound } from "#sdk/soundboard"
 import { text as sharedText, type TextHelpers } from "#sdk/text"
 import type { DirectMessageChannel, ProfileBadge, User, UserProfileFields } from "#sdk/users"
 import type { Webhook } from "#sdk/webhooks"
@@ -601,6 +602,12 @@ export type TryAssetHelpers = Readonly<{
         sticker: Pick<GuildSticker, "id" | "animated">,
         options?: StickerAssetUrlOptions,
     ) => Effect.Effect<string, AssetUrlError, never>
+    /**
+     * Build the address of a soundboard sound's audio file with the same rules as assets.soundboardSound, reporting invalid input without throwing.
+     * The default API returns a Result holding the URL or AssetUrlError.
+     * The native API returns an Effect that builds the URL when run and fails with AssetUrlError
+     */
+    soundboardSound: (sound: Pick<SoundboardSound, "id">) => Effect.Effect<string, AssetUrlError, never>
 }>
 
 /**
@@ -646,4 +653,6 @@ export const tryAssets: TryAssetHelpers = /* @__PURE__ */ Object.freeze({
         pureResultEffect(() => sharedTryAssets.emoji(...input)),
     sticker: (...input: Parameters<typeof sharedTryAssets.sticker>) =>
         pureResultEffect(() => sharedTryAssets.sticker(...input)),
+    soundboardSound: (...input: Parameters<typeof sharedTryAssets.soundboardSound>) =>
+        pureResultEffect(() => sharedTryAssets.soundboardSound(...input)),
 })

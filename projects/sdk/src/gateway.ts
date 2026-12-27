@@ -52,8 +52,24 @@ export const GatewayOpcode: Readonly<{
     readonly RequestGuildCounts: 15
     /** Client-sent channel member count request (16) */
     readonly RequestChannelMemberCounts: 16
+    /** Client-sent request to start a screen share on Fluxer's new voice system (18). Fluxer refuses it for bots with
+     * STREAM_DELETE, and closes the connection with 4001 where that voice system is off, which the SDK does not reconnect from
+     */
+    readonly StreamCreate: 18
+    /** Client-sent request to end or stop watching a screen share (19). The notes of StreamCreate apply */
+    readonly StreamDelete: 19
+    /** Client-sent request to watch a screen share (20). The notes of StreamCreate apply */
+    readonly StreamWatch: 20
+    /** Client-sent request for a screen share's new voice server (21). The notes of StreamCreate apply */
+    readonly StreamPing: 21
+    /** Client-sent pause change of the sender's screen share (22). The notes of StreamCreate apply */
+    readonly StreamSetPaused: 22
     /** Client-sent forum thread unread count request (28) */
     readonly RequestForumUnreads: 28
+    /** Client-sent request for communities' soundboard sounds (31). While the instance has its soundboard off, Fluxer
+     * closes the connection with 4001, which the SDK does not reconnect from. Prefer soundboard.fetchAll
+     */
+    readonly RequestSoundboardSounds: 31
 }> = Object.freeze({
     Dispatch: Opcode.dispatch,
     Heartbeat: Opcode.heartbeat,
@@ -71,7 +87,13 @@ export const GatewayOpcode: Readonly<{
     MemberSubscriptions: Opcode.memberSubscriptions,
     RequestGuildCounts: Opcode.requestGuildCounts,
     RequestChannelMemberCounts: Opcode.requestChannelMemberCounts,
+    StreamCreate: Opcode.streamCreate,
+    StreamDelete: Opcode.streamDelete,
+    StreamWatch: Opcode.streamWatch,
+    StreamPing: Opcode.streamPing,
+    StreamSetPaused: Opcode.streamSetPaused,
     RequestForumUnreads: Opcode.requestForumUnreads,
+    RequestSoundboardSounds: Opcode.requestSoundboardSounds,
 })
 
 /**
@@ -156,7 +178,8 @@ export type GatewayCloseCodeValue = (typeof GatewayCloseCode)[keyof typeof Gatew
 
 /**
  * Fluxer Identify session flag bits.
- * The SDK always enables StageChannels (16) and exposes DebounceMessageReactions (2) through gateway.flags
+ * The SDK always enables StageChannels (16) and exposes DebounceMessageReactions (2) and StageVoiceStates (64) through
+ * gateway.flags
  *
  * @category Client and lifecycle
  */
@@ -171,12 +194,15 @@ export const IdentifyFlags: Readonly<{
     readonly StageChannels: 16
     /** User sessions with the favorites collection enabled (32) */
     readonly Favorites: 32
+    /** Opt in to every stage voice state, the audience included, where the instance has Fluxer's new voice system on (64) */
+    readonly StageVoiceStates: 64
 }> = Object.freeze({
     DebounceMessageReactions: InternalIdentifyFlag.debounceMessageReactions,
     ChannelThreads: InternalIdentifyFlag.channelThreads,
     GuildVisits: InternalIdentifyFlag.guildVisits,
     StageChannels: InternalIdentifyFlag.stageChannels,
     Favorites: InternalIdentifyFlag.favorites,
+    StageVoiceStates: InternalIdentifyFlag.stageVoiceStates,
 })
 
 /**
@@ -242,13 +268,18 @@ export interface GatewayReadyInfo {
      * GuildFeatures.StageChannelsDisabled. Older gateways report false here if either stage flag is missing or false
      */
     readonly stageChannelsEveryone: boolean
+    /** Whether Fluxer honors gateway.flags.stageVoiceStates in this session. False when the flag was not set or the
+     * instance has Fluxer's new voice system off
+     */
+    readonly stageVoiceStates: boolean
     /** Accepted [shardId, totalShards] tuple when Identify sent a shard tuple */
     readonly shard?: readonly [shardId: number, totalShards: number]
 }
 
 /**
- * Session start limit values reported by Fluxer's GET /gateway/bot response.
- * The object is frozen and reflects the values returned by that single fresh read
+ * Session start limit values in Fluxer's GET /gateway/bot response, which are the same constants for every bot and every read.
+ * The gateway does not use them. It allows 6 session starts per shard and 300 Identify and Resume commands per IP address in
+ * each 60 seconds, which no response reports
  *
  * @category Client and lifecycle
  */
@@ -265,16 +296,18 @@ export interface GatewaySessionStartLimit {
 
 /**
  * Gateway connection guidance returned by gateway.fetchBot from GET /gateway/bot.
- * The object is frozen and never cached, because the URL, recommended shard count and session start limits are live server state
+ * The object is frozen and never cached, because the URL and recommended shard count are live server state
  *
  * @category Client and lifecycle
  */
 export interface GatewayBotInfo {
     /** WebSocket URL (ws or wss) for connecting to the gateway */
     readonly url: string
-    /** Recommended shard count for this bot token, at least 1 */
+    /** Recommended shard count for this bot token, at least 1. Fluxer recommends one for every 1,000 communities, while older
+     * self-hosted instances recommend one for every 2,500, the most a shard can serve
+     */
     readonly shards: number
-    /** Session start limit values reported by Fluxer. Fluxer names it session_start_limit */
+    /** Constant session start limit values that the gateway does not use. Fluxer names it session_start_limit */
     readonly sessionStartLimit: GatewaySessionStartLimit
 }
 

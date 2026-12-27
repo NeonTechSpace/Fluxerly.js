@@ -125,8 +125,10 @@ export interface OAuthClient {
      */
     fetchIdentity(accessToken: string, options?: RequestOptions): Effect.Effect<OAuthIdentity, OAuthOperationFailure>
     /**
-     * Fetch the delegated user's account object from `GET /users/@me` with an identify-scoped access token, including
-     * SelfUser private fields supplied for the token's granted scopes.
+     * Fetch the delegated user's account from `GET /users/@me` with an access token granted the identify scope.
+     * The result holds the public user, the profile and the premium type. With the email scope it also holds the email
+     * address and whether it is confirmed, and without it email is null and verified is absent.
+     * Fluxer never shares other private account fields with an access token, whatever its scopes.
      * The access token is not retained by this client.
      * Failures identify a read in details.read for errors.isRetryable. Requests are not retried automatically,
      * and network causes retain only sanitized transport facts

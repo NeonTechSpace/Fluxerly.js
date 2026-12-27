@@ -496,7 +496,9 @@ function feedsNoCache(type: string): boolean {
         type === "THREAD_MEMBER_LIST_UPDATE" ||
         type === "STAGE_AUDIENCE_LIST_UPDATE" ||
         type === "RATE_LIMITED" ||
-        type === "ENTRANCE_SOUND_PLAY"
+        type === "ENTRANCE_SOUND_PLAY" ||
+        type === "VOICE_CHANNEL_EFFECT_SEND" ||
+        type.startsWith("GUILD_SOUNDBOARD_")
     )
 }
 

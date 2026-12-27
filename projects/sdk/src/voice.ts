@@ -39,7 +39,7 @@ export interface VoiceDisconnectAllOptions {
 /**
  * Input for joining a community voice channel or private call through client.voice.join or client.voice.joinAndWait.
  * Sends an opcode 4 Voice State Update on the community's owning shard, or shard 0 when guildId is null, without
- * opening a media or audio transport connection while Fluxer's own voice engine is not yet shipped
+ * opening a media or audio connection
  *
  * @category Client and lifecycle
  */
@@ -64,7 +64,9 @@ export interface VoiceJoinInput {
     readonly latitude?: number | string
     /** Optional client longitude in degrees (-180 through 180, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with latitude */
     readonly longitude?: number | string
-    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant when Fluxer allows it. Omitted on the wire unless supplied */
+    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant. Fluxer takes no bot into
+     * peer-to-peer voice, so this has no effect for a bot. Omitted on the wire unless supplied
+     */
     readonly p2p?: boolean
 }
 
@@ -72,8 +74,7 @@ export interface VoiceJoinInput {
  * Input for updating, moving or disconnecting the bot's voice state in a community or private call through
  * client.voice.updateState. Pass channelId as null to disconnect, optionally naming connectionId to target one voice
  * connection rather than every voice connection the session holds in that community or on shard 0.
- * Sends opcode 4 signaling only and never opens a media or audio transport connection while Fluxer's own voice engine
- * is not yet shipped
+ * Sends opcode 4 signaling only and never opens a media or audio connection
  *
  * @category Client and lifecycle
  */
@@ -100,7 +101,9 @@ export interface VoiceStateUpdateInput {
     readonly latitude?: number | string
     /** Optional client longitude in degrees (-180 through 180, as a finite number or numeric string of at most 32 characters) for automatic voice region selection. Must be paired with latitude */
     readonly longitude?: number | string
-    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant when Fluxer allows it. Omitted on the wire unless supplied */
+    /** Whether the client requests peer-to-peer media signaling instead of a server-relayed grant. Fluxer takes no bot into
+     * peer-to-peer voice, so this has no effect for a bot. Omitted on the wire unless supplied
+     */
     readonly p2p?: boolean
 }
 
@@ -269,7 +272,8 @@ export class VoiceError extends FluxerlyError {
                 hint:
                     reason === "input" && inputValidation?.path
                         ? `Correct ${inputValidation.path}. Nothing was sent to Fluxer`
-                        : hints[reason],
+                        : ((reason === "refused" && safeCode !== null ? refusalHints[safeCode] : undefined) ??
+                          hints[reason]),
                 cause: options.cause,
                 details: operationDetails({
                     operation,
@@ -310,8 +314,23 @@ const hints: Record<VoiceError["reason"], string> = {
     busy: "Wait for earlier gateway commands on this shard to complete before sending more",
     refused:
         "Check channel permissions, user limits and voice connection limits using gatewayErrorCode before retrying",
-    timeout: "Retry, or pass a larger timeoutMs",
+    timeout:
+        "Check the channel ID, because Fluxer does not answer a join to an unknown or non-voice channel. Otherwise retry, or pass a larger timeoutMs",
     connectionLost: "Wait for the target shard to return to Connected before joining voice again",
+}
+
+/** Next steps for refusals that permissions and limits do not explain. A bot gets VOICE_E2EE_REQUIRED only for Fluxer's
+ * new voice system, because Fluxer exempts bots from the encryption requirement that shares the code
+ * (fluxer_gateway/src/fluxer_gateway/voice/e2ee.gleam:38 and core/error.gleam:185-189 at 6aa78b49)
+ */
+const refusalHints: Readonly<Partial<Record<string, string>>> = {
+    VOICE_E2EE_REQUIRED:
+        "This channel runs on Fluxer's new voice system, which bots cannot join yet, so retrying does not help. Use a channel whose participants are on the older voice system, or another community",
+    VOICE_P2P_CONSENT_REQUIRED:
+        "Everyone in this channel uses peer-to-peer voice, which bots cannot join. Try again once the channel is empty",
+    VOICE_TOKEN_FAILED:
+        "Fluxer could not prepare the voice connection. Retry later. On an instance with Fluxer's new voice system, the raw event VOICE_API_AVAILABLE says when joining works again",
+    VOICE_NOT_CONFIGURED: "This instance has no voice server that bots can use. Ask its administrator",
 }
 
 /**

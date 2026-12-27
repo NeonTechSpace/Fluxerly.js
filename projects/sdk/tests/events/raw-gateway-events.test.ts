@@ -1,6 +1,6 @@
 import { Effect, Exit, Scope } from "effect"
 import { expect, onTestFinished, test, vi } from "vitest"
-import type { EventMap, EventName, GatewayErrorData } from "../../src/index.js"
+import { orThrow, type EventMap, type EventName, type GatewayErrorData } from "../../src/index.js"
 import { createTestClient as createDefaultTestClient, type TestClient as DefaultTestClient } from "../../src/testing.js"
 import {
     createTestClient as createNativeTestClient,
@@ -18,7 +18,13 @@ interface Driver {
     emit(type: string, payload: unknown): Promise<void>
     emitGatewayError(data: GatewayErrorData, shardId?: number): Promise<void>
     collect<K extends EventName>(event: K): Promise<EventMap[K][]>
+    /** Send voice.join */
+    join(channelId: string): Promise<void>
+    /** Run voice.joinAndWait and return its error, if any */
+    joinAndWait(channelId: string): Promise<unknown>
 }
+
+const guildId = "10"
 
 async function open(mode: Mode): Promise<Driver> {
     const options = { logging: { level: "debug" as const } }
@@ -36,6 +42,12 @@ async function open(mode: Mode): Promise<Driver> {
                 test.client.on(event, (value) => void received.push(value))
                 return received
             },
+            join: async (channelId) => orThrow(await test.client.voice.join({ guildId, channelId })),
+            joinAndWait: async (channelId) =>
+                (await test.client.voice.joinAndWait({ guildId, channelId })).match(
+                    () => undefined,
+                    (error) => error,
+                ),
         }
     }
     const scope = Scope.makeUnsafe()
@@ -56,6 +68,13 @@ async function open(mode: Mode): Promise<Driver> {
             )
             return received
         },
+        join: (channelId) => Effect.runPromise(test.client.voice.join({ guildId, channelId })),
+        joinAndWait: (channelId) =>
+            Effect.runPromise(
+                test.client.voice
+                    .joinAndWait({ guildId, channelId })
+                    .pipe(Effect.match({ onSuccess: () => undefined, onFailure: (error): unknown => error })),
+            ),
     }
 }
 
@@ -149,5 +168,23 @@ describeBothApis("raw gateway events", (mode) => {
             fields: { code: null },
         })
         expect(raw.map(({ t }) => t)).toEqual(["READY"])
+    })
+
+    test("warns about the refusal of voice.join, which no caller receives, also after joinAndWait reported its own", async () => {
+        const driver = await open(mode)
+        await driver.ready()
+        const levels = () =>
+            driver.test
+                .logs()
+                .filter((record) => record.code === "gateway.gatewayError")
+                .map((record) => record.level)
+        const waiting = driver.joinAndWait("20")
+        await vi.waitFor(() => expect(driver.test.commands().filter((command) => command.op === 4)).toHaveLength(1))
+        await driver.emitGatewayError(refusal)
+        expect(await waiting).toMatchObject({ reason: "refused", gatewayErrorCode: refusal.code })
+        expect(levels()).toEqual(["debug"])
+        await driver.join("21")
+        await driver.emitGatewayError(refusal)
+        expect(levels()).toEqual(["debug", "warn"])
     })
 })

@@ -1,6 +1,6 @@
 /**
- * Optional voice-state cache: Keyed by `${guildId ?? "dm"}:${connectionId}` so up to 100 simultaneous voice
- * connections per user per community or private call remain distinct without overwriting each other.
+ * Optional voice-state cache: Keyed by `${guildId ?? "dm"}:${connectionId}` so a user's simultaneous voice connections,
+ * of which a channel allows 5 by default and 100 at most, remain distinct without overwriting each other.
  * Invariant: Connection IDs are 1..32 well-formed Unicode code points rather than decimal snowflakes. Disconnected
  * voice states (channelId === null) remove the corresponding connection entry rather than keeping tombstones. Every
  * applied store, removal and whole-cache clear is recorded to the client's change hub when active.

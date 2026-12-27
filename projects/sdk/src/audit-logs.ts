@@ -99,6 +99,12 @@ export const AuditLogActions: Readonly<{
     readonly ThreadUpdate: 111
     /** A thread was deleted */
     readonly ThreadDelete: 112
+    /** A soundboard sound was added to the community */
+    readonly SoundboardSoundCreate: 130
+    /** A community soundboard sound was changed */
+    readonly SoundboardSoundUpdate: 131
+    /** A community soundboard sound was deleted */
+    readonly SoundboardSoundDelete: 132
 }> = Object.freeze({
     GuildUpdate: 1,
     ChannelCreate: 10,
@@ -141,6 +147,9 @@ export const AuditLogActions: Readonly<{
     ThreadCreate: 110,
     ThreadUpdate: 111,
     ThreadDelete: 112,
+    SoundboardSoundCreate: 130,
+    SoundboardSoundUpdate: 131,
+    SoundboardSoundDelete: 132,
 } as const)
 
 /**

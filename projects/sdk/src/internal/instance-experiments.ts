@@ -84,6 +84,8 @@ function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     // Fluxer's experiments guide omits this field. ExperimentController still sends it with enabled set to true
     const tokenSendWarning = decodeToggle(value.token_send_warning)
     if (value.token_send_warning !== undefined && !tokenSendWarning) return undefined
+    const fluxerVoice = decodeToggle(value.fluxer_voice)
+    if (value.fluxer_voice !== undefined && !fluxerVoice) return undefined
     const favorites = decodeFeature(value.favorites)
     if (value.favorites !== undefined && !favorites) return undefined
     const polls = decodeFeature(value.polls)
@@ -97,6 +99,7 @@ function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
         ...(voiceP2p === undefined ? {} : { voiceP2p }),
         ...(guildVisits ? { guildVisits } : {}),
         ...(tokenSendWarning ? { tokenSendWarning } : {}),
+        ...(fluxerVoice ? { fluxerVoice } : {}),
         ...(favorites ? { favorites } : {}),
         ...(polls ? { polls } : {}),
         ...(selfAssignableRoles ? { selfAssignableRoles } : {}),

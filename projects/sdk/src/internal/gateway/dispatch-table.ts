@@ -16,6 +16,7 @@ import {
     validateGatewayMessage,
 } from "../message.js"
 import { identifier, record } from "../decode/primitives.js"
+import { guildShardId } from "../sharding.js"
 import { decodeUser, decodeDirectMessage } from "../users.js"
 import { decodeReaction, reactionEvents } from "../reactions.js"
 import { decodePinsUpdate } from "../pins.js"
@@ -49,6 +50,12 @@ import {
     decodeThreadMemberUpdate,
 } from "../thread-events.js"
 import { decodeExpressionUpdate } from "../expressions.js"
+import {
+    decodeGuildSound,
+    decodeGuildSoundDelete,
+    decodeGuildSoundsUpdate,
+    decodeVoiceChannelEffect,
+} from "../soundboard.js"
 import { decodeInviteDelete, decodeInviteMetadata } from "../invites.js"
 import { decodeAuditLogEntry } from "../audit-logs.js"
 import { decodePresenceUpdate, type PresenceGatewayOwner } from "../presence.js"
@@ -94,6 +101,8 @@ export interface DispatchContext {
     readonly inviteBase: string
     /** Local shard ID that received the dispatch, defaulting to 0 when omitted in unit tests */
     readonly shardId?: number | undefined
+    /** Total shards of the session's plan, defaulting to 1 as for a session without a shard pair */
+    readonly totalShards?: number | undefined
 }
 
 /** Where decoded dispatches go. Every sink is optional except subscriber delivery */
@@ -269,6 +278,25 @@ function decodeChannelDispatch(body: unknown, type: string): ChannelDispatch | u
     return value ? { kind: "guild", event, value } : undefined
 }
 
+/**
+ * Decode a dispatch that Fluxer sends to the bot's account rather than through its community, and deliver it once.
+ * ENTRANCE_SOUND_PLAY (fluxer_api/src/api/user/entrance_sound/EntranceSoundPlayService.ts:56-60 at 6aa78b49) and
+ * VOICE_CHANNEL_EFFECT_SEND (fluxer_api/src/api/voice/soundboard/SoundboardSendService.ts:199-208) reach every session of
+ * the account, and the shard filter keeps a dispatch with a guild_id on every shard
+ * (fluxer_gateway/src/fluxer_gateway/session/dispatch.gleam:160-189). Fluxer's documentation describes that filter only
+ * for dispatches without a community (fluxer_docs/src/content/docs/gateway/event-filtering.md:123-125), so nothing there
+ * announces the copies. Only the shard that owns the community delivers its copy, and a private call, whose guild_id is
+ * null, reaches shard 0 alone. Raw subscribers still see every copy
+ */
+function accountWide<V extends { readonly guildId: string | null }>(decode: (body: unknown) => V | undefined) {
+    return (body: unknown, { shardId = 0, totalShards = 1 }: DispatchContext): V | undefined | typeof ignored => {
+        const value = decode(body)
+        if (value === undefined) return undefined
+        const owner = value.guildId === null ? 0 : guildShardId(value.guildId, totalShards)
+        return owner === shardId ? value : ignored
+    }
+}
+
 const entries: Record<string, DispatchEntry<unknown>> = {
     // Correlated request replies are validated by their owners, which match them to pending requests
     GUILD_MEMBERS_CHUNK: entry({
@@ -429,9 +457,9 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         decode: decodeCallDelete,
         project: (call, sinks) => sinks.emit("callDelete", call),
     }),
-    ENTRANCE_SOUND_PLAY: entry({
+    ENTRANCE_SOUND_PLAY: entry<EventMap["entranceSoundPlay"]>({
         event: "entranceSoundPlay",
-        decode: decodeEntranceSoundPlay,
+        decode: accountWide(decodeEntranceSoundPlay),
         project: (sound, sinks) => sinks.emit("entranceSoundPlay", sound),
     }),
     PRESENCE_UPDATE: entry({
@@ -450,6 +478,32 @@ const entries: Record<string, DispatchEntry<unknown>> = {
         rawCache: guildCache,
         decode: (body) => decodeExpressionUpdate("stickers", body),
         project: (update, sinks) => sinks.emit("guildStickersUpdate", update),
+    }),
+    // Sounds are notices only and never write a cache
+    GUILD_SOUNDBOARD_SOUND_CREATE: entry({
+        event: "guildSoundboardSoundCreate",
+        decode: (body) => decodeGuildSound(body),
+        project: (sound, sinks) => sinks.emit("guildSoundboardSoundCreate", sound),
+    }),
+    GUILD_SOUNDBOARD_SOUND_UPDATE: entry({
+        event: "guildSoundboardSoundUpdate",
+        decode: (body) => decodeGuildSound(body),
+        project: (sound, sinks) => sinks.emit("guildSoundboardSoundUpdate", sound),
+    }),
+    GUILD_SOUNDBOARD_SOUND_DELETE: entry({
+        event: "guildSoundboardSoundDelete",
+        decode: decodeGuildSoundDelete,
+        project: (sound, sinks) => sinks.emit("guildSoundboardSoundDelete", sound),
+    }),
+    GUILD_SOUNDBOARD_SOUNDS_UPDATE: entry({
+        event: "guildSoundboardSoundsUpdate",
+        decode: decodeGuildSoundsUpdate,
+        project: (update, sinks) => sinks.emit("guildSoundboardSoundsUpdate", update),
+    }),
+    VOICE_CHANNEL_EFFECT_SEND: entry<EventMap["voiceChannelEffectSend"]>({
+        event: "voiceChannelEffectSend",
+        decode: accountWide(decodeVoiceChannelEffect),
+        project: (effect, sinks) => sinks.emit("voiceChannelEffectSend", effect),
     }),
     CHANNEL_RECIPIENT_ADD: entry({
         event: "directMessageRecipientAdd",

@@ -315,9 +315,10 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
          * Must be an integer from 1 through 2,147,483,647.
          * When this client owns several shards, the SDK spaces their new-session Identify commands by one second and adds
          * one second to this deadline for each shard after the first, so the spacing alone never causes a timeout.
+         * A shard waits for its turn before it opens a connection, and the wait is not a startup attempt.
          * The spacing does not coordinate quotas across processes or an IP address. An identify coordinator replaces it, and
-         * the coordinator's waits count against this deadline. Automatic sharding counts the bot's communities under a separate
-         * deadline of the same length before the shards start.
+         * the coordinator's waits count against this deadline. Automatic sharding reads the shard count Fluxer recommends
+         * under a separate deadline of the same length before the shards start.
          * Expiry stops startup work, while completion still waits for the SDK's owned-resource cleanup.
          * When this option is left out, the deadline is 30,000 ms, and the first Identify the shards send extends it once
          * by the 25 seconds Fluxer may take to start a session while its Identify queue is busy, such as during a
@@ -350,23 +351,23 @@ export interface ClientOptions<F extends MessageFields | undefined = undefined> 
      * A total of one uses the single-connection Identify format, without a shard tuple
      *
      * The value "auto", or totalShards "auto", sizes the plan once, at the first connect, and assigns every shard to this
-     * client. The SDK counts the bot's communities by paging GET /users/@me/guilds within startupTimeoutMs and uses one
-     * shard per 2,000 communities, from 1 through 16,384 shards. It never uses the shard count from GET /gateway/bot, which
-     * divides by Fluxer's hard ceiling of 2,500 communities per shard. Fluxer rejects a new session with close code 4011
-     * (sharding required) when one shard holds more than 2,500 communities (max_guilds_per_shard in
-     * fluxer_gateway/src/fluxer_gateway/session/seed.gleam). Community IDs do not split evenly across shards, so the lower
-     * target keeps every shard below that ceiling and leaves room to grow.
-     * Until that count completes, client.shards and diagnostics().shards are empty and community routing treats every community
-     * as unowned. A failed count fails startup like a connection failure: A rejected token with AuthenticationError, an
+     * client. The SDK uses the shard count Fluxer recommends for the bot, from 1 through 16,384, which it reads from
+     * GET /gateway/bot within startupTimeoutMs and which gateway.fetchBot and the fluxerly verify command show too. Fluxer
+     * recommends one shard per 1,000 communities and rejects a new session with close code 4011 (sharding required) when one
+     * shard holds more than 2,500 (max_guilds_per_shard in fluxer_gateway/src/fluxer_gateway/session/seed.gleam). Community
+     * IDs do not split evenly across shards, so the lower number keeps every shard below that ceiling and leaves room to
+     * grow. An older self-hosted server recommends one shard per 2,500 communities instead.
+     * Until that read completes, client.shards and diagnostics().shards are empty and community routing treats every community
+     * as unowned. A failed read fails startup like a connection failure: A rejected token with AuthenticationError, an
      * exhausted rate limit with RateLimitError, the deadline with ConnectionTimeoutError and other failures with
-     * ConnectionError whose phase is discovery, including a community list page that does not move past the previous one
+     * ConnectionError whose phase is discovery
      *
-     * When the bot grows and Fluxer closes a shard with 4011 while the client runs, the SDK counts the communities again and
-     * moves every shard to a larger plan in the same process: The plan for the new count, or one shard more when the count
-     * still fits the old total. Every shard then starts a new session under the new total, so events sent during the
+     * When the bot grows and Fluxer closes a shard with 4011 while the client runs, the SDK reads the recommended shard count
+     * again and moves every shard to a larger plan in the same process: The recommended count or 2.5 times the old total,
+     * rounded up, whichever is larger. Every shard then starts a new session under the new total, so events sent during the
      * switch are missed and community-scoped caches refill from the new sessions. The SDK logs lifecycle.resharded at Warn
-     * with the old and new totals and keeps running. A failed count during a move ends the client with the same errors as a
-     * failed count at startup.
+     * with the old and new totals and keeps running. A failed read during a move ends the client with the same errors as a
+     * failed read at startup.
      * After 3 such moves within an hour, or at 16,384 shards, a further 4011 ends the client with a
      * ConnectionError as an explicit total does. Automatic sizing suits one process that owns every shard. Processes
      * that split shards need an explicit total
@@ -443,6 +444,15 @@ export interface GatewayOptions {
          * value 2. Defaults to false
          */
         readonly debounceMessageReactions?: boolean
+        /**
+         * Ask Fluxer for every stage voice state, the audience included, through voiceStateUpdate and
+         * voiceStateSnapshot in communities of any size. Fluxer then no longer sends stageCountsUpdate,
+         * stageAudienceListUpdate, stageVoiceStatesSync, voiceJoinQueued or guildCreate's stageCounts, so count speakers
+         * and listeners from the voice states. A queued stage join waits at Fluxer for up to 60 seconds instead of
+         * having to be sent again, so pass voice.joinAndWait a longer timeoutMs than its default of 15 seconds. Fluxer honors the flag only while the instance has its new voice system on, which
+         * shardReady reports as stageVoiceStates. This is Fluxer's STAGE_VOICE_STATES flag, value 64. Defaults to false
+         */
+        readonly stageVoiceStates?: boolean
     }
     /**
      * Initial presence: The status each new session's Identify carries, and the first presence intent, as if
@@ -462,8 +472,8 @@ export interface GatewayOptions {
     /**
      * Advertise end-to-end voice encryption capability in Identify d.properties (e2ee_capable), which lets Fluxer
      * include VoiceServerUpdate.e2eeKey on grants for encrypted channels.
-     * The SDK handles voice signaling only and does not open a media or audio transport connection while Fluxer's own
-     * voice engine is not yet shipped. Omitted on the wire unless supplied
+     * It has no effect on Fluxer's new voice system, which bots cannot join yet.
+     * The SDK handles voice signaling only and opens no media or audio connection. Omitted on the wire unless supplied
      */
     readonly e2eeCapable?: boolean
     /** Advertise a mobile client in Identify d.properties (mobile). Omitted on the wire unless supplied */
@@ -498,7 +508,8 @@ export interface ConnectionRecoveryOptions {
      * left out, an attempt gets 30,000 ms, and sending Identify extends it by the 25 seconds Fluxer may take to start a
      * session while its Identify queue is busy, so an Identify attempt may take up to 55 seconds. Discovery, the
      * handshake and a Resume never get that extension. A set value is one fixed deadline that Identify does not extend,
-     * so a short value gives up on a queued Identify sooner
+     * so a short value gives up on a queued Identify sooner. The time a shard waits for its turn to start a new session,
+     * or for an identify coordinator's permit, does not count
      * @defaultValue 30000
      */
     readonly attemptTimeoutMs?: number

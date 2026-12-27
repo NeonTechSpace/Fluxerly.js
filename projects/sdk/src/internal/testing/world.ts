@@ -31,6 +31,7 @@ import {
     type WireUser,
     type WireWebhook,
 } from "./fixtures.js"
+import { gatewayBotAnswer } from "./discovery.js"
 import type {
     TestPersona,
     TestPersonaName,
@@ -1282,6 +1283,7 @@ function installReadAndDmRoutes(ctx: RouteContext): void {
         })
         return answer(request, 200, all)
     })
+    add("GET /gateway/bot", (request) => answer(request, 200, gatewayBotAnswer(state.guildStates.size)))
     add("GET /oauth2/applications/@me", (request) => answer(request, 200, state.application))
     add("POST /channels/:channelId/typing", (request) => {
         const loc = ctx.enter(request.path.split("/")[2])

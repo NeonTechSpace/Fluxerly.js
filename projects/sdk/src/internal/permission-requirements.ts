@@ -222,6 +222,15 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "stickers.createMany": requires("guild", ["CreateExpressions"]),
         // guild/services/content/StickerService.ts:178
         "stickers.clone": requires("guild", ["CreateExpressions"]),
+        // guild/services/content/SoundboardService.ts:129 at 6aa78b49. Editing and deleting follow the rule of emoji above,
+        // through ContentHelpers.checkModifyExpressionPermission
+        "soundboard.create": requires("guild", ["CreateExpressions"]),
+        // voice/soundboard/SoundboardSendService.ts:106-131 and :133-154 at 6aa78b49
+        "soundboard.play": requires(
+            "channel",
+            ["Speak", "UseSoundboard"],
+            `A sound of another community also needs ${label("UseExternalSounds")} and the bot's membership there. Fluxer answers the same while the bot is muted, suppressed or deafened, its own selfDeaf included`,
+        ),
         // guild/services/data/GuildOperationsService.ts:462
         "guilds.edit": requires("guild", ["ManageGuild"]),
         // guild/services/role/GuildSelfAssignableRoleService.ts:124-129, 175-230 at 9f5fcfc3
@@ -289,7 +298,7 @@ export const permissionRequirements: Readonly<Partial<Record<Operation, Permissi
         "members.move": requires(
             "guild",
             ["MoveMembers"],
-            `${memberHierarchy}. The bot and the member also need ${label("Connect")} in the destination channel`,
+            `${memberHierarchy}. The bot also needs ${label("ViewChannel")} and ${label("Connect")} in the destination channel, while the member needs neither`,
         ),
         // guild/services/member/GuildMemberOperationsService.ts:880-896
         "members.disconnect": requires("guild", ["MoveMembers"], memberHierarchy),

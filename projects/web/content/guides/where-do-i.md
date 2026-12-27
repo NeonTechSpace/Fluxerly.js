@@ -65,6 +65,7 @@ description: Find the guide or API for a common bot task
 - [Give a role an icon](/docs/guilds-and-permissions/#give-a-role-an-icon)
 - [Kick, ban, time out or edit a member](/docs/guilds-and-permissions/#moderate-members)
 - [Manage stage channels and voice signaling](/docs/guilds-and-permissions/#manage-stage-channels)
+- [Play soundboard sounds](/docs/guilds-and-permissions/#play-soundboard-sounds)
 - [Look up a gift code](/docs/api/js-ts/invites-and-webhooks/#gifts-fetch), [check a username tag](/docs/api/js-ts/users-and-dms/#users-checktag) or [read instance experiments](/docs/api/js-ts/client-and-lifecycle/#instance-fetchexperiments)
 - [Look up member and role methods](/docs/api/js-ts/guilds-and-members/#members)
 

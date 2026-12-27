@@ -24,7 +24,7 @@ describe("assets max hash length and non-throwing tryAssets", () => {
         expect(Object.keys(core.tryAssets).toSorted()).toEqual(assetKeys)
         expect(Object.keys(defaultApi.tryAssets).toSorted()).toEqual(assetKeys)
         expect(Object.keys(native.tryAssets).toSorted()).toEqual(assetKeys)
-        expect(assetKeys).toHaveLength(18)
+        expect(assetKeys).toHaveLength(19)
 
         const user = { id: userId, avatar: "avatar_hash" }
         const profile = { user: { id: userId }, profile: { banner: "banner_hash" } }
@@ -56,6 +56,13 @@ describe("assets max hash length and non-throwing tryAssets", () => {
             runDefault: () => defaultApi.Result<string | null | undefined, core.AssetUrlError>
             runNative: () => Effect.Effect<string | null | undefined, core.AssetUrlError>
         }>[] = [
+            {
+                name: "soundboardSound",
+                expected: core.assets.soundboardSound(emoji),
+                runCore: () => core.tryAssets.soundboardSound(emoji),
+                runDefault: () => defaultApi.tryAssets.soundboardSound(emoji),
+                runNative: () => native.tryAssets.soundboardSound(emoji),
+            },
             {
                 name: "userBanner",
                 expected: core.assets.userBanner(profile),
@@ -184,7 +191,7 @@ describe("assets max hash length and non-throwing tryAssets", () => {
             },
         ]
 
-        expect(cases).toHaveLength(18)
+        expect(cases).toHaveLength(19)
         for (const item of cases) {
             expect(item.runCore(), `core.${item.name}`).toEqual({ ok: true, value: item.expected })
             const def = item.runDefault()

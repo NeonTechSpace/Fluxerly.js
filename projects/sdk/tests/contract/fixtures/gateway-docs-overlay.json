@@ -1,22 +1,121 @@
 {
-    "CALL_UPDATE": { "like": "CALL_CREATE", "without": ["recipients", "created_at"] },
-    "CHANNEL_CREATE": { "fields": [] },
-    "CHANNEL_DELETE": { "fields": [] },
-    "CHANNEL_UPDATE": { "fields": [] },
-    "GUILD_AUDIT_LOG_ENTRY_CREATE": {
-        "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }]
+    "CALL_UPDATE": {
+        "like": "CALL_CREATE",
+        "without": ["recipients", "created_at"]
     },
-    "GUILD_CREATE": { "object": "guild-ready-object" },
-    "GUILD_MEMBER_ADD": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
-    "GUILD_MEMBER_UPDATE": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
-    "GUILD_SYNC": { "object": "guild-ready-object" },
-    "GUILD_UPDATE": { "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }] },
-    "INVITE_CREATE": { "fields": [] },
-    "MESSAGE_POLL_VOTE_REMOVE": { "like": "MESSAGE_POLL_VOTE_ADD" },
-    "MESSAGE_POLL_VOTE_REMOVE_MANY": { "like": "MESSAGE_POLL_VOTE_ADD_MANY" },
+    "CHANNEL_CREATE": {
+        "fields": []
+    },
+    "CHANNEL_DELETE": {
+        "fields": []
+    },
+    "CHANNEL_UPDATE": {
+        "fields": []
+    },
+    "GUILD_AUDIT_LOG_ENTRY_CREATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "GUILD_CREATE": {
+        "object": "guild-ready-object"
+    },
+    "GUILD_MEMBER_ADD": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "GUILD_MEMBER_UPDATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "GUILD_SOUNDBOARD_SOUND_CREATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            },
+            {
+                "name": "user_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "GUILD_SOUNDBOARD_SOUND_UPDATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            },
+            {
+                "name": "user_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "GUILD_SYNC": {
+        "object": "guild-ready-object"
+    },
+    "GUILD_UPDATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "INVITE_CREATE": {
+        "fields": []
+    },
+    "MESSAGE_POLL_VOTE_REMOVE": {
+        "like": "MESSAGE_POLL_VOTE_ADD"
+    },
+    "MESSAGE_POLL_VOTE_REMOVE_MANY": {
+        "like": "MESSAGE_POLL_VOTE_ADD_MANY"
+    },
     "MESSAGE_UPDATE": {
         "fields": [
-            { "name": "guild_id", "optional": true, "shape": { "kind": "snowflake" } },
+            {
+                "name": "guild_id",
+                "optional": true,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            },
             {
                 "name": "member",
                 "optional": true,
@@ -28,16 +127,29 @@
             }
         ]
     },
-    "PRESENCE_UPDATE": { "object": "presence-object" },
+    "PRESENCE_UPDATE": {
+        "object": "presence-object"
+    },
     "STAGE_COUNTS_UPDATE": {
         "object": "stage-count-object",
-        "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }]
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
     },
-    "STAGE_INSTANCE_CREATE": { "fields": [] },
-    "STAGE_INSTANCE_DELETE": { "fields": [] },
-    "STAGE_INSTANCE_UPDATE": { "fields": [] },
-    "THREAD_MEMBER_UPDATE": {
-        "fields": [{ "name": "guild_id", "optional": false, "shape": { "kind": "snowflake" } }]
+    "STAGE_INSTANCE_CREATE": {
+        "fields": []
+    },
+    "STAGE_INSTANCE_DELETE": {
+        "fields": []
+    },
+    "STAGE_INSTANCE_UPDATE": {
+        "fields": []
     },
     "THREAD_MEMBERS_UPDATE": {
         "within": {
@@ -51,11 +163,35 @@
                         "link": "/http-api/guild-members/#guild-member-object"
                     }
                 },
-                { "name": "presence", "optional": false, "shape": { "kind": "object", "nullable": true } }
+                {
+                    "name": "presence",
+                    "optional": false,
+                    "shape": {
+                        "kind": "object",
+                        "nullable": true
+                    }
+                }
             ]
         }
     },
-    "THREAD_UPDATE": { "fields": [] },
-    "USER_UPDATE": { "fields": [] },
-    "VOICE_STATE_UPDATE": { "object": "voice-state-object" }
+    "THREAD_MEMBER_UPDATE": {
+        "fields": [
+            {
+                "name": "guild_id",
+                "optional": false,
+                "shape": {
+                    "kind": "snowflake"
+                }
+            }
+        ]
+    },
+    "THREAD_UPDATE": {
+        "fields": []
+    },
+    "USER_UPDATE": {
+        "fields": []
+    },
+    "VOICE_STATE_UPDATE": {
+        "object": "voice-state-object"
+    }
 }

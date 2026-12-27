@@ -179,6 +179,10 @@
         "category": "unhandled user-account event",
         "reason": "Live session list of the signed-in user's account"
     },
+    "SOUNDBOARD_SOUNDS": {
+        "category": "answers a request sent as a raw command",
+        "reason": "Answers opcode 31, which closes the connection while the instance has its soundboard off, so client.soundboard.fetchAll reads the same list over REST"
+    },
     "STAGE_AUDIENCE_LIST_UPDATE ops[].op": {
         "category": "always empty, null or false here",
         "reason": "Documented always SYNC, and other strings are rejected"
@@ -190,6 +194,22 @@
     "STAGE_VOICE_STATES_SYNC voice_states[].guild_id": {
         "category": "paired with another field",
         "reason": "The sync decoder requires every voice state to belong to the synced guild, so a replacement alone is rejected"
+    },
+    "STREAM_CREATE": {
+        "category": "unhandled voice event",
+        "reason": "Screen shares on Fluxer's new voice system go only to connections in it, and a bot never has one (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
+    },
+    "STREAM_DELETE": {
+        "category": "unhandled voice event",
+        "reason": "A bot gets it only as the refusal of an opcode 18 to 22 it sent itself through gateway.send"
+    },
+    "STREAM_SERVER_UPDATE": {
+        "category": "unhandled voice event",
+        "reason": "Screen shares on Fluxer's new voice system go only to connections in it, and a bot never has one (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
+    },
+    "STREAM_UPDATE": {
+        "category": "unhandled voice event",
+        "reason": "Screen shares on Fluxer's new voice system go only to connections in it, and a bot never has one (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
     },
     "USER_CONNECTIONS_UPDATE": {
         "category": "unhandled user-account event",
@@ -210,6 +230,18 @@
     "USER_SETTINGS_UPDATE": {
         "category": "unhandled user-account event",
         "reason": "Account-wide settings of the signed-in user's account"
+    },
+    "VOICE_SERVER_UPDATE fluxer_voice": {
+        "category": "never sent to a bot",
+        "reason": "Sent only on a grant for Fluxer's new voice system, which no bot gets (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
+    },
+    "VOICE_SERVER_UPDATE native_desktop": {
+        "category": "never sent to a bot",
+        "reason": "Sent only on a grant for Fluxer's new voice system, which no bot gets (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
+    },
+    "VOICE_SERVER_UPDATE region_id": {
+        "category": "never sent to a bot",
+        "reason": "Sent only on a grant for Fluxer's new voice system, which no bot gets (fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:65-67)"
     },
     "WEBAUTHN_CREDENTIALS_UPDATE": {
         "category": "unhandled user-account event",

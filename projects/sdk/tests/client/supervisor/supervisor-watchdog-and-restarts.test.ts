@@ -27,7 +27,8 @@ import { modes, type Mode } from "../../support/both-apis.js"
 import { hostTurnsUntil } from "../../support/client-clock.js"
 import { startInstance } from "../../support/instance.js"
 import { captureLogs } from "../../support/log-capture.js"
-import { sendJson, type RecordedRequest } from "../../support/rest-server.js"
+import { sendJson } from "../../support/rest-server.js"
+import { gatewayBotAnswer } from "../../../src/internal/testing/discovery.js"
 
 afterEach(() => {
     vi.useRealTimers()
@@ -672,24 +673,12 @@ test.each(modes)("%s rollingRestart cancels cleanly when a child reports 4011 re
         queueMicrotask(() => child.emit("message", { type: "hello" }))
         return child
     })
-    let countCalls = 0
+    let reads = 0
     const { instance } = await startInstance({
         routes: {
-            "GET /v1/users/@me/guilds": (request: RecordedRequest, response) => {
-                const limit = Number(request.query.get("limit"))
-                const after = Number(request.query.get("after") ?? 0)
-                if (after === 0) countCalls += 1
-                // First count: 2,500 guilds -> 2 shards (2 processes); second count after 4011: 4,500 -> 3 shards
-                const total = countCalls === 1 ? 2_500 : 4_500
-                const ids = Array.from(
-                    { length: Math.max(0, Math.min(limit, total - after)) },
-                    (_, index) => after + index + 1,
-                )
-                sendJson(
-                    response,
-                    ids.map((id) => ({ id: String(id), name: "fixture", owner_id: "90", features: [] })),
-                )
-            },
+            // Two shards at the start, and three after the 4011 closure, which moves the plan of two to five
+            "GET /v1/gateway/bot": (_request, response) =>
+                sendJson(response, { ...gatewayBotAnswer(0), shards: ++reads === 1 ? 2 : 3 }),
         },
     })
 
@@ -710,7 +699,7 @@ test.each(modes)("%s rollingRestart cancels cleanly when a child reports 4011 re
     children[1]!.emit("message", { type: "failed", generation: 1, reason: "sharding" })
     const error = await rolling
     expect(error).toMatchObject({ _tag: "SupervisorError", reason: "closed" })
-    await vi.waitFor(() => expect(workers.status().children).toHaveLength(3))
+    await vi.waitFor(() => expect(workers.status().children).toHaveLength(5))
     expect(logs.withCode("supervisor.resharded")).toHaveLength(1)
 })
 

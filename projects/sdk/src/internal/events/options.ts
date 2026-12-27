@@ -153,6 +153,8 @@ export interface SourceMeta {
     readonly logger: (() => ClientLogger | undefined) | undefined
     /** Whether overflow ends the source. Registrations report it separately */
     readonly managed: boolean
+    /** Whether an SDK workflow opened the source for itself, rather than the application */
+    readonly internal?: boolean
 }
 
 /** Names commonly guessed for a readiness event, compared in lowercase */

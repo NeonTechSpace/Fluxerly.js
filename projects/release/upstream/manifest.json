@@ -1,17 +1,17 @@
 {
     "repository": "fluxerapp/fluxer",
     "branch": "main",
-    "commit": "dceea4e28fec4e0d38b37080374666520ed8e85d",
+    "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
     "files": {
         "openapi": {
             "path": "fluxer_api/src/api/openapi/openapi.json",
-            "sha256": "a615ecf819ceb1ffec6859a1f46d7f94954b2cae0a8a5bcb6b008c014217e74b"
+            "sha256": "0348fe60874a1a1b4294599b8fde8a0bc105dd39a2698c8e5f573f851274a72c"
         }
     },
     "endpointDocs": [
         {
             "path": "fluxer_docs/astro.config.ts",
-            "sha256": "b8bdb8fffbfb20027f0c2e6f8fc711530fd5b6aab846e5ef975b22fb5132c154"
+            "sha256": "43616f683008961a7de84d5d06d26cb167b5b7b7e8efeaf1192ba7adbc8d827f"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/applications.mdx",
@@ -51,11 +51,11 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/errors.md",
-            "sha256": "7d2af8a41397993d4ffc97424dfc977b66be0d83003d0a7e34d3f830f6adebaf"
+            "sha256": "ab254b3b18d5e80d74b295d7a172dc7f264084ea5464c36cd3911287bb65af5a"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/experiments.mdx",
-            "sha256": "5b1dced58799fd7247a7aa6b63184453a4d84478a7166dd5ef82024f38811d92"
+            "sha256": "706051fa6046710847a6e3df15985187847de28811c233a99fdcc87c28d2a48d"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/expressions.mdx",
@@ -83,7 +83,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/guild-audit-logs.mdx",
-            "sha256": "aeec210a755de6a5e693b12f4749a686f8e63890d65f9d8eba4612d2b3983520"
+            "sha256": "320b4a317f62559118e913c8e974f64d196310e9198b426e81f110c9147563d4"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/guild-channels.mdx",
@@ -111,11 +111,11 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/guild-voice-states.mdx",
-            "sha256": "47518b211cbd66c14f8c7c2db76bde713adff6813fd3a726837d9ab6fd555131"
+            "sha256": "ff8dee5ad06ffa99db9776afe0ed5cacb3e409351a8f0f0217b79446b7abbabe"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/guilds.mdx",
-            "sha256": "b85f08f60cbf234949a9eed8d12862d5721d7348a96b30867a138a4f72c3ef5d"
+            "sha256": "4f02943868d9db7a652a80850bdaac2cc1a356067178484d24b0e05e5441b1a5"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/index.md",
@@ -123,7 +123,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/instance.mdx",
-            "sha256": "9cb772bb7437a6583c985a7c393e4195bc974498ed72568e690b073d6fb12afc"
+            "sha256": "942d9c4fcd19058e60733a04af7fc17c05046729d2f145195332661ba10b1e88"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/invites.mdx",
@@ -135,7 +135,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/messages.mdx",
-            "sha256": "e3278936e0cf993b26d27e375fa8020aa64d5266ba40af202ca80373bc0bd462"
+            "sha256": "204020c162694bf7812ba38c54723eec362f726301d1ea5e8201e5244365786c"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/oauth2.mdx",
@@ -143,7 +143,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/permissions.mdx",
-            "sha256": "09119283fd549564357abf6ac8592a8d340a6f2671bbcba77e5a324b8ec0d6df"
+            "sha256": "972e89e48406e07f809c2b7e79a7b1f6b9caa9e89c31ca397b1cbae3d4d0e9da"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/polls.mdx",
@@ -166,8 +166,12 @@
             "sha256": "5d263e6b8040464f0b5a5ea9134004a2072ee3cd53335fc182100eb204fe05fd"
         },
         {
+            "path": "fluxer_docs/src/content/docs/http-api/soundboard.mdx",
+            "sha256": "e4c278655bbcd6ca1f5faf8dcddb9be2e9538caf0d03b717b04d12d3b0ef9be7"
+        },
+        {
             "path": "fluxer_docs/src/content/docs/http-api/stage-instances.mdx",
-            "sha256": "a28ff91819490feeac9b97cfadc3dab538af9988912bf98169149062ff848ca2"
+            "sha256": "2d6b20de590554fce5874469c25881697857e167e9c3b7c68ce1c2c187d09ca7"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/streams.mdx",
@@ -227,7 +231,7 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/users/push-notifications.mdx",
-            "sha256": "38fca252c20604fa1b33f84f82f6a6b914a4417548e3db45a359d7d5053da67d"
+            "sha256": "01e57ee3f970925ecc23502467162bc3ddc6ab4b4a1cbb769edbc08811948f79"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/users/relationships.mdx",
@@ -239,7 +243,11 @@
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/users/settings.mdx",
-            "sha256": "7ddfb8ed2ef1be4e48b51af594a7b35be75f213f31b35fb0d0803d5a14dd493a"
+            "sha256": "b60c52d1f36672d8abc0dc454ad25c13d0a7d6d5003e83b9f8c199db20e6218c"
+        },
+        {
+            "path": "fluxer_docs/src/content/docs/http-api/voice-identity.mdx",
+            "sha256": "e4b65d75534595c10d8172fd20d254d51447f37e3fffb167172b3d0e2be7dacb"
         },
         {
             "path": "fluxer_docs/src/content/docs/http-api/webhooks.mdx",
@@ -248,11 +256,11 @@
     ],
     "gatewayDocs": {
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "17625dd12edbc38c6eb2e356d0f1da86c1a983e81a0b267dd5fc8d9754a79729"
+        "sha256": "bae1608273e269d948d148d474b5d93b7ab50f7d0f90cec1eb1c61f97660c9a4"
     },
     "rateLimits": {
         "path": "fluxer_api/src/api/rate_limit_configs",
-        "sha256": "a465915c5b2da1ea35cb5edeca90e151cc63e6d6b6b1e03ed8bad4442f524714"
+        "sha256": "569f7e73e479451bebb2ea77e8f20c63663216caededab53df3ab6355257b824"
     },
     "sourceFacts": [
         {
@@ -293,7 +301,7 @@
         },
         {
             "path": "fluxer_api/src/api/middleware/RequestBodyLimitMiddleware.ts",
-            "sha256": "80921705da34b1eaf637684e238a0b3ee986279e4c805c4f3c700d1bf3274191"
+            "sha256": "a92a5d8aa0ec01f611d2100809bad453916a740e00f571e9857804a7a2d36bf2"
         },
         {
             "path": "fluxer_api/src/api/webhook/WebhookService.ts",
@@ -311,41 +319,41 @@
         },
         {
             "path": "fluxer_gateway/src",
-            "sha256": "d79f7f2460e3f6e7156ad3d235bedb471bed978574b61924cb127384d7bc6900"
+            "sha256": "4db684c782305d0cf4a784dc6bbf663630e5286fb66ed1536241bff868737bfd"
         },
         {
             "path": "fluxer_common/js/fluxer-constants/src",
-            "sha256": "09dff303ee51cc40b9c11cfc39c95d7941748d2e15341faaafbcbee738188f9c"
+            "sha256": "08f565def828a7b4d5e3846afa1fe8292eaa3f1ab0c924cf5677b93426275931"
         },
         {
             "path": "fluxer_common/js/fluxer-errors/src",
-            "sha256": "a0e9a8f21a40f2d0ed88c0ba45ce780d4ed12b660f2e7f35a0754d185c6cc8af"
+            "sha256": "0abbb9635af946176875271ece34f455098d06d16228a4db2136378d3fd36da8"
         },
         {
             "path": "fluxer_common/js/fluxer-limits/src",
-            "sha256": "013c459c4be9a370652032fa6eb4543ba8a0133b70081cba3e3d65a4fd447e6c"
+            "sha256": "45d2db15f03a117e55e6c4c4f1730f8b1e8de6ea95f8bee12daf1fd964d5f443"
         },
         {
             "path": "fluxer_common/js/fluxer-schema/src",
-            "sha256": "9eba993b1b57d0e9ff675e1773a0ad535e7525ce1bc7e31865ee56781eef25db"
+            "sha256": "771c62d9c8bd7834270cc0aa6568421e1c621cc26697fc280547373fcacdc01d"
         }
     ],
     "voice": [
         {
             "path": "fluxer_docs/src/content/docs/voice",
-            "sha256": "956a93c72991810e7f87ffd261013134c16826d4e21522446eaae06e10dabe5a"
+            "sha256": "ba3ea13ee1f6df2fadbe1cf3202f1787f513d598316f8208781bb10d761fc8ac"
         },
         {
             "path": "fluxer_api/src/api/infrastructure/LiveKitService.ts",
-            "sha256": "ee7e2f23d7d4ffe59ea471e39cb2966ccc1f0343ab3c0961fb771f4dcd5017e4"
+            "sha256": "beb3539e5cafea0ed3eae9f0fe0af52fb42e748a112a3a9fb0da44a9df01f235"
         },
         {
             "path": "fluxer_common/js/fluxer-voice-engine-v2",
-            "sha256": "e960563a25f62485bdeafd807d6d6136c7027ae0a4def1014342fe2dcd8cdbc9"
+            "sha256": "503377efceebc9b2049494847daa9c2d1d85ac93e88a3519021d53fe599c2198"
         },
         {
             "path": "fluxer_app/pkgs/livekit-client",
-            "sha256": "0e23649626f444b7273165706ac33181777946863ef7c5bd4e6b6d907a954876"
+            "sha256": "e05d9b1330e0b7d7f9013d37e5f83cfde72de5ceec26ad17298a6c8a3e445c4e"
         }
     ],
     "folders": [
@@ -412,6 +420,7 @@
         "fluxer_static",
         "fluxer_unfurl",
         "fluxer_users",
+        "fluxer_voice",
         "packaging",
         "patches",
         "tools",

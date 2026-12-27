@@ -1,19 +1,22 @@
 /**
  * Engine-agnostic voice signaling workflows: Correlated voice.joinAndWait and cached voice-state / region readers.
  * Invariant: The joinVoiceAndWait workflow serializes concurrent joins per shard so uncorrelated GATEWAY_ERROR
- * refusals never cross-fail another join, tracks unresolved timed-out or interrupted post-send joins per shard until a
- * late grant, queued notice, refusal, disconnect or close clears them, records absorbed stale grants and queued notices
- * per shard so queued callers never accept a timed-out retry's late reply, defers an opcode 12 refusal that consumes a
- * stale join until a grant, VOICE_JOIN_QUEUED, another refusal or deadline resolves the active join, treats
- * VOICE_JOIN_QUEUED as resolving the queued opcode 4 and releases the shard permit immediately so retries or other
- * joins are not blocked, registers voiceServerUpdate, voiceJoinQueued, gatewayError and shard-state listeners before
- * sending opcode 4 and tears down every listener once no join or stale entry remains.
+ * refusals never cross-fail another join. The shard's VoiceLedger holds every join whose answer is still open: Those of
+ * this workflow, also after they timed out or were interrupted, and joins and channel moves sent by voice.join and
+ * voice.updateState. It tells a waiting call when Fluxer surely answered it. A refusal that stays unclear is reported at
+ * the deadline, or once Fluxer no longer answers the other joins. A grant owed to an ended call to the same channel is
+ * returned when no second one follows it. VOICE_JOIN_QUEUED answers the queued opcode 4 and releases the shard permit,
+ * and the same join is sent again under a new permit after the wait Fluxer asked for.
+ * Listeners are registered before sending opcode 4, by plain joins as well, and torn down once no join is open or the
+ * shard disconnects. They are internal to the EventBus, so they never hide a refusal that no caller receives from the log.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Random from "effect/Random"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import type { ConnectionState } from "#sdk/client"
@@ -30,12 +33,14 @@ import {
     type VoiceOperation,
     type VoiceServerUpdate,
 } from "#sdk/voice"
+import { nowMs } from "./clock.js"
 import { inputId, record } from "./decode/primitives.js"
 import {
     validateVoiceCacheConnectionId,
     validateVoiceJoin,
     validateVoiceJoinWaitOptions,
     validateVoiceScopeGuildId,
+    type GatewayVoiceStateUpdate,
 } from "./decode/voice.js"
 import { readCaller, suspendMarked } from "./defects.js"
 import { failures, holdsReason, keepConvertedFailures, mapFailureCause } from "./effect-failures.js"
@@ -44,6 +49,14 @@ import { isSubmitFailure, type SubmitFailure } from "./gateway/commands.js"
 import { Opcode } from "./protocol/gateway.js"
 import { guildShardId } from "./sharding.js"
 import type { VoiceStateCache } from "./voice-cache.js"
+import { openVoiceJoinMs, VoiceLedger, type VoiceJoin } from "./voice-ledger.js"
+
+type ShardSubmit = (
+    op: number,
+    d: unknown,
+    sent?: () => void,
+    logApplication?: boolean,
+) => Effect.Effect<void, SubmitFailure>
 
 /** Minimal client capabilities required to execute voice.joinAndWait */
 export interface VoiceJoinWaitHost {
@@ -54,14 +67,9 @@ export interface VoiceJoinWaitHost {
             number,
             {
                 readonly state: ConnectionState
-                readonly submit:
-                    | ((
-                          op: number,
-                          d: unknown,
-                          sent?: () => void,
-                          logApplication?: boolean,
-                      ) => Effect.Effect<void, SubmitFailure>)
-                    | undefined
+                readonly submit: ShardSubmit | undefined
+                /** Number of the gateway session, which a Resume keeps */
+                readonly sessionEpoch?: number | undefined
             }
         >
         readonly subscribeGateway: (
@@ -85,7 +93,7 @@ export interface VoiceJoinWaitHost {
         open(
             event: "gatewayError",
             options?: undefined,
-            behavior?: { readonly whenClosed?: "closed" | "fail" },
+            behavior?: { readonly whenClosed?: "closed" | "fail"; readonly internal?: boolean },
         ): Effect.Effect<EventSource<GatewayErrorEvent>, unknown>
     }
 }
@@ -102,7 +110,17 @@ export interface VoiceReadHost {
 const emptyVoiceStates: readonly VoiceState[] = Object.freeze([])
 const emptyGuildVoiceStates: readonly GuildVoiceState[] = Object.freeze([])
 const emptyRtcRegions: readonly RtcRegion[] = Object.freeze([])
-const maxStaleVoiceJoins = 64
+/** Most voice connections whose channel one shard remembers */
+const maxKnownConnections = 1_000
+/** How long a grant kept for an ended call to the same channel waits for the waiting call's own. Fluxer answers two open
+ * joins to one channel shortly after each other, or only once while it still holds the first, as for a stage join in line
+ * (enqueue in fluxer_gateway/src/fluxer_gateway/voice/stage/join.gleam at 6aa78b49)
+ */
+const keptGrantMs = 3_000
+/** Most random delay added to the wait of VOICE_JOIN_QUEUED, as Fluxer's gateway documentation asks. The place in line
+ * is kept for 30 seconds past that wait (ticket_grace_ms in voice/stage/join.gleam at 6aa78b49)
+ */
+const queuedJoinJitterMs = 250
 
 function subscribeTargetShard(
     state: VoiceJoinWaitHost["state"],
@@ -115,17 +133,15 @@ function subscribeTargetShard(
         : state.subscribeGateway(guildId ?? undefined, listener)
 }
 
-interface StaleVoiceJoin {
-    readonly guildId: string | null
-    readonly channelId: string
-    readonly absorbGrant: boolean
-}
-
 interface ShardVoiceState {
     readonly semaphore: Semaphore.Semaphore
-    readonly staleJoins: StaleVoiceJoin[]
-    readonly absorbedGrants: WeakSet<VoiceServerUpdate>
-    readonly absorbedQueued: WeakSet<VoiceJoinQueued>
+    readonly ledger: VoiceLedger
+    /** Channel of each voice connection granted on this shard, by connection ID */
+    readonly connections: Map<string, string>
+    /** Joins of voice.join and voice.updateState being sent right now, whose answers need a listener */
+    sending: number
+    /** The gateway session the joins were sent in */
+    session?: number | undefined
     unsubscribeWatcher?: (() => void) | undefined
 }
 
@@ -141,9 +157,9 @@ function shardVoiceState(state: VoiceJoinWaitHost["state"], shardId: number): Sh
     if (!shardVoice) {
         shardVoice = {
             semaphore: Semaphore.makeUnsafe(1),
-            staleJoins: [],
-            absorbedGrants: new WeakSet(),
-            absorbedQueued: new WeakSet(),
+            ledger: new VoiceLedger(),
+            connections: new Map(),
+            sending: 0,
         }
         byShard.set(shardId, shardVoice)
     }
@@ -157,79 +173,111 @@ function detachPassiveWatcher(shardVoice: ShardVoiceState): void {
     unsubscribe()
 }
 
-function recordStaleJoin(
-    shardVoice: ShardVoiceState,
-    guildId: string | null,
-    channelId: string,
-    absorbGrant = true,
-): void {
-    while (shardVoice.staleJoins.length >= maxStaleVoiceJoins) shardVoice.staleJoins.shift()
-    shardVoice.staleJoins.push({ guildId, channelId, absorbGrant })
+const idle = (shardVoice: ShardVoiceState): boolean => shardVoice.ledger.empty && shardVoice.sending === 0
+
+/** Detach the passive watcher once no answer is due on the shard */
+function detachWhenIdle(shardVoice: ShardVoiceState): void {
+    if (idle(shardVoice)) detachPassiveWatcher(shardVoice)
 }
 
-function takeMatchingStaleJoin(
-    shardVoice: ShardVoiceState,
-    guildId: string | null,
-    channelId: string,
-): StaleVoiceJoin | undefined {
-    const index = shardVoice.staleJoins.findIndex((entry) => entry.guildId === guildId && entry.channelId === channelId)
-    if (index === -1) return undefined
-    return shardVoice.staleJoins.splice(index, 1)[0]
+/**
+ * Forget the joins of an earlier gateway session, whose answers can no longer arrive. A resumed session still sends them
+ * (send_error in fluxer_gateway/src/fluxer_gateway/session/state.gleam at 6aa78b49)
+ */
+function enterSession(shardVoice: ShardVoiceState, session: number | undefined): void {
+    if (shardVoice.session === session) return
+    shardVoice.session = session
+    shardVoice.ledger.clear()
 }
 
-function absorbStaleGrant(shardVoice: ShardVoiceState, grant: VoiceServerUpdate): boolean {
-    if (shardVoice.absorbedGrants.has(grant)) return true
-    const entry = takeMatchingStaleJoin(shardVoice, grant.guildId, grant.channelId)
-    if (entry !== undefined) {
-        if (shardVoice.staleJoins.length === 0) detachPassiveWatcher(shardVoice)
-        if (!entry.absorbGrant) return false
-        shardVoice.absorbedGrants.add(grant)
-        return true
-    }
-    return false
+function rememberConnection(shardVoice: ShardVoiceState, grant: VoiceServerUpdate): void {
+    shardVoice.connections.delete(grant.connectionId)
+    if (shardVoice.connections.size >= maxKnownConnections)
+        shardVoice.connections.delete(shardVoice.connections.keys().next().value!)
+    shardVoice.connections.set(grant.connectionId, grant.channelId)
 }
 
-function absorbStaleQueued(shardVoice: ShardVoiceState, event: VoiceJoinQueued): boolean {
-    if (shardVoice.absorbedQueued.has(event)) return true
-    const entry = takeMatchingStaleJoin(shardVoice, event.guildId, event.channelId)
-    if (entry !== undefined) {
-        if (shardVoice.staleJoins.length === 0) detachPassiveWatcher(shardVoice)
-        if (!entry.absorbGrant) return false
-        shardVoice.absorbedQueued.add(event)
-        return true
-    }
-    return false
+/**
+ * Whether a joinVoiceAndWait call reports this Gateway Error frame, whichever join it refuses. No caller receives the
+ * refusal of voice.join, voice.updateState or a call that already ended, so the log has to show every refusal that can be
+ * theirs. Read it before the frame is delivered, because the delivery changes the ledger
+ */
+export function reportsVoiceRefusal(
+    state: VoiceJoinWaitHost["state"],
+    shardId: number,
+    body: unknown,
+    now: number,
+): boolean {
+    if (extractVoiceErrorCode(body) === undefined) return false
+    return shardVoiceStates.get(state)?.get(shardId)?.ledger.everyRefusalReported(now) === true
 }
 
-function consumeStaleJoin(shardVoice: ShardVoiceState): boolean {
-    if (shardVoice.staleJoins.length === 0) return false
-    shardVoice.staleJoins.shift()
-    return true
+/**
+ * Send opcode 4 for voice.join, voice.updateState or a leave without waiting for a reply. A join or channel move
+ * enters the shard's ledger, so its refusal never fails a joinVoiceAndWait call that waits at the same time. An update
+ * that keeps the channel of a known connection gets no grant and enters only with its camera on, which Fluxer can
+ * refuse. An unknown connection counts as moving
+ */
+export function submitVoiceState(
+    host: VoiceJoinWaitHost,
+    shardId: number,
+    submit: ShardSubmit,
+    payload: GatewayVoiceStateUpdate,
+): Effect.Effect<void, SubmitFailure> {
+    const { guild_id: guildId, channel_id: channelId, connection_id: connectionId } = payload
+    if (channelId === null) return submit(Opcode.voiceStateUpdate, payload, undefined, false)
+    return Clock.clockWith((clock) => {
+        const shardVoice = shardVoiceState(host.state, shardId)
+        const sent = () => {
+            if (connectionId !== undefined) {
+                if (shardVoice.connections.get(connectionId) === channelId && payload.self_video !== true) return
+            }
+            const sentAt = nowMs(clock)
+            enterSession(shardVoice, host.state.shards.get(shardId)?.sessionEpoch)
+            shardVoice.ledger.expire(sentAt)
+            shardVoice.ledger.add({ guildId, channelId, sentAt, settled: undefined })
+        }
+        return Effect.acquireUseRelease(
+            // The listeners open before the send, so no reply can be missed. A join holding the permit listens by
+            // itself and hands the ledger over when it ends
+            Effect.suspend(() => {
+                shardVoice.sending++
+                return shardVoice.semaphore.withPermitsIfAvailable(1)(
+                    attachPassiveWatcher(host, shardId, guildId, shardVoice),
+                )
+            }),
+            () => submit(Opcode.voiceStateUpdate, payload, sent, false),
+            () =>
+                Effect.sync(() => {
+                    shardVoice.sending--
+                    detachWhenIdle(shardVoice)
+                }),
+        )
+    })
 }
 
 function attachPassiveWatcher(
     host: VoiceJoinWaitHost,
     shardId: number,
+    guildId: string | null,
     shardVoice: ShardVoiceState,
 ): Effect.Effect<void> {
+    const { ledger } = shardVoice
     return Effect.suspend(() => {
-        if (shardVoice.unsubscribeWatcher !== undefined || shardVoice.staleJoins.length === 0) return Effect.void
+        if (shardVoice.unsubscribeWatcher !== undefined || idle(shardVoice)) return Effect.void
         if (host.state.closingOrClosed()) {
-            shardVoice.staleJoins.length = 0
+            ledger.clear()
             return Effect.void
         }
-        const activeShard = host.state.shards.get(shardId)
-        if (!activeShard || activeShard.state !== "Connected") {
-            shardVoice.staleJoins.length = 0
-            return Effect.void
-        }
-        const anchorGuildId = shardVoice.staleJoins[0]!.guildId
+        // After a Resume, the next join opens the listeners again and finds the joins that Fluxer still answers
+        if (host.state.shards.get(shardId)?.state !== "Connected") return Effect.void
         return Effect.gen(function* () {
+            const clock = yield* Clock.Clock
             const grantExit = yield* Effect.exit(
                 host.events.open("voiceServerUpdate", undefined, { whenClosed: "fail" }),
             )
             if (Exit.isFailure(grantExit)) {
-                shardVoice.staleJoins.length = 0
+                ledger.clear()
                 return
             }
             const grantSource = grantExit.value
@@ -238,15 +286,17 @@ function attachPassiveWatcher(
             )
             if (Exit.isFailure(queuedExit)) {
                 grantSource.stop()
-                shardVoice.staleJoins.length = 0
+                ledger.clear()
                 return
             }
             const queuedSource = queuedExit.value
-            const errorExit = yield* Effect.exit(host.events.open("gatewayError", undefined, { whenClosed: "fail" }))
+            const errorExit = yield* Effect.exit(
+                host.events.open("gatewayError", undefined, { whenClosed: "fail", internal: true }),
+            )
             if (Exit.isFailure(errorExit)) {
                 grantSource.stop()
                 queuedSource.stop()
-                shardVoice.staleJoins.length = 0
+                ledger.clear()
                 return
             }
             const errorSource = errorExit.value
@@ -264,8 +314,8 @@ function attachPassiveWatcher(
                 unsubscribeState = undefined
             }
 
-            if (shardVoice.staleJoins.length === 0 || host.state.closingOrClosed()) {
-                shardVoice.staleJoins.length = 0
+            if (idle(shardVoice) || host.state.closingOrClosed()) {
+                ledger.clear()
                 stop()
                 return
             }
@@ -275,10 +325,11 @@ function attachPassiveWatcher(
             grantSource.onArrival(() => {
                 let delivery = grantSource.takeFirst(() => true)
                 while (delivery !== undefined) {
-                    if (!stopped) {
-                        absorbStaleGrant(shardVoice, delivery.message)
-                        if (stopped) return
-                    }
+                    rememberConnection(shardVoice, delivery.message)
+                    ledger.expire(nowMs(clock))
+                    ledger.answer(delivery.message)
+                    detachWhenIdle(shardVoice)
+                    if (stopped) return
                     delivery = grantSource.takeFirst(() => true)
                 }
             })
@@ -286,10 +337,10 @@ function attachPassiveWatcher(
             queuedSource.onArrival(() => {
                 let delivery = queuedSource.takeFirst(() => true)
                 while (delivery !== undefined) {
-                    if (!stopped) {
-                        absorbStaleQueued(shardVoice, delivery.message)
-                        if (stopped) return
-                    }
+                    ledger.expire(nowMs(clock))
+                    ledger.answer(delivery.message)
+                    detachWhenIdle(shardVoice)
+                    if (stopped) return
                     delivery = queuedSource.takeFirst(() => true)
                 }
             })
@@ -297,27 +348,20 @@ function attachPassiveWatcher(
             errorSource.onArrival(() => {
                 let delivery = errorSource.takeFirst(() => true)
                 while (delivery !== undefined) {
-                    if (!stopped) {
-                        const event = delivery.message
-                        if (
-                            event.shardId === shardId &&
-                            extractVoiceErrorCode(event.d) !== undefined &&
-                            consumeStaleJoin(shardVoice) &&
-                            shardVoice.staleJoins.length === 0
-                        ) {
-                            stop()
-                            return
-                        }
+                    const event = delivery.message
+                    const code = event.shardId === shardId ? extractVoiceErrorCode(event.d) : undefined
+                    if (code !== undefined) {
+                        ledger.expire(nowMs(clock))
+                        ledger.refuse(event, code)
+                        detachWhenIdle(shardVoice)
+                        if (stopped) return
                     }
                     delivery = errorSource.takeFirst(() => true)
                 }
             })
 
-            const unsub = subscribeTargetShard(host.state, shardId, anchorGuildId, (next) => {
-                if (next !== "Connected") {
-                    shardVoice.staleJoins.length = 0
-                    stop()
-                }
+            const unsub = subscribeTargetShard(host.state, shardId, guildId, (next) => {
+                if (next !== "Connected") stop()
             })
             if (stopped) {
                 unsub()
@@ -337,15 +381,14 @@ function extractVoiceErrorCode(body: unknown): string | undefined {
 /**
  * Send opcode 4 Voice State Update and wait for Fluxer's matching VOICE_SERVER_UPDATE grant or VOICE_* / STAGE_*
  * opcode 12 refusal. Concurrent joins on the same shard serialize on a per-shard permit inside the caller's deadline
- * so an uncorrelated GATEWAY_ERROR never fails another join. Timed-out or interrupted joins that already sent opcode 4
- * are tracked per shard until their late grant, late queued notice, late refusal, shard disconnect or client closure
- * clears them, so a late reply cannot misattribute to a subsequent or queued join. An opcode 12 refusal arriving while
- * an earlier stale join is unresolved is deferred until a matching grant, VOICE_JOIN_QUEUED or another refusal
- * resolves the active join, and is reported as refused if the wait expires with no further reply. Receiving
- * VOICE_JOIN_QUEUED resolves the queued opcode 4 without recording a stale join and releases the shard permit
- * immediately so a retry or another join on the same shard is not blocked while waiting. Listeners for
- * voiceServerUpdate, voiceJoinQueued, gatewayError and shard state are opened inside Effect.scoped BEFORE sending
- * opcode 4 so no response can be missed and every listener is torn down once no active join or stale entry remains
+ * so an uncorrelated GATEWAY_ERROR never fails another join. The shard's ledger matches every answer with the open joins
+ * of this and earlier calls, voice.join and voice.updateState. A refusal that could belong to another open join waits
+ * until the ledger has proved whose it is, which takes at most openVoiceJoinMs, and is reported as refused if the
+ * deadline comes first. VOICE_JOIN_QUEUED answers the sent opcode 4 without seating the bot, so it releases the shard
+ * permit, waits retryAfterMs plus a random delay and sends the same join again under a new permit. A grant for the
+ * channel that arrives meanwhile still ends the wait. Listeners for voiceServerUpdate and shard state stay open from
+ * before the first opcode 4 until the wait ends, and those for voiceJoinQueued and gatewayError live as long as each
+ * permit, so no response can be missed and every listener is torn down once no join is open
  */
 export function joinVoiceAndWait(
     host: VoiceJoinWaitHost,
@@ -381,49 +424,65 @@ export function joinVoiceAndWait(
         if (shard.state !== "Connected" || shard.submit === undefined)
             return Effect.fail(new VoiceError({ operation: "voice.joinAndWait", reason: "notReady", guildId, shardId }))
         const shardVoice = shardVoiceState(host.state, shardId)
+        const fail = (
+            reason: "refused" | "timeout" | "connectionLost" | "notOwned" | "notReady" | "busy",
+            detail: { readonly gatewayErrorCode?: string; readonly cause?: unknown } = {},
+        ) => new VoiceError({ operation: "voice.joinAndWait", reason, guildId, shardId, ...detail })
 
         return Effect.scoped(
             Effect.gen(function* () {
+                const clock = yield* Clock.Clock
+                /** Whether any opcode 4 of this call was sent */
                 let sent = false
-                let resolvedByGateway = false
-                let queuedByGateway = false
+                /** The last opcode 4 of this call while Fluxer has not answered it */
+                let open: VoiceJoin | undefined
+                /** Whether a grant, a refusal or a lost connection ended the wait */
+                let resolved = false
                 let holdsPermit = false
-                let deferredRefusalCode: string | undefined
-                let deferredRefusalReported = false
-                const permitScope = yield* Scope.make()
+                /** The last grant for this channel that was owed to an ended call */
+                let keptGrant: VoiceServerUpdate | undefined
+                const grantKept = Deferred.makeUnsafe<void>()
+                /** Whether the call ended with a kept grant or an unclear refusal, so its own answer can still come */
+                let endedOnGuess = false
+                let permitScope: Scope.Closeable | undefined
                 let permitHandoff: Deferred.Deferred<void> | undefined
-                let stopQueuedAuxSources: (() => void) | undefined
-                const queuedSignal = Deferred.makeUnsafe<void>()
-                const deadlineDeferred = Deferred.makeUnsafe<never, VoiceFailure>()
+                const { ledger } = shardVoice
+                const outcome = Deferred.makeUnsafe<VoiceServerUpdate, VoiceFailure>()
+                const deadlineDeferred = Deferred.makeUnsafe<VoiceServerUpdate, VoiceFailure>()
+
+                const ofThisChannel = (event: VoiceServerUpdate | VoiceJoinQueued): boolean =>
+                    event.guildId === guildId && event.channelId === channelId
+                /** Stop waiting for the answer to the last opcode 4 */
+                const endJoin = () => {
+                    if (open !== undefined) ledger.end(open, false)
+                    open = undefined
+                }
+                const takeGrant = (grant: VoiceServerUpdate) => {
+                    endJoin()
+                    resolved = true
+                    Deferred.doneUnsafe(outcome, Effect.succeed(grant))
+                }
 
                 const handoffShardPermit = (): Effect.Effect<void> =>
                     Effect.uninterruptible(
                         Effect.suspend(() => {
                             if (permitHandoff !== undefined) return Deferred.await(permitHandoff)
-                            if (!holdsPermit) return Scope.close(permitScope, Exit.void)
+                            const scope = permitScope
+                            if (scope === undefined) return Effect.void
+                            if (!holdsPermit) return Scope.close(scope, Exit.void)
                             const done = Deferred.makeUnsafe<void>()
                             permitHandoff = done
-                            const currentShard = host.state.shards.get(shardId)
-                            let handoff: Effect.Effect<void>
-                            if (host.state.closingOrClosed() || currentShard?.state !== "Connected") {
-                                shardVoice.staleJoins.length = 0
-                                handoff = Effect.void
-                            } else {
-                                if (sent && !resolvedByGateway && !queuedByGateway)
-                                    recordStaleJoin(shardVoice, guildId, channelId, !deferredRefusalReported)
-                                handoff =
-                                    shardVoice.staleJoins.length > 0
-                                        ? attachPassiveWatcher(host, shardId, shardVoice)
-                                        : Effect.void
-                            }
-                            return handoff.pipe(
+                            if (host.state.closingOrClosed()) ledger.clear()
+                            else if (open !== undefined) ledger.end(open, !endedOnGuess)
+                            open = undefined
+                            ledger.expire(nowMs(clock))
+                            return attachPassiveWatcher(host, shardId, guildId, shardVoice).pipe(
                                 Effect.ensuring(
                                     Effect.sync(() => {
                                         holdsPermit = false
-                                        if (queuedByGateway) stopQueuedAuxSources?.()
                                     }).pipe(
                                         Effect.ensuring(
-                                            Scope.close(permitScope, Exit.void).pipe(
+                                            Scope.close(scope, Exit.void).pipe(
                                                 Effect.ensuring(
                                                     Effect.sync(() => Deferred.doneUnsafe(done, Effect.void)),
                                                 ),
@@ -442,310 +501,254 @@ export function joinVoiceAndWait(
                     Effect.sleep(validatedOptions.timeoutMs).pipe(
                         Effect.andThen(
                             Effect.sync(() => {
-                                if (deferredRefusalCode !== undefined && !resolvedByGateway) {
-                                    const code = deferredRefusalCode
-                                    deferredRefusalCode = undefined
-                                    deferredRefusalReported = true
-                                    // Leave resolvedByGateway false so handoffShardPermit records a refusal-only stale
-                                    // entry (absorbGrant: false): if the deferred opcode 12 came from the earlier join,
-                                    // this join's own late refusal will not fail Join C, while a genuine same-stage
-                                    // retry will not discard its own fresh grant or repeat timeouts
+                                const possible = open === undefined ? undefined : ledger.possibleRefusal(open)
+                                if (keptGrant !== undefined && !resolved) {
+                                    endedOnGuess = true
+                                    Deferred.doneUnsafe(deadlineDeferred, Effect.succeed(keptGrant))
+                                } else if (possible !== undefined) {
+                                    endedOnGuess = true
                                     Deferred.doneUnsafe(
                                         deadlineDeferred,
-                                        Effect.fail(
-                                            new VoiceError({
-                                                operation: "voice.joinAndWait",
-                                                reason: "refused",
-                                                guildId,
-                                                shardId,
-                                                gatewayErrorCode: code,
-                                            }),
-                                        ),
+                                        Effect.fail(fail("refused", { gatewayErrorCode: possible })),
                                     )
-                                    return
-                                }
-                                Deferred.doneUnsafe(
-                                    deadlineDeferred,
-                                    Effect.fail(
-                                        new VoiceError({
-                                            operation: "voice.joinAndWait",
-                                            reason: "timeout",
-                                            guildId,
-                                            shardId,
-                                        }),
-                                    ),
-                                )
+                                } else Deferred.doneUnsafe(deadlineDeferred, Effect.fail(fail("timeout")))
                             }),
                         ),
                     ),
                     { startImmediately: true },
                 )
 
-                const work: Effect.Effect<VoiceServerUpdate, VoiceFailure> = Effect.gen(function* () {
-                    yield* shardVoice.semaphore.takeScoped(1).pipe(Scope.provide(permitScope))
+                const takeShardPermit = Effect.gen(function* () {
+                    const scope = yield* Scope.make()
+                    permitScope = scope
+                    permitHandoff = undefined
+                    yield* shardVoice.semaphore.takeScoped(1).pipe(Scope.provide(scope))
                     yield* Effect.uninterruptible(
                         Effect.sync(() => {
                             holdsPermit = true
                             detachPassiveWatcher(shardVoice)
                         }),
                     )
-
                     if (host.state.closingOrClosed()) {
-                        shardVoice.staleJoins.length = 0
+                        ledger.clear()
                         return yield* Effect.fail(new ClientClosedError())
                     }
                     const activeShard = host.state.shards.get(shardId)
                     if (!activeShard) {
-                        shardVoice.staleJoins.length = 0
-                        return yield* Effect.fail(
-                            new VoiceError({
-                                operation: "voice.joinAndWait",
-                                reason: "notOwned",
-                                guildId,
-                                shardId,
-                            }),
-                        )
+                        ledger.clear()
+                        return yield* Effect.fail(fail("notOwned"))
                     }
                     if (activeShard.state !== "Connected" || activeShard.submit === undefined) {
-                        if (activeShard.state !== "Connected") shardVoice.staleJoins.length = 0
-                        return yield* Effect.fail(
-                            new VoiceError({
-                                operation: "voice.joinAndWait",
-                                reason: "notReady",
-                                guildId,
-                                shardId,
-                            }),
-                        )
+                        return yield* Effect.fail(fail("notReady"))
                     }
-                    const submit = activeShard.submit
+                    enterSession(shardVoice, activeShard.sessionEpoch)
+                    return { scope, submit: activeShard.submit }
+                })
 
-                    const acquireSource = <T>(open: Effect.Effect<EventSource<T>, unknown>) =>
-                        Effect.acquireRelease(
-                            open.pipe(
-                                mapFailureCause(keepConvertedFailures, (error): VoiceFailure =>
-                                    error instanceof ClientClosedError
-                                        ? error
-                                        : host.state.closingOrClosed()
-                                          ? new ClientClosedError()
-                                          : new VoiceError({
-                                                operation: "voice.joinAndWait",
-                                                reason: "notReady",
-                                                guildId,
-                                                shardId,
-                                                cause: error,
-                                            }),
-                                ),
+                const acquireSource = <T>(open: Effect.Effect<EventSource<T>, unknown>) =>
+                    Effect.acquireRelease(
+                        open.pipe(
+                            mapFailureCause(keepConvertedFailures, (error): VoiceFailure =>
+                                error instanceof ClientClosedError
+                                    ? error
+                                    : host.state.closingOrClosed()
+                                      ? new ClientClosedError()
+                                      : fail("notReady", { cause: error }),
                             ),
-                            (source) => Effect.sync(() => source.stop()),
-                        )
+                        ),
+                        (source) => Effect.sync(() => source.stop()),
+                    )
+
+                const waitSourceClosed = <T>(
+                    source: Pick<EventSource<T>, "closed">,
+                ): Effect.Effect<never, VoiceFailure> =>
+                    Deferred.await(source.closed).pipe(
+                        mapFailureCause(failures(EventOverflowError), (error): VoiceFailure =>
+                            host.state.closingOrClosed()
+                                ? new ClientClosedError()
+                                : fail("connectionLost", { cause: error }),
+                        ),
+                        Effect.flatMap(() => {
+                            if (holdsPermit) ledger.clear()
+                            resolved = true
+                            return Effect.fail(new ClientClosedError())
+                        }),
+                    )
+
+                const work: Effect.Effect<VoiceServerUpdate, VoiceFailure> = Effect.gen(function* () {
+                    let permit = yield* takeShardPermit
 
                     return yield* Effect.scoped(
                         Effect.gen(function* () {
-                            // Register every listener BEFORE submitting opcode 4 so fast grants, queues, refusals or disconnects cannot race
+                            const disconnected = Deferred.makeUnsafe<never, VoiceFailure>()
+
+                            /**
+                             * Send opcode 4 once and wait for its queued notice. A grant or refusal completes outcome.
+                             * Both sources close with the permit, so this join sees every reply until the ledger moves on
+                             */
+                            const sendJoin = Effect.gen(function* () {
+                                // Register every listener BEFORE submitting opcode 4 so fast grants, queues, refusals or disconnects cannot race
+                                const queuedSource = yield* acquireSource(
+                                    host.events.open("voiceJoinQueued", undefined, { whenClosed: "fail" }),
+                                ).pipe(Scope.provide(permit.scope))
+                                const errorSource = yield* acquireSource(
+                                    host.events.open("gatewayError", undefined, { whenClosed: "fail", internal: true }),
+                                ).pipe(Scope.provide(permit.scope))
+                                const queued = Deferred.makeUnsafe<VoiceJoinQueued>()
+                                const takeNotice = (event: VoiceJoinQueued) => {
+                                    endJoin()
+                                    Deferred.doneUnsafe(queued, Effect.succeed(event))
+                                }
+
+                                queuedSource.onArrival(() => {
+                                    let delivery = queuedSource.takeFirst(() => true)
+                                    while (delivery !== undefined) {
+                                        const event = delivery.message
+                                        ledger.expire(nowMs(clock))
+                                        ledger.answer(event)
+                                        // The notice of an earlier call to the channel asks for the same retry
+                                        if (open !== undefined && ofThisChannel(event)) takeNotice(event)
+                                        delivery = queuedSource.takeFirst(() => true)
+                                    }
+                                })
+
+                                errorSource.onArrival(() => {
+                                    let delivery = errorSource.takeFirst(() => true)
+                                    while (delivery !== undefined) {
+                                        const event = delivery.message
+                                        const code =
+                                            event.shardId === shardId ? extractVoiceErrorCode(event.d) : undefined
+                                        if (code !== undefined) {
+                                            ledger.expire(nowMs(clock))
+                                            ledger.refuse(event, code)
+                                        }
+                                        delivery = errorSource.takeFirst(() => true)
+                                    }
+                                })
+
+                                yield* permit
+                                    .submit(
+                                        Opcode.voiceStateUpdate,
+                                        payload,
+                                        () => {
+                                            sent = true
+                                            open = ledger.add({
+                                                guildId,
+                                                channelId,
+                                                sentAt: nowMs(clock),
+                                                settled: (answer) => {
+                                                    if (typeof answer !== "string") {
+                                                        if ("connectionId" in answer) takeGrant(answer)
+                                                        else takeNotice(answer)
+                                                        return
+                                                    }
+                                                    endJoin()
+                                                    resolved = true
+                                                    Deferred.doneUnsafe(
+                                                        outcome,
+                                                        Effect.fail(fail("refused", { gatewayErrorCode: answer })),
+                                                    )
+                                                },
+                                            })
+                                        },
+                                        false,
+                                    )
+                                    .pipe(
+                                        mapFailureCause(isSubmitFailure, (reason): VoiceFailure =>
+                                            reason === "busy"
+                                                ? fail("busy")
+                                                : host.state.closingOrClosed()
+                                                  ? new ClientClosedError()
+                                                  : fail("notReady"),
+                                        ),
+                                    )
+                                return yield* Effect.raceFirst(
+                                    Deferred.await(queued),
+                                    Effect.raceFirst(waitSourceClosed(queuedSource), waitSourceClosed(errorSource)),
+                                )
+                            })
+
+                            const sendUntilResolved: Effect.Effect<never, VoiceFailure> = Effect.gen(function* () {
+                                for (;;) {
+                                    const { retryAfterMs } = yield* sendJoin
+                                    yield* handoffShardPermit()
+                                    yield* Effect.sleep(
+                                        retryAfterMs + Math.ceil((yield* Random.next) * queuedJoinJitterMs),
+                                    )
+                                    permit = yield* takeShardPermit
+                                }
+                            })
+
                             const grantSource = yield* acquireSource(
                                 host.events.open("voiceServerUpdate", undefined, { whenClosed: "fail" }),
                             )
-                            const queuedSource = yield* acquireSource(
-                                host.events.open("voiceJoinQueued", undefined, { whenClosed: "fail" }),
-                            )
-                            const errorSource = yield* acquireSource(
-                                host.events.open("gatewayError", undefined, { whenClosed: "fail" }),
-                            )
-                            stopQueuedAuxSources = () => {
-                                errorSource.stop()
-                                queuedSource.stop()
-                            }
-                            const outcome = Deferred.makeUnsafe<VoiceServerUpdate, VoiceFailure>()
-                            const disconnected = Deferred.makeUnsafe<never, VoiceFailure>()
-
-                            yield* Effect.forkScoped(
-                                Deferred.await(queuedSignal).pipe(Effect.andThen(handoffShardPermit())),
-                                { startImmediately: true },
-                            )
-
                             grantSource.onArrival(() => {
                                 let delivery = grantSource.takeFirst(() => true)
                                 while (delivery !== undefined) {
                                     const grant = delivery.message
-                                    if (absorbStaleGrant(shardVoice, grant)) {
-                                        if (queuedByGateway && holdsPermit && shardVoice.staleJoins.length === 0)
-                                            stopQueuedAuxSources?.()
-                                    } else if (
-                                        sent &&
-                                        !resolvedByGateway &&
-                                        grant.guildId === guildId &&
-                                        grant.channelId === channelId
-                                    ) {
-                                        deferredRefusalCode = undefined
-                                        resolvedByGateway = true
-                                        Deferred.doneUnsafe(outcome, Effect.succeed(grant))
+                                    rememberConnection(shardVoice, grant)
+                                    ledger.expire(nowMs(clock))
+                                    const owedToEndedCall = ledger.answer(grant)
+                                    // A grant also counts while this call waits to send its join again
+                                    if (sent && !resolved && ofThisChannel(grant)) {
+                                        if (owedToEndedCall) {
+                                            keptGrant = grant
+                                            Deferred.doneUnsafe(grantKept, Effect.void)
+                                        } else takeGrant(grant)
                                     }
                                     delivery = grantSource.takeFirst(() => true)
-                                }
-                            })
-
-                            queuedSource.onArrival(() => {
-                                let delivery = queuedSource.takeFirst(() => true)
-                                while (delivery !== undefined) {
-                                    const event = delivery.message
-                                    if (absorbStaleQueued(shardVoice, event)) {
-                                        if (queuedByGateway && holdsPermit && shardVoice.staleJoins.length === 0)
-                                            stopQueuedAuxSources?.()
-                                    } else if (
-                                        !queuedByGateway &&
-                                        sent &&
-                                        !resolvedByGateway &&
-                                        event.guildId === guildId &&
-                                        event.channelId === channelId
-                                    ) {
-                                        deferredRefusalCode = undefined
-                                        queuedByGateway = true
-                                        if (shardVoice.staleJoins.length === 0) stopQueuedAuxSources?.()
-                                        Deferred.doneUnsafe(queuedSignal, Effect.void)
-                                    }
-                                    delivery = queuedSource.takeFirst(() => true)
-                                }
-                            })
-
-                            errorSource.onArrival(() => {
-                                let delivery = errorSource.takeFirst(() => true)
-                                while (delivery !== undefined) {
-                                    const event = delivery.message
-                                    if (event.shardId === shardId) {
-                                        const code = extractVoiceErrorCode(event.d)
-                                        if (code !== undefined) {
-                                            if (queuedByGateway) {
-                                                if (
-                                                    holdsPermit &&
-                                                    consumeStaleJoin(shardVoice) &&
-                                                    shardVoice.staleJoins.length === 0
-                                                )
-                                                    stopQueuedAuxSources?.()
-                                            } else if (!sent) {
-                                                consumeStaleJoin(shardVoice)
-                                            } else if (!resolvedByGateway) {
-                                                if (consumeStaleJoin(shardVoice)) {
-                                                    deferredRefusalCode = code
-                                                } else {
-                                                    deferredRefusalCode = undefined
-                                                    resolvedByGateway = true
-                                                    Deferred.doneUnsafe(
-                                                        outcome,
-                                                        Effect.fail(
-                                                            new VoiceError({
-                                                                operation: "voice.joinAndWait",
-                                                                reason: "refused",
-                                                                guildId,
-                                                                shardId,
-                                                                gatewayErrorCode: code,
-                                                            }),
-                                                        ),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    delivery = errorSource.takeFirst(() => true)
                                 }
                             })
 
                             yield* Effect.acquireRelease(
                                 Effect.sync(() =>
                                     subscribeTargetShard(host.state, shardId, guildId, (next) => {
-                                        if (next === "Closed") {
-                                            if (holdsPermit) shardVoice.staleJoins.length = 0
-                                            deferredRefusalCode = undefined
-                                            resolvedByGateway = true
-                                            Deferred.doneUnsafe(disconnected, Effect.fail(new ClientClosedError()))
-                                            return
-                                        }
-                                        if (next !== "Connected") {
-                                            if (holdsPermit) shardVoice.staleJoins.length = 0
-                                            deferredRefusalCode = undefined
-                                            resolvedByGateway = true
-                                            Deferred.doneUnsafe(
-                                                disconnected,
-                                                Effect.fail(
-                                                    new VoiceError({
-                                                        operation: "voice.joinAndWait",
-                                                        reason: sent ? "connectionLost" : "notReady",
-                                                        guildId,
-                                                        shardId,
-                                                    }),
-                                                ),
-                                            )
-                                        }
+                                        if (next === "Connected") return
+                                        resolved = true
+                                        Deferred.doneUnsafe(
+                                            disconnected,
+                                            Effect.fail(
+                                                next === "Closed"
+                                                    ? new ClientClosedError()
+                                                    : fail(sent ? "connectionLost" : "notReady"),
+                                            ),
+                                        )
                                     }),
                                 ),
                                 (unsubscribe) => Effect.sync(unsubscribe),
                             )
 
-                            yield* submit(
-                                Opcode.voiceStateUpdate,
-                                payload,
-                                () => {
-                                    sent = true
-                                },
-                                false,
-                            ).pipe(
-                                mapFailureCause(isSubmitFailure, (reason): VoiceFailure => {
-                                    if (reason === "busy")
-                                        return new VoiceError({
-                                            operation: "voice.joinAndWait",
-                                            reason: "busy",
-                                            guildId,
-                                            shardId,
-                                        })
-                                    return host.state.closingOrClosed()
-                                        ? new ClientClosedError()
-                                        : new VoiceError({
-                                              operation: "voice.joinAndWait",
-                                              reason: "notReady",
-                                              guildId,
-                                              shardId,
-                                          })
-                                }),
-                            )
-                            sent = true
-
-                            const waitSourceClosed = <T>(
-                                source: Pick<EventSource<T>, "closed">,
-                                ignoreWhenQueued = false,
-                            ): Effect.Effect<never, VoiceFailure> =>
-                                Deferred.await(source.closed).pipe(
-                                    mapFailureCause(failures(EventOverflowError), (error): VoiceFailure =>
-                                        host.state.closingOrClosed()
-                                            ? new ClientClosedError()
-                                            : new VoiceError({
-                                                  operation: "voice.joinAndWait",
-                                                  reason: "connectionLost",
-                                                  guildId,
-                                                  shardId,
-                                                  cause: error,
-                                              }),
-                                    ),
-                                    Effect.flatMap(() => {
-                                        if (ignoreWhenQueued && queuedByGateway) return Effect.never
-                                        if (holdsPermit) shardVoice.staleJoins.length = 0
-                                        deferredRefusalCode = undefined
-                                        resolvedByGateway = true
-                                        return Effect.fail(new ClientClosedError())
+                            // Fluxer sent a grant for the channel and no second one, so it answered both joins at once
+                            const returnKeptGrant = Deferred.await(grantKept).pipe(
+                                Effect.andThen(Effect.sleep(keptGrantMs)),
+                                Effect.andThen(
+                                    Effect.suspend(() => {
+                                        endedOnGuess = true
+                                        resolved = true
+                                        return Effect.succeed(keptGrant!)
                                     }),
-                                )
-
-                            return yield* Effect.raceFirst(
-                                Deferred.await(outcome),
-                                Effect.raceFirst(
-                                    Deferred.await(disconnected),
-                                    Effect.raceFirst(
-                                        waitSourceClosed(grantSource),
-                                        Effect.raceFirst(
-                                            waitSourceClosed(queuedSource, true),
-                                            waitSourceClosed(errorSource, true),
-                                        ),
-                                    ),
                                 ),
                             )
+                            // An expiring join can make an unclear refusal clear without another event
+                            const expireJoins = Effect.gen(function* () {
+                                for (;;) {
+                                    const now = nowMs(clock)
+                                    ledger.expire(now)
+                                    detachWhenIdle(shardVoice)
+                                    // Rounded up, so the clock is past the expiry when the loop looks again
+                                    yield* Effect.sleep(
+                                        Math.max(1, Math.ceil((ledger.nextExpiry(now) ?? now + openVoiceJoinMs) - now)),
+                                    )
+                                }
+                            })
+                            return yield* Effect.raceAllFirst([
+                                Deferred.await(outcome),
+                                Deferred.await(disconnected),
+                                waitSourceClosed(grantSource),
+                                sendUntilResolved,
+                                returnKeptGrant,
+                                expireJoins,
+                            ])
                         }),
                     )
                 })

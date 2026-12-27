@@ -26,6 +26,7 @@ import type {
     OAuthRestRoute,
     OAuthRestRouteResponse,
     OAuthTokens,
+    OAuthUser,
 } from "#sdk/oauth"
 import { OAuthOperationError as OAuthError, oauthCredential } from "#sdk/oauth"
 import { loggingConfiguration, type ClientLogger } from "#sdk/internal/logging"
@@ -50,7 +51,7 @@ import { defaultUserAgent, userAgentMaxLength, validUserAgent } from "#sdk/inter
 import { InstanceResolver, instanceConfiguration } from "#sdk/internal/instance"
 import { decodeGuild, decodeRoles } from "#sdk/internal/guilds"
 import { guildList } from "#sdk/internal/guild-lifecycle"
-import { decodeSelfUser } from "#sdk/internal/decode/self-user"
+import { decodeOAuthUser } from "#sdk/internal/decode/self-user"
 import { fieldsOnce, identifier, inputId, int32, record } from "#sdk/internal/decode/primitives"
 import { unsupportedKeyHint } from "#sdk/internal/suggest"
 import { failingFieldPath, rejectCheck } from "#sdk/internal/decode/trace"
@@ -58,7 +59,6 @@ import { readCaller, suspendInput, suspendMarked } from "#sdk/internal/defects"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import type { Guild, GuildListQuery, GuildListSummary, GuildRole } from "#sdk/guilds"
-import type { SelfUser } from "#sdk/users"
 import {
     InputValidationFailure,
     inputValidationFailure,
@@ -1413,7 +1413,7 @@ export class OAuthOwner {
     fetchUser(
         accessToken: string,
         options?: RequestOptions,
-    ): Effect.Effect<SelfUser, OAuthOperationError | ClientClosedError> {
+    ): Effect.Effect<OAuthUser, OAuthOperationError | ClientClosedError> {
         const error = requiredAccessTokenError("oauth.fetchUser", accessToken)
         if (error) return Effect.fail(error)
         return this.#run(
@@ -1425,7 +1425,7 @@ export class OAuthOwner {
                     `${api}/v1`,
                     "/users/@me",
                     { method: "GET", headers: { authorization: `Bearer ${accessToken}` } },
-                    decodeSelfUser,
+                    decodeOAuthUser,
                     progress,
                     false,
                     { read: true, logRoute: "/users/@me" },

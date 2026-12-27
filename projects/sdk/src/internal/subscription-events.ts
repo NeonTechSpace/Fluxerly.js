@@ -33,6 +33,7 @@ import { count, identifier, int32, nonNegativeInteger, record } from "./decode/p
 import { timestamp } from "./decode/timestamp.js"
 import { isValidVoiceCacheConnectionId } from "./decode/voice.js"
 import { expressionItems } from "./expressions.js"
+import { guildSounds } from "./soundboard.js"
 import { readRateLimited, type RateLimitedNotice } from "./gateway/frames.js"
 import {
     decodeGuildLifecycleEvent,
@@ -87,6 +88,8 @@ function decodeGuildSnapshotCollections(
     const roles = value.roles === undefined ? undefined : decodeRoles(value.roles, guildId)
     const emojis = value.emojis === undefined ? undefined : expressionItems("emojis", value.emojis, guildId)
     const stickers = value.stickers === undefined ? undefined : expressionItems("stickers", value.stickers, guildId)
+    const soundboardSounds =
+        value.soundboard_sounds === undefined ? undefined : guildSounds(value.soundboard_sounds, guildId)
     const threadSnapshot = decodeSnapshotThreads(value, guildId)
     const threads = Array.isArray(value.threads) ? Object.freeze([...threadSnapshot.threads]) : undefined
     let members: readonly GuildSnapshotMember[] | undefined
@@ -104,6 +107,7 @@ function decodeGuildSnapshotCollections(
         ...(roles === undefined ? {} : { roles }),
         ...(emojis === undefined ? {} : { emojis }),
         ...(stickers === undefined ? {} : { stickers }),
+        ...(soundboardSounds === undefined ? {} : { soundboardSounds }),
         ...(threads === undefined ? {} : { threads }),
         ...(members === undefined ? {} : { members }),
     })

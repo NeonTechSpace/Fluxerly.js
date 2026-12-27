@@ -858,6 +858,43 @@ test.each([undefined, null, { enabled: "yes" }, []])(
     },
 )
 
+for (const [name, wire] of [
+    ["soundboard", "soundboard"],
+    ["fluxerVoice", "fluxer_voice"],
+] as const) {
+    for (const advertised of [true, false])
+        test.each(modes)(`%s exposes an advertised ${wire} feature as ${name} ${advertised}`, async (mode) => {
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async () =>
+                    Response.json(document({ features: { presigned_attachment_uploads: false, [wire]: advertised } })),
+                ),
+            )
+            const value = await client(mode)
+            expect((await settle(value.instance.resolve()))[name]).toBe(advertised)
+        })
+
+    test.each(modes)(`%s omits ${name} when an older server sends no ${wire} feature`, async (mode) => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => Response.json(document())),
+        )
+        const value = await client(mode)
+        expect(await settle(value.instance.resolve())).not.toHaveProperty(name)
+    })
+
+    test.each(modes)(`%s resolves the instance without ${name} when ${wire} is not a boolean`, async (mode) => {
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () =>
+                Response.json(document({ features: { presigned_attachment_uploads: false, [wire]: "true" } })),
+            ),
+        )
+        const value = await client(mode)
+        expect(await settle(value.instance.resolve())).not.toHaveProperty(name)
+    })
+}
+
 const proxyAttachmentFeatures = [
     ["true", { presigned_attachment_uploads: false, proxy_attachments_through_api: true }, true],
     ["false", { presigned_attachment_uploads: false, proxy_attachments_through_api: false }, false],

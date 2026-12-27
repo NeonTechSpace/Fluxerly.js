@@ -76,7 +76,7 @@ export const errorCodes = {
     "auth.rejected": {
         error: "AuthenticationError",
         meaning:
-            "Fluxer rejected the bot token when the client connected, reconnected or counted communities for automatic sharding",
+            "Fluxer rejected the bot token when the client connected, reconnected or read the recommended shard count for automatic sharding",
         action: "Check the whole bot token and the application owner's account standing. A valid token can be rejected if that account is closed or disabled, which a new token cannot fix. The rejection alone does not identify the cause. The SDK does not retry it",
     },
     "connection.<phase>.<reason>": {
@@ -358,12 +358,12 @@ export const logCodes = {
     },
     "lifecycle.automaticSharding": {
         levels: ["info"],
-        meaning: "Automatic sharding counted the bot's communities and chose the shard count from that number",
+        meaning: "Automatic sharding read the shard count Fluxer recommends for the bot and uses it",
     },
     "lifecycle.resharded": {
         levels: ["warn"],
         meaning:
-            "Fluxer closed a shard with 4011 (sharding required) on an automatically sized client or a client without sharding settings, so the SDK counted the communities again and moved every shard to a larger automatic plan. Every shard started a new session, so events sent during the move were missed",
+            "Fluxer closed a shard with 4011 (sharding required) on an automatically sized client or a client without sharding settings, so the SDK read the recommended shard count again and moved every shard to a larger automatic plan. Every shard started a new session, so events sent during the move were missed",
         action: 'No action is needed. If it repeats, the bot may be growing fast, and each move is logged with the new total. A client without sharding settings moves again at each start while the bot has outgrown one shard, which sharding "auto" avoids',
     },
     "lifecycle.cacheRefill": {
@@ -425,7 +425,7 @@ export const logCodes = {
     "lifecycle.identifyPermitFailed": {
         levels: ["error"],
         meaning:
-            "The sharding.identify coordinator failed to let a shard start a new session, so the SDK retries the connection",
+            "The sharding.identify coordinator failed to let a shard start a new session or did not answer within two minutes, so the SDK retries the connection",
         action: "Fix the coordinator's permit function",
     },
     "lifecycle.domainMigration": {
@@ -528,7 +528,7 @@ export const logCodes = {
     "gateway.gatewayError": {
         levels: ["debug", "warn"],
         meaning:
-            "Fluxer sent an opcode 12 Gateway Error frame, which reports a refused voice join, with its code in fields.code. Debug while a gatewayError subscription receives it, Warn when none does",
+            "Fluxer sent an opcode 12 Gateway Error frame, which reports a refused voice join, with its code in fields.code. Debug while a gatewayError subscription receives it or a voice.joinAndWait call reports it, Warn otherwise",
         action: "Subscribe to gatewayError to handle refused voice joins, or stop sending the Voice State Update Fluxer refuses",
     },
     "gateway.identifyFilter": {
@@ -729,18 +729,18 @@ export const logCodes = {
     "supervisor.automaticSharding": {
         levels: ["info"],
         meaning:
-            "The supervisor counted the bot's communities for totalShards auto and chose the shard count and child processes",
+            "The supervisor read the shard count Fluxer recommends for totalShards auto and chose the child processes",
     },
     "supervisor.resharded": {
         levels: ["warn", "error"],
         meaning:
-            "Fluxer closed a shard of a child with 4011 (sharding required) under totalShards auto. Warn means the supervisor stopped every child, counted the communities again and started a larger plan, so events sent during the move were missed. Error means it had already moved 3 times within an hour or reached 16,384 shards, so it shut down",
+            "Fluxer closed a shard of a child with 4011 (sharding required) under totalShards auto. Warn means the supervisor stopped every child, read the recommended shard count again and started a larger plan, so events sent during the move were missed. Error means it had already moved 3 times within an hour or reached 16,384 shards, so it shut down",
         action: "For Error, check why the community count keeps growing, or choose a larger numeric totalShards",
     },
     "supervisor.identifyPermitFailed": {
         levels: ["error"],
         meaning:
-            "The supervisor's identify coordinator rejected or threw instead of granting a child permission to start a new session, so the child retries as after a network failure",
+            "The supervisor's identify coordinator rejected, threw or did not answer within two minutes instead of granting a child permission to start a new session, so the child retries as after a network failure",
         action: "Fix the permit function of the identify.coordinator supervisor option",
     },
     "supervisor.memberRequestsLocal": {
@@ -767,7 +767,7 @@ export const logCodes = {
     "supervisor.identifyUnacknowledged": {
         levels: ["warn"],
         meaning:
-            "A child did not confirm sending Identify within 5 seconds of its permission, so the supervisor stops that child. Its restart follows the restart settings",
+            "A child did not confirm its permission to start a new session within 5 seconds, so the supervisor stops that child. Its restart follows the restart settings",
         action: "Read the child's output records before this one",
     },
     "supervisor.terminated": {

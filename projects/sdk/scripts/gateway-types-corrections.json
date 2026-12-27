@@ -12,7 +12,10 @@
                     "name": "send_as",
                     "optional": false,
                     "description": "Always `link`. Provider GIFs use the provider share link and other favorites use `url`",
-                    "shape": { "kind": "stringLiteral", "value": "link" }
+                    "shape": {
+                        "kind": "stringLiteral",
+                        "value": "link"
+                    }
                 }
             ]
         },
@@ -122,8 +125,11 @@
         },
         {
             "object": "guild-ready-object",
-            "reason": "In the first Guild Create burst the server replaces each member's user with a reference that holds only the id",
-            "evidence": ["fluxer_gateway/src/fluxer_gateway/core/guild_create.gleam:167-185"],
+            "reason": "In the first Guild Create burst the server replaces each member's user with a reference that holds only the id. It leaves soundboard_sounds out when the guild has none or the instance has the soundboard off, and the document lists it as always present",
+            "evidence": [
+                "fluxer_gateway/src/fluxer_gateway/core/guild_create.gleam:167-185",
+                "fluxer_gateway/src/fluxer_gateway/guild/data.gleam:120-126"
+            ],
             "replaceFields": [
                 {
                     "name": "members",
@@ -154,7 +160,8 @@
                         }
                     }
                 }
-            ]
+            ],
+            "optional": ["soundboard_sounds"]
         },
         {
             "object": "custom-status-object",
@@ -255,13 +262,17 @@
                     "name": "stage_channels",
                     "optional": false,
                     "description": "Always `true`. The gateway supports stage channels",
-                    "shape": { "kind": "true" }
+                    "shape": {
+                        "kind": "true"
+                    }
                 },
                 {
                     "name": "stage_channels_everyone",
                     "optional": false,
                     "description": "Always `true`. Every guild without `STAGE_CHANNELS_DISABLED` has stage channels",
-                    "shape": { "kind": "true" }
+                    "shape": {
+                        "kind": "true"
+                    }
                 },
                 {
                     "name": "guilds",
@@ -460,6 +471,91 @@
                                 }
                             ]
                         }
+                    }
+                }
+            ]
+        },
+        {
+            "event": "VOICE_CHANNEL_EFFECT_SEND",
+            "reason": "The document calls the emoji a partial emoji object. The server builds it with exactly these three fields, and the id is null for a Unicode emoji",
+            "evidence": ["fluxer_api/src/api/voice/soundboard/SoundboardSendService.ts:170-197"],
+            "replaceFields": [
+                {
+                    "name": "emoji",
+                    "optional": false,
+                    "description": "The sound's emoji, or null when it has none",
+                    "shape": {
+                        "kind": "struct",
+                        "nullable": true,
+                        "fields": [
+                            {
+                                "name": "id",
+                                "optional": false,
+                                "description": "The ID of the custom emoji, null for a Unicode emoji",
+                                "shape": {
+                                    "kind": "snowflake",
+                                    "nullable": true
+                                }
+                            },
+                            {
+                                "name": "name",
+                                "optional": false,
+                                "description": "The name of the custom emoji, or the Unicode emoji",
+                                "shape": {
+                                    "kind": "string"
+                                }
+                            },
+                            {
+                                "name": "animated",
+                                "optional": false,
+                                "description": "Whether the custom emoji is animated, false for a Unicode emoji",
+                                "shape": {
+                                    "kind": "boolean"
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "event": "STREAM_UPDATE",
+            "reason": "The document describes the payload only as the stream object without its two connection fields",
+            "evidence": ["fluxer_gateway/src/fluxer_gateway/voice/stream/wire.gleam:83-102"],
+            "addFields": [
+                {
+                    "name": "stream_key",
+                    "optional": false,
+                    "description": "The stream key",
+                    "shape": {
+                        "kind": "string"
+                    }
+                },
+                {
+                    "name": "region",
+                    "optional": false,
+                    "description": "The voice region of the stream",
+                    "shape": {
+                        "kind": "string"
+                    }
+                },
+                {
+                    "name": "viewer_ids",
+                    "optional": false,
+                    "description": "The users watching the stream",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "snowflake"
+                        }
+                    }
+                },
+                {
+                    "name": "paused",
+                    "optional": false,
+                    "description": "Whether the owner paused the stream",
+                    "shape": {
+                        "kind": "boolean"
                     }
                 }
             ]

@@ -54,11 +54,12 @@ export function memberTimeout(
     const extra = timeoutSettings(options)
     if (request instanceof InputValidationFailure) return request
     if (extra instanceof InputValidationFailure) return extra
-    if (timeout !== null && !integer(timeout.durationMs, 1, 31_536_000_000))
+    // Fluxer's limit is one year of 365.25 days (guild/services/member/GuildMemberOperationsService.ts:745 at 6aa78b49)
+    if (timeout !== null && !integer(timeout.durationMs, 1, 31_557_600_000))
         return inputValidationFailure(
             "durationMs",
             "range",
-            "Timeout duration must be an integer from 1 through 31,536,000,000 ms (365 days)",
+            "Timeout duration must be an integer from 1 through 31,557,600,000 ms (365.25 days)",
         )
     const { guildId, userId } = memberIds(target) as { guildId: string; userId: string }
     return {

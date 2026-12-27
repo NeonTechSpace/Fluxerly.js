@@ -37,7 +37,7 @@ import type { Client, ClientOptions } from "./effect.js"
  * @category Sharding and supervision
  */
 export interface SupervisorOptions<E = never, R = never> extends Omit<SharedSupervisorOptions, "token" | "identify"> {
-    /** Bot token used only to count the bot's communities when totalShards is "auto", as a plain string or
+    /** Bot token used only to read the recommended shard count when totalShards is "auto", as a plain string or
      * Effect Redacted string. Children still receive their own token through supervisor.child.run. Required with
      * "auto" and rejected otherwise
      */
@@ -168,7 +168,7 @@ export interface Supervisor<IdentifyServices = never> {
      * Concurrent executions share startup. Executing again does not launch extra children or await replacement startup.
      * Interruption stops the whole supervisor, including when another caller is waiting for the same startup, and awaits owned process exits.
      * Expected failure also awaits those exits. Start during or after shutdown fails with reason closed.
-     * With totalShards "auto" it first counts the bot's communities, and a failed count fails with reason shardCount.
+     * With totalShards "auto" it first reads the shard count Fluxer recommends, and a failed read fails with reason shardCount.
      * If a child remains alive after losing its message channel for shutdownTimeoutMs, pending startup fails with closed after cleanup.
      * Captures the services required by identify.coordinator when executed and runs each permit invocation in its own Scope
      */

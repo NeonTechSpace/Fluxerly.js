@@ -5,7 +5,7 @@ import { communitiesPerStar, communityIds, places, seat, shardCount, shardOf } f
 
 const width = 1200
 const height = 560
-const communities = 6_000
+const communities = 3_000
 const shards = shardCount(communities)
 const groups = places(shards, width, height)
 const members = groups.map(() => [] as number[])

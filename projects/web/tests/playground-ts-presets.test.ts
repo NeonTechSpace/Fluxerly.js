@@ -104,7 +104,8 @@ test("static TypeScript 6.0 Web Worker meets wire budgets and checks every non-E
     const effectBrKb = Math.round(effectBr.length / 1024)
     const coreGzKb = Math.round(coreGz.length / 1024)
     assert.ok(workerBrKb < 950, `Expected TS worker brotli < 950 KB, got ${workerBrKb} KB`)
-    assert.ok(coreBrKb < 450, `Expected core types brotli < 450 KB, got ${coreBrKb} KB (gzip ${coreGzKb} KB)`)
+    // Grows with the public API. At 450 KB, its largest parts were the REST routes, gateway payloads and events
+    assert.ok(coreBrKb < 470, `Expected core types brotli < 470 KB, got ${coreBrKb} KB (gzip ${coreGzKb} KB)`)
     assert.ok(effectBrKb < 650, `Expected compacted Effect types brotli < 650 KB, got ${effectBrKb} KB`)
 
     let seq = 1

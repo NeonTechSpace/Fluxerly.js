@@ -555,7 +555,6 @@ describeBothApis("chaos simulation", (mode) => {
             const gateway = new ChaosGateway()
             // Inject 1 transient error during startup on alternating trials to test startup retry recovery
             gateway.transientSocketErrorsRemaining = trial % 2 === 0 ? 1 : 0
-            let guildListCount = 1
 
             await using api = await openChaosClient(mode, {
                 logging: { level: "silent" },
@@ -566,12 +565,17 @@ describeBothApis("chaos simulation", (mode) => {
                 transport: {
                     fetch: async (url) => {
                         if (url === discoveryUrl) return Response.json(hostedDiscoveryDocument)
-                        if (url.includes("/users/@me/guilds")) {
-                            const guilds = Array.from({ length: guildListCount }, (_, index) =>
-                                fixtures.guild({ id: String(1_000 + index) }),
-                            )
-                            return Response.json(guilds)
-                        }
+                        if (url.includes("/gateway/bot"))
+                            return Response.json({
+                                url: "wss://gateway.example",
+                                shards: 1,
+                                session_start_limit: {
+                                    total: 1_000,
+                                    remaining: 999,
+                                    reset_after: 14_400_000,
+                                    max_concurrency: 1,
+                                },
+                            })
                         return Response.json({})
                     },
                     webSocket: gateway.webSocket,
@@ -636,8 +640,8 @@ describeBothApis("chaos simulation", (mode) => {
                     socket!.injectError("steady-state socket drop")
                 } else if (fault === "reshard4011") {
                     reshardCount += 1
-                    expectedShards += 1
-                    guildListCount = expectedShards
+                    // Fluxer keeps recommending one shard, so the plan grows by the SDK's own factor
+                    expectedShards = Math.ceil(expectedShards * 2.5)
                     socket!.close(4011)
                 }
 

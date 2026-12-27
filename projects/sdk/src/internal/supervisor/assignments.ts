@@ -1,6 +1,6 @@
 /**
- * Supervisor shard assignments and automatic plans: Process splitting, child slot state and transient community
- * counting for totalShards "auto"
+ * Supervisor shard assignments and automatic plans: Process splitting, child slot state and the transient client that
+ * reads the shard count Fluxer recommends for totalShards "auto"
  */
 import type { ChildProcess } from "node:child_process"
 import * as Cause from "effect/Cause"
@@ -12,7 +12,7 @@ import { ConfigurationError } from "#sdk/errors"
 import { makeClient } from "#sdk/internal/client"
 import { validateConfiguration } from "#sdk/internal/configuration"
 import { safeInteger } from "#sdk/internal/decode/primitives"
-import { automaticShardPlan, guildsPerShard, largerShardPlan, maximumShardCount } from "#sdk/internal/sharding"
+import { automaticShardPlan, largerShardPlan, maximumShardCount } from "#sdk/internal/sharding"
 import type {
     SupervisorAssignment,
     SupervisorChildDiagnostics,
@@ -26,10 +26,10 @@ import type { CoordinatorLogEntry } from "./coordination.js"
 /** How processes or shardsPerProcess divide every shard among the children */
 export type ProcessSplit = { readonly processes: number } | { readonly shardsPerProcess: number }
 
-/** Settings for sizing the plan at start from the bot's community count */
+/** Settings for sizing the plan at start from the shard count Fluxer recommends */
 export interface AutomaticPlan {
     readonly split: ProcessSplit
-    /** Validated client options for the transient client that counts the communities */
+    /** Validated client options for the transient client that reads the recommended shard count */
     readonly clientOptions: Readonly<Record<string, unknown>>
 }
 
@@ -166,7 +166,7 @@ export function processSplit(
     return name === "processes" ? { processes: value } : { shardsPerProcess: value }
 }
 
-/** Validate the settings of the transient client that counts communities for totalShards "auto" */
+/** Validate the settings of the transient client that reads the recommended shard count for totalShards "auto" */
 export function countingOptions(
     counting: readonly (readonly [string, unknown])[],
     logging: unknown,
@@ -178,7 +178,7 @@ export function countingOptions(
     if (logging !== undefined) clientOptions.logging = logging
     if (clientOptions.token === undefined)
         return new ConfigurationError("token", 'The supervisor option "token" is required when totalShards is "auto"', {
-            hint: "Pass the bot token, such as process.env.FLUXER_BOT_TOKEN, so the supervisor can count the bot's communities",
+            hint: "Pass the bot token, such as process.env.FLUXER_BOT_TOKEN, so the supervisor can read how many shards Fluxer recommends for the bot",
         })
     const validated = Effect.runSyncExit(validateConfiguration(clientOptions, native))
     if (Exit.isFailure(validated)) {
@@ -190,27 +190,27 @@ export function countingOptions(
 }
 
 /**
- * Count the bot's communities with a transient client, then report the Exit to the caller.
- * Shutdown interrupts the count, and cleanup completes only after the transient client has closed
+ * Read the shard count Fluxer recommends with a transient client, as a client with sharding "auto" does, then report the
+ * Exit to the caller. Shutdown interrupts the read, and cleanup completes only after the transient client has closed
  */
-export function countSupervisorGuilds(options: {
+export function readSupervisorShardCount(options: {
     readonly automatic: AutomaticPlan
     readonly native: boolean
     readonly startupTimeoutMs: number
     readonly onExit: (exit: Exit.Exit<number, unknown>) => void
 }): Effect.Effect<void> {
-    const count = Effect.scoped(
+    const read = Effect.scoped(
         Effect.gen(function* () {
             const scope = yield* Effect.scope
             const client = yield* makeClient(options.automatic.clientOptions, scope, options.native)
             yield* Effect.addFinalizer(() => client.shutdown())
-            return yield* client.countGuilds(options.startupTimeoutMs)
+            return yield* client.recommendedShards(options.startupTimeoutMs)
         }),
     )
-    // onExit also runs when shutdown interrupts the count, so shutdown can finish after the client has closed
-    return count.pipe(
+    // onExit also runs when shutdown interrupts the read, so shutdown can finish after the client has closed
+    return read.pipe(
         Effect.onExit((exit) => Effect.sync(() => options.onExit(exit))),
-        // allow-silent: onExit turns a failed count into the SupervisorError that start and waitForClose return
+        // allow-silent: onExit turns a failed read into the SupervisorError that start and waitForClose return
         Effect.ignore,
     )
 }
@@ -236,24 +236,24 @@ export function supervisorStatusSnapshot(state: SupervisorState, slots: readonly
     })
 }
 
-/** Turn a community count into child slots and its matching automatic-sharding or resharding log entry */
+/** Turn a recommended shard count into child slots and its matching automatic-sharding or resharding log entry */
 export function buildPlannedSlots(
-    guilds: number,
+    recommendedShards: number,
     split: ProcessSplit,
     resharding: { readonly previousTotalShards: number; readonly childId: string } | undefined,
 ): { readonly slots: ChildSlot[]; readonly log: CoordinatorLogEntry } {
     if (resharding !== undefined) {
-        const { totalShards } = largerShardPlan(guilds, resharding.previousTotalShards)
+        const { totalShards } = largerShardPlan(recommendedShards, resharding.previousTotalShards)
         const slots = splitShards(totalShards, split).map(childSlot)
         return {
             slots,
             log: {
                 level: "warn",
                 code: "supervisor.resharded",
-                message: `Fluxer closed a shard of child ${resharding.childId} with close code 4011 (sharding required), so the supervisor moved from ${resharding.previousTotalShards} to ${totalShards} shards for ${guilds} communit${guilds === 1 ? "y" : "ies"}, split across ${slots.length} child process${slots.length === 1 ? "" : "es"}. Every shard starts a new session, so events sent during the move are missed`,
+                message: `Fluxer closed a shard of child ${resharding.childId} with close code 4011 (sharding required), so the supervisor moved from ${resharding.previousTotalShards} to ${totalShards} shards, while Fluxer recommends ${recommendedShards}, split across ${slots.length} child process${slots.length === 1 ? "" : "es"}. Every shard starts a new session, so events sent during the move are missed`,
                 slot: undefined,
                 fields: {
-                    guilds,
+                    recommendedShards,
                     previousTotalShards: resharding.previousTotalShards,
                     totalShards,
                     children: slots.length,
@@ -261,16 +261,16 @@ export function buildPlannedSlots(
             },
         }
     }
-    const { totalShards } = automaticShardPlan(guilds)
+    const { totalShards } = automaticShardPlan(recommendedShards)
     const slots = splitShards(totalShards, split).map(childSlot)
     return {
         slots,
         log: {
             level: "info",
             code: "supervisor.automaticSharding",
-            message: `The supervisor chose ${totalShards} shard${totalShards === 1 ? "" : "s"} for ${guilds} communit${guilds === 1 ? "y" : "ies"}, aiming for at most ${guildsPerShard} per shard on average, split across ${slots.length} child process${slots.length === 1 ? "" : "es"}`,
+            message: `The supervisor chose ${totalShards} shard${totalShards === 1 ? "" : "s"} because Fluxer recommends ${recommendedShards} for this bot, split across ${slots.length} child process${slots.length === 1 ? "" : "es"}`,
             slot: undefined,
-            fields: { guilds, totalShards, guildsPerShard, children: slots.length },
+            fields: { recommendedShards, totalShards, children: slots.length },
         },
     }
 }

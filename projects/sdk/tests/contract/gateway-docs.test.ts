@@ -106,6 +106,7 @@ const fieldCategories: Readonly<Record<string, readonly Status[]>> = {
     "known gap not yet exposed": ["unexposed"],
     "intentionally dropped": ["unexposed"],
     "always empty, null or false here": ["unexposed", "rejected"],
+    "never sent to a bot": ["unexposed"],
     "cache-only": ["cache-only"],
     "paired with another field": ["coupled"],
     "exposed only while other data is present": ["dependent"],
@@ -139,7 +140,9 @@ const eventCategories: Readonly<Record<string, (event: string) => boolean>> = {
     "unhandled user-session event": (event) =>
         !handled.has(event) && userSessionScopes.has(docs.events[event]?.scope ?? ""),
     "unhandled voice event": (event) =>
-        !handled.has(event) && event.startsWith("VOICE_") && docs.events[event]?.scope === "Current session",
+        !handled.has(event) && /^(?:VOICE|STREAM)_/.test(event) && docs.events[event]?.scope === "Current session",
+    "answers a request sent as a raw command": (event) =>
+        !handled.has(event) && docs.events[event]?.scope === "Command response",
     "session control outside the dispatch table": (event) =>
         !handled.has(event) && docs.events[event]?.scope === "Session lifecycle",
     "answers a request, checked through the request": (event) =>
@@ -223,6 +226,18 @@ const threadMember = (f: Fixtures, thread = f.nextId()) => ({
     flags: 1,
 })
 
+/** A community's soundboard sound as the gateway sends it, with the uploader's ID and without the account */
+const soundWire = (f: Fixtures) => ({
+    sound_id: f.nextId(),
+    name: "Air horn",
+    volume: 0.5,
+    emoji_id: f.nextId(),
+    emoji_name: null,
+    guild_id: f.ids.guild,
+    available: true,
+    user_id: f.nextId(),
+})
+
 /** Values for documented objects of the HTTP API, in the form the gateway sends them */
 const objects: Readonly<Record<string, (f: Fixtures) => unknown>> = {
     "guild-member-object": memberRead,
@@ -234,6 +249,7 @@ const objects: Readonly<Record<string, (f: Fixtures) => unknown>> = {
     "thread-object": (f) => f.thread(),
     "thread-member-object": (f) => threadMember(f),
     "guild-emoji-object": (f) => ({ id: f.nextId(), name: "party", animated: false }),
+    "soundboard-sound-object": (f) => soundWire(f),
     "guild-sticker-object": (f) => ({ id: f.nextId(), name: "Fixture", animated: false, description: "", tags: [] }),
     "stage-instance-object": (f) => ({
         id: f.nextId(),
@@ -316,6 +332,12 @@ const starts: Readonly<Record<string, (f: Fixtures) => Record<string, unknown>>>
     GUILD_MEMBER_UPDATE: (f) => ({ ...f.member() }),
     GUILD_CREATE: (f) => ({ id: f.ids.guild, unavailable: false, presences: [] }),
     GUILD_SYNC: (f) => ({ id: f.ids.guild, unavailable: false, presences: [] }),
+    GUILD_SOUNDBOARD_SOUND_CREATE: soundWire,
+    GUILD_SOUNDBOARD_SOUND_UPDATE: soundWire,
+    VOICE_CHANNEL_EFFECT_SEND: (f) => ({
+        emoji: { id: f.nextId(), name: "party", animated: false },
+        sound_volume: 0.5,
+    }),
     GUILD_MEMBER_LIST_UPDATE: (f) => {
         const channelId = f.nextId()
         return {
@@ -458,6 +480,7 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
             "channels[].guild_id",
             "threads[].guild_id",
             "stage_instances[].guild_id",
+            "soundboard_sounds[].guild_id",
         ],
     ],
     GUILD_SYNC: [
@@ -468,10 +491,12 @@ const ties: Readonly<Record<string, readonly (readonly string[])[]>> = {
             "channels[].guild_id",
             "threads[].guild_id",
             "stage_instances[].guild_id",
+            "soundboard_sounds[].guild_id",
         ],
     ],
     GUILD_DELETE: [["id", "guild_id"]],
     GUILD_UPDATE: [["id", "guild_id"]],
+    GUILD_SOUNDBOARD_SOUNDS_UPDATE: [["guild_id", "soundboard_sounds[].guild_id"]],
     MESSAGE_REACTION_ADD: [["user_id", "member.user.id"]],
     MESSAGE_REACTION_ADD_MANY: [["reactions[].user_id", "reactions[].member.user.id"]],
     MESSAGE_REACTION_REMOVE: [["user_id", "member.user.id"]],

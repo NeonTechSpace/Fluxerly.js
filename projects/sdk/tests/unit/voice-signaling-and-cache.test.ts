@@ -42,6 +42,7 @@ function makeVoiceState(overrides: Partial<VoiceState> = {}): VoiceState {
         isSelfStreaming: false,
         isE2eeCapable: false,
         isPeerToPeer: false,
+        isFluxerVoice: false,
         viewerStreamKeys: Object.freeze([]),
         ...overrides,
     })
@@ -1042,7 +1043,7 @@ describe("joinVoiceAndWait workflow", () => {
                 // Fluxer replies with VOICE_JOIN_QUEUED for Join 1 while Join 1 still has a 5s timeout remaining
                 harness.events.offer(
                     "voiceJoinQueued",
-                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 10 }),
+                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 60_000 }),
                     48,
                     0,
                 )
@@ -1290,7 +1291,7 @@ describe("joinVoiceAndWait workflow", () => {
                     // Join 2 receives VOICE_JOIN_QUEUED followed in the exact same synchronous tick by Join 1's late reply
                     harness.events.offer(
                         "voiceJoinQueued",
-                        Object.freeze({ guildId: "101", channelId: "201", retryAfterMs: 10 }),
+                        Object.freeze({ guildId: "101", channelId: "201", retryAfterMs: 60_000 }),
                         48,
                         0,
                     )
@@ -1306,7 +1307,7 @@ describe("joinVoiceAndWait workflow", () => {
                     } else {
                         harness.events.offer(
                             "voiceJoinQueued",
-                            Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 10 }),
+                            Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 60_000 }),
                             48,
                             0,
                         )
@@ -1488,6 +1489,8 @@ describe("joinVoiceAndWait workflow", () => {
             joinVoiceAndWait(h1b.host, { guildId: "100", channelId: "200" }, { timeoutMs: 500 }),
         )
         expect(retryResult).toEqual(sameStageGrant)
+        // One of the first two joins was refused, so the other one's late answer is the last that can come
+        h1b.events.offer("gatewayError", { shardId: 0, d: { code: "STAGE_FULL", message: "stage full" } }, 32, 0)
         expect(h1b.events.hasSources("voiceServerUpdate")).toBe(false)
         expect(h1b.events.hasSources("voiceJoinQueued")).toBe(false)
         expect(h1b.events.hasSources("gatewayError")).toBe(false)
@@ -1623,7 +1626,7 @@ describe("joinVoiceAndWait workflow", () => {
             if (h1.submitted.length === 1) {
                 h1.events.offer(
                     "voiceJoinQueued",
-                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 10 }),
+                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 60_000 }),
                     48,
                     0,
                 )
@@ -1683,7 +1686,7 @@ describe("joinVoiceAndWait workflow", () => {
             if (h2.submitted.length === 1) {
                 h2.events.offer(
                     "voiceJoinQueued",
-                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 10 }),
+                    Object.freeze({ guildId: "100", channelId: "200", retryAfterMs: 60_000 }),
                     48,
                     0,
                 )

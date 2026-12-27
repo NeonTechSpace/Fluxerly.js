@@ -38,7 +38,7 @@ A plain string sends a text-only message. On success, `value` is the message Flu
 <details>
 <summary>What does a failed send say?</summary>
 
-The error message names the operation and Fluxer's answer, then Fluxer's code and the HTTP status, for example `Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)`. The error's `hint` suggests a next step. For a missing permission, `details.requiredPermissions` lists the permissions Fluxer checks for the operation, such as `["ViewChannel", "SendMessages"]` for a send, and the hint names them
+The error message names the operation and Fluxer's answer, then Fluxer's code and the HTTP status, for example `Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)`. The error's `hint` suggests a next step. For a missing permission, `details.requiredPermissions` lists the permissions Fluxer checks for the operation, such as `["SendMessages"]` for a send, and the hint names them
 
 Fluxer does not report which one is missing, so the bot may already have some of them. When Fluxer answers with a code this SDK version does not know yet, `details.providerCode` holds it. When Fluxer's answer does not have the expected shape, `details.responseField` names the field that failed
 
@@ -230,7 +230,7 @@ Embed URLs, a link channel's `url` and a webhook message's `avatarUrl` must star
 
 An embed's `image.url` or `thumbnail.url` can use `attachment://filename` to show a new image or video uploaded in the same request. Avoid two dots in a row and names such as CON or AUX, because Fluxer renames those files and the reference then fails. The name must equal the name Fluxer stores for at least one upload, including case, and when several uploads share it Fluxer shows the last one. Its extension must map to an image or video MIME type in Fluxer's filename lookup, such as AVIF or MP4. Without an `attachments` list, an edit may also name a file already attached, which Fluxer moves into the embed. A kept attachment ID cannot supply the URL
 
-In a community channel, sending or editing a message with embeds needs the `EmbedLinks` permission. New communities grant it to everyone, but where it is removed, Fluxer rejects the whole message with a missing-permissions error instead of sending it without the embeds. When reading received embeds, compare `embed.type` against `MessageEmbedTypes` and test `image.flags` or `thumbnail.flags` with `EmbedMediaFlags` (`IsExplicit`, `IsAnimated`)
+In a community channel, sending or editing a message with embeds needs the `EmbedLinks` permission. New communities grant it to everyone, but where it is removed, Fluxer rejects the whole message with a missing-permissions error instead of sending it without the embeds. When reading received embeds, compare `embed.type` against `MessageEmbedTypes` and test `image.flags` or `thumbnail.flags` with `EmbedMediaFlags` (`ContainsExplicitMedia`, `IsAnimated`)
 
 ## Upload a small generated file
 
@@ -280,7 +280,7 @@ Set `explicitMedia: true` on an attachment to mark it as sensitive, next to `spo
 
 On a received attachment, test `attachment.flags` with `MessageAttachmentFlags`: `(attachment.flags & MessageAttachmentFlags.ContainsExplicitMedia) !== 0` checks for explicit media, alongside `MessageAttachmentFlags.IsSpoiler` and `MessageAttachmentFlags.IsAnimated`. The explicit-media flag can be present even when `attachment.nsfw` is false or absent
 
-A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It is separate from live voice channels, where `client.voice` handles gateway signaling only (with no LiveKit audio transport) while built-in audio transport waits for Fluxer's own native voice engine. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
+A voice note is an uploaded audio file that Fluxer's apps show with a player and a waveform. It is separate from live voice channels, where `client.voice` handles gateway signaling only (with no LiveKit audio transport) while built-in audio transport waits until bots can join the voice system Fluxer is testing. Send one with `MessageFlags.VoiceMessage` and exactly one audio attachment that has `duration` in whole seconds and `waveform`, the Base64 amplitude bytes the player draws. The SDK does not record or decode audio. Decode the file into the samples of its first channel, the one Fluxer's apps read, and `voiceWaveform(samples, sampleRate)` computes both values the way Fluxer's apps do, so the bars match a note recorded in Fluxer
 
 ```ts
 import { MessageFlags, voiceWaveform, type Client } from "@neontechspace/fluxerly"

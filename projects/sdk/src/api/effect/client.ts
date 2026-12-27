@@ -56,6 +56,7 @@ import { type AuditLogs } from "./audit-logs.js"
 import { type Invites } from "./invites.js"
 import { type Emojis } from "./emojis.js"
 import { type Stickers } from "./stickers.js"
+import { type Soundboard } from "./soundboard.js"
 import { type Discovery } from "./discovery.js"
 import { type Guilds } from "./guilds.js"
 import { type Channels } from "./channels.js"
@@ -294,6 +295,10 @@ export interface Client<out M extends MessageCore = Message> extends ClientState
      * Manage custom stickers and optionally look up their cached metadata
      */
     readonly stickers: Stickers
+    /**
+     * Manage a community's soundboard sounds and play them in the bot's voice channel, where the instance has its soundboard on
+     */
+    readonly soundboard: Soundboard
     /**
      * Read or change community channels and optionally look up cached channel data
      */
@@ -808,7 +813,7 @@ export interface ScheduledTask {
  * **Connection and sharding**
  *
  * Gateway startup defaults to 30,000 ms, plus one second for each additional local shard when the SDK spaces Identify commands. With that default, the first Identify adds the 25 seconds Fluxer may take to start a session while its Identify queue is busy.
- * Automatic sharding first counts communities under a separate deadline of the same length.
+ * Automatic sharding first reads the shard count Fluxer recommends under a separate deadline of the same length.
  * Each assigned shard allows up to three startup attempts within that budget.
  * An explicit sharding plan fixes this client's local IDs for its lifetime, while automatic sharding and a client
  * without sharding settings may move to a larger plan when Fluxer asks for more shards.
@@ -907,6 +912,7 @@ export function openClient<
                 webhooks: namespaces.webhooks,
                 emojis: namespaces.emojis,
                 stickers: namespaces.stickers,
+                soundboard: namespaces.soundboard,
                 auditLogs: namespaces.auditLogs,
                 invites: namespaces.invites,
                 discovery: namespaces.discovery,

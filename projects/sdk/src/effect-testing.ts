@@ -266,7 +266,7 @@ export interface TestRoute {
      */
     next(options?: TestWaitOptions): Effect.Effect<TestRequest, TestTimeoutError>
     /** Stop answering requests. Earlier matching registrations apply again. Without a match, message sends and edits
-     * receive automatic message replies, and other requests receive the default 404
+     * receive automatic message replies, GET /gateway/bot recommends one shard, and other requests receive the default 404
      */
     remove(): void
 }

@@ -192,12 +192,13 @@ function flagBits(value: unknown): number | ConfigurationError {
     if (!record(value))
         return new ConfigurationError(
             "flags",
-            'The option "gateway.flags" must be an object containing only debounceMessageReactions',
+            'The option "gateway.flags" must be an object containing only debounceMessageReactions and stageVoiceStates',
         )
-    const unsupported = Object.keys(value).find((key) => key !== "debounceMessageReactions")
+    const supported = ["debounceMessageReactions", "stageVoiceStates"]
+    const unsupported = Object.keys(value).find((key) => !supported.includes(key))
     if (unsupported !== undefined)
         return new ConfigurationError("flags", `Unsupported gateway.flags setting ${JSON.stringify(unsupported)}`, {
-            hint: unsupportedKeyHint(unsupported, ["debounceMessageReactions"], "settings"),
+            hint: unsupportedKeyHint(unsupported, supported, "settings"),
         })
     const debounce = value.debounceMessageReactions
     if (debounce !== undefined && typeof debounce !== "boolean")
@@ -205,5 +206,12 @@ function flagBits(value: unknown): number | ConfigurationError {
             "flags",
             'The option "gateway.flags.debounceMessageReactions" must be true or false',
         )
-    return IdentifyFlag.stageChannels | (debounce === true ? IdentifyFlag.debounceMessageReactions : 0)
+    const stageVoiceStates = value.stageVoiceStates
+    if (stageVoiceStates !== undefined && typeof stageVoiceStates !== "boolean")
+        return new ConfigurationError("flags", 'The option "gateway.flags.stageVoiceStates" must be true or false')
+    return (
+        IdentifyFlag.stageChannels |
+        (debounce === true ? IdentifyFlag.debounceMessageReactions : 0) |
+        (stageVoiceStates === true ? IdentifyFlag.stageVoiceStates : 0)
+    )
 }

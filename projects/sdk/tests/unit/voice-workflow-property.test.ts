@@ -2,7 +2,8 @@
  * Seeded state-machine and property fuzz tests for joinVoiceAndWait.
  * Uses pure Effect TestClock, an in-memory multi-shard VoiceJoinWaitHost and a real EventBus with zero host timers,
  * mocks or global mutations, verifying permit conservation, stale-grant absorption, deferred-refusal expiry
- * (absorbGrant: false), immediate VOICE_JOIN_QUEUED permit release, typed failures and zero listener leaks.
+ * (absorbGrant: false), immediate VOICE_JOIN_QUEUED permit release and resends, plain joins sent at the same time,
+ * typed failures and zero listener leaks.
  *
  * FLUXERLY_MODEL_SEED / FLUXERLY_FUZZ_SEED sets the unsigned 32-bit base seed, default 1.
  * FLUXERLY_FUZZ_ITERATIONS scales trial counts in verify:deep while keeping unit runs fast when unset
@@ -12,6 +13,7 @@ import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
+import * as Random from "effect/Random"
 import { TestClock } from "effect/testing"
 import { describe, expect, test } from "vitest"
 import type { ConnectionState } from "#sdk/client"
@@ -22,7 +24,8 @@ import { EventBus } from "../../src/internal/events.js"
 import type { SubmitFailure } from "../../src/internal/gateway/commands.js"
 import { Opcode } from "../../src/internal/protocol/gateway.js"
 import { guildShardId } from "../../src/internal/sharding.js"
-import { joinVoiceAndWait, type VoiceJoinWaitHost } from "../../src/internal/voice-workflow.js"
+import { openVoiceJoinMs } from "../../src/internal/voice-ledger.js"
+import { joinVoiceAndWait, submitVoiceState, type VoiceJoinWaitHost } from "../../src/internal/voice-workflow.js"
 
 const baseSeed = Number(process.env.FLUXERLY_MODEL_SEED ?? process.env.FLUXERLY_FUZZ_SEED ?? 1) >>> 0
 
@@ -95,9 +98,19 @@ function makeGrant(guildId: string, channelId: string, token: string): VoiceServ
     })
 }
 
+/** Queue wait past every timeout below, for scenarios that must not see the join sent again */
+const neverResentMs = 60_000
+
 function makeQueued(guildId: string, channelId: string, retryAfterMs = 20): VoiceJoinQueued {
     return Object.freeze({ guildId, channelId, retryAfterMs })
 }
+
+type ShardSubmit = (
+    op: number,
+    d: unknown,
+    sent?: () => void,
+    logApplication?: boolean,
+) => Effect.Effect<void, SubmitFailure>
 
 function makeMultiShardHost() {
     const events = new EventBus()
@@ -115,66 +128,75 @@ function makeMultiShardHost() {
         number,
         {
             readonly state: ConnectionState
-            readonly submit: (
-                op: number,
-                d: unknown,
-                sent?: () => void,
-                logApplication?: boolean,
-            ) => Effect.Effect<void, SubmitFailure>
+            readonly submit: ShardSubmit
+            readonly sessionEpoch: number
         }
     >()
+    const sessionEpochs = Array.from({ length: totalShards }, () => 1)
+    // As in the client, every connection of a shard has its own submit function
+    const submits: ShardSubmit[] = []
+
+    const connect =
+        (shardId: number): ShardSubmit =>
+        (op, d, sent) =>
+            Effect.suspend((): Effect.Effect<void, SubmitFailure> => {
+                const mode = nextSubmitMode
+                nextSubmitMode = "sync"
+                if (mode === "busy") return Effect.fail("busy")
+                if (mode === "closed") return Effect.fail("closed")
+                const payload = d as { readonly guild_id: string; readonly channel_id: string }
+                if (mode === "deferred") {
+                    const deferred = Deferred.makeUnsafe<void, SubmitFailure>()
+                    const gate: PendingSubmitGate = {
+                        shardId,
+                        guildId: payload.guild_id,
+                        channelId: payload.channel_id,
+                        deferred,
+                        resolved: false,
+                    }
+                    pendingSubmits.push(gate)
+                    return Deferred.await(deferred).pipe(
+                        Effect.tap(() =>
+                            Effect.sync(() => {
+                                const command: SubmittedCommand = {
+                                    seq: ++submitSeq,
+                                    shardId,
+                                    guildId: payload.guild_id,
+                                    channelId: payload.channel_id,
+                                }
+                                submitted.push(command)
+                                sent?.()
+                                onSubmit?.(command)
+                            }),
+                        ),
+                    )
+                }
+                return Effect.sync(() => {
+                    expect(op).toBe(Opcode.voiceStateUpdate)
+                    const command: SubmittedCommand = {
+                        seq: ++submitSeq,
+                        shardId,
+                        guildId: payload.guild_id,
+                        channelId: payload.channel_id,
+                    }
+                    submitted.push(command)
+                    sent?.()
+                    onSubmit?.(command)
+                })
+            })
 
     for (let shardId = 0; shardId < totalShards; shardId++) {
+        submits.push(connect(shardId))
         shards.set(shardId, {
             get state() {
                 return shardStates[shardId]!
             },
-            submit: (op, d, sent) =>
-                Effect.suspend((): Effect.Effect<void, SubmitFailure> => {
-                    const mode = nextSubmitMode
-                    nextSubmitMode = "sync"
-                    if (mode === "busy") return Effect.fail("busy")
-                    if (mode === "closed") return Effect.fail("closed")
-                    const payload = d as { readonly guild_id: string; readonly channel_id: string }
-                    if (mode === "deferred") {
-                        const deferred = Deferred.makeUnsafe<void, SubmitFailure>()
-                        const gate: PendingSubmitGate = {
-                            shardId,
-                            guildId: payload.guild_id,
-                            channelId: payload.channel_id,
-                            deferred,
-                            resolved: false,
-                        }
-                        pendingSubmits.push(gate)
-                        return Deferred.await(deferred).pipe(
-                            Effect.tap(() =>
-                                Effect.sync(() => {
-                                    const command: SubmittedCommand = {
-                                        seq: ++submitSeq,
-                                        shardId,
-                                        guildId: payload.guild_id,
-                                        channelId: payload.channel_id,
-                                    }
-                                    submitted.push(command)
-                                    sent?.()
-                                    onSubmit?.(command)
-                                }),
-                            ),
-                        )
-                    }
-                    return Effect.sync(() => {
-                        expect(op).toBe(Opcode.voiceStateUpdate)
-                        const command: SubmittedCommand = {
-                            seq: ++submitSeq,
-                            shardId,
-                            guildId: payload.guild_id,
-                            channelId: payload.channel_id,
-                        }
-                        submitted.push(command)
-                        sent?.()
-                        onSubmit?.(command)
-                    })
-                }),
+            get submit() {
+                return submits[shardId]!
+            },
+            get sessionEpoch() {
+                return sessionEpochs[shardId]!
+            },
         })
     }
 
@@ -204,7 +226,10 @@ function makeMultiShardHost() {
 
     const setShardState = (shardId: number, next: ConnectionState) => {
         shardStates[shardId] = next
+        // As in the client, only a Resume, which comes back from Recovering, keeps the session
+        if (next === "Disconnected") sessionEpochs[shardId]! += 1
         if (next === "Closed") closed = true
+        if (next === "Connected") submits[shardId] = connect(shardId)
         for (const listener of [...stateListeners.get(shardId)!]) listener(next)
     }
 
@@ -277,8 +302,18 @@ function assertZeroListeners(harness: ReturnType<typeof makeMultiShardHost>, con
     expect(harness.totalStateListeners(), `${context}: leaked stateListeners`).toBe(0)
 }
 
+/** Let the joins expire whose answer this scenario left out, which the next voice event on the shard makes visible */
+const expireJoins = (harness: ReturnType<typeof makeMultiShardHost>, shardId: number) =>
+    Effect.gen(function* () {
+        yield* TestClock.adjust(openVoiceJoinMs)
+        harness.events.offer("gatewayError", { shardId, d: { code: "VOICE_CHANNEL_FULL", message: "" } }, 32, shardId)
+        yield* settleFibers
+    })
+
 function runWithTestClock<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
-    return Effect.runPromise(effect.pipe(Effect.provide(TestClock.layer({ warningDelay: "10 seconds" }))))
+    return Effect.runPromise(
+        effect.pipe(Random.withSeed(String(baseSeed)), Effect.provide(TestClock.layer({ warningDelay: "10 seconds" }))),
+    )
 }
 
 describe("voice-workflow seeded property and state-machine invariants", () => {
@@ -348,7 +383,24 @@ describe("voice-workflow seeded property and state-machine invariants", () => {
                             const activeJoins = joins.filter((item) => item.fiber.pollUnsafe() === undefined)
                             const roll = rng.below(100)
 
-                            if (roll < 28 && activeJoins.length < 8) {
+                            if (rng.chance(0.12) && !harness.isClosed()) {
+                                const shardId = rng.below(totalShards)
+                                const channelId = rng.pick(channels)
+                                const connectionId = rng.chance(0.3) ? `conn-g-${rng.below(nextGrantSeq)}` : undefined
+                                const shard = harness.host.state.shards.get(shardId)!
+                                trace.push(`${step}:plainJoin(s${shardId},c${channelId},${connectionId})`)
+                                if (shard.state === "Connected") {
+                                    harness.setNextSubmitMode("sync")
+                                    yield* submitVoiceState(harness.host, shardId, shard.submit!, {
+                                        guild_id: rng.pick(guildsByShard[shardId]!),
+                                        channel_id: channelId,
+                                        ...(connectionId === undefined ? {} : { connection_id: connectionId }),
+                                        self_mute: false,
+                                        self_deaf: false,
+                                    })
+                                }
+                                yield* settleFibers
+                            } else if (roll < 28 && activeJoins.length < 8) {
                                 const shardId = rng.below(totalShards)
                                 const guildId = rng.pick(guildsByShard[shardId]!)
                                 const channelId = rng.pick(channels)
@@ -740,6 +792,7 @@ describe("voice-workflow seeded property and state-machine invariants", () => {
                                 yield* settleFibers
                                 expect(yield* Fiber.join(j3)).toEqual(grant3)
                             }
+                            yield* expireJoins(harness, shardId)
                             assertZeroListeners(harness, `scenario0 trial=${trial}`)
                         } else if (scenario === 1) {
                             // VOICE_JOIN_QUEUED immediately unblocks the next caller on the SAME shard
@@ -761,7 +814,12 @@ describe("voice-workflow seeded property and state-machine invariants", () => {
                             // Only j1 holds the permit and submitted opcode 4 so far
                             expect(harness.submitted).toHaveLength(1)
 
-                            harness.events.offer("voiceJoinQueued", makeQueued(guildA, chanA), 48, shardId)
+                            harness.events.offer(
+                                "voiceJoinQueued",
+                                makeQueued(guildA, chanA, neverResentMs),
+                                48,
+                                shardId,
+                            )
                             yield* settleFibers
                             // j2 must now immediately acquire the shard permit and submit opcode 4 while j1 stays pending
                             expect(harness.submitted).toHaveLength(2)
@@ -793,7 +851,12 @@ describe("voice-workflow seeded property and state-machine invariants", () => {
                                 ),
                             )
                             yield* settleFibers
-                            harness.events.offer("voiceJoinQueued", makeQueued(guildA, chanA), 48, shardId)
+                            harness.events.offer(
+                                "voiceJoinQueued",
+                                makeQueued(guildA, chanA, neverResentMs),
+                                48,
+                                shardId,
+                            )
                             yield* settleFibers
                             expect(q1.pollUnsafe()).toBeUndefined()
 

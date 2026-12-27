@@ -12,10 +12,10 @@ import { createClient } from "./client.js"
  * The status method returns a frozen local report with the latest gateway state received from each current child.
  * Those states are separate observations, not an atomic health check across processes
  *
- * Fresh gateway Identify sends require a parent permit and are spaced by at least one second, unless identify.coordinator paces them.
+ * Every new session requires a parent permit before its connection opens. Permits are spaced by at least one second, unless identify.coordinator paces them.
  * Identify authenticates a new session, while Resume reuses an earlier gateway session.
  * Session Resume sends do not need a permit.
- * A permit stays outstanding until the child confirms the send or cancels before sending.
+ * A permit stays outstanding until the child confirms it or cancels before that.
  * A stalled child is stopped and must exit before another permit is issued, after a full spacing interval.
  * The child helper receives a stop signal.
  * A parent stop does not wait for an uncooperative configure promise or start its client afterward

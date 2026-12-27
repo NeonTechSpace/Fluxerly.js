@@ -389,6 +389,10 @@ export type {
     GuildHealthUpdate,
     GuildEmojisUpdate,
     GuildStickersUpdate,
+    GuildSoundboardSoundDelete,
+    GuildSoundboardSoundsUpdate,
+    VoiceChannelEffect,
+    VoiceChannelEffectEmoji,
     GuildLifecycleEvents,
     WebhooksUpdate,
     InviteDeleteEvent,
@@ -845,6 +849,15 @@ export type {
     ExpressionBatch,
     ExpressionDeleteOptions,
 } from "./expressions.js"
+export type { Soundboard } from "./api/effect/soundboard.js"
+export type {
+    GuildSoundboardSound,
+    SoundboardPlayTarget,
+    SoundboardSound,
+    SoundboardSoundCreate,
+    SoundboardSoundEdit,
+    SoundboardSoundReference,
+} from "./soundboard.js"
 export type { Invites } from "./api/effect/invites.js"
 export type { Invite, InviteCreate, InviteMetadata } from "./invites.js"
 export type { Discovery } from "./api/effect/discovery.js"

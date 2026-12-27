@@ -228,7 +228,10 @@ export interface GatewaySessionOptions<M extends MessageCore> {
     readonly memberChunks?: Pick<MemberChunkOwner, "attach" | "detach" | "receive" | "rateLimited"> | undefined
     /** Shard ID and count sent with Identify and required in READY, when sharding is configured */
     readonly shard?: readonly [number, number] | undefined
-    /** Pace a fresh Identify send. Resume is never paced */
+    /**
+     * Wait until a fresh Identify may go out, then send it. Resume is never paced. The attempt's time limit stands still
+     * during the wait, which is short when the caller took the shard's turn before it opened the session
+     */
     readonly identify?: ((send: () => void) => Effect.Effect<void, AttemptFailure>) | undefined
     /** Invite URL base from discovery, defaulting to the hosted instance */
     readonly inviteBase?: string | undefined
@@ -374,7 +377,12 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     ),
                 )
             }
-            const dispatchContext: DispatchContext = { messageDecoder, inviteBase, shardId: shardId ?? 0 }
+            const dispatchContext: DispatchContext = {
+                messageDecoder,
+                inviteBase,
+                shardId: shardId ?? 0,
+                totalShards: shard?.[1] ?? 1,
+            }
             let frameBytes = 0
             const sinks: DispatchSinks = {
                 emit: (event, value, bytes = frameBytes) =>
@@ -845,8 +853,8 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                             }
                         }
                         // Fluxer closes an unauthenticated socket with 4003 when no Identify or Resume arrives within
-                        // one heartbeat interval (fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:1391-1394 at
-                        // 75781bf9). Before READY or RESUMED this SDK never sends session commands, so any 4003 before
+                        // one heartbeat interval (fluxer_gateway/src/fluxer_gateway/gateway/socket.gleam:1483-1485 at
+                        // 6aa78b49). Before READY or RESUMED this SDK never sends session commands, so any 4003 before
                         // readiness, including one crossing an in-flight Identify or Resume, is a transient close rather
                         // than a permanent protocol error and preserves Resume state
                         if (code === CloseCode.notAuthenticated && phase.kind !== "ready") {
@@ -934,6 +942,9 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             // Sending Identify can move the deadline, so the timer sleeps until the current deadline and checks again
             let startupDeadline = now() + timeoutMs
             let startupBudget = timeoutMs
+            /** What was left of the time limit when the wait to send Identify began, while that wait lasts */
+            let heldRemaining: number | undefined
+            const remainingMs = () => heldRemaining ?? startupDeadline - now()
             const startup = Effect.gen(function* () {
                 const interval = yield* Deferred.await(hello)
                 yield* Effect.forkScoped(
@@ -971,6 +982,10 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                     }),
                 )
                 const authenticate = () => {
+                    if (heldRemaining !== undefined) {
+                        startupDeadline = now() + heldRemaining
+                        heldRemaining = undefined
+                    }
                     commands.authenticate()
                     const remaining = resuming ? undefined : options.onIdentify?.()
                     if (remaining !== undefined && now() + remaining > startupDeadline) {
@@ -978,7 +993,10 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
                         startupDeadline = now() + remaining
                     }
                 }
-                yield* !resuming && identify ? identify(authenticate) : Effect.sync(authenticate)
+                if (!resuming && identify) {
+                    heldRemaining = remainingMs()
+                    yield* identify(authenticate)
+                } else authenticate()
                 yield* Deferred.await(ready)
             }).pipe(
                 Effect.withSpan("fluxerly.gateway.connect", {
@@ -990,7 +1008,7 @@ export const runGatewaySession = <M extends MessageCore>(options: GatewaySession
             )
             const expiry: Effect.Effect<never, AttemptFailure> = Effect.gen(function* () {
                 while (true) {
-                    const remaining = startupDeadline - now()
+                    const remaining = remainingMs()
                     if (remaining <= 0)
                         return yield* Effect.fail(
                             identifyRetryAfterMs !== undefined

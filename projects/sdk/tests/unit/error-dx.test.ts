@@ -30,6 +30,7 @@ import {
     OAuthOperationError,
     PaginationError,
     PresenceError,
+    VoiceError,
 } from "../../src/index.js"
 import { inputValidationFailure } from "../../src/input-validation.js"
 import { CloseCode } from "../../src/internal/protocol/gateway.js"
@@ -584,4 +585,11 @@ test('describeError({ color: "auto" }) follows process.stderr.isTTY, NO_COLOR, F
         if (stderrTerminal) Object.defineProperty(process.stderr, "isTTY", stderrTerminal)
         else delete (process.stderr as { isTTY?: boolean }).isTTY
     }
+})
+
+test("a join refused by the new voice system suggests something other than checking permissions and limits", () => {
+    const refused = (gatewayErrorCode: string) =>
+        new VoiceError({ operation: "voice.joinAndWait", reason: "refused", gatewayErrorCode })
+    expect(refused("VOICE_E2EE_REQUIRED").hint).not.toBe(refused("VOICE_CHANNEL_FULL").hint)
+    expect(refused("VOICE_SOMETHING_NEW").hint).toBe(refused("VOICE_CHANNEL_FULL").hint)
 })

@@ -3,8 +3,9 @@
  * Invariant: No request leaves the process. The hosted discovery bootstrap is answered directly, every other request is
  * recorded without its Authorization header or webhook token and answered by the newest matching registration. Only an
  * attached world learns the webhook token, to check it. An unmatched message send or edit receives an echoed bot
- * message, and any other unmatched request receives a Fluxer-shaped 404 together with a Warn record. Cancellation
- * settles a pending handler's request at once with the signal's reason.
+ * message, an unmatched GET /gateway/bot recommends one shard, so automatic sharding starts, and any other unmatched
+ * request receives a Fluxer-shaped 404 together with a Warn record. Cancellation settles a pending handler's request at
+ * once with the signal's reason.
  * Implements [SDK contracts: Delivery, requests and caches](/docs/SDK-CONTRACTS.md#delivery-requests-and-caches)
  */
 import { ClientClosedError, ConfigurationError } from "#sdk/errors"
@@ -13,7 +14,7 @@ import { trackAttempt, type AttemptRecord } from "../attempt-record.js"
 import { identifier, record } from "../decode/primitives.js"
 import { validateGatewayMessage } from "../message.js"
 import { normalizeText } from "../text-normalize.js"
-import { hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
+import { gatewayBotAnswer, hostedDiscoveryDocument, hostedDiscoveryUrl } from "./discovery.js"
 import { fixtureTimestamp, type Fixtures, type WireMessage, type WireUser } from "./fixtures.js"
 import { echoedEmbeds } from "./world-messages.js"
 import { rememberWebhookToken } from "./world-webhooks.js"
@@ -540,6 +541,11 @@ export class TestHttp implements TestRest {
             const message = echoedMessage(this.replies, recorded, edit)
             attempt.status = message ? 200 : 400
             return Response.json(message ?? { code: "INVALID_FORM_BODY" }, { status: attempt.status })
+        }
+        if (!route && recorded.method === "GET" && recorded.path === "/gateway/bot") {
+            // Without a world, the number of the bot's communities is unknown
+            attempt.status = 200
+            return Response.json(gatewayBotAnswer(0))
         }
         if (!route) {
             this.record({

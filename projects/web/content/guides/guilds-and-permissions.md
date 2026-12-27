@@ -432,7 +432,7 @@ Omit `durationMs` for a permanent ban. Both durations are in milliseconds and mu
 
 The SDK checks ban options before sending anything. An invalid option fails with a `GuildOperationError` whose `reason` is `input`, and its `inputValidation.path` names the field, such as `input.durationMs`. A [`duration` command argument](/docs/commands/#convert-arguments-before-execution) can be passed to `durationMs` unchanged when it sets `wholeSeconds: true`, `min: 60_000` and `max: 63_072_000_000`
 
-The [`members.kick`](/docs/api/js-ts/guilds-and-members/#members-kick) and `members.timeout` methods take the same member reference. A timeout mutes a member in chat for a set time, while `members.setMute` only mutes a member who is connected to voice. When a moderation command needs to change several member fields together in one atomic PATCH request (such as `nickname`, `roleIds`, `muted`, `deafened`, `channelId`, `connectionId`, `communicationDisabledUntil` and `timeoutReason`), call `client.members.edit(target, input, { auditReason })` instead of separate calls. Use `members.unban` and `members.fetchBans` to review and lift bans. In a prefix command, `guards.requirePermissions(["BanMembers"])` makes sure the person who typed the command also has that permission
+The [`members.kick`](/docs/api/js-ts/guilds-and-members/#members-kick) and `members.timeout` methods take the same member reference. A timeout mutes a member in chat for a set time, while `members.setMute` mutes a member in voice, now or whenever they join. When a moderation command needs to change several member fields together in one atomic PATCH request (such as `nickname`, `roleIds`, `muted`, `deafened`, `channelId`, `connectionId`, `communicationDisabledUntil` and `timeoutReason`), call `client.members.edit(target, input, { auditReason })` instead of separate calls. Use `members.unban` and `members.fetchBans` to review and lift bans. In a prefix command, `guards.requirePermissions(["BanMembers"])` makes sure the person who typed the command also has that permission
 
 <details>
 <summary>Compare ranks from data already held</summary>
@@ -485,26 +485,58 @@ export async function openStageAndJoin(client: Client, guildId: string, channelI
     })
     if (stage.isErr()) return stage
 
-    const grant = await client.voice.joinAndWait({ guildId, channelId, selfDeaf: true })
-    if (grant.isErr()) return grant
+    // The bot joins as a listener, and a media client that uses this first grant can only listen
+    const joined = await client.voice.joinAndWait({ guildId, channelId, selfDeaf: true })
+    if (joined.isErr()) return joined
 
     // Promote the bot to speaker or invite another member with updateUserState
-    const promoted = await client.voice.updateSelfState(guildId, { channelId, suppress: false })
-    if (promoted.isErr()) return promoted
-    return grant
+    const [grant, promoted] = await Promise.all([
+        client.waitFor("voiceServerUpdate", { filter: (update) => update.channelId === channelId, timeoutMs: 10_000 }),
+        client.voice.updateSelfState(guildId, { channelId, suppress: false }),
+    ])
+    return promoted.isErr() ? promoted : grant
 }
 ```
 
+Promotion replaces the grant as long as the bot's media client has not connected, and the first grant then stops working, so the helper returns the new one. A bot whose media client is already connected keeps its connection and gets no new grant
+
 ## Voice controls versus a voice connection
 
-Fluxerly covers voice **signaling, voice states, opt-in caching and stage APIs only**. It does **not** ship LiveKit audio or video transport: Built-in media transport waits for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer. Bots needing live audio today can pass the typed `VoiceServerUpdate` grant returned by `joinAndWait` or `voiceServerUpdate` straight to their own media client, while Fluxerly keeps signaling, shard routing, stage management and refusal handling typed and engine-agnostic
+Fluxerly covers voice **signaling, voice states, opt-in caching and stage APIs only**. It does **not** ship LiveKit audio or video transport. Bots needing live audio can pass the typed `VoiceServerUpdate` grant returned by `joinAndWait` or `voiceServerUpdate` straight to their own media client, while Fluxerly keeps signaling, shard routing, stage management and refusal handling typed and engine-agnostic
+
+Fluxer is testing its own voice system, and bots cannot join channels on it yet. Such a join fails with reason `refused` and the `gatewayErrorCode` `VOICE_E2EE_REQUIRED`, and trying again does not help. A channel is on the new system while the voice states in it have `isFluxerVoice`. Fluxer can also start an empty channel there, for example in communities with `GuildFeatures.FluxerVoice`. Built-in audio transport waits until bots can join
+
+A grant that no media client uses expires after 30 seconds and counts toward the connection limit until then. Nobody in the channel sees the bot before its media client has connected
 
 Voice signaling works for both community voice channels and private (DM or group DM) calls through `client.voice`, alongside typed `voiceStateUpdate`, `voiceServerUpdate`, `voiceSignal` and opcode 12 `gatewayError` events while keeping `gateway.ignoredEvents: "auto"` active:
 
 - **Join, move and leave:** Call `client.voice.join`, `client.voice.joinAndWait` or `client.voice.updateState` with a community `guildId` (routed to that community's shard) or `guildId: null` for a private call (routed on shard 0). All three accept optional opcode 4 fields (`selfMute`, `selfDeaf`, `selfVideo`, `selfStream`, `isMobile`, `viewerStreamKeys`, paired `latitude` and `longitude`, and `p2p`). Use `client.voice.leave(guildId)` to leave voice in one community, `client.voice.leaveCall(connectionId)` to leave one private call on shard 0, and `client.voice.disconnectAll({ shardId? })` to disconnect every voice connection on one shard or across all ready local shards
 - **Unified voice states and narrowing:** `VoiceState.guildId` is `string | null` so one event covers both community channels and private calls. Narrow on `state.guildId !== null` (or use `GuildVoiceState`, returned by `getGuildStates`, `fetchSelfState`, `fetchUserState` and `stageVoiceStatesSync`) for community states and `CallVoiceState` (`guildId: null`) for private calls
 - **Voice-state cache and regions:** Enable `cache: { voiceStates: true }` to inspect active community (`guildId:connectionId`) and private-call (`dm:connectionId`) voice connections without a request using `getState`, `getGuildStates`, `getChannelStates` and `getUserStates` on `client.voice` (pass `null` as `guildId` for private calls). Call `client.voice.getRegions()` to read the `RtcRegion[]` list advertised in READY, and use `members.move`, `members.disconnect`, `members.setMute`, `members.setDeaf` or `members.edit` for member moderation controls subject to Fluxer's permissions
-- **Encryption and peer-to-peer fields:** Pass `gateway: { e2eeCapable: true }` in bot options so Fluxer includes `VoiceServerUpdate.e2eeKey` on grants for encrypted channels. Each voice state also reports `isE2eeCapable` (a client that supports encrypted call media), `isPeerToPeer` (for direct peer connections rather than a relay server) and `version`, Fluxer's counter for that participant's state. An omitted flag reads as `false`. Fluxer's server issues the key for that encryption, so it is not true end-to-end encryption
+- **Encryption and peer-to-peer fields:** Pass `gateway: { e2eeCapable: true }` in bot options so Fluxer includes `VoiceServerUpdate.e2eeKey` on grants for encrypted channels. Each voice state also reports `isE2eeCapable` (a client that supports encrypted call media), `isPeerToPeer` (for direct peer connections rather than a relay server, which bots cannot join) and `version`, Fluxer's counter for that participant's state. An omitted flag reads as `false`. Fluxer's server issues the key for that encryption, so it is not true end-to-end encryption
+
+### Play soundboard sounds
+
+A bot can list, add, edit and delete a community's soundboard sounds with `client.soundboard`, and play one in a voice channel. Fluxer switches the soundboard on for a whole instance. While it is off, every method fails with HTTP 404
+
+```ts
+import type { Client } from "@neontechspace/fluxerly"
+
+export async function playSoundByName(client: Client, guildId: string, channelId: string, name: string) {
+    const listed = await client.soundboard.fetchAll(guildId)
+    if (listed.isErr()) return listed
+    const sound = listed.value.find((item) => item.available && item.name === name)
+    if (!sound) return
+    return await client.soundboard.play(channelId, sound)
+}
+```
+
+- **Connection:** The bot's own media client must be connected to the channel, and the bot cannot be muted, deafened or suppressed, so join with `selfDeaf: false`. Otherwise the call fails with `userNotInVoice` or `missingPermissions`
+- **Permissions:** Playing needs `Speak` and `UseSoundboard`, and a sound of another community also `UseExternalSounds`. Adding a sound needs `CreateExpressions`. Editing or deleting a sound that the bot did not add needs `ManageExpressions`
+- **Files:** Fluxer takes MP3 and OGG files of at most 512 KiB and 5.2 seconds
+- **Events:** Everyone connected gets `voiceChannelEffectSend` when a sound plays, and each app plays the audio itself. The `guildSoundboardSoundCreate`, `guildSoundboardSoundUpdate`, `guildSoundboardSoundDelete` and `guildSoundboardSoundsUpdate` events report changes to a community's sounds
+
+While the soundboard is off, Fluxer accepts `UseSoundboard` and `UseExternalSounds` in a role or a channel overwrite but does not store them. Set them again once it is on, a denial as well, because Fluxer then gives both to everyone in communities that have not denied them
 
 A `Connect` or `Speak` permission describes what Fluxer allows, and the bot's gateway `connect()` opens the gateway session rather than a media stream. See [voice signaling](/docs/api/js-ts/client-and-lifecycle/#voice) and [member voice controls](/docs/api/js-ts/guilds-and-members/#members-move) for the current operations
 

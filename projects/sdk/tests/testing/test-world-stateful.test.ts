@@ -309,6 +309,17 @@ describe("TestWorld multi-guild support", () => {
         expect(world.getGuild(added.guild.id)).toBe(added)
         expect(test.failures()).toEqual([])
     })
+
+    test("automatic sharding starts a second shard once the world has more than 1,000 communities", async () => {
+        // The primary community makes 1,001
+        const world = createTestWorld({ guilds: Array.from({ length: 1_000 }, () => ({})) })
+        await using test = createDefaultTestClient({
+            world,
+            sharding: { totalShards: "auto", identify: { permit: async () => {} } },
+        })
+        await test.ready()
+        expect(test.client.shards.map((shard) => shard.shardId)).toEqual([0, 1])
+    })
 })
 
 describe("TestWorld permissions, role hierarchy, personas and capability enforcement", () => {

@@ -100,6 +100,7 @@ const apiModulePrefixes = {
         "projects/sdk/src/api/effect/emojis.ts",
         "projects/sdk/src/api/effect/stickers.ts",
     ],
+    soundboard: ["projects/sdk/src/soundboard.ts", "projects/sdk/src/api/default/soundboard.ts", "projects/sdk/src/api/effect/soundboard.ts"],
     errors: [
         "projects/sdk/src/errors.ts",
         "projects/sdk/src/api-errors.ts",

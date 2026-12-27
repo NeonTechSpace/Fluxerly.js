@@ -930,6 +930,55 @@ test("expression lookups share one caller-wide bucket without pausing unrelated 
     }
 })
 
+// Fluxer 6aa78b49: GuildRateLimitConfig and ChannelRateLimitConfig hold the soundboard buckets
+test("soundboard management buckets stay separate per community", () => {
+    for (const [template, method, sound] of [
+        ["guild:soundboard:list::guild_id", "GET", ""],
+        ["guild:soundboard:create::guild_id", "POST", ""],
+        ["guild:soundboard:update::guild_id", "PATCH", "/5"],
+        ["guild:soundboard:delete::guild_id", "DELETE", "/5"],
+    ] as const) {
+        const state = new RateLimits()
+        const first = rateRoute(method, `/guilds/20/soundboard-sounds${sound}`, "20")
+        const second = rateRoute(method, `/guilds/21/soundboard-sounds${sound}`, "21")
+        state.observe(state.begin(first), limited(template, 0), 0)
+        state.observe(state.begin(second), limited(template, 10), 0)
+        expect(state.wait(first.key, 1)).toBe(1000)
+        expect(state.wait(second.key, 1)).toBe(0)
+    }
+})
+
+test("soundboard sends and custom call sounds are limited per voice channel", () => {
+    for (const [template, action] of [
+        ["voice:soundboard:send::user_id::channel_id", "send-soundboard-sound"],
+        ["voice:custom_call_sound:send::user_id::channel_id", "custom-call-sounds"],
+    ] as const) {
+        const state = new RateLimits()
+        const first = rateRoute("POST", `/channels/20/${action}`, "20")
+        const second = rateRoute("POST", `/channels/21/${action}`, "21")
+        // The literal user_id must not count as a missing resource, which would slow every route
+        expect(state.observe(state.begin(first), limited(template, 0), 0)).not.toBe("overflow")
+        state.observe(state.begin(second), limited(template, 1), 0)
+        expect(state.wait(first.key, 1)).toBe(1000)
+        expect(state.wait(second.key, 1)).toBe(0)
+    }
+})
+
+test("soundboard lookups share one caller-wide bucket without pausing unrelated routes", () => {
+    for (const [template, firstPath, secondPath] of [
+        ["guild:soundboard:source::user_id", "/soundboard-sounds/5/guild/20", "/soundboard-sounds/6/guild/21"],
+        ["soundboard:default:list::user_id", "/soundboard-default-sounds", "/soundboard-default-sounds"],
+    ] as const) {
+        const state = new RateLimits()
+        const first = rateRoute("GET", firstPath, "soundboard")
+        const second = rateRoute("GET", secondPath, "soundboard")
+        expect(state.observe(state.begin(first), limited(template, 10), 0)).not.toBe("overflow")
+        state.observe(state.begin(second), limited(template, 0), 2)
+        expect(state.wait(first.key, 3)).toBe(1002)
+        expect(state.wait(channelRoute("20").key, 3)).toBe(0)
+    }
+})
+
 test("coordinator waits follow only the denied invite before learning its bucket", () => {
     const state = new RateLimits()
     const first = rateRoute("GET", "/invites/first", "invites", "invites:code")

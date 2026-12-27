@@ -10,7 +10,7 @@ The SDK ships only ECMAScript modules, so `require("@neontechspace/fluxerly")` f
 
 ## Does Fluxerly support voice?
 
-For gateway signaling, voice-state caching, stage channels and member voice controls, yes. Today `client.voice` handles joining, leaving, disconnecting and updating state for both community channels and private calls (`guildId: null` on shard 0) alongside typed grants (`voiceServerUpdate`), signals (`voiceSignal`), states (`voiceStateUpdate`) and refusals (`gatewayError`) while keeping `gateway.ignoredEvents: "auto"` active, plus voice notes and audio or video attachments. Fluxerly covers voice signaling and state only, with no LiveKit audio transport. Built-in audio transport and playback wait for Fluxer's own native voice engine so bots avoid lock-in to a temporary media layer, and bots needing audio today can pass the typed `VoiceServerUpdate` grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
+For gateway signaling, voice-state caching, stage channels and member voice controls, yes. Today `client.voice` handles joining, leaving, disconnecting and updating state for both community channels and private calls (`guildId: null` on shard 0) alongside typed grants (`voiceServerUpdate`), signals (`voiceSignal`), states (`voiceStateUpdate`) and refusals (`gatewayError`) while keeping `gateway.ignoredEvents: "auto"` active, plus voice notes and audio or video attachments. Fluxerly covers voice signaling and state only, with no LiveKit audio transport. Fluxer is testing its own voice system, which bots cannot join yet: A join there fails with `VOICE_E2EE_REQUIRED`, and built-in audio transport and playback wait until bots can join. In every other channel, bots needing audio can pass the typed `VoiceServerUpdate` grant straight to their own media client. See [voice controls and signaling](/docs/guilds-and-permissions/#voice-controls-versus-a-voice-connection)
 
 ## Which Node.js version is required?
 
@@ -54,6 +54,6 @@ For an existing project, [test the bot's own commands](/docs/testing/) with `cre
 
 ## Does the bot need sharding?
 
-Most bots do not. One [shard](/docs/glossary/#shard) carries up to 2,500 communities, Fluxer's limit. For a larger bot in one process, `sharding: "auto"` counts its communities when it first connects and opens one shard per 2,000 communities, which leaves room to grow
+Most bots do not. One [shard](/docs/glossary/#shard) carries up to 2,500 communities, Fluxer's limit. For a larger bot in one process, `sharding: "auto"` opens as many shards as Fluxer recommends when it first connects, one per 1,000 communities, which leaves room to grow
 
-A bot without `sharding` settings that passes the limit moves to that automatic count when Fluxer refuses its one shard, so it keeps running. Running shards in several processes without a supervisor needs an explicit shard total. A [supervisor](/docs/sharding/#run-shards-in-several-processes) can choose the total itself with `totalShards: "auto"`. See [sharding](/docs/sharding/)
+A bot without `sharding` settings that passes the limit moves to automatic sharding when Fluxer refuses its one shard, so it keeps running. Running shards in several processes without a supervisor needs an explicit shard total. A [supervisor](/docs/sharding/#run-shards-in-several-processes) can choose the total itself with `totalShards: "auto"`. See [sharding](/docs/sharding/)

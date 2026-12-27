@@ -850,6 +850,7 @@ test("isNotFound accepts every NotFoundResource and throws HelperError for anoth
         member: "UNKNOWN_MEMBER",
         message: "UNKNOWN_MESSAGE",
         role: "UNKNOWN_ROLE",
+        soundboardSound: "UNKNOWN_SOUNDBOARD_SOUND",
         stageInstance: "UNKNOWN_STAGE_INSTANCE",
         sticker: "UNKNOWN_STICKER",
         threadMember: "UNKNOWN_THREAD_MEMBER",

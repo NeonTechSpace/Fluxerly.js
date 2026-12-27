@@ -90,6 +90,7 @@ const coreOpenApiSchemas = [
     "GuildAuditLogEntryResponse",
     "GuildEmojiResponse",
     "GuildStickerResponse",
+    "SoundboardSoundResponse",
     "ThreadMemberResponse",
     "ThreadMetadataResponse",
     "WellKnownFluxerResponse",

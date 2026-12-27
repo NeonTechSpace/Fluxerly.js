@@ -10,6 +10,7 @@ import * as Fiber from "effect/Fiber"
 import * as Scope from "effect/Scope"
 import type { LogCode } from "#sdk/internal/code-catalogue"
 import { record, safeInteger } from "#sdk/internal/decode/primitives"
+import { identifyPermitLimitMs, unsettledPermit } from "#sdk/internal/client/backoff"
 import { memberRequestLimit, memberRequestWindowMs } from "#sdk/internal/member-chunks"
 import { SupervisorError } from "#sdk/supervisor"
 import type { ChildSlot } from "./assignments.js"
@@ -35,6 +36,8 @@ interface OutstandingIdentify extends IdentifyRequest {
     timer: ReturnType<typeof setTimeout> | undefined
     /** Aborts the identify coordinator's permit while the parent still waits for it */
     permit: AbortController | undefined
+    /** Ends a permit call that never settles, which would keep every child waiting */
+    permitTimer: ReturnType<typeof setTimeout> | undefined
     /** Running Effect fiber for an Effect-native identify coordinator permit */
     fiber: Fiber.Fiber<unknown, unknown> | undefined
     /** Set only when this supervisor aborts the permit (cancel, disconnect, exit or shutdown), never on self-interruption */
@@ -194,6 +197,7 @@ export class SupervisorCoordinator {
 
     #abortPermit(outstanding: OutstandingIdentify) {
         outstanding.cancelledBySupervisor = true
+        clearTimeout(outstanding.permitTimer)
         outstanding.permit?.abort()
         const fiber = outstanding.fiber
         outstanding.fiber = undefined
@@ -330,6 +334,7 @@ export class SupervisorCoordinator {
                 ...request,
                 timer: undefined,
                 permit: undefined,
+                permitTimer: undefined,
                 fiber: undefined,
                 cancelledBySupervisor: false,
                 stalled: false,
@@ -349,6 +354,10 @@ export class SupervisorCoordinator {
     #askCoordinator(outstanding: OutstandingIdentify, coordinator: CoordinatorPermit) {
         const controller = new AbortController()
         outstanding.permit = controller
+        outstanding.permitTimer = setTimeout(() => {
+            controller.abort()
+            this.#rejectCoordinator(outstanding, unsettledPermit())
+        }, identifyPermitLimitMs)
         const slot = outstanding.slot
         const totalShards = slot.configuration.assignment.totalShards
         let returned: unknown
@@ -377,7 +386,7 @@ export class SupervisorCoordinator {
                 if (outstanding.fiber === fiber) outstanding.fiber = undefined
                 if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
                 if (Exit.isSuccess(exit)) {
-                    outstanding.permit = undefined
+                    this.#permitSettled(outstanding)
                     this.#sendGrant(outstanding)
                     return
                 }
@@ -390,7 +399,7 @@ export class SupervisorCoordinator {
         Promise.resolve(returned).then(
             () => {
                 if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
-                outstanding.permit = undefined
+                this.#permitSettled(outstanding)
                 this.#sendGrant(outstanding)
             },
             (error: unknown) => {
@@ -399,10 +408,16 @@ export class SupervisorCoordinator {
         )
     }
 
+    #permitSettled(outstanding: OutstandingIdentify) {
+        clearTimeout(outstanding.permitTimer)
+        outstanding.permitTimer = undefined
+        outstanding.permit = undefined
+    }
+
     #rejectCoordinator(outstanding: OutstandingIdentify, error: unknown) {
         // A rejection after this supervisor aborted the permit answers its own cancellation
         if (outstanding.cancelledBySupervisor || this.#outstanding !== outstanding) return
-        outstanding.permit = undefined
+        this.#permitSettled(outstanding)
         const slot = outstanding.slot
         this.#host.log({
             level: "error",
@@ -429,7 +444,7 @@ export class SupervisorCoordinator {
                 this.#host.log({
                     level: "warn",
                     code: "supervisor.identifyUnacknowledged",
-                    message: `Child ${outstanding.slot.configuration.id} did not confirm sending Identify for shard ${outstanding.shardId} within ${grantAcknowledgementMs} ms of its permission, so the supervisor stops it`,
+                    message: `Child ${outstanding.slot.configuration.id} did not confirm its permission to start a new session on shard ${outstanding.shardId} within ${grantAcknowledgementMs} ms, so the supervisor stops it`,
                     slot: outstanding.slot,
                     fields: { shardId: outstanding.shardId },
                 })

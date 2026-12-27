@@ -5,6 +5,7 @@ import * as Scope from "effect/Scope"
 import { describe, expect, test } from "vitest"
 import { oauth as defaultOAuth } from "../../../src/api/default/oauth.js"
 import { oauth as nativeOAuth } from "../../../src/api/effect/oauth.js"
+import type { OAuthUser } from "../../../src/oauth.js"
 import type { Observation } from "../../../src/observer.js"
 import { ConfigurationError } from "../../../src/errors.js"
 import { modes, type Mode } from "../../support/both-apis.js"
@@ -87,6 +88,149 @@ async function createClient(
     }
 }
 
+/** GET /users/@me as Fluxer answers an access token: Real public, profile and premium type fields, then the placeholders
+ * and constants that stripBearerSensitiveFields leaves in the JSON for every account
+ * (fluxer_api/src/api/user/services/UserAccountRequestService.ts:170-183, 514-559 at 6aa78b49)
+ */
+const bearerUser = (granted: Record<string, unknown> = {}) => ({
+    id: "42",
+    username: "alice",
+    discriminator: "0042",
+    global_name: "Alice",
+    avatar: null,
+    avatar_color: null,
+    flags: 1,
+    bio: "Hello",
+    pronouns: "she/her",
+    accent_color: 0x336699,
+    banner: "banner-hash",
+    banner_color: 0x112233,
+    premium_type: 2,
+    // Without the email scope
+    email: null,
+    verified: false,
+    is_staff: false,
+    acls: [],
+    traits: [],
+    has_verified_phone: false,
+    mfa_enabled: false,
+    premium_since: null,
+    premium_until: null,
+    premium_will_cancel: false,
+    premium_billing_cycle: null,
+    premium_lifetime_sequence: null,
+    premium_grace_ends_at: null,
+    premium_discriminator: false,
+    hidden_profile_badges: [],
+    premium_badge_hidden: false,
+    premium_badge_masked: false,
+    premium_badge_timestamp_hidden: false,
+    premium_badge_sequence_hidden: false,
+    premium_purchase_disabled: false,
+    premium_enabled_override: false,
+    premium_perks_disabled: false,
+    operator_pass_since: null,
+    password_last_changed_at: null,
+    last_voice_activity_sharing_change_at: null,
+    required_actions: [],
+    nsfw_allowed: false,
+    has_dismissed_premium_onboarding: false,
+    has_ever_purchased: false,
+    has_unread_gift_inventory: false,
+    unread_gift_inventory_count: 0,
+    terms_agreed_at: null,
+    privacy_agreed_at: null,
+    pending_bulk_message_deletion: null,
+    ...granted,
+})
+
+/** Read one GET /users/@me answer through fetchUser */
+async function fetchUserFrom(mode: Mode, body: Record<string, unknown>) {
+    const { fetchFn } = makeMockFetch(() => Response.json(body))
+    const client = await createClient(mode, {
+        clientId: "123",
+        clientSecret: "secret-xyz",
+        transport: { fetch: fetchFn },
+    })
+    try {
+        return await client.run<OAuthUser>((c) => c.fetchUser("user-token"))
+    } finally {
+        await client.close()
+    }
+}
+
+describe("fetchUser with an access token", () => {
+    test.each(modes)("%s returns the profile and premium type of the account", async (mode) => {
+        expect(await fetchUserFrom(mode, bearerUser())).toMatchObject({
+            id: "42",
+            displayName: "Alice",
+            bio: "Hello",
+            pronouns: "she/her",
+            accentColor: 0x336699,
+            banner: "banner-hash",
+            bannerColor: 0x112233,
+            premiumType: 2,
+        })
+    })
+
+    test.each(modes)("%s returns only fields whose values describe the account", async (mode) => {
+        const user = await fetchUserFrom(mode, bearerUser({ email: "alice@example.test", verified: true }))
+        expect(Object.keys(user).toSorted()).toEqual([
+            "accentColor",
+            "avatar",
+            "avatarColor",
+            "banner",
+            "bannerColor",
+            "bio",
+            "discriminator",
+            "displayName",
+            "email",
+            "flags",
+            "id",
+            "isBot",
+            "isSystem",
+            "premiumType",
+            "pronouns",
+            "username",
+            "verified",
+        ])
+    })
+
+    test.each(modes)("%s gives no email confirmation answer without the email scope", async (mode) => {
+        const user = await fetchUserFrom(mode, bearerUser())
+        expect(user.email).toBeNull()
+        expect(user).not.toHaveProperty("verified")
+    })
+
+    test.each(modes)("%s reports an unconfirmed address with the email scope", async (mode) => {
+        const user = await fetchUserFrom(mode, bearerUser({ email: "alice@example.test", verified: false }))
+        expect(user).toMatchObject({ email: "alice@example.test", verified: false })
+    })
+
+    test.each(modes)("%s reports an account without premium as type 0", async (mode) => {
+        expect((await fetchUserFrom(mode, bearerUser({ premium_type: 0 }))).premiumType).toBe(0)
+    })
+
+    for (const [name, premiumType] of [
+        ["withheld", null],
+        ["unknown", 9],
+    ] as const)
+        test.each(modes)(
+            `%s reports ${name === "withheld" ? "a withheld" : "an unknown"} premium type as null`,
+            async (mode) => {
+                expect((await fetchUserFrom(mode, bearerUser({ premium_type: premiumType }))).premiumType).toBeNull()
+            },
+        )
+
+    test.each(modes)("%s rejects an answer without the profile fields Fluxer always sends", async (mode) => {
+        await expect(fetchUserFrom(mode, bearerUser({ bio: undefined }))).rejects.toMatchObject({
+            _tag: "OAuthOperationError",
+            operation: "oauth.fetchUser",
+            reason: "response",
+        })
+    })
+})
+
 describe("OAuth2 parity methods, call, prompt, transport, observe and Redacted", () => {
     test.each(modes)(
         "%s supports fetchUser, fetchGuild, fetchGuildRoles, call, prompt, transport and observe",
@@ -94,21 +238,7 @@ describe("OAuth2 parity methods, call, prompt, transport, observe and Redacted",
             const observations: Observation[] = []
             const { fetchFn, calls } = makeMockFetch((url) => {
                 if (url === `${apiBase}/v1/users/@me`) {
-                    return Response.json({
-                        id: "42",
-                        username: "alice",
-                        discriminator: "0",
-                        global_name: "Alice",
-                        avatar: null,
-                        avatar_color: null,
-                        bot: false,
-                        system: false,
-                        flags: 1,
-                        email: "alice@example.test",
-                        verified: true,
-                        mfa_enabled: true,
-                        premium_type: 1,
-                    })
+                    return Response.json(bearerUser({ email: "alice@example.test", verified: true }))
                 }
                 if (url === `${apiBase}/v1/guilds/100`) {
                     return Response.json({
@@ -180,8 +310,7 @@ describe("OAuth2 parity methods, call, prompt, transport, observe and Redacted",
                     flags: 1,
                     email: "alice@example.test",
                     verified: true,
-                    mfaEnabled: true,
-                    premiumType: 1,
+                    premiumType: 2,
                 })
                 expect(Object.isFrozen(user)).toBe(true)
 

@@ -191,9 +191,10 @@ export interface PendingBulkMessageDeletion {
 }
 
 /**
- * Authenticated account snapshot returned by users.fetchSelf and OAuthClient.fetchUser from GET /users/@me.
+ * The bot's own account as returned by users.fetchSelf from GET /users/@me.
  * Extends User with private account, profile, security and premium fields when supplied by Fluxer.
- * Private fields are optional because OAuth bearer tokens or older servers may omit fields outside their scopes.
+ * Private fields are optional because older servers may omit them. OAuthClient.fetchUser returns an OAuthUser instead,
+ * without the private fields that Fluxer fills with placeholders for access tokens
  * User caches and cache snapshots strip this value back to public User fields before storage
  *
  * @category Users and DMs

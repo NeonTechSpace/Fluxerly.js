@@ -537,14 +537,17 @@ test("voice decoders read the video, stream, watched-stream and member fields as
     })
 })
 
-test("voice decoders read the encryption, peer-to-peer and version fields, and an omitted flag reads as false", () => {
-    expect(decodeVoiceState(voiceStateWire({ e2ee_capable: false, p2p: true, version: 0 }))).toMatchObject({
+test("voice decoders read the encryption, peer-to-peer, voice system and version fields, and an omitted flag reads as false", () => {
+    expect(
+        decodeVoiceState(voiceStateWire({ e2ee_capable: false, p2p: true, fluxer_voice: true, version: 0 })),
+    ).toMatchObject({
         isE2eeCapable: false,
         isPeerToPeer: true,
+        isFluxerVoice: true,
         version: 0,
     })
     const bare = decodeVoiceState(voiceStateWire({ e2ee_capable: undefined, p2p: undefined, version: undefined }))!
-    expect(bare).toMatchObject({ isE2eeCapable: false, isPeerToPeer: false })
+    expect(bare).toMatchObject({ isE2eeCapable: false, isPeerToPeer: false, isFluxerVoice: false })
     expect("version" in bare).toBe(false)
     const snapshot = decodeVoiceStateSnapshot(guildSnapshotWire([voiceStateWire({ p2p: true, version: 9 })]))!
     expect(snapshot.voiceStates[0]).toMatchObject({ isE2eeCapable: true, isPeerToPeer: true, version: 9 })
@@ -610,6 +613,7 @@ test("default voice subscriptions expose the initial visible snapshot and subseq
         isSelfStreaming: true,
         isE2eeCapable: true,
         isPeerToPeer: false,
+        isFluxerVoice: false,
         version: 3,
         viewerStreamKeys: ["40:41:remote-connection"],
         member: voiceMember,
@@ -685,6 +689,7 @@ test("native voice streams deliver the video, stream and member fields", async (
                     isSelfStreaming: true,
                     isE2eeCapable: true,
                     isPeerToPeer: false,
+                    isFluxerVoice: false,
                     version: 3,
                     viewerStreamKeys: ["40:41:remote-connection"],
                     member: voiceMember,

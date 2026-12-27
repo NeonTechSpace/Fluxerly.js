@@ -14,7 +14,7 @@ On a terminal the client prints one readable line per record: Time, level icon a
 2026-09-27 03:14:20.850 ℹ INFO  lifecycle  [lifecycle.starting] Starting Fluxerly <version> for fluxer.com with 2 shards version=<version> instance=fluxer.com shards=2 totalShards=2
 2026-09-27 03:14:20.853 ℹ INFO  lifecycle  [lifecycle.startupDeadline] Startup of 2 shards may take up to 31.0 s: The configured 30.0 s (connection.startupTimeoutMs) plus 1 s per additional shard, because the SDK starts shard sessions 1 s apart. Sending Identify adds up to 25 s while Fluxer starts the session startupTimeoutMs=31000 configuredMs=30000 shards=2 identifyWaitMs=25000
 2026-09-27 03:14:20.891 ✓ INFO  lifecycle  [lifecycle.ready] Shard 0 is ready shardId=0 attempt=1 durationMs=36 mode=identify shards=2
-2026-09-27 03:14:21.890 ✓ INFO  lifecycle  [lifecycle.ready] Shard 1 is ready shardId=1 attempt=1 durationMs=1033 mode=identify shards=2
+2026-09-27 03:14:21.890 ✓ INFO  lifecycle  [lifecycle.ready] Shard 1 is ready shardId=1 attempt=1 durationMs=35 mode=identify shards=2
 2026-09-27 03:14:21.891 ✓ INFO  lifecycle  [lifecycle.connected] Connected to Fluxer as MyBot in 1520 communities communities=1520 shards=2
 2026-09-27 03:14:22.233 ▲ WARN  lifecycle  [lifecycle.connectionLost] Shard 1 lost its connection. Close code 4000 (UNKNOWN_ERROR): The gateway reported an unspecified error. Reconnecting and resuming the session in 755 ms shardId=1 closeCode=4000 attempt=1 delayMs=755 reason=closed classification=closed next=resume
 2026-09-27 03:14:22.999 ✓ INFO  lifecycle  [lifecycle.ready] Shard 1 resumed its session after 766 ms offline shardId=1 attempt=2 durationMs=1 mode=resume shards=2
@@ -50,7 +50,7 @@ An expected SDK error, such as a rejected request, prints its code, hint, safe d
 2026-09-26 21:27:52.804 ✖ ERROR events     [events.handlerFailed] The messageCreate handler failed event=messageCreate subscriptionId=messageCreate#1 messageId=1456074443980800006 channelId=1456074443980800002 guildId=1456074443980800001
     │ ✖ MessageError [message.send.rejected]: Message send failed: Fluxer reports that the bot lacks a required permission (MISSING_PERMISSIONS, HTTP 403)
     │   → Hint: The bot needs Send messages for this operation. Grant it to the bot's role in the community settings or the channel's permission overrides. Embeds need Embed links, files need Attach files, polls need Create polls. In a thread, Send messages in threads in the parent channel replaces Send messages
-    │   Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS requiredPermissions=["SendMessages"]
+    │   Details: operation=send reason=rejected outcome=rejected status=403 apiError=MISSING_PERMISSIONS apiCode=missingPermissions requiredPermissions=["SendMessages"]
     │   ↻ Retry: Do not retry unchanged
 ```
 

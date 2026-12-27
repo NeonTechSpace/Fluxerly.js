@@ -15,7 +15,7 @@ import {
 } from "./api-errors.js"
 import { FluxerlyError, operationDetails } from "./errors.js"
 import { freezeInputValidationDetail, type InputValidationDetail } from "./input-validation.js"
-import type { SelfUser, UserConnection } from "./users.js"
+import type { User, UserConnection, UserPremiumType } from "./users.js"
 
 /**
  * Choose which account data the user may share, or request bot installation, in authorizationUrl
@@ -234,12 +234,38 @@ export interface OAuthAuthorization {
 }
 
 /**
- * Authenticated account snapshot returned by OAuthClient.fetchUser from GET /users/@me, extending User with private
- * fields supplied for the access token's granted scopes
+ * Frozen account snapshot returned by OAuthClient.fetchUser from GET /users/@me. It extends User with the only other
+ * fields whose real values Fluxer sends for an access token: The profile, the premium type and, with the email scope,
+ * the email fields.
+ * No scope unlocks the remaining SelfUser fields, such as mfaEnabled, nsfwAllowed, premiumSince or isStaff. Fluxer
+ * leaves them out or sends the same placeholder for every account, so this type does not have them
  *
  * @category OAuth
  */
-export type OAuthUser = SelfUser
+export interface OAuthUser extends User {
+    /** Email address, or null when the token lacks the email scope or the account has no address. The two cases look the
+     * same here, and the scopes from OAuthClient.fetchAuthorization tell them apart
+     */
+    readonly email: string | null
+    /** Whether the email address is confirmed. Absent whenever email is null, because Fluxer sends false for every
+     * account when the token lacks the email scope
+     */
+    readonly verified?: boolean
+    /** Account biography text, or null when unset */
+    readonly bio: string | null
+    /** Preferred pronouns, or null when unset */
+    readonly pronouns: string | null
+    /** Packed accent color integer, or null when unset */
+    readonly accentColor: number | null
+    /** Profile banner hash, or null when unset or when the account's plan does not include a banner */
+    readonly banner: string | null
+    /** Color taken from the profile banner as a packed integer, or null when unset */
+    readonly bannerColor: number | null
+    /** Active premium type from UserPremiumTypes, with 0 for an account without premium. Null means unknown, when an
+     * older server withholds the type or Fluxer sends one this SDK version does not know
+     */
+    readonly premiumType: UserPremiumType | null
+}
 
 /**
  * One connection returned by fetchConnections with the connections scope, as an immutable value

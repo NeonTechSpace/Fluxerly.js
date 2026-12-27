@@ -214,6 +214,7 @@ export type NotFoundResource =
     | "member"
     | "message"
     | "role"
+    | "soundboardSound"
     | "stageInstance"
     | "sticker"
     | "threadMember"
@@ -232,6 +233,7 @@ const notFoundCodes: Readonly<Record<NotFoundResource, ApiProviderCode>> = {
     member: "UNKNOWN_MEMBER",
     message: "UNKNOWN_MESSAGE",
     role: "UNKNOWN_ROLE",
+    soundboardSound: "UNKNOWN_SOUNDBOARD_SOUND",
     stageInstance: "UNKNOWN_STAGE_INSTANCE",
     sticker: "UNKNOWN_STICKER",
     threadMember: "UNKNOWN_THREAD_MEMBER",

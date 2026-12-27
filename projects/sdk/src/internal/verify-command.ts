@@ -806,12 +806,8 @@ function formatBotLabel(user: VerifyUserInfo): string {
 }
 
 function formatGatewaySummary(gateway: VerifyGatewayInfo): string {
-    const shardWord = gateway.shards === 1 ? "shard" : "shards"
-    const sessions =
-        gateway.sessionStartLimit === null
-            ? ""
-            : `, ${gateway.sessionStartLimit.remaining}/${gateway.sessionStartLimit.total} sessions remaining`
-    return `Gateway ready at ${gateway.url} (${gateway.shards} ${shardWord}${sessions})`
+    // The session start values stay out of the text, because Fluxer answers every bot with the same constants
+    return `Gateway ready at ${gateway.url} (Fluxer recommends ${gateway.shards} shard${gateway.shards === 1 ? "" : "s"})`
 }
 
 function writeSuccessOutput(

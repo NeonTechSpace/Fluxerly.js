@@ -113,6 +113,7 @@ function makeVoiceState(overrides: Partial<VoiceState> = {}): VoiceState {
         isSelfStreaming: false,
         isE2eeCapable: false,
         isPeerToPeer: false,
+        isFluxerVoice: false,
         viewerStreamKeys: Object.freeze([]),
         ...overrides,
     })

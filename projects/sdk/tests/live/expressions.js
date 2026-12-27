@@ -1,4 +1,5 @@
-// Emoji and sticker lifecycle, source-guild reads, gateway updates, partial batches and sticker messages.
+// Emoji and sticker lifecycle, source-guild reads, gateway updates, partial batches, sticker messages and whether the
+// soundboard reads follow the instance's switch.
 // Journal `.env.test.expressions.local` records sandbox and bot identity, a marker, the test-owned expressions,
 // channel and webhook. An existing journal triggers recovery only: The webhook and channel are deleted
 // after creator and destination checks, then every marker-owned expression is deleted without media purging
@@ -177,6 +178,16 @@ try {
         }
         stage = "gateway_connect"
         await value(client.connect())
+        stage = "soundboard_follows_instance_switch"
+        // Fluxer switches the soundboard for a whole instance, and every route answers 404 while it is off
+        const { soundboard = false } = await value(client.instance.resolve())
+        if (soundboard) {
+            assert.ok((await value(client.soundboard.fetchDefaults())).some((sound) => sound.id === "1"))
+            assert.ok(Array.isArray(await value(client.soundboard.fetchAll(guildId))))
+        } else
+            for (const read of [() => client.soundboard.fetchDefaults(), () => client.soundboard.fetchAll(guildId)])
+                await assert.rejects(value(read()), (error) => error.reason === "notFound" && error.status === 404)
+        report(stage)
         let sticker, emoji
         for (const kind of ["emojis", "stickers"]) {
             stage = `${kind}_create_list_metadata_edit`

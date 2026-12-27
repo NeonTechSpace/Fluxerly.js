@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "dceea4e28fec4e0d38b37080374666520ed8e85d",
+        "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "17625dd12edbc38c6eb2e356d0f1da86c1a983e81a0b267dd5fc8d9754a79729"
+        "sha256": "bae1608273e269d948d148d474b5d93b7ab50f7d0f90cec1eb1c61f97660c9a4"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -573,7 +573,7 @@
             "file": "events.md",
             "anchor": "guild-create",
             "scope": "Guild connection",
-            "prose": "A guild became available to the session, for example after joining it or when an unavailable guild recovers. The payload is a guild ready object. Replace your stored `roles`, `channels`, `emojis`, `stickers`, `voice_states` and `threads` for the guild with the new arrays. `members` is partial, and you add or update those members and keep the others. A later Guild Create without `visiting` means the account joined.",
+            "prose": "A guild became available to the session, for example after joining it or when an unavailable guild recovers. The payload is a guild ready object. Replace your stored `roles`, `channels`, `emojis`, `stickers`, `soundboard_sounds`, `voice_states` and `threads` for the guild with the new arrays. `members` is partial, and you add or update those members and keep the others. A later Guild Create without `visiting` means the account joined.",
             "payload": { "object": "guild-ready-object" },
             "fields": []
         },
@@ -918,6 +918,73 @@
                     }
                 }
             ]
+        },
+        "GUILD_SOUNDBOARD_SOUNDS_UPDATE": {
+            "file": "events.md",
+            "anchor": "guild-soundboard-sounds-update",
+            "scope": "Guild connection",
+            "prose": "Several guild soundboard sounds changed at once. Fluxer sends it when a guild's sound limit changes and `available` flips for some sounds, and about 30 seconds after the instance turns `soundboard_enabled` on, with every sound the guild has. Update the listed sounds in your stored list, and keep the others.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Guild the sounds belong to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "soundboard_sounds",
+                    "optional": false,
+                    "type": "array[soundboard sound object]",
+                    "description": "The sounds that changed",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "soundboard sound",
+                            "link": "/http-api/soundboard/#soundboard-sound-object"
+                        }
+                    }
+                }
+            ]
+        },
+        "GUILD_SOUNDBOARD_SOUND_CREATE": {
+            "file": "events.md",
+            "anchor": "guild-soundboard-sound-create",
+            "scope": "Guild connection",
+            "prose": "A soundboard sound was created in a guild. The data is the new soundboard sound object with `guild_id` and `user_id`, and without `user`.",
+            "payload": { "link": "/http-api/soundboard/#soundboard-sound-object" },
+            "fields": []
+        },
+        "GUILD_SOUNDBOARD_SOUND_DELETE": {
+            "file": "events.md",
+            "anchor": "guild-soundboard-sound-delete",
+            "scope": "Guild connection",
+            "prose": "A soundboard sound was deleted from a guild.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Guild the sound belonged to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "sound_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The deleted sound",
+                    "shape": { "kind": "snowflake" }
+                }
+            ]
+        },
+        "GUILD_SOUNDBOARD_SOUND_UPDATE": {
+            "file": "events.md",
+            "anchor": "guild-soundboard-sound-update",
+            "scope": "Guild connection",
+            "prose": "A guild soundboard sound changed. The data is the updated soundboard sound object with `guild_id` and `user_id`, and without `user`.",
+            "payload": { "link": "/http-api/soundboard/#soundboard-sound-object" },
+            "fields": []
         },
         "GUILD_STICKERS_UPDATE": {
             "file": "events.md",
@@ -1845,6 +1912,13 @@
                     "shape": { "kind": "string" }
                 },
                 {
+                    "name": "static_client_session_id",
+                    "optional": true,
+                    "type": "string",
+                    "description": "A lowercase UUID derived from the authentication session, sent when the session isn't a bot and the instance has `enabled` on in its Fluxer voice configuration",
+                    "shape": { "kind": "string" }
+                },
+                {
                     "name": "shard",
                     "optional": true,
                     "type": "array[integer]",
@@ -1863,6 +1937,13 @@
                     "optional": false,
                     "type": "boolean",
                     "description": "Always `true`, every guild without `STAGE_CHANNELS_DISABLED` has stage channels",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "stage_voice_states",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` when the Gateway honours the `STAGE_VOICE_STATES` session flag for this session. See stage voice states",
                     "shape": { "kind": "boolean" }
                 },
                 {
@@ -2022,6 +2103,35 @@
             "payload": { "object": "session-presence-object", "array": true },
             "fields": []
         },
+        "SOUNDBOARD_SOUNDS": {
+            "file": "events.md",
+            "anchor": "soundboard-sounds",
+            "scope": "Command response",
+            "prose": "The answer to Request Soundboard Sounds, sent once for each requested guild you are a member of.",
+            "fields": [
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Guild the sounds belong to",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "soundboard_sounds",
+                    "optional": false,
+                    "type": "array[soundboard sound object]",
+                    "description": "Every soundboard sound in the guild",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "soundboard sound",
+                            "link": "/http-api/soundboard/#soundboard-sound-object"
+                        }
+                    }
+                }
+            ]
+        },
         "STAGE_AUDIENCE_LIST_UPDATE": {
             "file": "events.md",
             "anchor": "stage-audience-list-update",
@@ -2121,6 +2231,128 @@
                     "shape": { "kind": "array", "item": { "kind": "ref", "object": "voice-state-object" } }
                 }
             ]
+        },
+        "STREAM_CREATE": {
+            "file": "events.md",
+            "anchor": "stream-create",
+            "scope": "Current session",
+            "prose": "Sent to the session that started or began watching a Go Live stream. The payload is a stream object. Only in Stream Create",
+            "fields": [
+                {
+                    "name": "stream_key",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The stream key",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "rtc_server_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "An ID for the stream's media connection, the same for every viewer",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "rtc_channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The voice channel or call of the stream",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "region",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The voice region of the stream",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "viewer_ids",
+                    "optional": false,
+                    "type": "array[snowflake]",
+                    "description": "The users watching the stream",
+                    "shape": { "kind": "array", "item": { "kind": "snowflake" } }
+                },
+                {
+                    "name": "paused",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the owner paused the stream",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "STREAM_DELETE": {
+            "file": "events.md",
+            "anchor": "stream-delete",
+            "scope": "Current session",
+            "prose": "A stream ended for you, or a stream command was refused.",
+            "fields": [
+                {
+                    "name": "stream_key",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The stream key",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "reason",
+                    "optional": false,
+                    "type": "string",
+                    "description": "Why the stream ended",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "unavailable",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` when a voice server or Gateway outage ended it",
+                    "shape": { "kind": "boolean" }
+                }
+            ]
+        },
+        "STREAM_SERVER_UPDATE": {
+            "file": "events.md",
+            "anchor": "stream-server-update",
+            "scope": "Current session",
+            "prose": "The voice server for a stream, sent after Stream Create and after a Stream Ping. An `endpoint` of `null` means the server went away. Disconnect from the stream and send Stream Ping once your voice connection has a new server.",
+            "fields": [
+                {
+                    "name": "token",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The stream connection token, empty with a `null` endpoint",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "stream_key",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The stream key",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The guild, `null` for a call",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "endpoint",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The voice server",
+                    "shape": { "kind": "string", "nullable": true }
+                }
+            ]
+        },
+        "STREAM_UPDATE": {
+            "file": "events.md",
+            "anchor": "stream-update",
+            "scope": "Current session",
+            "prose": "A stream's viewers or pause changed. Sent to the owner and the viewers who were already watching. The payload is the stream object without `rtc_server_id` and `rtc_channel_id`.",
+            "fields": []
         },
         "THREAD_CREATE": {
             "file": "threads.md",
@@ -2441,6 +2673,70 @@
             "payload": { "link": "/http-api/users/#user-object" },
             "fields": []
         },
+        "VOICE_CHANNEL_EFFECT_SEND": {
+            "file": "events.md",
+            "anchor": "voice-channel-effect-send",
+            "scope": "Voice channel",
+            "prose": "Sent only while the instance has `soundboard_enabled` on in its Fluxer voice configuration. Someone played a sound with Send soundboard sound or Send custom call sound in the voice channel you are connected to. Everyone with a voice state in the channel receives it, the sender included. Fetch the clip from the Media Proxy at `/soundboard-sounds/{sound_id}` and play it locally, unless you are deafened.",
+            "fields": [
+                {
+                    "name": "channel_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "Voice channel the effect was sent in",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "Guild the channel belongs to, null for a call",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "user_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "User who sent the effect",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "animation_type",
+                    "optional": false,
+                    "type": "?integer",
+                    "description": "Type of animation, 0 for `PREMIUM` or 1 for `BASIC`, null for a soundboard sound",
+                    "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "animation_id",
+                    "optional": false,
+                    "type": "integer",
+                    "description": "ID of the animation (0-20)",
+                    "shape": { "kind": "integer" }
+                },
+                {
+                    "name": "emoji",
+                    "optional": false,
+                    "type": "?partial emoji object",
+                    "description": "The sound's emoji with `id`, `name` and `animated`, or null",
+                    "shape": { "kind": "named", "name": "partial emoji", "nullable": true }
+                },
+                {
+                    "name": "sound_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The soundboard sound",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "sound_volume",
+                    "optional": false,
+                    "type": "float",
+                    "description": "Volume of the sound, from 0 to 1",
+                    "shape": { "kind": "number" }
+                }
+            ]
+        },
         "VOICE_JOIN_QUEUED": {
             "file": "events.md",
             "anchor": "voice-join-queued",
@@ -2474,21 +2770,21 @@
             "file": "events.md",
             "anchor": "voice-server-update",
             "scope": "Current session",
-            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant has `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you connect to each peer over WebRTC. Connect to LiveKit with a LiveKit grant. On a LiveKit grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates this key On a LiveKit grant for a guild voice or stage channel A new grant comes when the connection opens, moves to another channel or changes region, and in a stage channel when the member becomes a speaker or moves to the audience. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant.",
+            "prose": "The session got a voice grant, sent only to the session that asked. A LiveKit grant and a Fluxer voice server grant have `token` and `endpoint`. A peer-to-peer grant has `p2p: true` and `ice_servers`, and you connect to each peer over WebRTC. Connect to LiveKit with a LiveKit grant. On a LiveKit grant or a Fluxer voice server grant On a peer-to-peer grant On a LiveKit grant for a channel with encrypted call media. The server creates this key On a LiveKit grant for a guild voice or stage channel On a Fluxer voice server grant, which also has `token` and `endpoint` for the Fluxer voice server and never has `p2p`, `ice_servers` or `e2ee_key` On a Fluxer voice server grant, only when Fluxer lets this connection's desktop app use its built-in voice engine A new grant comes when the connection opens, moves to another channel or changes region, and in a stage channel when the member becomes a speaker or moves to the audience. A LiveKit grant for a connection that had a peer-to-peer grant means the call switched to LiveKit. Close your peer connections and connect with the new grant. A Fluxer voice server grant goes only to a connection whose Voice State Update sent `fluxer_voice: true`, and you follow Fluxer voice. In a channel or call on the Fluxer voice server, your own voice state arrives as VOICE_STATE_UPDATE before the grant. Every other session that can see the channel gets the same voice state at that moment, except in a stage channel, where the others see it once you are connected. If the join is given up before it completes, the voice state arrives again with a null `channel_id`. A grant with a null `endpoint` means the Fluxer voice server of your connection is gone. Disconnect from it and wait for the next grant before you connect again. In a stage channel, start receive-only unless your own voice state is a speaker (`suppress` false and no `request_to_speak_timestamp`).",
             "fields": [
                 {
                     "name": "token",
                     "optional": true,
                     "type": "string",
-                    "description": "LiveKit access token",
+                    "description": "LiveKit access token, or the Fluxer voice server connect token",
                     "shape": { "kind": "string" }
                 },
                 {
                     "name": "endpoint",
                     "optional": true,
-                    "type": "string",
-                    "description": "LiveKit `ws://` or `wss://` URL",
-                    "shape": { "kind": "string" }
+                    "type": "?string",
+                    "description": "LiveKit `ws://` or `wss://` URL, or the Fluxer voice server `ws://` or `wss://` signalling URL. Null on a Fluxer voice server grant when that server is gone",
+                    "shape": { "kind": "string", "nullable": true }
                 },
                 {
                     "name": "p2p",
@@ -2521,9 +2817,9 @@
                 {
                     "name": "guild_id",
                     "optional": true,
-                    "type": "snowflake",
-                    "description": "The guild the channel belongs to, absent for a call",
-                    "shape": { "kind": "snowflake" }
+                    "type": "?snowflake",
+                    "description": "The guild the channel belongs to. Absent for a call on a LiveKit or peer-to-peer grant, null for a call on a Fluxer voice server grant",
+                    "shape": { "kind": "snowflake", "nullable": true }
                 },
                 {
                     "name": "e2ee_key",
@@ -2545,6 +2841,27 @@
                     "type": "?integer",
                     "description": "The audience room number in a stage, null for the main room",
                     "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "fluxer_voice",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Always `true` when present",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "region_id",
+                    "optional": true,
+                    "type": "string",
+                    "description": "The voice region of the Fluxer voice server the grant is for",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "native_desktop",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Always `true` when present",
+                    "shape": { "kind": "boolean" }
                 }
             ]
         },
@@ -2807,6 +3124,20 @@
                             "kind": "rest",
                             "name": "guild sticker",
                             "link": "/http-api/guild-stickers/#guild-sticker-object"
+                        }
+                    }
+                },
+                {
+                    "name": "soundboard_sounds",
+                    "optional": false,
+                    "type": "array[soundboard sound object]",
+                    "description": "Every soundboard sound in the guild",
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "rest",
+                            "name": "soundboard sound",
+                            "link": "/http-api/soundboard/#soundboard-sound-object"
                         }
                     }
                 },
@@ -3450,6 +3781,13 @@
                     "shape": { "kind": "boolean" }
                 },
                 {
+                    "name": "fluxer_voice",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "Present and `true` only when the connection is in a room on the Fluxer voice server, absent otherwise",
+                    "shape": { "kind": "boolean" }
+                },
+                {
                     "name": "version",
                     "optional": false,
                     "type": "integer",
@@ -3516,6 +3854,13 @@
                 "type": "string",
                 "description": "A readable description for logs",
                 "shape": { "kind": "string" }
+            },
+            {
+                "name": "fluxer_voice",
+                "optional": true,
+                "type": "boolean",
+                "description": "Only sent, as `true`, when the refusal is for the Fluxer voice server. Both `VOICE_E2EE_REQUIRED` causes share the code, so use this field to distinguish them",
+                "shape": { "kind": "boolean" }
             }
         ]
     },
@@ -7022,6 +7367,75 @@
                 }
             ]
         },
+        "/http-api/soundboard/#soundboard-sound-object": {
+            "title": "Soundboard sound object",
+            "file": "soundboard.mdx",
+            "fields": [
+                {
+                    "name": "sound_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the sound",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "name",
+                    "optional": false,
+                    "type": "string",
+                    "description": "The name of the sound (2-32 characters)",
+                    "shape": { "kind": "string" }
+                },
+                {
+                    "name": "volume",
+                    "optional": false,
+                    "type": "float",
+                    "description": "The volume of the sound, from 0 to 1",
+                    "shape": { "kind": "number" }
+                },
+                {
+                    "name": "emoji_id",
+                    "optional": false,
+                    "type": "?snowflake",
+                    "description": "The ID of the sound's custom emoji",
+                    "shape": { "kind": "snowflake", "nullable": true }
+                },
+                {
+                    "name": "emoji_name",
+                    "optional": false,
+                    "type": "?string",
+                    "description": "The unicode character of the sound's emoji",
+                    "shape": { "kind": "string", "nullable": true }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "The ID of the guild the sound belongs to, absent for default sounds",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "available",
+                    "optional": false,
+                    "type": "boolean",
+                    "description": "Whether the sound can be used. A guild with more sounds than its limit keeps the oldest ones available",
+                    "shape": { "kind": "boolean" }
+                },
+                {
+                    "name": "user",
+                    "optional": true,
+                    "type": "partial user object",
+                    "description": "The account that created the sound",
+                    "shape": { "kind": "rest", "name": "partial user", "link": "/http-api/users/#partial-user-object" }
+                },
+                {
+                    "name": "user_id",
+                    "optional": true,
+                    "type": "snowflake",
+                    "description": "The ID of the account that created the sound",
+                    "shape": { "kind": "snowflake" }
+                }
+            ]
+        },
         "/http-api/stage-instances/#stage-instance-object": {
             "title": "Stage instance object",
             "file": "stage-instances.mdx",
@@ -8329,6 +8743,26 @@
                 }
             ]
         },
+        "/http-api/users/settings/#join-sound-object": {
+            "title": "Join sound object",
+            "file": "users/settings.mdx",
+            "fields": [
+                {
+                    "name": "sound_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the soundboard sound",
+                    "shape": { "kind": "snowflake" }
+                },
+                {
+                    "name": "guild_id",
+                    "optional": false,
+                    "type": "snowflake",
+                    "description": "The ID of the sound's guild, `\"0\"` for default sounds and your earlier entrance sounds",
+                    "shape": { "kind": "snowflake" }
+                }
+            ]
+        },
         "/http-api/users/settings/#user-guild-settings-object": {
             "title": "User guild settings object",
             "file": "users/settings.mdx",
@@ -8416,6 +8850,18 @@
                     "type": "?integer",
                     "description": "The default notification level for unread badges, or null to follow `message_notifications`",
                     "shape": { "kind": "integer", "nullable": true }
+                },
+                {
+                    "name": "join_sound",
+                    "optional": false,
+                    "type": "?join sound object",
+                    "description": "Your entrance sound in this guild, or in every guild without its own on the DM row, or null",
+                    "shape": {
+                        "kind": "rest",
+                        "name": "join sound",
+                        "link": "/http-api/users/settings/#join-sound-object",
+                        "nullable": true
+                    }
                 },
                 {
                     "name": "version",

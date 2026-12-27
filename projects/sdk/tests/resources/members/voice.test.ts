@@ -225,27 +225,41 @@ test.each(modes)(
 )
 
 // Fluxer answers a move into a channel of peer-to-peer participants with this misleading code
-test.each(modes)("%s reports Fluxer's peer-to-peer move refusal as a rejection without replay", async (mode) => {
-    let patchCalls = 0
-    stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
-        if (init.method !== "PATCH") return Response.json(wireMember())
-        patchCalls++
-        return Response.json({ code: "USER_NOT_IN_VOICE", message: "User is not in a voice channel" }, { status: 400 })
-    })
-    const api = await setup(mode)
+const moveRefusals = [
+    ["USER_NOT_IN_VOICE", "userNotInVoice", "connected to voice"],
+    ["VOICE_MOVE_P2P_CHANNEL", "voiceMovePeerToPeer", "peer-to-peer"],
+    ["VOICE_MOVE_TARGET_UNSUPPORTED", "voiceMoveTargetUnsupported", "update their app"],
+    ["VOICE_MOVE_TARGET_AGE_RESTRICTED", "voiceMoveAgeRestricted", "age restriction"],
+] as const
 
-    await expect(api.move(connectionTarget, "50")).rejects.toMatchObject({
-        _tag: "GuildOperationError",
-        operation: "members.move",
-        reason: "rejected",
-        outcome: "rejected",
-        status: 400,
-        apiError: { code: "userNotInVoice", providerCode: "USER_NOT_IN_VOICE" },
-        details: { apiError: "USER_NOT_IN_VOICE" },
-        hint: expect.stringContaining("peer-to-peer"),
-    })
-    expect(patchCalls).toBe(1)
-})
+test.each(modes)(
+    "%s reports each reason Fluxer refuses a move for, with its own advice and without replay",
+    async (mode) => {
+        let patchCalls = 0
+        let providerCode = ""
+        stubFetchWithHostedDiscovery(async (_url: string, init: RequestInit) => {
+            if (init.method !== "PATCH") return Response.json(wireMember())
+            patchCalls++
+            return Response.json({ code: providerCode, message: "Refused" }, { status: 400 })
+        })
+        const api = await setup(mode)
+
+        for (const [index, [sent, code, advice]] of moveRefusals.entries()) {
+            providerCode = sent
+            await expect(api.move(connectionTarget, "50"), sent).rejects.toMatchObject({
+                _tag: "GuildOperationError",
+                operation: "members.move",
+                reason: "rejected",
+                outcome: "rejected",
+                status: 400,
+                apiError: { code, providerCode: sent },
+                details: { apiError: sent },
+                hint: expect.stringContaining(advice),
+            })
+            expect(patchCalls).toBe(index + 1)
+        }
+    },
+)
 
 test.each(modes)("%s treats a malformed successful voice write as unknown and invalidates the member", async (mode) => {
     let malformed = false

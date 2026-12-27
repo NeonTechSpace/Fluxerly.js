@@ -482,6 +482,19 @@ function synthesizedGuildPatch(guildId: string, payload: Record<string, unknown>
     )
 }
 
+/** The community and expression ID that a create or edit request answers with */
+function expressionWrite(
+    method: string,
+    path: string,
+    kind: "emojis" | "stickers" | "soundboard-sounds",
+    fixtures: DryRunContext["fixtures"],
+): { readonly guildId: string; readonly id: string } | undefined {
+    const [, guilds, guildId, resource, id, ...rest] = path.split("/")
+    if (guilds !== "guilds" || !guildId || resource !== kind || rest.length > 0) return undefined
+    if (method === "POST" && id === undefined) return { guildId, id: fixtures.nextId() }
+    return method === "PATCH" && id ? { guildId, id } : undefined
+}
+
 function synthesizeGuildAndExpressionResponse(
     method: string,
     path: string,
@@ -500,22 +513,22 @@ function synthesizeGuildAndExpressionResponse(
                   : null
         return Response.json({ code: normalized === "" ? null : normalized, uses: 0 }, { status: 200 })
     }
-    const editEmoji = method === "PATCH" ? /^\/guilds\/([^/]+)\/emojis\/([^/]+)$/.exec(path) : null
-    if (editEmoji)
+    const emoji = expressionWrite(method, path, "emojis", fixtures)
+    if (emoji)
         return Response.json(
             {
-                id: editEmoji[2]!,
+                id: emoji.id,
                 name: typeof payload.name === "string" ? payload.name : "dry_run_emoji",
                 animated: false,
                 nsfw: false,
             },
             { status: 200 },
         )
-    const editSticker = method === "PATCH" ? /^\/guilds\/([^/]+)\/stickers\/([^/]+)$/.exec(path) : null
-    if (editSticker)
+    const sticker = expressionWrite(method, path, "stickers", fixtures)
+    if (sticker)
         return Response.json(
             {
-                id: editSticker[2]!,
+                id: sticker.id,
                 name: typeof payload.name === "string" ? payload.name : "dry-run-sticker",
                 animated: false,
                 nsfw: false,
@@ -526,7 +539,24 @@ function synthesizeGuildAndExpressionResponse(
             },
             { status: 200 },
         )
-    if (method === "PATCH" && /^\/guilds\/[^/]+\/voice-states\/[^/]+$/.test(path))
+    const sound = expressionWrite(method, path, "soundboard-sounds", fixtures)
+    if (sound)
+        return Response.json(
+            {
+                sound_id: sound.id,
+                name: typeof payload.name === "string" ? payload.name : "dry_run_sound",
+                volume: typeof payload.volume === "number" ? payload.volume : 1,
+                emoji_id: typeof payload.emoji_id === "string" ? payload.emoji_id : null,
+                emoji_name: typeof payload.emoji_name === "string" ? payload.emoji_name : null,
+                guild_id: sound.guildId,
+                available: true,
+            },
+            { status: 200 },
+        )
+    if (
+        (method === "PATCH" && /^\/guilds\/[^/]+\/voice-states\/[^/]+$/.test(path)) ||
+        (method === "POST" && /^\/channels\/[^/]+\/send-soundboard-sound$/.test(path))
+    )
         return new Response(null, { status: 204 })
     return undefined
 }

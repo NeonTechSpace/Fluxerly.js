@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto"
 
 // Matches the parameterized buckets in the Fluxer rate-limit configs at the commit pinned by
-// projects/release/upstream/manifest.json, except the oauth_dev buckets of session-only developer routes.
+// projects/release/upstream/manifest.json, except the oauth_dev and admin buckets of routes that take no bot token.
 // The daily upstream drift check reports bucket changes.
 // Fluxer hashes the unresolved template for the response header, then resolves these parameters for storage,
 // so the hash alone does not distinguish independently limited resources
@@ -75,6 +75,11 @@ const parameterizedTemplates = [
     "guild:member:remove::guild_id",
     "guild:member:self_role:update::guild_id",
     "guild:self_assignable_roles:update::guild_id",
+    "guild:soundboard:create::guild_id",
+    "guild:soundboard:delete::guild_id",
+    "guild:soundboard:list::guild_id",
+    "guild:soundboard:source::user_id",
+    "guild:soundboard:update::guild_id",
     "guild:member:role:add::guild_id",
     "guild:member:role:remove::guild_id",
     "guild:member:update::guild_id",
@@ -109,11 +114,14 @@ const parameterizedTemplates = [
     "invite:list::channel_id",
     "invite:list::guild_id",
     "invite:read::invite_code",
+    "soundboard:default:list::user_id",
     "stage_instance::channel_id",
     "stage_instance:read::channel_id",
     "user:profile::target_id",
     "user:read::user_id",
+    "voice:custom_call_sound:send::user_id::channel_id",
     "voice:entrance_sound:play::user_id::channel_id",
+    "voice:soundboard:send::user_id::channel_id",
     "webhook:create::channel_id",
     "webhook:delete::webhook_id",
     "webhook:execute::webhook_id",
@@ -130,18 +138,27 @@ const parameterizedTemplates = [
 ] as const
 
 // Fluxer fills placeholders only from path parameters. These routes have no user_id parameter, so the placeholder
-// stays literal and one bucket covers every expression the caller looks up
+// stays literal and one bucket covers everything the caller looks up
+// (fluxer_api/src/api/middleware/RateLimitMiddleware.ts:125-132 at 6aa78b49)
 const callerWideTemplates: ReadonlySet<string> = new Set([
     "guild:emoji:metadata::user_id",
     "guild:emoji:source::user_id",
+    "guild:soundboard:source::user_id",
     "guild:sticker:metadata::user_id",
     "guild:sticker:source::user_id",
+    "soundboard:default:list::user_id",
+])
+
+// These routes have no user_id path parameter either, so only the channel separates their buckets
+const channelOnlyTemplates: ReadonlySet<string> = new Set([
+    "voice:custom_call_sound:send::user_id::channel_id",
+    "voice:entrance_sound:play::user_id::channel_id",
+    "voice:soundboard:send::user_id::channel_id",
 ])
 
 const parameterNames = (template: string): readonly string[] => {
     if (callerWideTemplates.has(template)) return Object.freeze([])
-    // POST /voice/channels/{channel_id}/entrance-sound has no user path parameter either
-    if (template === "voice:entrance_sound:play::user_id::channel_id") return Object.freeze(["channel_id"])
+    if (channelOnlyTemplates.has(template)) return Object.freeze(["channel_id"])
     return Object.freeze([...template.matchAll(/::([a-z_]+)/g)].map((match) => match[1]!))
 }
 

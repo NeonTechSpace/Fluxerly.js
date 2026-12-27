@@ -211,6 +211,11 @@ export class EventBus<M extends MessageCore = Message> {
     hasSources(event: EventName): boolean {
         return this.#sources[event].size > 0
     }
+    /** Whether the application itself receives this event, without the sources that SDK workflows open for themselves */
+    hasApplicationSources(event: EventName): boolean {
+        for (const source of this.#sources[event]) if (source.meta.internal !== true) return true
+        return false
+    }
     /** Whether any open message collector currently listens on any channel */
     hasMessageCollectors(): boolean {
         return this.#collectors.size > 0
@@ -307,6 +312,8 @@ export class EventBus<M extends MessageCore = Message> {
         behavior: {
             readonly managed?: boolean
             readonly whenClosed?: "closed" | "fail"
+            /** An SDK workflow reads the event for itself, so hasApplicationSources leaves the source out */
+            readonly internal?: boolean
             readonly defaultOverflow?: Limits["overflow"]
             /** A partitionReady hook to check against the partition, before the closed check like other misuse */
             readonly partitionReady?: unknown
@@ -350,6 +357,7 @@ export class EventBus<M extends MessageCore = Message> {
                     id: `${event}#${++this.#nextId}`,
                     logger: this.logging,
                     managed,
+                    internal: behavior.internal === true,
                 },
             )
             sources.add(source)

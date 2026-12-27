@@ -60,7 +60,7 @@ Use the [simulator](/docs/cli/#simulate-a-bot-offline-with-simulate) to try a co
 {"kind":"exec","command":"fluxerly doctor --launch"}
 ```
 
-Start the live bot with `npm start`, `pnpm start` or `bun run start`. The `dev` script also connects to Fluxer and restarts the live bot on each save. For the default starter, continue with [Try it](/docs/quick-start/#try-it)
+Start the live bot with `npm start`, `pnpm start` or `bun run start`. The `dev` script also connects to Fluxer and restarts the live bot on each save. Fluxer allows 6 new sessions in 60 seconds, so after many quick saves the bot waits before it connects again. For the default starter, continue with [Try it](/docs/quick-start/#try-it)
 
 ## Set up the project by hand
 

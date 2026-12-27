@@ -15,6 +15,7 @@ import * as Scope from "effect/Scope"
 import type { ChannelOperation, ChannelOperationError } from "#sdk/channels"
 import type { RequestOptions } from "#sdk/client"
 import type { ClientClosedError, ConfigurationError, ConnectionError } from "#sdk/errors"
+import type { GatewayBotInfo, GatewayOperationError } from "#sdk/gateway"
 import type { GuildOperation, GuildOperationError } from "#sdk/guilds"
 import type { LinkHelpers } from "#sdk/helpers"
 import type { InputValidationFailure } from "#sdk/input-validation"
@@ -62,7 +63,12 @@ import type { ShardLoopHost } from "./shard-loop.js"
 import { createShardLoopHost, ShardCoordinator } from "./sharding.js"
 import { ClientState } from "./state.js"
 
-/** Internal fresh-Identify coordination used only by supervisor.child.run */
+/**
+ * Internal coordination of new sessions used only by supervisor.child.run. A shard asks for its permit before it opens a
+ * socket, because the parent's queue can take longer than Fluxer keeps a socket without Identify open. The parent expects
+ * an answer within seconds of its grant and spaces the next grant from it, so send runs at the grant, and Identify
+ * follows as soon as the new socket is ready
+ */
 export interface IdentifyGate {
     permit(shardId: number, send: () => void): Effect.Effect<void, ConnectionError>
 }
@@ -303,6 +309,9 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     readonly isGuildConnected: (guildId: string) => boolean
     readonly defaultShutdownDrainMs?: () => number
     readonly onPendingGatewayFrame?: ((delta: 1 | -1) => void) | undefined
+    readonly gatewayBot: (
+        options?: RequestOptions,
+    ) => Effect.Effect<GatewayBotInfo, GatewayOperationError | ClientClosedError>
     readonly guild: <A>(
         operation: GuildOperation,
         build: () => GuildRequest<A> | InputValidationFailure,
@@ -335,6 +344,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         isGuildConnected,
         defaultShutdownDrainMs,
         onPendingGatewayFrame,
+        gatewayBot,
         guild,
         channel,
     } = options
@@ -412,6 +422,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
         identifyGate,
         onReshard: () => identity.clearReadyInfo(),
         shardHost: () => shardHost,
+        gatewayBot,
         guild,
         channel,
     })
@@ -442,6 +453,7 @@ export function wireClientSubsystems<M extends MessageCore>(options: {
     })
     const operations: ClientOperationHost<M> = {
         state,
+        events,
         logical,
         logging,
         rest,

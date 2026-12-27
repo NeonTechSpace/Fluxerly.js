@@ -130,6 +130,16 @@ test("member edits require only the permissions for the changed fields including
     }
 })
 
+test.each(["emojis", "stickers", "soundboard"])("changing %s of other authors asks for a check", (resource) => {
+    const file = join(temporary(), "bot.ts")
+    for (const method of ["edit", "delete"]) {
+        writeFileSync(file, `client.${resource}.${method}(target)`)
+        expect(inspectBotPermissions(file)).toMatchObject({
+            warnings: [expect.stringContaining(`Check permissions for ${resource}.${method}`)],
+        })
+    }
+})
+
 test("the fields of message builders and static objects apply only to the sent payload", () => {
     const file = join(temporary(), "bot.ts")
     writeFileSync(

@@ -427,6 +427,10 @@ function parseDocument(value: unknown, allowInsecure: boolean): ResolvedContext 
             proxyAttachmentsThroughApi,
             discoveryEnabled,
             discoveryApplicationsPaused: value.features.discovery_applications_paused === true,
+            // Fluxer sends these only while true, and nothing in the SDK depends on them, so an invalid value is omitted
+            // instead of failing discovery (fluxer_api/src/api/instance/InstanceController.ts:138-139 at 6aa78b49)
+            ...(typeof value.features.soundboard === "boolean" ? { soundboard: value.features.soundboard } : {}),
+            ...(typeof value.features.fluxer_voice === "boolean" ? { fluxerVoice: value.features.fluxer_voice } : {}),
             assets: createInstanceAssets(media, staticCdn),
             links: createInstanceLinks(webapp),
             domainMigration: domainMigration(value.domain_migration),

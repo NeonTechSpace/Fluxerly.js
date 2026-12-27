@@ -99,7 +99,7 @@ const sourceRules = [
     [/^(oauth|application)$/, ["oauth"]],
     [/^(rest|rest-routes)$/, ["typed-raw", "rate-limits", "smoke"]],
     [/^(rate-limits|rate-limit-templates|rate-limit-coordinator)$/, ["rate-limits", "smoke"]],
-    [/^(expressions|emojis|stickers)$/, ["expressions"]],
+    [/^(expressions|emojis|stickers|soundboard)$/, ["expressions"]],
     [/^(discovery|guild-discovery|invites|vanity-url|instance|instance-badges)$/, ["discovery-invites", "connection"]],
     [/^(scheduled-tasks|typing)$/, ["messages"]],
 ]

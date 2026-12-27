@@ -666,6 +666,8 @@ const conditionalWrites = new Set([
     "emojis.delete",
     "stickers.edit",
     "stickers.delete",
+    "soundboard.edit",
+    "soundboard.delete",
 ])
 const payloadCalls = new Set([
     "reply",

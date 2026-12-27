@@ -164,6 +164,24 @@ const decoders: Record<string, Decoder> = {
         route: () => `GET /guilds/${guildId}/stickers`,
         run: (api) => api.client.stickers.fetchAll(guildId),
     },
+    // Fluxer names the community of every community sound, which the schema leaves optional for default sounds
+    SoundboardSoundResponse: {
+        route: (sound) => `PATCH /guilds/${guildId}/soundboard-sounds/${sound.sound_id}`,
+        consistent: (sound) => ({ ...sound, guild_id: guildId }),
+        run: (api, sound) => api.client.soundboard.edit({ guildId, id: sound.sound_id }, { name: "Sound" }),
+    },
+    GuildSoundboardSoundListResponse: {
+        route: () => `GET /guilds/${guildId}/soundboard-sounds`,
+        consistent: (list) => ({
+            ...list,
+            items: list.items?.map((sound: Wire) => ({ ...sound, guild_id: guildId })),
+        }),
+        run: (api) => api.client.soundboard.fetchAll(guildId),
+    },
+    SoundboardDefaultSoundListResponse: {
+        route: () => "GET /soundboard-default-sounds",
+        run: (api) => api.client.soundboard.fetchDefaults(),
+    },
     InviteResponseSchema: {
         route: (invite) => `GET /invites/${invite.code}`,
         run: (api, invite) => api.client.invites.fetch(invite.code),

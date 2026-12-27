@@ -244,7 +244,7 @@ describe("fluxerly verify read-only checks, custom --instance discovery and 429 
         const out = plainStreams.stdout()
         expect(out).toContain("ConductorBot")
         expect(out).toContain("wss://gateway.fluxer.com")
-        expect(out).toContain("997/1000")
+        expect(out).not.toContain("997")
         expect(out).not.toContain(secret)
         for (const step of report.steps) {
             expect(step.message).toMatch(/^[A-Z]/)

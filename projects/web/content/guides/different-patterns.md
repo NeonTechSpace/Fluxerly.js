@@ -107,11 +107,11 @@ export async function safeSend(client: Client, channelId: string, text: string) 
 }
 ```
 
-Local misuse, such as an unknown option key or malformed ID, still throws `ConfigurationError` synchronously, and unexpected internal faults throw or reject with `SdkDefect`. See [reliability](/docs/reliability/) for retry rules and uncertain writes
+Local misuse, such as an unknown option key, still throws `ConfigurationError` synchronously. A malformed ID in a request returns an Err with reason `input`, and unexpected internal faults throw or reject with `SdkDefect`. See [reliability](/docs/reliability/) for retry rules and uncertain writes
 
 ## Keep caches opt-in and explicit
 
-Fluxerly does not populate hidden global caches by default. Enable each category explicitly under `cache` (`guilds`, `channels`, `roles`, `members`, `users`, `directMessages`, `messages` or `voiceStates`) with explicit bounds
+Fluxerly does not populate hidden global caches by default. Enable each category explicitly under `cache` (`guilds`, `channels`, `roles`, `members`, `users`, `directMessages`, `messages`, `emojis`, `stickers` or `voiceStates`) with explicit bounds
 
 Method names always distinguish local memory from network I/O: `get` reads local cache synchronously and returns `undefined` when absent or disabled, `fetch` always sends a REST request to Fluxer, and `getOrFetch` checks the enabled cache first while coalescing concurrent cold fetches into one request. See [history and cache](/docs/history-and-cache/) and [cache configuration](/docs/configuration/#cache)
 

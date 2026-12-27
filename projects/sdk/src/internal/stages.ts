@@ -357,7 +357,7 @@ export function voiceStateUpdateSelf(
     if (!record(input)) return inputValidationFailure("input", "type", "Voice state update input must be an object")
     const unsupported = unsupportedKeyFailure(
         input,
-        ["channelId", "suppress", "requestToSpeakTimestamp"],
+        ["channelId", "suppress", "requestToSpeakTimestamp", "silent"],
         "input",
         "the self voice state update input",
     )
@@ -380,6 +380,9 @@ export function voiceStateUpdateSelf(
             "format",
             "Voice state requestToSpeakTimestamp must be null or an ISO 8601 timestamp with seconds and a Z or ±hh:mm offset",
         )
+    const silent = read("silent")
+    if (silent !== undefined && typeof silent !== "boolean")
+        return inputValidationFailure("silent", "type", "Voice state silent must be boolean")
     return {
         guildId,
         bucket: "guild:voice_state:update_self",
@@ -392,6 +395,7 @@ export function voiceStateUpdateSelf(
             ...(requestToSpeak === undefined
                 ? {}
                 : { request_to_speak_timestamp: requestToSpeak === null ? null : utcTimestamp(requestToSpeak) }),
+            ...(silent === undefined ? {} : { silent }),
         }),
         decode: () => undefined,
     }

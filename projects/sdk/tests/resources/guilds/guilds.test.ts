@@ -130,6 +130,9 @@ test.each(modes)("%s moderates with explicit defaults, reasons and timeout obser
         path: "/api/v1/guilds/20/members/30",
         reason: "repeated%20spam",
     })
+    // Fluxer's longest timeout, 365.25 days
+    await api.timeout(31_557_600_000)
+    expect(calls.at(-1)?.body).toMatchObject({ communication_disabled_until: expect.any(String) })
     expect((await api.clearTimeout()).communicationDisabledUntil).toBeNull()
     expect(calls.at(-1)?.body).toEqual({ communication_disabled_until: null })
     await api.kick()
@@ -155,7 +158,7 @@ test.each(modes)("%s validates moderation input before dispatch and rejects malf
         return Response.json(member())
     })
     const api = await setup(mode)
-    for (const duration of [0, -1, 0.5, NaN, Infinity, 31_536_000_001, null as unknown as number])
+    for (const duration of [0, -1, 0.5, NaN, Infinity, 31_557_600_001, null as unknown as number])
         await expect(api.timeout(duration)).rejects.toMatchObject({ reason: "input", outcome: "notDispatched" })
     // Each rejected field is named, and a millisecond part is explained as the whole-second rule
     for (const [input, path] of [
