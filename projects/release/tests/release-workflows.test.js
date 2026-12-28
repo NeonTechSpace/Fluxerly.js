@@ -135,11 +135,11 @@ test("A superseded nightly publication skips the install checks, the announcemen
     )
 })
 
-test("Nightly preparation runs at midnight and midday and starts only Release publish from main for an unskipped candidate", () => {
+test("Nightly preparation runs at midnight and starts only Release publish from main for an unskipped candidate", () => {
     const workflow = workflows["release-prepare.yml"]
     const [schedule] = workflow.on.schedule
-    assert.equal(schedule.cron, "0 0,12 * * *")
-    // GitHub reads schedules as UTC unless a timezone is named, so this keeps the runs at the same Berlin times all year
+    assert.equal(schedule.cron, "0 0 * * *")
+    // GitHub reads schedules as UTC unless a timezone is named, so this keeps the run at the same Berlin time all year
     assert.equal(schedule.timezone, "Europe/Berlin")
     assert.deepEqual(
         [workflow.on.workflow_dispatch.inputs.nightly.type, workflow.on.workflow_dispatch.inputs.nightly.default],
