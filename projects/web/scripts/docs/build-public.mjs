@@ -394,7 +394,7 @@ async function main() {
      * npm's short form for installs carries each version's deprecation too, and stays small while the full document grows with every nightly */
     async function readRegistry() {
         if (registryAt >= 0) return JSON.parse(await readFile(resolve(process.argv[registryAt + 1]), "utf8"))
-        const url = `https://registry.npmjs.org/${packageName.replace("/", "%2F")}`
+        const url = `https://registry.npmjs.org/${packageName.replaceAll("/", "%2F")}`
         const response = await fetch(url, {
             headers: { accept: "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8" },
             signal: AbortSignal.timeout(30_000),

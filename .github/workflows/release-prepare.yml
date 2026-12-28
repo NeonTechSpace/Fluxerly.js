@@ -1,9 +1,9 @@
 name: Release prepare
 on:
-  # Twice a day a run prepares a nightly build of main and starts its publication. Berlin time keeps the runs at
-  # midnight and midday local time through daylight saving changes
+  # Once a day a run prepares a nightly build of main and starts its publication. Berlin time keeps the run at
+  # midnight local time through daylight saving changes
   schedule:
-    - cron: '0 0,12 * * *'
+    - cron: '0 0 * * *'
       timezone: Europe/Berlin
   workflow_dispatch:
     inputs:

@@ -848,6 +848,13 @@ function isSafeRawUrl(raw: string, allowQuery: boolean): boolean {
     return !rawPath.split("/").some((segment) => dotSegmentPattern.test(segment))
 }
 
+/** Cuts every slash at the end. A regular expression would start again at each slash of a long run inside the text */
+function withoutEndSlashes(text: string): string {
+    let end = text.length
+    while (text[end - 1] === "/") end--
+    return text.slice(0, end)
+}
+
 function validateBaseUrl(value: unknown, field: "instance" | "configuration", allowInsecure = false): string {
     if (typeof value !== "string") {
         throw new ConfigurationError(field, "Base URL must be an absolute https:// URL")
@@ -882,7 +889,7 @@ function validateBaseUrl(value: unknown, field: "instance" | "configuration", al
                 : "Base URL must use https:// without credentials, query or fragment",
         )
     }
-    return parsed.href.replace(/\/+$/, "")
+    return withoutEndSlashes(parsed.href)
 }
 
 function encodeUtf8Base64(text: string): string {
@@ -2084,7 +2091,7 @@ export function createEdgeRestClient(options: EdgeRestClientOptions = {}): EdgeR
         options.apiBaseUrl !== undefined
             ? options.apiBaseUrl
             : options.instance !== undefined
-              ? `${readInstanceEndpoint(options.instance, "apiPublic").replace(/\/+$/, "")}/v1`
+              ? `${withoutEndSlashes(readInstanceEndpoint(options.instance, "apiPublic"))}/v1`
               : hostedApiBase
     const allowInsecure = options.allowInsecure === true
     const apiBaseUrl = validateBaseUrl(rawApiBase, "instance", allowInsecure)
@@ -2565,7 +2572,7 @@ export function createEdgeOAuthClient(options: EdgeOAuthClientOptions): EdgeOAut
         options.apiBaseUrl !== undefined
             ? options.apiBaseUrl
             : options.instance !== undefined
-              ? `${readInstanceEndpoint(options.instance, "apiPublic").replace(/\/+$/, "")}/v1`
+              ? `${withoutEndSlashes(readInstanceEndpoint(options.instance, "apiPublic"))}/v1`
               : hostedApiBase
     const rawWebapp: unknown =
         options.webappUrl !== undefined
@@ -2994,7 +3001,7 @@ function resolveWebhookApiBase(options: EdgeWebhookClientOptions): string {
             throw new ConfigurationError("instance", "The edge option instance must be an object")
         }
         if ("endpoints" in options.instance) {
-            const base = `${readInstanceEndpoint(options.instance, "apiPublic").replace(/\/+$/, "")}/v1`
+            const base = `${withoutEndSlashes(readInstanceEndpoint(options.instance, "apiPublic"))}/v1`
             return validateBaseUrl(base, "instance", allowInsecure)
         }
         const inst = options.instance as { readonly url?: unknown; readonly allowInsecure?: unknown }

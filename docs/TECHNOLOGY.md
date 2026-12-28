@@ -49,7 +49,7 @@ The ending says what kind of release it is, separately from the numbers
 
 | Suffix | Meaning |
 | --- | --- |
-| `-nightly.YYYYMMDD.N` | Automatic build of `main`, published twice a day when the SDK changed. It can include breaking changes at any time |
+| `-nightly.YYYYMMDD.N` | Automatic build of `main`, published once a day when the SDK changed. It can include breaking changes at any time |
 | No suffix | Stable release supported for public use |
 
 There is no literal `-none` suffix.
@@ -251,7 +251,7 @@ The workspace's `allowBuilds` policy enables only the `esbuild`, `sharp` and `wo
 Unreviewed dependency builds still fail installation rather than being enabled globally
 
 Twelve workflows are configured under [.github/workflows](/.github/workflows/): Check, Contribution permissions, Dependency release note, Release version PR, Version PR closed, Release prepare, Release publish, Website, Screens, Upstream drift (three times a week), Effect drift (daily) and Deep verify (weekly).
-Check on `main` dispatches candidate preparation after a passing run that changed the SDK to an unpublished version, and a schedule twice a day prepares a nightly build and publishes it when the SDK changed since the most recent nightly or release of that source.
+Check on `main` dispatches candidate preparation after a passing run that changed the SDK to an unpublished version, and a schedule once a day prepares a nightly build and publishes it when the SDK changed since the most recent nightly or release of that source.
 [Releasing](/docs/RELEASING.md) describes each trigger and when a nightly is skipped.
 Nightlies are published to npm.
 Use [npm registry metadata](https://registry.npmjs.org/@neontechspace%2ffluxerly) for the published versions

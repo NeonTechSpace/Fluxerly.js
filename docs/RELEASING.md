@@ -7,7 +7,7 @@ Use [npm registry metadata](https://registry.npmjs.org/@neontechspace%2ffluxerly
 
 There are two kinds of release: Nightly and Stable
 
-- **Nightly** happens by itself twice a day when the SDK changed. It's how new work reaches people first, and it can break things
+- **Nightly** happens by itself once a day when the SDK changed. It's how new work reaches people first, and it can break things
 - **Stable** is a nightly that's ready. A maintainer chooses when to promote it, and it ships the same code that nightly already shipped
 
 ## Release a Stable version
@@ -39,7 +39,7 @@ Record SDK changes with `pnpm changeset` from [projects/](/projects/) while deve
 ## Nightly builds
 
 Nightly builds need no manual step, and they don't change the repository.
-Twice a day, at midnight and midday Berlin time, [Release prepare](/.github/workflows/release-prepare.yml) builds `main` as the next nightly version and starts [Release publish](/.github/workflows/release-publish.yml) itself, without a checksum review.
+Once a day, at midnight Berlin time, [Release prepare](/.github/workflows/release-prepare.yml) builds `main` as the next nightly version and starts [Release publish](/.github/workflows/release-publish.yml) itself, without a checksum review.
 Publication then runs the same checks as any release and announces a GitHub prerelease that carries the docs snapshot
 
 A run whose SDK content matches the previous nightly publishes nothing.
@@ -161,7 +161,7 @@ Each nightly compares against the previous nightly on the same `major.minor` lin
 | [Check](/.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual and version-branch dispatches | Runs SDK, release tooling, website and contribution, workflow lint, changed-page browser (compared with pull request base or push start) and consumer jobs for the development pin and each Node.js minimum in parallel. Emits `npm release checks` and `check` certificates under [Certificate reuse](/docs/RELEASING.md#certificate-reuse) and [Version-only changes](/docs/RELEASING.md#version-only-changes) |
 | [Dependency release note](/.github/workflows/dependabot-changeset.yml) | Passing Check on a same-repository Dependabot `sdk-runtime` pull request | No inputs. Commits a patch Changeset for eligible `ws` and `neverthrow` upgrades from trusted default-branch code and dispatches Check for the updated head |
 | [Release version PR](/.github/workflows/release-version.yml) | Manual | Inputs `source_ref` and optional `line`. Opens the Stable version pull request, or with `epoch`, a pull request that sets a new epoch as the nightly target |
-| [Release prepare](/.github/workflows/release-prepare.yml) | Twice a day for a nightly, dispatched by Check after a version change on `main` once its `npm release checks` passed, or manual | Inputs `source_ref`, optional `line` and `nightly`. Retains the candidate artifact for 90 days. Starts Release publish for any retained candidate and prints the command for recovery |
+| [Release prepare](/.github/workflows/release-prepare.yml) | Once a day for a nightly, dispatched by Check after a version change on `main` once its `npm release checks` passed, or manual | Inputs `source_ref`, optional `line` and `nightly`. Retains the candidate artifact for 90 days. Starts Release publish for any retained candidate and prints the command for recovery |
 | [Release publish](/.github/workflows/release-publish.yml) | Started by a successful Release prepare, or manual for recovery | Inputs `preparation_run_id` and `candidate_checksum`. Publishes, checks registry installs, announces, then starts Website on `main` without waiting for it |
 | [Website](/.github/workflows/website.yml) | Started on `main` by Release publish after the announcement, or manual | Always builds `main` from the published versions' snapshots and deploys it to `https://fluxerly.neontechspace.com` |
 | [Screens](/.github/workflows/screens.yml) | Pushes to `main`, including merged pull requests, that change the website, the SDK source, examples, manifest or changelog the docs build from, Fluxer's pinned files or the dependencies, or manual | No inputs. Builds the site from that commit and runs the full screen check, `test:browser` on every screen, except after a [version-only](/docs/RELEASING.md#version-only-changes) push. Website doesn't wait for it |
