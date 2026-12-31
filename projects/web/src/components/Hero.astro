@@ -1036,6 +1036,15 @@ const place = (b: ArtBox) =>
         .copy {
             --below: 292px;
         }
+
+        /* The two ways in keep a row of their own, and the round links follow under them */
+        .copy :global(.controls) {
+            flex-wrap: wrap;
+        }
+
+        .copy :global(.control) {
+            flex: none;
+        }
     }
 
     /* A phone on its side, folded like a small book */

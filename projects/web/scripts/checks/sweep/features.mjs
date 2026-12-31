@@ -145,12 +145,13 @@ export function registerFeaturesPart(ctx) {
                     for (const problem of (await visits[route](page)).filter(Boolean)) report(problem, where)
                 }
 
-                // The layout part draws blank squares instead of pictures. Here they are real, and none takes another shape than its place
+                // The layout part draws blank squares instead of pictures. Here they are real, and none takes another shape than its place.
+                // The sizes are whole pixels, so a very flat picture may be off by the one that rounding costs
                 const shapes = await page.evaluate(async () => {
                     const pictures = [...document.querySelectorAll("main img")].filter((picture) => picture.checkVisibility())
                     await Promise.all(pictures.map((picture) => ((picture.loading = "eager"), picture.decode().catch(() => {}))))
                     return pictures
-                        .filter((picture) => !picture.closest(".parts") && Math.abs(picture.offsetWidth / picture.offsetHeight - picture.getAttribute("width") / picture.getAttribute("height")) > 0.02)
+                        .filter((picture) => !picture.closest(".parts") && Math.abs(picture.offsetHeight - (picture.offsetWidth * picture.getAttribute("height")) / picture.getAttribute("width")) > 1)
                         .map((picture) => `${picture.getAttribute("src").split("/").at(-1)} is ${picture.offsetWidth} by ${picture.offsetHeight}`)
                 })
                 for (const shape of new Set(shapes)) report(`a loaded picture changes its place: ${shape}`, where)

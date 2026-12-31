@@ -133,6 +133,13 @@ const channels = [
         }
     }
 
+    /* Half a folding phone is too narrow for both beside each other */
+    @media (max-width: 1000px) and (horizontal-viewport-segments: 2) {
+        .server {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
     :global(html[data-still]) .join {
         transition: none;
     }
