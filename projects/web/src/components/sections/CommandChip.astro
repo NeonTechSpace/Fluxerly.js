@@ -4,12 +4,13 @@ import { commandHtml } from "../../lib/command-html"
 import { packageManagers, type PackageManagerCommands } from "../../lib/links"
 
 interface Props {
+    reserve?: string
     command?: string
     commands?: PackageManagerCommands
     class?: string
 }
 
-const { command, commands, class: className } = Astro.props
+const { command, commands, reserve, class: className } = Astro.props
 const initial = commands?.npm ?? command ?? ""
 
 const variants = commands && packageManagers.map(({ id }) => ({ id, html: commandHtml(commands[id]) }))
@@ -20,6 +21,7 @@ const variants = commands && packageManagers.map(({ id }) => ({ id, html: comman
     {
         variants ? (
             <span class="cmd-chip-stack">
+                {reserve && <code data-inactive aria-hidden="true" set:html={commandHtml(reserve)} />}
                 {variants.map((variant) => (
                     <code
                         data-chip-variant={variant.id}

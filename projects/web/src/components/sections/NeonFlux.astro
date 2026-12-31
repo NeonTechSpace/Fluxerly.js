@@ -664,30 +664,37 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
         color: var(--color-faint);
     }
 
+    .place:has(.swap) {
+        display: grid;
+    }
+
+    .swap {
+        grid-area: 1 / 1;
+    }
+
     .swap[data-gone],
     .channels [data-gone],
     .seat[data-gone] {
-        display: none;
+        visibility: hidden;
     }
 
     .log {
-        display: flex;
+        display: grid;
         flex: 1;
-        flex-direction: column;
-        justify-content: flex-end;
+        align-content: end;
+        grid-template-columns: minmax(0, 1fr);
         margin: 0;
         padding: 0;
         list-style: none;
     }
 
-    /* A line opens and closes its own height, so the ones above it move like in any chat */
-    .log li {
-        display: grid;
-        grid-template-rows: 1fr;
+    /* The reply replaces the deleted message in its row. The neighboring scene keeps its height */
+    .log li[data-until],
+    .log li[data-until] + li {
+        grid-area: 3 / 1;
     }
 
     .log li[data-gone] {
-        grid-template-rows: 0fr;
         opacity: 0;
         visibility: hidden;
     }
@@ -886,7 +893,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
     }
 
     .stage:not([data-step]) [data-until] {
-        display: none;
+        visibility: hidden;
     }
 
     /* ---------- the way of a message: To the bot, and back as a call ---------- */
@@ -983,10 +990,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
 
     :global(html:not([data-still])) .stage[data-step] {
         .log li {
-            transition:
-                grid-template-rows var(--speed-slow) var(--ease-fluid),
-                opacity var(--speed-normal) var(--ease-out),
-                visibility var(--speed-slow) allow-discrete;
+            transition: opacity var(--speed-normal) var(--ease-out);
         }
 
         .line > :last-child {

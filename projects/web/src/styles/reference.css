@@ -804,9 +804,9 @@ html[data-still] .ref a.go-link {
 
 .tool textarea {
     display: block;
-    max-height: 190px;
+    height: calc(1lh + 28px);
     padding-block: 14px;
-    field-sizing: content;
+    overflow-y: auto;
     resize: none;
 }
 
@@ -886,6 +886,7 @@ html[data-still] .ref a.go-link {
 
 /* How many results a filter would show for what is typed now */
 .tool-count {
+    text-align: right;
     font-variant-numeric: tabular-nums;
     opacity: 0.72;
 }
@@ -901,10 +902,19 @@ html[data-still] .ref a.go-link {
 }
 
 .docs-prose .tool-status {
+    width: 15ch;
+    min-height: 2lh;
+    display: grid;
+    align-content: center;
+    text-align: right;
     margin: 0 4px 0 auto;
     font-size: var(--type-small);
     color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
+}
+
+.docs-prose .codes-status {
+    width: 22ch;
 }
 
 .tool-reset {
@@ -922,7 +932,7 @@ html[data-still] .ref a.go-link {
 }
 
 .tool-reset[data-inactive] {
-    display: none;
+    visibility: hidden;
 }
 
 .tool-reset:hover {
@@ -990,6 +1000,7 @@ html[data-still] :is(.tool, .tool-pill, .ref-sig, .ref-category a::after) {
     /* The number on the lit filter says the same, so the sentence is only spoken here */
     .docs-prose .tool-status {
         position: absolute;
+        min-height: 0;
         width: 1px;
         height: 1px;
         overflow: hidden;
@@ -1000,6 +1011,11 @@ html[data-still] :is(.tool, .tool-pill, .ref-sig, .ref-category a::after) {
     .tool-reset {
         flex: none;
         white-space: nowrap;
+    }
+
+    /* The filters start at the left and slide under it, so it needs no room before it comes */
+    .tool-reset[data-inactive] {
+        display: none;
     }
 
     .docs[data-shape="tool"] .docs-prose :is(h2, h3, .entry, .ep-row) {

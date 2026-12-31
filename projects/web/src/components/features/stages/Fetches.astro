@@ -75,8 +75,10 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
 
 <style>
     .story {
+        --way: clamp(36px, calc(6 * var(--w)), 110px);
+
         display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(36px, calc(6 * var(--w)), 110px) minmax(0, 1fr) clamp(36px, calc(6 * var(--w)), 110px) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr) var(--way) minmax(0, 1fr) var(--way) minmax(0, 1fr);
         align-items: center;
     }
 
@@ -190,19 +192,19 @@ const ways = [fromFluxer, `${fromCopy} ${fromFluxer}`]
 
     @keyframes way-runs {
         from {
-            left: -6px;
+            transform: translateX(calc(6px - var(--way)));
         }
     }
 
     @keyframes way-runs-again {
         from {
-            left: -6px;
+            transform: translateX(calc(6px - var(--way)));
         }
     }
 
     @keyframes way-runs-past {
         from {
-            left: -6px;
+            transform: translateX(calc(6px - var(--way)));
         }
     }
 

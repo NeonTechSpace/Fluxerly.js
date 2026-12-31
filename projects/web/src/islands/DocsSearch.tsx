@@ -614,101 +614,103 @@ export default function DocsSearch() {
                     backdropDownRef.current = false
                 }}
             >
-                <div className="search-field">
-                    <MagnifyingGlassIcon size={21} aria-hidden="true" />
-                    <input
-                        ref={input}
-                        type="search"
-                        placeholder="Search guides and reference"
-                        aria-label="Search guides and reference"
-                        value={query}
-                        onChange={(event) => {
-                            enter.clear()
-                            setAsTyped("")
-                            setQuery(event.target.value)
-                        }}
-                        onKeyDown={onKeyDown}
-                        role="combobox"
-                        aria-expanded={hits.length > 0}
-                        aria-controls={listId}
-                        aria-activedescendant={hits.length ? `${listId}-${active}` : !trimmed && activeRecent >= 0 ? `${listId}-recent-${activeRecent}` : undefined}
-                        aria-autocomplete="list"
-                        autoComplete="off"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                    />
-                    {searching && <span className="search-spinner" aria-hidden="true" />}
-                    {query && (
-                        <button className="search-clear" type="button" aria-label="Clear Search" onClick={clearQuery}>
-                            <XIcon size={18} weight="bold" aria-hidden="true" />
-                        </button>
-                    )}
-                    <button className="search-close" type="button" onClick={() => dialog.current?.close()}>
-                        Esc
-                    </button>
-                </div>
-                {/* Always on the page, so a screen reader announces a note that appears in it */}
-                <div className="search-notes" role="status">
-                    {note}
-                </div>
-                {!trimmed && state !== "unavailable" && (
-                    <div className="search-empty">
-                        {recent.length > 0 && (
-                            <>
-                                <p className="search-empty-label">Read Last</p>
-                                <ul className="search-results search-recent" role="listbox" aria-label="Read Last">
-                                    {recent.map((page, index) => (
-                                        <li key={page.url} role="none" onPointerMove={() => setActiveRecent(index)}>
-                                            <a id={`${listId}-recent-${index}`} role="option" aria-selected={index === activeRecent} href={page.url} tabIndex={-1} data-kind={page.kind}>
-                                                <Mark className="search-hit-mark" path={marks[page.kind]} />
-                                                <span className="search-hit-head">
-                                                    <span className="search-hit-title">{page.title}</span>
-                                                    <span className="search-hit-group" data-kind={page.kind}>
-                                                        {page.part}
-                                                    </span>
-                                                </span>
-                                                <Mark className="search-hit-enter" path={enterMark} />
-                                            </a>
-                                        </li>
-                                    ))}
-                                </ul>
-                            </>
+                <div className="search-surface">
+                    <div className="search-field">
+                        <MagnifyingGlassIcon size={21} aria-hidden="true" />
+                        <input
+                            ref={input}
+                            type="search"
+                            placeholder="Search the Docs"
+                            aria-label="Search guides and reference"
+                            value={query}
+                            onChange={(event) => {
+                                enter.clear()
+                                setAsTyped("")
+                                setQuery(event.target.value)
+                            }}
+                            onKeyDown={onKeyDown}
+                            role="combobox"
+                            aria-expanded={hits.length > 0}
+                            aria-controls={listId}
+                            aria-activedescendant={hits.length ? `${listId}-${active}` : !trimmed && activeRecent >= 0 ? `${listId}-recent-${activeRecent}` : undefined}
+                            aria-autocomplete="list"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                        />
+                        {searching && <span className="search-spinner" aria-hidden="true" />}
+                        {query && (
+                            <button className="search-clear" type="button" aria-label="Clear Search" onClick={clearQuery}>
+                                <XIcon size={18} weight="bold" aria-hidden="true" />
+                            </button>
                         )}
-                        <p className="search-empty-label">Popular Topics</p>
-                        <div className="search-picks">
-                            {quickPicks.map((topic) => (
-                                <button key={topic.label} type="button" className="search-pick" onClick={() => searchFor(topic.query, false)}>
-                                    {topic.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                )}
-                <SearchResults
-                    listId={listId}
-                    hits={hits}
-                    active={active}
-                    onHitPointerMove={(event, index) => {
-                        const previous = lastPointerRef.current
-                        if (!previous) {
-                            lastPointerRef.current = { x: event.clientX, y: event.clientY }
-                            return
-                        }
-                        if (Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 2) return
-                        lastPointerRef.current = { x: event.clientX, y: event.clientY }
-                        setActive(index)
-                    }}
-                    onHitClick={onHitClick}
-                />
-                <p className="search-status" role="status">
-                    {message}
-                    {state === "unavailable" && (
-                        <button className="search-retry" type="button" onClick={retry}>
-                            Retry
+                        <button className="search-close" type="button" onClick={() => dialog.current?.close()}>
+                            Esc
                         </button>
+                    </div>
+                    <p className="search-keys">Arrow keys to move · Enter to open · Esc to close</p>
+                    {/* Always on the page, so a screen reader announces a note that appears in it */}
+                    <div className="search-notes" role="status">
+                        {note}
+                    </div>
+                    {!trimmed && state !== "unavailable" && (
+                        <div className="search-empty">
+                            {recent.length > 0 && (
+                                <>
+                                    <p className="search-empty-label">Read Last</p>
+                                    <ul className="search-results search-recent" role="listbox" aria-label="Read Last">
+                                        {recent.map((page, index) => (
+                                            <li key={page.url} role="none" onPointerMove={() => setActiveRecent(index)}>
+                                                <a id={`${listId}-recent-${index}`} role="option" aria-selected={index === activeRecent} href={page.url} tabIndex={-1} data-kind={page.kind}>
+                                                    <Mark className="search-hit-mark" path={marks[page.kind]} />
+                                                    <span className="search-hit-head">
+                                                        <span className="search-hit-title">{page.title}</span>
+                                                        <span className="search-hit-group" data-kind={page.kind}>
+                                                            {page.part}
+                                                        </span>
+                                                    </span>
+                                                    <Mark className="search-hit-enter" path={enterMark} />
+                                                </a>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </>
+                            )}
+                            <p className="search-empty-label">Popular Topics</p>
+                            <div className="search-picks">
+                                {quickPicks.map((topic) => (
+                                    <button key={topic.label} type="button" className="search-pick" onClick={() => searchFor(topic.query, false)}>
+                                        {topic.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                     )}
-                </p>
-                <p className="search-keys">Arrow keys to move · Enter to open · Esc to close</p>
+                    <SearchResults
+                        listId={listId}
+                        hits={hits}
+                        active={active}
+                        onHitPointerMove={(event, index) => {
+                            const previous = lastPointerRef.current
+                            if (!previous) {
+                                lastPointerRef.current = { x: event.clientX, y: event.clientY }
+                                return
+                            }
+                            if (Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 2) return
+                            lastPointerRef.current = { x: event.clientX, y: event.clientY }
+                            setActive(index)
+                        }}
+                        onHitClick={onHitClick}
+                    />
+                    <p className="search-status" role="status">
+                        {message}
+                        {state === "unavailable" && (
+                            <button className="search-retry" type="button" onClick={retry}>
+                                Retry
+                            </button>
+                        )}
+                    </p>
+                </div>
             </dialog>
         </>
     )

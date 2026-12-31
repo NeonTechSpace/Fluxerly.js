@@ -47,7 +47,7 @@ const stops = {
             <p data-lines="1">With a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>, run <code class="inline-code">fluxerly init</code> to create the bot chosen above. The CLI writes <code class="inline-code" data-bot-file>bot.ts</code> and <code class="inline-code" data-bot-file>bot.test.ts</code> in a new folder and installs the dependencies</p>
             <p data-lines="1-2">Switch to <code class="inline-code">my-bot</code> for the remaining commands</p>
         </Fragment>
-        <CommandChip class="bot-command" commands={initCommandsFor("my-bot --template ts")} />
+        <CommandChip class="bot-command" commands={initCommandsFor("my-bot --template ts")} reserve={initCommandsFor("my-bot --template effect --example tickets").pnpm} />
         <CodePanel file="Terminal" label="Enter the bot folder and run the starter test offline" code={cliInit} language="sh" />
     </Step>
 
@@ -138,6 +138,10 @@ const stops = {
 </script>
 
 <style>
+
+    :global(#init .cmd-chip-stack) {
+        align-items: stretch;
+    }
 
     .flag {
         white-space: nowrap;

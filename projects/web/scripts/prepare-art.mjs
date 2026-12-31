@@ -185,10 +185,15 @@ const largeIcons = new Set([
     "health-gauge",
     "monitoring-telescope",
     "oauth-keycard",
+    "production-server",
     "roles-tags",
     "sdk-package",
+    "shutdown-switch",
     "voice-microphone",
 ])
+// The Playground's picker shows this one, small, and no page any other size of it. The other is never shown at its largest
+const pickerIcons = new Set(["support-ticket"])
+const middleIcons = new Set(["rate-limit-signal"])
 
 // The objects that stand largest: the ten that open the feature pages, NeonFlux on the homepage, and the 404 page's plane
 const sharpIcons = new Set([
@@ -222,7 +227,8 @@ async function writeIcons(slugs = icons) {
     await each(slugs, async (slug) => {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
-        for (const longest of iconWidths) {
+        const widths = pickerIcons.has(slug) ? [160] : middleIcons.has(slug) ? iconWidths.slice(0, -1) : iconWidths
+        for (const longest of widths) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)
@@ -230,7 +236,7 @@ async function writeIcons(slugs = icons) {
             const sized = sharp(cut)
                 .resize(width, height, { kernel: "lanczos3" })
                 .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
-            await sized.clone().avif(avif(longest === 1200 ? 58 : 66)).toFile(art(`icons/${slug}-${longest}.avif`))
+            if (!pickerIcons.has(slug)) await sized.clone().avif(avif(longest === 1200 ? 58 : 66)).toFile(art(`icons/${slug}-${longest}.avif`))
             const inWebp = longest === 640 || (longest === 160 && !largeIcons.has(slug)) || (longest === 320 && skyIcons.has(slug))
             if (inWebp) await sized.webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
         }

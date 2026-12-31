@@ -196,9 +196,9 @@
         local("DejaVu Sans Bold"),
         local("Arial"),
         local("Liberation Sans");
-    size-adjust: 99%;
-    ascent-override: 101%;
-    descent-override: 26.3%;
+    size-adjust: 94%;
+    ascent-override: 106.4%;
+    descent-override: 27.66%;
     line-gap-override: 0%;
 }
 

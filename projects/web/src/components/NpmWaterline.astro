@@ -332,8 +332,9 @@ const npmMark =
     }
 
     code {
-        /* Room for the longest command, so the chip and its buttons never move when the command changes */
-        min-width: 39ch;
+        /* Keep the width of the longest command, shrinking only when the row runs out of room */
+        width: 39ch;
+        min-width: 0;
         padding-right: 10px;
         font-family: var(--font-mono);
         font-size: clamp(15px, min(0.81cqw, 1.44cqh), 15.5px);
@@ -733,6 +734,10 @@ const npmMark =
             top: auto;
             bottom: calc(100% - var(--horizon) - 1px);
             max-width: calc(var(--fold-left) - var(--frame-inline) - 14px);
+        }
+
+        .chip-wrap {
+            min-width: 0;
         }
 
         .chip {

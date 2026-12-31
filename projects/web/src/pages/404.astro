@@ -56,12 +56,6 @@ import { links } from "../lib/links"
     import { getExperience, subscribeExperience } from "../lib/experience"
 
     const lost = document.querySelector<HTMLElement>("[data-lost]")
-    // The footer's height changes as its lines wrap, so the page fills one screen with the footer it really has
-    const footer = document.querySelector<HTMLElement>(".site-footer")
-    if (lost && footer) {
-        const zoom = () => Number.parseFloat(getComputedStyle(document.body).zoom) || 1
-        new ResizeObserver(() => lost.style.setProperty("--footer", `${footer.getBoundingClientRect().height / zoom()}px`)).observe(footer)
-    }
     const button = lost?.querySelector<HTMLButtonElement>("button[data-plane-start]")
     if (lost && button) {
         let land: (() => void) | undefined
@@ -101,12 +95,21 @@ import { links } from "../lib/links"
 </script>
 
 <style>
+    /* The footer takes its real height on the first frame, even when its links wrap */
+    :global(body:has([data-lost])) {
+        display: flex;
+        flex-direction: column;
+        min-height: calc(100svh / var(--page-zoom, 1));
+    }
+
+    :global(main:has(> [data-lost])) {
+        display: grid;
+        flex: 1;
+    }
+
     .lost {
         --accent: var(--color-cyan);
-        /* The fixed header above and the footer below, so the page fills one screen between them. The script measures the
-           footer, and this is its height before that */
         --header: 76px;
-        --footer: 100px;
         --plane: clamp(220px, min(30vw, 48svh / var(--page-zoom, 1)), 460px);
 
         position: relative;
@@ -114,7 +117,6 @@ import { links } from "../lib/links"
         display: grid;
         grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
         align-items: center;
-        min-height: calc(100svh / var(--page-zoom, 1) - var(--footer));
         padding: var(--header) var(--frame-inline) 24px;
         box-sizing: border-box;
         /* The star fields and a low flight reach past the section and are cut at its edges */
@@ -396,7 +398,8 @@ import { links } from "../lib/links"
         position: absolute;
         right: 0;
         bottom: 0;
-        max-width: 34ch;
+        width: min(100%, 34ch);
+        min-height: 2lh;
         margin: 0;
         font-size: var(--type-small);
         line-height: 1.45;

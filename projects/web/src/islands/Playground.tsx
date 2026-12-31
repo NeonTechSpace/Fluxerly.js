@@ -1471,6 +1471,8 @@ export default function Playground({
                         nextItem = {
                             ...nextItem,
                             reactions: reactions[item.messageId],
+                            // When a collector retires the choices, keep the remaining reaction under the pointer
+                            reactionSlots: item.reactions?.length === 2 ? item.reactions : item.reactionSlots,
                         }
                     }
                     return nextItem
@@ -2042,7 +2044,7 @@ export default function Playground({
         wasChannelVisibleRef.current = true
         const latestId = visibleChat.at(-1)?.id ?? 0
         const log = chatLogRef.current
-        if ((!sending || activeReactIdRef.current !== 0) && latestId === lastScrolledChatIdRef.current) {
+        if (!armedFault && (!sending || activeReactIdRef.current !== 0) && latestId === lastScrolledChatIdRef.current) {
             if (!wasVisible && log) {
                 log.scrollTop = chatScrollTopRef.current ?? log.scrollHeight
             }
@@ -2053,7 +2055,7 @@ export default function Playground({
             log.scrollTop = log.scrollHeight
             chatScrollTopRef.current = log.scrollHeight
         }
-    }, [channelVisible, visibleChat, sending])
+    }, [channelVisible, visibleChat, sending, armedFault])
 
     const jumpToRequest = useCallback(
         (requestId: number, destination: "rest" | "logs") => {
@@ -2910,6 +2912,7 @@ export default function Playground({
               ? "Message"
               : "Send a message"
 
+    const testsButtonText = zipStatus === "tests-downloaded" ? "Saved" : zipStatus === "tests-failed" ? "Failed" : "Download Tests"
     const shareButtonText =
         shareStatus === "copied"
             ? "Copied"
@@ -3224,18 +3227,32 @@ export default function Playground({
                     onFault={triggerFault}
                 />
             </div>
-            {world && interactive && (
-                <button
-                    type="button"
-                    className="pg-world-btn"
-                    aria-label={showWorld ? "Back to Chat" : "World, Channel Access, Roles and Bot Permissions"}
-                    aria-expanded={showWorld}
-                    aria-controls={showWorld ? `${baseId}-world` : undefined}
-                    onClick={() => setWorldOpen((open) => !open)}
-                >
-                    {showWorld ? "Chat" : "World"}
-                </button>
-            )}
+            <button
+                type="button"
+                className="pg-world-btn"
+                data-empty={!world || !interactive || undefined}
+                disabled={!world || !interactive}
+                aria-label={showWorld ? "Back to Chat" : "World, Channel Access, Roles and Bot Permissions"}
+                aria-expanded={showWorld}
+                aria-controls={showWorld ? `${baseId}-world` : undefined}
+                onClick={() => setWorldOpen((open) => !open)}
+            >
+                {showWorld ? "Chat" : "World"}
+            </button>
+        </div>
+    )
+
+    // The empty stage has a free row below it. During a conversation the notice follows the last message
+    const faultBanner = armedFault && !showWorld && (
+        <div className="pg-armed-banner" role="status">
+            <LightningIcon size={15} weight="fill" className="pg-armed-icon" aria-hidden="true" />
+            <span className="pg-armed-text">
+                <span className="pg-armed-kind">Armed HTTP {armedFault}: </span>
+                {armedFault === "429" ? "Next reply will pause and auto-retry" : "Next reply will reject with Missing Permissions"}
+            </span>
+            <button type="button" className="pg-disarm-btn" onClick={disarmFault}>
+                Disarm
+            </button>
         </div>
     )
 
@@ -3314,6 +3331,7 @@ export default function Playground({
                             onClick={onResetClick}
                             aria-label={confirmReset ? "Confirm Reset sandbox and code" : "Reset sandbox and code"}
                         >
+                            <span className="pg-btn-slot" data-reserve="Confirm?">
                                 <span className="pg-btn-content">
                                     <span
                                         key={resetSpinSeq ?? 0}
@@ -3326,6 +3344,7 @@ export default function Playground({
                                     </span>
                                     <span className="pg-btn-word">{confirmReset ? "Confirm?" : "Reset"}</span>
                                 </span>
+                            </span>
                         </button>
 
                         <button
@@ -3336,6 +3355,7 @@ export default function Playground({
                             aria-expanded={shareOpen}
                             aria-controls={`${baseId}-share`}
                         >
+                            <span className="pg-btn-slot" data-reserve="Link Updated">
                                 <span className="pg-btn-content">
                                     {shareStatus === "copied" || shareStatus === "ready" ? (
                                         <CheckIcon size={18} weight="bold" aria-hidden="true" />
@@ -3346,6 +3366,7 @@ export default function Playground({
                                     )}
                                     <span className="pg-btn-word">{shareButtonText}</span>
                                 </span>
+                            </span>
                         </button>
 
                         <button
@@ -3414,12 +3435,14 @@ export default function Playground({
                                     <PlayIcon size={15} weight="fill" aria-hidden="true" />
                                     Replay
                                 </button>
-                                {replayReport && !replayReport.failed && (!replayReport.matched || !staleConversation) && (
-                                    <div className="pg-replay-status" role="status">
-                                        {replayReport.matched && <CheckIcon size={16} weight="bold" aria-hidden="true" />}
-                                        <strong>{replayReport.message}</strong>
-                                    </div>
-                                )}
+                                <div className="pg-replay-status" role={replayReport?.failed ? undefined : "status"}>
+                                    {replayReport && !replayReport.failed && (!replayReport.matched || !staleConversation) && (
+                                        <>
+                                            {replayReport.matched && <CheckIcon size={16} weight="bold" aria-hidden="true" />}
+                                            <strong>{replayReport.message}</strong>
+                                        </>
+                                    )}
+                                </div>
                                 <button
                                     type="button"
                                     className="pg-btn pg-btn-subtle pg-replay-more"
@@ -3447,23 +3470,24 @@ export default function Playground({
                             {scenario.length > 0 && (
                                 <button
                                     type="button"
-                                    className="pg-btn pg-btn-subtle"
+                                    className="pg-btn pg-btn-subtle pg-btn-slot"
                                     disabled={secretInCode || staleConversation || sending || running || zipBusy || !!loadingPreset}
+                                    aria-label={testsButtonText}
+                                    data-reserve="Download Tests"
                                     onClick={() => void downloadCurrentStarterZip(scenario)}
                                 >
-                                    <FileZipIcon size={15} weight="bold" aria-hidden="true" />
-                                    {zipStatus === "tests-downloaded"
-                                        ? "Saved"
-                                        : zipStatus === "tests-failed"
-                                          ? "Failed"
-                                          : "Download Tests"}
+                                    <span className="pg-btn-content">
+                                        <FileZipIcon size={15} weight="bold" aria-hidden="true" />
+                                        {testsButtonText}
+                                    </span>
                                 </button>
                             )}
-                            {savedScenario && !sharedPendingRun && (
+                            {scenario.length > 0 && (
                                 <button
                                     type="button"
                                     className="pg-btn pg-btn-subtle"
-                                    disabled={sending || running || bootState !== "ready"}
+                                    data-empty={!savedScenario || sharedPendingRun || undefined}
+                                    disabled={!savedScenario || sharedPendingRun || sending || running || bootState !== "ready"}
                                     onClick={() => {
                                         setSavedScenario(undefined)
                                         setReplayReport(null)
@@ -3868,6 +3892,7 @@ export default function Playground({
                                         onTryCascadeEnd={handleTryCascadeEnd}
                                     />
                                 )}
+                                {visibleChat.length > 0 && faultBanner}
                             </div>
 
                             {activePreset.example === "tickets" && !showWorld && (
@@ -3876,21 +3901,9 @@ export default function Playground({
                                 </a>
                             )}
 
-                            {armedFault && (
-                                <div className="pg-armed-banner" role="status">
-                                    <LightningIcon size={15} weight="fill" className="pg-armed-icon" aria-hidden="true" />
-                                    <span className="pg-armed-text">
-                                        {armedFault === "429"
-                                            ? "Armed HTTP 429: Next bot reply will pause and auto-retry"
-                                            : "Armed HTTP 403: Next bot reply will reject with Missing Permissions"}
-                                    </span>
-                                    <button type="button" className="pg-disarm-btn" onClick={disarmFault}>
-                                        Disarm
-                                    </button>
-                                </div>
-                            )}
+                            {!visibleChat.length && faultBanner}
 
-                            <div className="pg-quick-bar" hidden={showWorld}>
+                            <div className="pg-quick-bar" hidden={showWorld || (!visibleChat.length && !!armedFault)}>
                                 <div
                                     ref={quickRowRef}
                                     className="pg-quick-row"

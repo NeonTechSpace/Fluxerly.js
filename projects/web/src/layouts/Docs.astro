@@ -348,6 +348,8 @@ const addNofollowToExcluded = (html: string) =>
 
 // The page renders first, so a short description can go on in the page's own words
 const article = addNofollowToExcluded(await Astro.slots.render("default"))
+// The landing map has no code above the fold. Elsewhere the title or opening paragraphs can already need the code font
+const opensWithCode = codeTitle || (!start && /<(?:code|pre)\b/.test(article.split("</p>", 3).join("")))
 const inviteMarker = "<!--fluxerly:invite-builder-->"
 const articleParts = article.includes(inviteMarker) ? article.split(inviteMarker) : [article]
 const inviteData = articleParts.length > 1 ? loadPermissionsData() : null
@@ -410,7 +412,7 @@ const graph =
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <Seo title={pageTitle} description={metaDescription} noindex={noindex} type={slug === "index" ? "website" : "article"} graph={graph} />
         <link rel="preload" href={outfitUrl} as="font" type="font/woff2" crossorigin />
-        <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />
+        {opensWithCode && <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin />}
         <!-- The package manager and code language chosen earlier apply before the first paint -->
         <script is:inline>
             try {

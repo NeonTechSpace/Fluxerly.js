@@ -143,6 +143,7 @@ export interface ChatItem {
     readonly deleted?: boolean
     readonly poll?: SandboxPoll
     readonly reactions?: readonly SandboxReaction[]
+    readonly reactionSlots?: readonly SandboxReaction[]
     readonly consoleCount?: number
     /** The trip this item belongs to, see playground-trips.ts */
     readonly trip?: number
@@ -576,6 +577,34 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
             </span>
         </div>
     )
+    const renderReactions = (item: ChatItem) => {
+        if (item.deleted || !item.reactions) return null
+        const current = item.reactions
+        const pair = item.reactionSlots
+        const slots = pair && current.every((reaction) => pair.some((slot) => slot.emoji === reaction.emoji)) ? pair : current
+        if (!slots.length) return null
+        return (
+            <div className="pg-reactions" role="group" aria-label="Message Reactions">
+                {slots.map((slot) => {
+                    const reaction = current.find((candidate) => candidate.emoji === slot.emoji)
+                    if (!reaction) return <span key={slot.emoji} className="pg-reaction-space" aria-hidden="true"><span>{slot.emoji}</span>{slot.count}</span>
+                    const active = hasPersonaReacted(reaction, persona)
+                    return (
+                        <ReactionPill
+                            key={reaction.emoji}
+                            item={item}
+                            reaction={reaction}
+                            active={active}
+                            disabled={!interactive || sending || running || (!canReact && !active)}
+                            still={still}
+                            onToggleReaction={onToggleReaction}
+                        />
+                    )
+                })}
+            </div>
+        )
+    }
+
     const renderItem = (item: ChatItem) => (
         <div
             key={item.id}
@@ -616,7 +645,9 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                         )}
                         <span className="pg-msg-author">{item.author}</span>
                         {item.kind === "bot" && <span className="pg-bot-badge">BOT</span>}
-                        {item.edited && <span className="pg-msg-edited">(edited)</span>}
+                        {(item.edited || item.reactions?.length) ? (
+                            <span className="pg-msg-edited" data-empty={!item.edited || undefined}>(edited)</span>
+                        ) : null}
                         {item.badge && <span className="pg-msg-ms">{item.badge}</span>}
                         {item.requestId !== undefined && item.trip === undefined && (
                             <button type="button" className="pg-req-link" onClick={() => onJumpToRequest(item.requestId!, "rest")}>
@@ -651,21 +682,7 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                             onVote={(ids) => onVote(item, ids)}
                         />
                     )}
-                    {item.reactions && item.reactions.length > 0 && (
-                        <div className="pg-reactions" role="group" aria-label="Message Reactions">
-                            {item.reactions.map((reaction) => (
-                                <ReactionPill
-                                    key={reaction.emoji}
-                                    item={item}
-                                    reaction={reaction}
-                                    active={hasPersonaReacted(reaction, persona)}
-                                    disabled={!interactive || sending || running || (!canReact && !hasPersonaReacted(reaction, persona))}
-                                    still={still}
-                                    onToggleReaction={onToggleReaction}
-                                />
-                            ))}
-                        </div>
-                    )}
+                    {renderReactions(item)}
                 </>
             )}
         </div>

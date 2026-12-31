@@ -118,7 +118,7 @@ const searchText = (route: EndpointRoute) =>
                     {
                         kindPills.map((pill) => (
                             <button class="tool-pill" type="button" data-ep-kind-pick={pill.value} aria-pressed={pill.value === "" ? "true" : "false"}>
-                                {pill.label} <span class="tool-count" data-ep-count>{pill.count}</span>
+                                {pill.label} <span class="tool-count" style={`min-width: ${String(pill.count).length}ch`} data-ep-count>{pill.count}</span>
                             </button>
                         ))
                     }

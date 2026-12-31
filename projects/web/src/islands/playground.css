@@ -5,6 +5,8 @@
 
 .pg {
     /* From the site header's end to the end of the screen. The cap keeps it a screen in a crawler's very tall window */
+    container: studio / inline-size;
+    font-size: var(--type-body);
     --pg-screen: calc(min(100svh, 1500px) / var(--page-zoom, 1) - var(--pg-top, 76px));
     /* Where a trip's line runs, in the channel and in the inspector */
     --rail: 52px;
@@ -40,6 +42,7 @@
 /* The bar of the studio */
 .pg-head {
     position: relative;
+    flex-wrap: wrap;
     z-index: 30;
     display: flex;
     flex: none;
@@ -210,11 +213,11 @@
 }
 
 .pg-status-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    justify-content: flex-end;
     gap: 9px;
-    min-width: 172px;
+    width: 20ch;
     margin-right: 8px;
     font-family: var(--font-mono);
     font-size: var(--type-small);
@@ -224,8 +227,10 @@
 }
 
 .pg-status-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
 .pg-status-pill[data-tone="error"] {
@@ -237,6 +242,8 @@
 }
 
 .pg-timing {
+    position: absolute;
+    right: 0;
     color: var(--color-faint);
 }
 
@@ -317,6 +324,7 @@
 
 .pg-library-btn {
     display: inline-flex;
+    width: 13em;
     align-items: center;
     gap: 10px;
     max-width: 100%;
@@ -345,11 +353,13 @@
 }
 
 .pg-library-btn span {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.2;
 }
 
 .pg-library-btn svg {
+    margin-left: auto;
     flex: none;
     color: var(--color-faint);
     transition: transform var(--speed-normal) var(--ease-spring);
@@ -657,25 +667,30 @@ html:not([data-still]) .pg-ticket-edge {
     min-width: 0;
 }
 
+.pg-editor-controls {
+    flex: none;
+}
+
 .pg-file-meta {
+    flex: 1;
     gap: 14px;
 }
 
 .pg-file-name {
-    overflow: hidden;
+    min-width: 0;
     font-family: var(--font-mono);
     font-size: var(--type-body);
     font-weight: var(--weight-semibold);
     color: var(--color-ink);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    line-height: 1.2;
 }
 
 .pg-head-btn[data-active="true"] {
     color: var(--color-cyan-light);
 }
 
-.pg-head-btn[data-empty="true"] {
+.pg [data-empty="true"] {
     visibility: hidden;
 }
 
@@ -1039,13 +1054,22 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
     cursor: pointer;
 }
 
+/* It lies over the end of the code, which keeps its place and scrolls clear of it */
 .pg-error-drawer {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 3;
     display: grid;
-    flex: none;
-    gap: 8px;
-    padding: 14px 18px 16px;
+    gap: 6px;
+    max-height: min(180px, 50%);
+    overflow: auto;
+    padding: 12px 18px 14px;
     color: #fff5f6;
-    background: rgb(125 17 41 / 0.5);
+    background: rgb(70 13 34 / 0.97);
+}
+
+.pg-editor-pane:has(> .pg-error-drawer) .cm-content {
+    padding-bottom: 180px;
 }
 
 .pg-error-head {
@@ -1070,9 +1094,8 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
 }
 
 .pg-error-pre {
-    max-height: 130px;
+    min-width: 0;
     margin: 0;
-    overflow: auto;
     font-family: var(--font-mono);
     font-size: var(--type-small);
     line-height: 1.5;
@@ -1856,6 +1879,11 @@ button.pg-stop:hover .pg-stop-text {
     gap: 8px;
 }
 
+.pg-reaction-space {
+    visibility: hidden;
+}
+
+.pg-reaction-space,
 .pg-reaction-pill {
     position: relative;
     display: inline-flex;
@@ -1941,6 +1969,23 @@ button.pg-stop:hover .pg-stop-text {
     white-space: pre-wrap;
 }
 
+/* Page descriptions can wrap without moving the next and previous reactions */
+.pg-msg:has(.pg-reactions) .pg-embed-desc {
+    min-height: 2lh;
+}
+
+@container log (max-width: 350px) {
+    .pg-msg:has(.pg-reactions) .pg-embed-desc {
+        min-height: 3lh;
+    }
+}
+
+@container log (max-width: 290px) {
+    .pg-msg:has(.pg-reactions):has(.pg-embed-fields) .pg-embed-title {
+        min-height: 2lh;
+    }
+}
+
 .pg-embed-fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1971,12 +2016,14 @@ button.pg-stop:hover .pg-stop-text {
 /* Speaking to the bot */
 .pg-quick-bar {
     flex: none;
+    min-height: max(44px, 2.8em);
+    font-size: var(--type-small);
     padding: 0 14px;
 }
 
 /* The empty stage offers the same commands, larger */
 .pg-channel-view:has(.pg-gateway-stage) .pg-quick-bar {
-    display: none;
+    visibility: hidden;
 }
 
 .pg-quick-row {
@@ -2099,6 +2146,12 @@ button.pg-stop:hover .pg-stop-text {
     clip-path: inset(50%);
 }
 
+.pg-channel-view > .pg-armed-banner {
+    height: max(44px, 2.8em);
+    margin-block: 0;
+    padding-block: 0;
+}
+
 .pg-armed-banner {
     display: flex;
     flex: none;
@@ -2121,6 +2174,8 @@ button.pg-stop:hover .pg-stop-text {
 
 .pg-armed-text {
     flex: 1 1 auto;
+    max-height: 100%;
+    overflow-y: auto;
     min-width: 0;
 }
 
@@ -2698,10 +2753,6 @@ button.pg-stop:hover .pg-stop-text {
         font-size: var(--type-small);
     }
 
-    .pg-vtab-count {
-        min-width: 0;
-    }
-
     .pg-chat-log {
         --rail: 46px;
 
@@ -2724,6 +2775,10 @@ button.pg-stop:hover .pg-stop-text {
 }
 
 @container (max-width: 400px) {
+    .pg-file-meta:has(.pg-diag-pill) .pg-file-name {
+        display: none;
+    }
+
     .pg-file-name {
         font-size: var(--type-small);
     }
@@ -2743,8 +2798,8 @@ button.pg-stop:hover .pg-stop-text {
 }
 
 @container (max-width: 340px) {
-    .pg-head-btn[data-empty="true"],
-    .pg-file-name {
+    .pg-file-name,
+    .pg-diag-pill span {
         display: none;
     }
 }
@@ -2857,8 +2912,15 @@ button.pg-stop:hover .pg-stop-text {
         display: grid;
     }
 
-    :where(.playground-shell[data-pg-pref="3"] .pg:not([data-layout-ready])) .pg-right-head .pg-vtab:not(.pg-vtab-channel) {
+    /* In three panes the channel controls take the place of the tabs from the first paint */
+    :where(.playground-shell[data-pg-pref="3"] .pg:not([data-layout-ready])) .pg-right-head .pg-view-tabs {
         display: none;
+    }
+
+    :where(.playground-shell[data-pg-pref="3"] .pg:not([data-layout-ready])) .pg-channel-view > .pg-world-bar {
+        position: absolute;
+        inset-inline: 0;
+        bottom: calc(100% + 5px);
     }
 
     :where(.playground-shell[data-pg-pref="3"] .pg:not([data-layout-ready])) .pg-layout-btn[data-panes="2"] {
@@ -3039,7 +3101,7 @@ button.pg-stop:hover .pg-stop-text {
         clip-path: inset(50%);
     }
 
-    .pg-head .pg-btn-slot::before {
+    .pg-head .pg-btn-share .pg-btn-slot::before {
         content: none;
     }
 
@@ -3048,21 +3110,29 @@ button.pg-stop:hover .pg-stop-text {
         padding: 0;
     }
 
-    /* Asking for a second press needs the word */
-    .pg-head .pg-btn-reset[data-confirm="true"] {
-        width: auto;
-        padding: 0 10px;
+    .pg-head .pg-btn-reset .pg-btn-slot::before {
+        content: none;
     }
 
+    .pg-head .pg-btn-reset {
+        position: relative;
+        overflow: visible;
+    }
+
+    /* Asking for a second press needs the word, which hangs below the sign, so nothing makes room for it */
     .pg-btn-reset[data-confirm="true"] .pg-btn-word {
-        position: static;
+        top: calc(100% + 8px);
+        left: 50%;
+        z-index: 5;
         width: auto;
         height: auto;
+        padding: 7px 13px;
         clip-path: none;
-    }
-
-    .pg-btn-reset[data-confirm="true"] .pg-reset-icon {
-        display: none;
+        white-space: nowrap;
+        background: var(--color-gold);
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        translate: -50% 0;
     }
 
     .pg-status-pill {
@@ -3091,6 +3161,8 @@ button.pg-stop:hover .pg-stop-text {
     }
 
     .pg-status-pill {
+        width: min(20ch, calc(100vw - 200px));
+        justify-self: end;
         grid-column: 2 / -1;
         grid-row: 1;
         min-width: 0;
@@ -3123,6 +3195,13 @@ button.pg-stop:hover .pg-stop-text {
 @media (min-width: 700px) and (max-width: 839px) {
     .pg-library-btn {
         max-width: 320px;
+    }
+}
+
+/* The smallest phones have no room for the sign beside the whole name */
+@media (max-width: 379px) {
+    .pg-library-btn img {
+        display: none;
     }
 }
 
@@ -3229,6 +3308,7 @@ button.pg-stop:hover .pg-stop-text {
 
     .pg-status-pill {
         order: -1;
+        width: 20ch;
         margin: 0 6px 0 0;
     }
 
@@ -3237,8 +3317,7 @@ button.pg-stop:hover .pg-stop-text {
     }
 
     .pg-library-btn {
-        width: auto;
-        min-width: 210px;
+        width: 210px;
     }
 }
 
@@ -3278,6 +3357,7 @@ button.pg-stop:hover .pg-stop-text {
     }
 
     .pg-status-pill {
+        width: 13ch;
         order: 0;
         min-width: 0;
     }
@@ -3342,17 +3422,37 @@ button.pg-stop:hover .pg-stop-text {
 
 /* The bot's name needs the room its picture had */
 @media (max-width: 359px) {
-    .pg-timing,
-    .pg-library-btn img {
+    .pg-timing {
         display: none;
     }
 
     .pg-library-btn {
-        padding-left: 10px;
+        padding-inline: 4px;
+        justify-content: center;
     }
 
-    .pg-head .pg-btn-subtle {
-        width: 42px;
+    .pg-library-btn svg,
+    .pg-mobile-seg > svg,
+    .pg-btn-primary > svg {
+        display: none;
+    }
+
+    .pg-btn-primary,
+    .pg-btn-primary:hover:not(:disabled) {
+        padding-inline: 10px;
+    }
+
+    .pg-channel-view > .pg-armed-banner {
+        gap: 4px;
+        padding-inline: 6px;
+    }
+
+    .pg-channel-view > .pg-armed-banner .pg-disarm-btn {
+        padding-inline: 4px;
+    }
+
+    .pg-head .pg-btn-share {
+        width: 44px;
     }
 }
 
@@ -3457,6 +3557,91 @@ button.pg-stop:hover .pg-stop-text {
 
     .pg-library {
         margin-right: auto;
+    }
+}
+
+/* Text zoom can leave less room than the smallest phone, even in a desktop pane */
+@container studio (max-width: 16em) {
+    .pg-head {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
+    .pg-head .page-title {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .pg-head :is(.pg-library, .pg-status-pill) {
+        grid-column: 1 / -1;
+        width: 100%;
+        margin: 0;
+    }
+
+    .pg-mobile-seg {
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .pg-mobile-seg svg {
+        display: none;
+    }
+
+    .pg-foot {
+        flex-wrap: wrap;
+    }
+}
+
+@media (horizontal-viewport-segments: 2) {
+    @container studio (max-width: 30em) {
+        .pg-library-btn {
+            width: calc(var(--fold-left) - var(--pg-pad) - 12px);
+        }
+    }
+}
+
+@container studio (max-width: 30em) {
+    .pg-workbench {
+        min-height: 26em;
+    }
+
+    .pg-actions {
+        flex-wrap: wrap;
+    }
+
+    .pg-actions .pg-status-pill {
+        flex-basis: 100%;
+        order: -2;
+    }
+}
+
+@container (max-width: 16em) {
+    .pg-editor-head,
+    .pg-editor-controls,
+    .pg-view-tabs,
+    .pg-world-bar,
+    .pg-composer {
+        flex-wrap: wrap;
+    }
+
+    .pg-editor-controls {
+        flex: 1 1 100%;
+    }
+
+    .pg-world-bar .pg-world-room,
+    .pg-persona-wrap {
+        flex-basis: 100%;
+    }
+
+    .pg-persona-select {
+        max-width: 100%;
+    }
+
+    .pg-input {
+        flex-basis: 0;
     }
 }
 

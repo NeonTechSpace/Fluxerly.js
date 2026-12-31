@@ -22,8 +22,11 @@ const leads = 0.5
 const buffer = 12
 // A page that moves by this share of the screen at once was sent there by a key, the scrollbar or a link, and nobody read on the way
 const leap = 0.8
-// So long after its last move, in milliseconds, it has arrived
-const arrival = 200
+// The browser says when it has arrived. One that doesn't has, so many milliseconds after its last move. The other two are for a link to where the
+// reader already is, and for a browser that forgets to say it
+const says = "onscrollend" in window
+const arrival = says ? 2000 : 200
+const setsOff = says ? 1000 : 400
 
 // From 0 to 1, slow at both ends
 const glide = (share: number) => {
@@ -174,6 +177,7 @@ export function mount(driver: HTMLElement) {
 
     // It stands where the reader arrived, as if it had been waiting there
     const arrive = () => {
+        window.clearTimeout(awayTimer)
         awayTimer = 0
         if (line && !document.documentElement.dataset.heroGliding) {
             ride.at = aim()
@@ -186,11 +190,11 @@ export function mount(driver: HTMLElement) {
         delete train.dataset.away
         wake()
     }
-    const leave = () => {
+    const leave = (time: number) => {
         away = true
         train.dataset.away = ""
         window.clearTimeout(awayTimer)
-        awayTimer = window.setTimeout(arrive, arrival)
+        awayTimer = window.setTimeout(arrive, time)
     }
 
     const step = (now: number) => {
@@ -239,11 +243,12 @@ export function mount(driver: HTMLElement) {
     const onScroll = () => {
         const moved = Math.abs(window.scrollY - lastY)
         lastY = window.scrollY
-        if (away || moved > window.innerHeight * leap) leave()
+        if (away || moved > window.innerHeight * leap) leave(arrival)
         wake()
     }
     window.addEventListener("scroll", onScroll, { passive: true, signal })
-    window.addEventListener("fluxerly:jump", leave, { signal })
+    window.addEventListener("scrollend", () => away && arrive(), { signal })
+    window.addEventListener("fluxerly:jump", () => leave(setsOff), { signal })
     window.addEventListener("fluxerly:hero-glide", wake, { signal })
     window.addEventListener("resize", wake, { passive: true, signal })
 

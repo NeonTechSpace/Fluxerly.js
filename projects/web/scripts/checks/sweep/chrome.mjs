@@ -857,28 +857,17 @@ export function registerChromeParts(ctx) {
                 const { context, page } = await openPage(size, "still", { webgl: false })
                 try {
                     await page.goto(`${ctx.site.url}/no-such-page/`, { waitUntil: "load" })
-                    // Until the page's script has measured its footer the page has the styles' guess, so a busy machine that ran the script late
-                    // read the guess as a scroll. Bounded only so a broken page can't hang the run
-                    const measured = await page
-                        .waitForFunction(
-                            () => document.querySelector("[data-lost]")?.style.getPropertyValue("--footer"),
-                            null,
-                            { timeout: 60000 },
-                        )
-                        .then(
-                            () => true,
-                            () => false,
-                        )
-                    const fit = await page.evaluate(() => ({
-                        page: document.documentElement.scrollHeight,
-                        screen: innerHeight,
-                    }))
-                    if (!measured) report("the missing page never measures its footer", `${size.width}x${size.height}`)
-                    else if (fit.page > fit.screen + 1)
-                        report(
-                            `the missing page scrolls by ${fit.page - fit.screen} px`,
-                            `${size.width}x${size.height}`,
-                        )
+                    // Check the visible edge itself. A short page can have a gap even when scrollHeight equals innerHeight
+                    const fit = await page.evaluate(async () => {
+                        await document.fonts.ready
+                        return {
+                            page: document.documentElement.scrollHeight,
+                            screen: innerHeight,
+                            bottom: document.querySelector(".site-footer").getBoundingClientRect().bottom,
+                        }
+                    })
+                    if (fit.page > fit.screen + 1 || Math.abs(fit.bottom - fit.screen) > 1)
+                        report(`the missing page does not fill the screen: ${JSON.stringify(fit)}`, `${size.width}x${size.height}`)
                 } finally {
                     await context.close()
                 }

@@ -628,6 +628,10 @@ const capabilityCards: readonly {
     }
 
     @media (max-width: 1099px) {
+        .shelf-scene {
+            contain-intrinsic-size: auto 1900px;
+        }
+
         .shelf {
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
@@ -635,6 +639,10 @@ const capabilityCards: readonly {
 
     /* A phone shows them as a list, the picture beside the name */
     @media (max-width: 599px) {
+        .shelf-scene {
+            contain-intrinsic-size: auto 2480px;
+        }
+
         .shelf {
             grid-template-columns: minmax(0, 1fr);
             gap: 40px;

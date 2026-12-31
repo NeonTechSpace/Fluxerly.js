@@ -27,11 +27,7 @@
 }
 
 .ep .ep-coverage code {
-    white-space: nowrap;
-}
-
-.ep .ep-coverage code wbr {
-    display: none;
+    overflow-wrap: anywhere;
 }
 
 .ep-share {
@@ -438,6 +434,13 @@
 
     .ep .ep-row:is(:target, :hover) > td.ep-route::before {
         content: none;
+    }
+}
+
+/* At large text sizes the area picker needs a line of its own */
+@container article (max-width: 16em) {
+    .ep-fields {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 

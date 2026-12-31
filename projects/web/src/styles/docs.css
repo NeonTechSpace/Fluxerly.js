@@ -2351,6 +2351,8 @@ pre:is([data-language="docker"], [data-language="dockerfile"]) {
 /* The small switches: the package manager and the code language */
 .seg {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     flex: none;
     gap: 2px;
     padding: 3px;
@@ -2395,7 +2397,8 @@ pre:is([data-language="docker"], [data-language="dockerfile"]) {
 .seg::before {
     content: "";
     position: absolute;
-    inset-block: 3px;
+    top: anchor(--chosen top);
+    height: anchor-size(--chosen height);
     left: anchor(--chosen left);
     z-index: -1;
     width: anchor-size(--chosen width);
@@ -3225,6 +3228,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     transition: translate var(--speed-normal) var(--ease-fluid);
 }
 
+.dock .dock-search {
+    margin-inline-start: auto;
+}
+
 .dock .toc-fold {
     flex: 1;
 }
@@ -3428,17 +3435,15 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 .search-dialog {
     /* The page zoom on wide screens also scales viewport units, so they are divided back out to fit the window */
     width: min(780px, calc(100vw / var(--page-zoom, 1) - 32px));
-    max-height: min(720px, calc(100vh / var(--page-zoom, 1) - 96px));
+    max-width: none;
+    height: min(720px, calc(100dvh / var(--page-zoom, 1) - 96px));
     margin: calc(9vh / var(--page-zoom, 1)) auto auto;
     padding: 0;
     overflow: hidden;
     color: var(--color-ink);
     visibility: visible;
-    background: var(--raised);
+    background: transparent;
     border: 0;
-    border-radius: var(--corner-large);
-    corner-shape: squircle;
-    box-shadow: var(--raised-shade);
     opacity: 1;
     transform: none;
     transition:
@@ -3446,9 +3451,22 @@ html[data-lang="ts"] [data-lang-variant="js"] {
         transform var(--speed-normal) var(--ease-fluid);
 }
 
+/* Keep the input and keyboard help above the changing list. Only actual content paints a surface */
 .search-dialog[open] {
     display: flex;
     flex-direction: column;
+    overflow: visible;
+}
+
+.search-surface {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--raised);
+    border-radius: var(--corner-large);
+    corner-shape: squircle;
+    box-shadow: var(--raised-shade);
 }
 
 @starting-style {
@@ -3487,7 +3505,10 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .search-field {
-    display: flex;
+    position: relative;
+    display: grid;
+    grid-template-columns: 21px minmax(0, 1fr) 44px auto;
+    grid-template-rows: minmax(0, 1fr);
     flex: none;
     align-items: center;
     gap: 14px;
@@ -3498,12 +3519,22 @@ html[data-lang="ts"] [data-lang-variant="js"] {
     transition: box-shadow var(--speed-fast) var(--ease-out);
 }
 
+.search-field > svg,
+.search-spinner {
+    grid-area: 1 / 1;
+    justify-self: center;
+}
+
+.search-field:has(.search-spinner) > svg {
+    visibility: hidden;
+}
+
 .search-field:has(input:focus-visible) {
     box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .search-field input {
-    flex: 1;
+    grid-area: 1 / 2;
     min-width: 0;
     height: 100%;
     font: inherit;
@@ -3557,6 +3588,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .search-close {
+    grid-area: 1 / 4;
     padding: 6px 11px;
     font: inherit;
     font-size: var(--type-small);
@@ -3801,13 +3833,13 @@ a[aria-selected="true"] > .search-hit-enter {
    takes the screen's height, so more results show at once */
 @media (max-width: 599px) {
     .search-dialog {
-        max-height: calc(100svh - 24px);
+        height: calc(100dvh - 24px);
         margin-top: 12px;
         width: calc(100vw - 24px);
     }
 
     .search-field {
-        gap: 10px;
+        gap: 6px;
         height: 64px;
         padding: 0 12px 0 16px;
     }

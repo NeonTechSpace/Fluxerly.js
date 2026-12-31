@@ -104,12 +104,45 @@
 }
 
 .pg-replay-actions .pg-replay-status {
+    width: 18ch;
+    min-height: 1.5em;
     margin: 0 6px;
     color: var(--color-cyan-light);
 }
 
 .pg-replay-actions .pg-replay-more {
+    min-width: 7ch;
     display: none;
+}
+
+/* Leave room for the result on the first row and for Use Current Chat on the second */
+@media (min-width: 761px) and (max-width: 999px) {
+    .pg-replay-actions:has(.pg-replay-share) .pg-replay-secondary {
+        flex-basis: 100%;
+    }
+}
+
+/* Keep the actions and their result on opposite sides of a book fold */
+@media (horizontal-viewport-segments: 2) {
+    .pg-replay-actions:has(.pg-replay-share) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: calc(2 * var(--fold-clear));
+        justify-items: start;
+    }
+
+    .pg-replay-actions .pg-replay-status {
+        grid-column: 1;
+    }
+
+    .pg-replay-actions .pg-replay-secondary {
+        grid-column: 2;
+        grid-row: 1 / span 3;
+    }
+
+    .pg-replay > p {
+        max-width: calc(50% - var(--fold-clear));
+    }
 }
 
 @media (max-width: 760px) {

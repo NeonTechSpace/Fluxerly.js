@@ -289,11 +289,9 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                         aria-describedby={instanceState.kind === "invalid" ? instanceErrorId : undefined}
                         onChange={(event) => setInstanceUrlRaw(event.target.value)}
                     />
-                    {instanceState.kind === "invalid" && (
-                        <p id={instanceErrorId} className="ib-error">
-                            {instanceState.message}
-                        </p>
-                    )}
+                    <p id={instanceErrorId} className="ib-error" role="status">
+                        {instanceState.kind === "invalid" ? instanceState.message : ""}
+                    </p>
                 </div>
             </div>
 
@@ -351,63 +349,64 @@ export default function InviteBuilder({ data }: InviteBuilderProps) {
                     )}
                 </div>
 
-                <div className="ib-perms-well" role="region" aria-label="Bot Permissions">
-                    {groupedPermissions.length === 0 ? (
-                        <p className="ib-empty">No permissions match this filter</p>
-                    ) : (
-                        <div className="ib-groups">
-                            {groupedPermissions.map((section) => (
-                                <div key={section.group} className="ib-group">
-                                    <div className="ib-group-head">
-                                        <span className="ib-group-title">{section.group}</span>
-                                        <span className="ib-group-count">
-                                            {section.selectedCount} / {section.total}
-                                        </span>
+                <div className="ib-permissions">
+                    <div className="ib-perms-well" role="region" aria-label="Bot Permissions">
+                        {groupedPermissions.length === 0 ? (
+                            <p className="ib-empty">No permissions match this filter</p>
+                        ) : (
+                            <div className="ib-groups">
+                                {groupedPermissions.map((section) => (
+                                    <div key={section.group} className="ib-group">
+                                        <div className="ib-group-head">
+                                            <span className="ib-group-title">{section.group}</span>
+                                            <span className="ib-group-count">
+                                                {section.selectedCount} / {section.total}
+                                            </span>
+                                        </div>
+                                        <div className="ib-perm-grid">
+                                            {section.items.map((entry) => {
+                                                const checked = selected.has(entry.name)
+                                                return (
+                                                    <label
+                                                        key={entry.name}
+                                                        className="ib-perm"
+                                                        data-checked={checked ? "true" : undefined}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() => togglePermission(entry.name)}
+                                                        />
+                                                        <span className="ib-perm-text">
+                                                            <span className="ib-perm-label">{entry.label}</span>
+                                                            <span className="ib-perm-id">{entry.name}</span>
+                                                        </span>
+                                                    </label>
+                                                )
+                                            })}
+                                        </div>
                                     </div>
-                                    <div className="ib-perm-grid">
-                                        {section.items.map((entry) => {
-                                            const checked = selected.has(entry.name)
-                                            return (
-                                                <label
-                                                    key={entry.name}
-                                                    className="ib-perm"
-                                                    data-checked={checked ? "true" : undefined}
-                                                >
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={checked}
-                                                        onChange={() => togglePermission(entry.name)}
-                                                    />
-                                                    <span className="ib-perm-text">
-                                                        <span className="ib-perm-label">{entry.label}</span>
-                                                        <span className="ib-perm-id">{entry.name}</span>
-                                                    </span>
-                                                </label>
-                                            )
-                                        })}
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {selected.has("Administrator") && (
+                        <p className="ib-admin-note" role="note">
+                            <ShieldWarningIcon size={18} aria-hidden="true" />
+                            <span>Administrator grants every permission and bypasses channel overrides</span>
+                        </p>
+                    )}
+                    {hasInvalidInput && (
+                        <p className="ib-invalid-note" role="status">
+                            <ShieldWarningIcon size={18} aria-hidden="true" />
+                            <span>Fix the highlighted input above to update and copy these outputs</span>
+                        </p>
                     )}
                 </div>
-
-                {selected.has("Administrator") && (
-                    <p className="ib-admin-note" role="note">
-                        <ShieldWarningIcon size={18} aria-hidden="true" />
-                        <span>Administrator grants every permission and bypasses channel overrides</span>
-                    </p>
-                )}
             </div>
 
             <div className="ib-outputs" data-invalid={hasInvalidInput ? "true" : undefined}>
-                {hasInvalidInput && (
-                    <p className="ib-invalid-note" role="status">
-                        <ShieldWarningIcon size={18} aria-hidden="true" />
-                        <span>Fix the highlighted input above to update and copy these outputs</span>
-                    </p>
-                )}
-
                 <div className="ib-output">
                     <div className="ib-output-head">
                         <span className="ib-output-label">

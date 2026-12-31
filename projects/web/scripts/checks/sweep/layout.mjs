@@ -586,6 +586,58 @@ function layoutJobs(covered, sizes) {
     )
 }
 
+// Browser layout scores ignore recent input. Compare the controls next to the choice itself
+async function checkNeighbors(ctx) {
+    const { context, page } = await ctx.openPage({ width: 820, height: 1180, touch: true }, "still", { webgl: false })
+    const visit = async (path) => {
+        await page.goto(ctx.site.url + path)
+        await page.evaluate(() => document.fonts.ready.then(() => {}))
+    }
+    const check = async (selector, change) => {
+        const boxes = () => page.locator(selector).evaluateAll((nodes) => nodes.map((node) => {
+            const box = node.getBoundingClientRect()
+            const parent = node.closest(".tool, .dock")?.getBoundingClientRect()
+            return [box.x - (parent?.x ?? -scrollX), box.y - (parent?.y ?? -scrollY), box.width, box.height]
+        }))
+        const before = await boxes()
+        await change()
+        const after = await boxes()
+        if (!before.length || before.length !== after.length || before.some((box, i) => box.some((n, j) => Math.abs(n - after[i][j]) > 1)))
+            ctx.report(`${selector} moved from ${JSON.stringify(before)} to ${JSON.stringify(after)}`, new URL(page.url()).pathname)
+    }
+    try {
+        if (ctx.covers("/")) {
+            await visit("/")
+            await page.click("[data-pick]")
+            await check("[data-pick], [data-waterline] [data-copy], #waterline-menu", () => page.click("#waterline-menu [data-value=pnpm]"))
+        }
+        if (ctx.covers("/cli/")) {
+            await visit("/cli/")
+            await check("#init .copy-button, #doctor", () => page.click('#try-it label:has([name=second][value="1"])'))
+        }
+        if (ctx.covers("/docs/api/endpoints/")) {
+            await visit("/docs/api/endpoints/")
+            await check(".tool-pill, .dock-search", () => page.fill("[data-ep-query]", "ban"))
+            await check(".dock-search", () => page.fill("[data-ep-query]", "zzzznoresults"))
+        }
+        if (ctx.covers("/playground/")) {
+            await visit("/playground/")
+            await page.waitForSelector(".pg-try-card:enabled")
+            await page.click(".pg-events-btn")
+            await check(".pg-try-card, .pg-events-btn", () => page.click(".pg-fault-btn"))
+            await page.click(".pg-disarm-btn")
+            await check(".pg-chat-log", () => page.click(".pg-try-card"))
+            await page.click(".pg-btn-share")
+            await check(".pg-replay-secondary button, .pg-split", async () => {
+                await page.click(".pg-replay-actions button:has-text('Replay')")
+                await page.waitForSelector(".pg-replay-status strong")
+            })
+        }
+    } finally {
+        await context.close()
+    }
+}
+
 export function registerLayoutPart(ctx) {
     const { sizes, folded, covers, report, inParallel, part, openPage } = ctx
     const extraRoutes = demoRoutes.filter((route) => !routes.includes(route))
@@ -692,6 +744,6 @@ export function registerLayoutPart(ctx) {
             }
         })
         const kept = inParallel(placeJobs, ([route, mode]) => checkPlaceKept(ctx, route, mode))
-        await Promise.all([flat, bent, kept])
+        await Promise.all([flat, bent, kept, inParallel([ctx], checkNeighbors)])
     })
 }

@@ -378,6 +378,8 @@ const inPlayground = current === "/playground"
 
 <style>
     .site-header {
+        container: site-nav / inline-size;
+        font-size: var(--type-body);
         position: fixed;
         inset: 0 0 auto;
         z-index: 20;
@@ -646,6 +648,8 @@ const inPlayground = current === "/playground"
         top: calc(100% + 10px);
         right: 0;
         z-index: 1;
+        min-width: 12ch;
+        text-align: center;
         padding: 6px 11px;
         font-size: var(--type-small);
         font-weight: var(--weight-medium);
@@ -903,6 +907,33 @@ const inPlayground = current === "/playground"
             .nav :global(.trigger)::before {
                 inset: 0 -6px;
             }
+        }
+    }
+
+    /* At large text sizes, use the same compact icons as the phone header */
+    @container site-nav (max-width: 26em) {
+        .nav .nav-icon,
+        .nav :global(.trigger .compass) {
+            display: block;
+        }
+
+        .nav-label,
+        .nav :global(.trigger .word) {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+    }
+
+    @container site-nav (max-width: 14em) {
+        .home-mark {
+            display: block;
+        }
+
+        .home-name {
+            display: none;
         }
     }
 

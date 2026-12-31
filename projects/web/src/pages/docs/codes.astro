@@ -57,13 +57,12 @@ const toc: TocItem[] = [
                 <svg class="tool-lens" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z" /></svg>
                 <textarea name="q" rows="1" autocomplete="off" spellcheck="false" placeholder="Type a keyword or paste a log line" data-codes-query></textarea>
             </label>
-            <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
             <div class="tool-row">
                 <div class="tool-pills" role="group" aria-label="Filter by Section" data-codes-pills>
                     {
                         kindPills.map((pill) => (
                             <button class="tool-pill" type="button" data-codes-kind-pick={pill.value} aria-pressed={pill.value === "" ? "true" : "false"}>
-                                {pill.label} <span class="tool-count" data-codes-count>{pill.count}</span>
+                                {pill.label} <span class="tool-count" style={`min-width: ${String(pill.count).length}ch`} data-codes-count>{pill.count}</span>
                             </button>
                         ))
                     }
@@ -72,6 +71,7 @@ const toc: TocItem[] = [
                 <button class="tool-reset" type="button" data-codes-reset data-inactive aria-hidden="true" inert>Reset</button>
             </div>
         </form>
+        <div class="codes-hits" role="group" hidden data-codes-hits aria-label="Matched Codes"></div>
 
         <div class="ref-prose ref-summary" data-codes-words>
             <p>Every SDK error and log record has a stable <code>code</code>. A code with a placeholder, such as <code>guild.&lt;reason&gt;</code>, stands for a family. The error's field of the same name, such as <code>reason</code>, supplies the value</p>

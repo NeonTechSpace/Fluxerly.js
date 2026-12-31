@@ -348,7 +348,7 @@ export function registerPlaygroundPart(ctx) {
             return width && height ? [x, y, width, height].map(Math.round) : []
         }
         const boxes = {}
-        for (const selector of [".pg-workbench", ".pg-split", ".pg-mobile-switcher", ".pg-editor-pane", ".pg-right-pane", ".pg-inspector-pane"]) {
+        for (const selector of [".pg-workbench", ".pg-split", ".pg-mobile-switcher", ".pg-editor-pane", ".pg-right-pane", ".pg-inspector-pane", ".pg-chat-log"]) {
             boxes[selector] = rect(document.querySelector(selector))
         }
         const buttons = [...document.querySelectorAll(".pg-layout-btn")].filter((el) => rect(el).length)

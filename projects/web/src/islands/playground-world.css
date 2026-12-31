@@ -18,15 +18,50 @@
 
 .pg-world-room,
 .pg-world-select.pg-world-room:disabled {
-    flex: 0 1 auto;
+    flex: 0 1 17ch;
     margin-right: auto;
+    min-height: 44px;
     font-size: var(--type-lead);
     font-weight: var(--weight-semibold);
     color: var(--color-ink);
 }
 
 span.pg-world-room {
-    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+}
+
+/* The labels shorten to a fault number and Chat */
+.pg-world-bar .pg-events-btn {
+    min-width: calc(5em + 19px);
+}
+
+.pg-world-bar .pg-world-btn {
+    min-width: 4.5em;
+}
+
+@container (max-width: 400px) {
+    .pg-world-bar :is(.pg-world-btn, .pg-events-btn) {
+        min-width: 0;
+        padding-inline: 5px;
+    }
+
+    .pg-world-bar .pg-world-btn {
+        min-width: 3.5em;
+    }
+
+    .pg-world-bar .pg-events-btn {
+        min-width: calc(4em + 21px);
+    }
+
+    .pg-armed-kind {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
 }
 
 .pg-events-btn[data-armed="true"],

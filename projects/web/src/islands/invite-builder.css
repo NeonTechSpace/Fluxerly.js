@@ -8,7 +8,9 @@
 .ib {
     container: ib / inline-size;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
+    font-size: var(--type-body);
     padding: clamp(16px, 3.4cqi, 26px);
     color: var(--ink-body);
     background: var(--window);
@@ -53,7 +55,7 @@
 
 .ib-bitfield-pill {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     gap: 4px 10px;
     box-sizing: border-box;
@@ -86,12 +88,11 @@
 }
 
 .ib-bitfield-count {
-    justify-self: end;
     color: var(--ink-muted);
     white-space: nowrap;
 }
 
-@container ib (min-width: 600px) {
+@container ib (min-width: 38em) {
     .ib-head {
         flex-direction: row;
         flex-wrap: nowrap;
@@ -162,7 +163,7 @@
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
-    min-height: 44px;
+    min-height: max(44px, 1.5em);
     padding: 0 14px;
     font-family: var(--font-mono);
     font-size: var(--type-small);
@@ -192,9 +193,14 @@
     border-color: var(--bad);
 }
 
-/* Keeps its line once an ID is in, so nothing below moves */
+/* Feedback keeps its own lines even while the field is empty */
+.ib-field :is(.ib-hint, .ib-error) {
+    height: 2lh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
 .ib-hint {
-    min-height: 1lh;
     font-size: var(--type-small);
     line-height: 1.45;
     color: var(--ink-muted);
@@ -344,8 +350,16 @@
 }
 
 /* Grouped permission checklist well */
+.ib-permissions {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 12px;
+    height: max(312px, 14lh);
+    overflow: auto;
+}
+
 .ib-perms-well {
-    height: 312px;
+    min-height: 4lh;
     padding: 12px;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -553,6 +567,7 @@
 
 .ib-output-actions {
     display: flex;
+    min-width: 0;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
@@ -580,7 +595,7 @@
     flex: 1 1 220px;
     box-sizing: border-box;
     min-width: 0;
-    height: 44px;
+    height: max(44px, 1lh + 20px);
     padding: 10px 0 0;
     overflow-x: auto;
     overflow-y: hidden;
@@ -640,7 +655,8 @@
 
 .docs-prose .ib pre.ib-snippet-pre {
     box-sizing: border-box;
-    min-height: calc(4lh + 46px);
+    height: calc(4lh + 46px);
+    overflow-y: auto;
     margin: 0;
     padding: 14px 28px 14px 14px;
     overflow-x: auto;
@@ -655,10 +671,6 @@
     box-shadow: none;
     scrollbar-width: thin;
     scrollbar-color: var(--hair-strong) transparent;
-}
-
-.docs-prose .ib pre.ib-snippet-pre[data-custom-instance="true"] {
-    min-height: calc(6lh + 46px);
 }
 
 .docs-prose .ib pre.ib-snippet-pre:focus-visible {
@@ -830,6 +842,7 @@
 
 .ib-pm {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
 }
@@ -889,6 +902,16 @@
 .ib-pm button[aria-pressed="true"]::after {
     opacity: 1;
     transform: scaleX(1);
+}
+
+@container ib (max-width: 27em) {
+    .ib-open-disabled,
+    .docs-prose .ib a.ib-open,
+    .ib-action-btn {
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 
 @media (max-width: 640px) {
