@@ -14,7 +14,8 @@ import type { AuditedRequestOptions, RequestOptions } from "./options.js"
 
 /**
  * List, add, edit, delete and play soundboard sounds.
- * Fluxer switches the soundboard on or off for a whole instance. While it is off, every method here fails with
+ * Fluxer switches the soundboard on or off for a whole instance, and then for each community, which soundboard on the
+ * guildCreate, guildSync and guildUpdate events tells. While it is off, the methods here fail with
  * GuildOperationError, HTTP 404 and apiError.code notFound, and no soundboard event arrives.
  * Shared guild request limits, deadlines and read retries apply. Writes retry only confirmed HTTP 429 rejections.
  * A lost response can leave a write applied. Results are frozen snapshots and are not cached
@@ -91,7 +92,8 @@ export interface Soundboard {
      * Fluxer sends the voiceChannelEffectSend event to everyone connected, the bot included, and each app plays the audio itself.
      * Without a completed voice connection of the bot in that channel, the call fails with apiError.code userNotInVoice.
      * A muted, deafened or suppressed bot gets missingPermissions, also when it deafened itself with selfDeaf, and a stage channel invalidChannelType.
-     * Fluxer accepts one sound per bot and channel every 1.75 seconds
+     * Fluxer plays sounds only while everyone in the call is on its new voice system, so join with fluxerVoice set to true. Anywhere else this method fails with HTTP 404 and apiError.code notFound.
+     * Fluxer accepts four sounds at once per bot and channel and then one every 1.25 seconds, and eight sounds in 10 seconds from everyone in a channel together
      */
     play(
         channelId: string,

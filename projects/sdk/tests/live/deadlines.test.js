@@ -49,7 +49,12 @@ const unpacedDeadlines = {
             "Count requests go over the gateway",
         ],
     },
-    "expressions.js": { "const deadline = Date.now() + 10_000": [1, "Emoji and sticker update events"] },
+    "expressions.js": {
+        "const deadline = Date.now() + 10_000": [
+            2,
+            "Emoji and sticker update events, and the community's startup event before the next request",
+        ],
+    },
     "guild-events.js": { "const deadline = performance.now() + 15_000": [2, "Gateway events after the awaited reads"] },
     "guild-lifecycle.js": {
         "const sandboxApi = createSandboxApi({ fetch: rawFetch, token: () => token, timeoutMs: 10_000 })": [

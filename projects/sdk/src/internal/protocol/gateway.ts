@@ -49,9 +49,9 @@ const opcodeNames = new Map<number, string>([
     [Opcode.memberSubscriptions, "MEMBER_SUBSCRIPTIONS"],
     [Opcode.requestGuildCounts, "REQUEST_GUILD_COUNTS"],
     [Opcode.requestChannelMemberCounts, "REQUEST_CHANNEL_MEMBER_COUNTS"],
-    // Opcodes 18 to 22 start, watch and end screen shares on Fluxer's new voice system. A bot never has a connection there,
-    // so Fluxer answers a bot's request with STREAM_DELETE, reason unauthorized (voice/stream/model.gleam:159-164), and
-    // closes with 4001 while the instance has that voice system off (session/server.gleam:649-656 at 6aa78b49)
+    // Opcodes 18 to 22 start, watch and end screen shares on Fluxer's new voice system. A request without a connection there
+    // is answered with STREAM_DELETE, reason unauthorized (voice/stream/model.gleam:160-166 at 9309afd1), and closes with
+    // 4001 while the instance has that voice system off (session/server.gleam:649-656 at 6aa78b49)
     [Opcode.streamCreate, "STREAM_CREATE"],
     [Opcode.streamDelete, "STREAM_DELETE"],
     [Opcode.streamWatch, "STREAM_WATCH"],

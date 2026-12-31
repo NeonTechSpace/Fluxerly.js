@@ -126,7 +126,7 @@ export interface GuildSoundboardSoundDelete extends SoundboardSoundReference {}
 
 /** Soundboard sounds of one community that changed at once, frozen in received order.
  * Fluxer sends it when a community's sound limit or a deletion above that limit changes which sounds are available, and
- * with every sound the community has after an instance switches its soundboard on. Update the listed sounds and keep the
+ * with every sound the community has after its soundboard goes on, for the whole instance or for this community. Update the listed sounds and keep the
  * others, unlike guildEmojisUpdate and guildStickersUpdate, whose items replace the whole collection
  *
  * @category Events and collectors
@@ -152,8 +152,8 @@ export interface VoiceChannelEffectEmoji {
 }
 
 /** A soundboard sound or entrance sound that someone played in a voice channel or call this account is connected to.
- * Fluxer sends it to every connected account, including the one that played the sound, and only while the instance has
- * its soundboard on. Each client fetches and plays the audio itself, so the SDK downloads and plays nothing.
+ * Fluxer sends it to every connected account, including the one that played the sound. A soundboard sound plays only while
+ * the instance has its soundboard on and everyone in the call is on Fluxer's new voice system. Each client fetches and plays the audio itself, so the SDK downloads and plays nothing.
  * Build the address of the audio file with assets.soundboardSound
  *
  * @category Events and collectors
@@ -222,8 +222,8 @@ export interface GuildSnapshotCollections {
     readonly emojis?: readonly GuildEmoji[]
     /** Custom stickers included in the snapshot, omitted when absent or malformed */
     readonly stickers?: readonly GuildSticker[]
-    /** Soundboard sounds included in the snapshot, omitted when malformed, when the community has none or while the
-     * instance has its soundboard off
+    /** Soundboard sounds included in the snapshot, omitted when malformed, when the community has none or while its
+     * soundboard is off
      */
     readonly soundboardSounds?: readonly GuildSoundboardSound[]
     /** Active threads included in the snapshot, omitted when absent or non-array */
@@ -283,10 +283,23 @@ export interface GuildCreate extends Guild, GuildSnapshotCollections {
      * value. It is delivered with this event only and is not part of Guild or the guild cache
      */
     readonly joinedAt?: string | null
+    /** True while the soundboard is on for this community, or absent while it is off and on older servers. Read
+     * soundboard on guildUpdate for later changes. A guildSoundboardSoundsUpdate also means that it is on
+     */
+    readonly soundboard?: boolean
     /** Active stage instances in this community supplied on startup or guild availability, when present */
     readonly stageInstances?: readonly StageInstance[]
     /** Stage listener and speaker counts in this community supplied on startup or guild availability, when present */
     readonly stageCounts?: readonly StageCounts[]
+}
+
+/** Frozen current configuration of a community after a change. The guild cache does not keep soundboard
+ *
+ * @category Events and collectors
+ */
+export interface GuildUpdate extends Guild {
+    /** Whether the soundboard is on for this community, or absent on older servers */
+    readonly soundboard?: boolean
 }
 
 /**
@@ -305,6 +318,8 @@ export interface GuildSyncAvailable extends Guild, GuildSnapshotCollections {
     readonly onlineCount?: number
     /** ISO 8601 time the bot joined the community, null when none, or absent when omitted */
     readonly joinedAt?: string | null
+    /** True while the soundboard is on for this community, or absent while it is off and on older servers */
+    readonly soundboard?: boolean
     /** Active stage instances in this community, when present */
     readonly stageInstances?: readonly StageInstance[]
     /** Stage listener and speaker counts in this community, when present */
@@ -362,7 +377,7 @@ export interface GuildLifecycleEvents {
     /** Current community configuration, not a patch to merge. EventContext.previous holds the enabled community
      * cache's snapshot from before the update
      */
-    readonly guildUpdate: Guild
+    readonly guildUpdate: GuildUpdate
     /** Community visibility ended or became temporarily unavailable, without establishing deletion or the bot's membership outcome.
      * Before delivery, enabled community-resource and channel caches invalidate this community's observations.
      * Cached messages in this community or with unknown community scope also invalidate, since the SDK has no channel-to-community lookup index.
@@ -759,9 +774,9 @@ export interface VoiceState {
      */
     readonly isPeerToPeer: boolean
     /**
-     * Whether this connection is on Fluxer's new voice system. While anyone in a channel is, bots cannot join it, and
-     * voice.join and voice.joinAndWait there are refused with VOICE_E2EE_REQUIRED. An empty channel can refuse bots as
-     * well, which no voice state shows: GuildFeatures.FluxerVoice marks some of those communities. On the new system a
+     * Whether this connection is on Fluxer's new voice system. While anyone in a channel is, voice.join and
+     * voice.joinAndWait there are refused with VOICE_E2EE_REQUIRED unless they pass fluxerVoice. An empty channel can
+     * refuse them as well, which no voice state shows: GuildFeatures.FluxerVoice marks some of those communities. On the new system a
      * voice state can arrive before the participant's join completes, and arrive again with a null channelId if it does
      * not. An omitted flag reads as false
      */
@@ -1596,8 +1611,9 @@ export interface UndocumentedRawDispatch extends RawDispatch {
  * refuses the join. At the SDK's reviewed Fluxer commit the gateway sends VOICE_PERMISSION_DENIED,
  * VOICE_MEMBER_TIMED_OUT, VOICE_CHANNEL_FULL, VOICE_CONNECTION_LIMIT_REACHED, VOICE_CAMERA_USER_LIMIT,
  * VOICE_UNCLAIMED_ACCOUNT, VOICE_ACCOUNT_VERIFICATION_REQUIRED, VOICE_E2EE_REQUIRED, VOICE_P2P_CONSENT_REQUIRED,
- * VOICE_P2P_UNAVAILABLE, VOICE_TOKEN_FAILED, VOICE_ENGINE_UNAVAILABLE, VOICE_NOT_CONFIGURED and stage-channel refusals such as STAGE_FULL,
- * STAGE_CHANNELS_UNAVAILABLE and STAGE_CLIENT_UNSUPPORTED, while other refused joins get no frame.
+ * VOICE_P2P_UNAVAILABLE, VOICE_P2P_NATIVE_REQUIRED, VOICE_TOKEN_FAILED, VOICE_ENGINE_UNAVAILABLE, VOICE_NOT_CONFIGURED and
+ * stage-channel refusals such as STAGE_FULL, STAGE_CHANNELS_UNAVAILABLE and STAGE_CLIENT_UNSUPPORTED, while other refused joins get no
+ * frame.
  * The connection stays open, and the frame does not stop or reconnect the shard
  *
  * The frame is not a dispatch: It has no t or s, raw subscribers never receive it, Resume does not replay it, and a

@@ -52,8 +52,10 @@ export const GatewayOpcode: Readonly<{
     readonly RequestGuildCounts: 15
     /** Client-sent channel member count request (16) */
     readonly RequestChannelMemberCounts: 16
-    /** Client-sent request to start a screen share on Fluxer's new voice system (18). Fluxer refuses it for bots with
-     * STREAM_DELETE, and closes the connection with 4001 where that voice system is off, which the SDK does not reconnect from
+    /** Client-sent request to start a screen share on Fluxer's new voice system (18). It needs a voice
+     * connection there, which a bot opens with fluxerVoice in voice.join. Without one Fluxer answers with STREAM_DELETE. Where
+     * that voice system is off, Fluxer closes the connection with 4001, which the SDK does not reconnect from. The answers
+     * arrive as raw events
      */
     readonly StreamCreate: 18
     /** Client-sent request to end or stop watching a screen share (19). The notes of StreamCreate apply */

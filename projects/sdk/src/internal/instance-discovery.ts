@@ -268,6 +268,12 @@ function parseBranding(value: unknown): InstanceBranding | undefined {
         themeColor: value.theme_color,
         statusPageUrl: value.status_page_url,
         statusPageInstatus: value.status_page_instatus,
+        statusPageFormat:
+            value.status_page_format === "fluxer" || value.status_page_format === "instatus"
+                ? value.status_page_format
+                : value.status_page_format === undefined && value.status_page_instatus
+                  ? "instatus"
+                  : null,
         statusPageIncidentHistoryUrl: value.status_page_incident_history_url,
         premiumProductName: value.premium_product_name,
         premiumInfoUrl: value.premium_info_url,

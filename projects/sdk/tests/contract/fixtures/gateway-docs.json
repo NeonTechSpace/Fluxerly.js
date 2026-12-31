@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
+        "commit": "9309afd16bcfe5596b552f69a3570a042d679776",
         "path": "fluxer_docs/src/content/docs/gateway",
-        "sha256": "bae1608273e269d948d148d474b5d93b7ab50f7d0f90cec1eb1c61f97660c9a4"
+        "sha256": "ce8d59e9423adb2d7a81d60b15967387695681b54bb3ba9037c8899215b818ce"
     },
     "events": {
         "AUTH_SESSION_CHANGE": {
@@ -923,7 +923,7 @@
             "file": "events.md",
             "anchor": "guild-soundboard-sounds-update",
             "scope": "Guild connection",
-            "prose": "Several guild soundboard sounds changed at once. Fluxer sends it when a guild's sound limit changes and `available` flips for some sounds, and about 30 seconds after the instance turns `soundboard_enabled` on, with every sound the guild has. Update the listed sounds in your stored list, and keep the others.",
+            "prose": "Several guild soundboard sounds changed at once. Fluxer sends it when a guild's sound limit changes and `available` flips for some sounds, and about 30 seconds after the soundboard turns on or the guild is added to `forced_guild_ids` in the Fluxer voice rollout, with every sound the guild has. Only guilds with the soundboard on get the Guild Soundboard Sound events, so treat this event as the soundboard being on for the guild. Update the listed sounds in your stored list, and keep the others.",
             "fields": [
                 {
                     "name": "guild_id",
@@ -1027,7 +1027,7 @@
             "file": "events.md",
             "anchor": "guild-update",
             "scope": "Guild connection",
-            "prose": "A guild's settings changed. The payload is the guild object with `guild_id` added. A guild with the `UNAVAILABLE_FOR_EVERYONE` or `UNAVAILABLE_FOR_EVERYONE_BUT_STAFF` feature sends no other event.",
+            "prose": "A guild's settings changed. The payload is the guild object with `guild_id` added, and `soundboard`, `true` when the soundboard is on for the guild through the Fluxer voice rollout and `false` otherwise. A guild with the `UNAVAILABLE_FOR_EVERYONE` or `UNAVAILABLE_FOR_EVERYONE_BUT_STAFF` feature sends no other event.",
             "payload": { "link": "/http-api/guilds/#guild-object" },
             "fields": []
         },
@@ -2107,7 +2107,7 @@
             "file": "events.md",
             "anchor": "soundboard-sounds",
             "scope": "Command response",
-            "prose": "The answer to Request Soundboard Sounds, sent once for each requested guild you are a member of.",
+            "prose": "The answer to Request Soundboard Sounds, sent once for each requested guild you are a member of. `soundboard_sounds` is empty for a guild without the soundboard.",
             "fields": [
                 {
                     "name": "guild_id",
@@ -2677,7 +2677,7 @@
             "file": "events.md",
             "anchor": "voice-channel-effect-send",
             "scope": "Voice channel",
-            "prose": "Sent only while the instance has `soundboard_enabled` on in its Fluxer voice configuration. Someone played a sound with Send soundboard sound or Send custom call sound in the voice channel you are connected to. Everyone with a voice state in the channel receives it, the sender included. Fetch the clip from the Media Proxy at `/soundboard-sounds/{sound_id}` and play it locally, unless you are deafened.",
+            "prose": "Sent only in a call where every connection is on the Fluxer voice server, while the soundboard is on through the Fluxer voice rollout. Someone played a sound with Send soundboard sound or Send custom call sound in the voice channel you are connected to. Everyone with a voice state in the channel receives it, the sender included. Fetch the clip from the Media Proxy at `/soundboard-sounds/{sound_id}` and play it locally, unless you are deafened.",
             "fields": [
                 {
                     "name": "channel_id",
@@ -3128,10 +3128,17 @@
                     }
                 },
                 {
+                    "name": "soundboard",
+                    "optional": true,
+                    "type": "boolean",
+                    "description": "`true` when the soundboard is on for the guild through the Fluxer voice rollout, absent otherwise",
+                    "shape": { "kind": "boolean" }
+                },
+                {
                     "name": "soundboard_sounds",
-                    "optional": false,
+                    "optional": true,
                     "type": "array[soundboard sound object]",
-                    "description": "Every soundboard sound in the guild",
+                    "description": "Every soundboard sound in the guild, sent only when `soundboard` is `true` and the guild has sounds",
                     "shape": {
                         "kind": "array",
                         "item": {

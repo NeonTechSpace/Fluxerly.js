@@ -169,7 +169,7 @@ export interface SelfVoiceStateUpdate {
      */
     readonly requestToSpeakTimestamp?: string | null
     /** Whether Fluxer leaves out the notice in the stage channel when this call accepts an invite to speak. It only acts
-     * in stages on Fluxer's new voice system, which bots cannot join yet
+     * in stages on Fluxer's new voice system
      */
     readonly silent?: boolean
 }

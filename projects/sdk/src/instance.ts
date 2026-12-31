@@ -279,6 +279,10 @@ export interface InstanceBranding {
     readonly statusPageUrl: string | null
     /** Whether the status page uses Instatus */
     readonly statusPageInstatus: boolean
+    /** What the status page serves for programs: fluxer for /api/summary.json, instatus for an Instatus style /summary.json
+     * only, or null when neither is known to work. For an older server it follows statusPageInstatus
+     */
+    readonly statusPageFormat: "fluxer" | "instatus" | null
     /** Public incident history URL, or null */
     readonly statusPageIncidentHistoryUrl: string | null
     /** Display name of the premium tier */
@@ -424,14 +428,15 @@ export interface ResolvedInstance {
     /** New discovery applications and listing edits are paused. Defaults to false */
     readonly discoveryApplicationsPaused: boolean
     /** Whether this instance has its soundboard on. When false or absent, every client.soundboard method fails with HTTP
-     * 404, so check for true before offering soundboard commands.
+     * 404, so check for true before offering soundboard commands. When true, the soundboard can still be off for some
+     * communities, which soundboard on a guildCreate, guildSync or guildUpdate event tells.
      * Fluxer leaves the flag out while the soundboard is off, as older servers always do. An invalid value is omitted.
      * The value is a snapshot from when the client resolved the instance, so an operator's later change appears only in a new client
      */
     readonly soundboard?: boolean
-    /** Whether voice channels on this instance can run on Fluxer's new voice system, which bots cannot join yet.
-     * When true, client.voice.joinAndWait fails in such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED, while channels
-     * on the older system keep working. The flag does not say which channels are affected.
+    /** Whether voice channels on this instance can run on Fluxer's new voice system.
+     * When true, client.voice.joinAndWait fails in such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED unless it
+     * passes fluxerVoice, while channels on the older system keep working. The flag does not say which channels are affected.
      * Fluxer leaves the flag out while the new system is off, as older servers always do. An invalid value is omitted.
      * The value is a snapshot from when the client resolved the instance, while instance.fetchExperiments reads the
      * current state as assignments.fluxerVoice
@@ -740,14 +745,18 @@ export interface ExperimentAssignments {
         /** Current servers report true for everyone. Older instances can report false or omit the assignment */
         readonly enabled: boolean
     }
-    /** Assignment for Fluxer's new voice system, which bots cannot join yet. Fluxer leaves it out while the system is off,
-     * as older servers always do
+    /** Assignment for Fluxer's new voice system. Fluxer leaves it out while the system is off, as older servers always do
      */
     readonly fluxerVoice?: {
         /** Whether voice channels on the instance can run on the new system. When true, client.voice.joinAndWait fails in
-         * such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED. The value is the same for every account
+         * such a channel with gatewayErrorCode VOICE_E2EE_REQUIRED unless it passes fluxerVoice. The value is the same for
+         * every account
          */
         readonly enabled: boolean
+        /** Whether Fluxer turned the soundboard on for this account itself. When false, it can still be on in some of the
+         * account's communities, which soundboard on their guildCreate event tells. Omitted on older servers
+         */
+        readonly soundboard?: boolean
     }
     /** Deeply frozen raw assignment object returned by Fluxer */
     readonly raw: Readonly<Record<string, unknown>>

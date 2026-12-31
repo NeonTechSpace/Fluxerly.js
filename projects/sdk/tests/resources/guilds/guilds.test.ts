@@ -1042,7 +1042,7 @@ test.each(modes)("%s projects guild creation availability without polluting guil
 })
 
 test.each(modes)(
-    "%s guildCreate carries the delivery-time counts and join time, which the guild cache never stores",
+    "%s guildCreate carries the delivery-time counts, join time and soundboard switch, which the guild cache never stores",
     async (mode) => {
         const dispatch = await gateway()
         const { calls } = cacheRest()
@@ -1060,24 +1060,35 @@ test.each(modes)(
             online_count: 0,
             member_count: 12,
             joined_at: "2026-09-08T12:00:00Z",
+            soundboard: true,
         })
         await vi.waitFor(() => expect(seen).toHaveLength(1))
-        expect(seen[0]!.value).toMatchObject({ memberCount: 12, onlineCount: 0, joinedAt: "2026-09-08T12:00:00Z" })
+        expect(seen[0]!.value).toMatchObject({
+            memberCount: 12,
+            onlineCount: 0,
+            joinedAt: "2026-09-08T12:00:00Z",
+            soundboard: true,
+        })
         // The cache holds the guild alone, so a later GUILD_UPDATE cannot leave a stale count beside fresh configuration
-        for (const field of ["memberCount", "onlineCount", "joinedAt", "isNewJoin"])
+        for (const field of ["memberCount", "onlineCount", "joinedAt", "isNewJoin", "soundboard"])
             expect(field in (seen[0]!.cached as object)).toBe(false)
+        const updates: EventMap["guildUpdate"][] = []
+        await api.on("guildUpdate", (value) => updates.push(value))
+        dispatch("GUILD_UPDATE", { ...guild, guild_id: "20", name: "renamed", soundboard: false })
         dispatch("GUILD_UPDATE", { ...guild, guild_id: "20", name: "renamed" })
-        await vi.waitFor(() =>
-            expect(
-                api.defaultApi ? api.defaultApi.guilds.get("20") : Effect.runSync(api.native!.guilds.get("20")),
-            ).toMatchObject({ name: "renamed" }),
-        )
+        await vi.waitFor(() => expect(updates).toHaveLength(2))
+        expect(updates[0]!.soundboard).toBe(false)
+        expect("soundboard" in updates[1]!).toBe(false)
+        const kept = api.defaultApi ? api.defaultApi.guilds.get("20") : Effect.runSync(api.native!.guilds.get("20"))
+        expect(kept).toMatchObject({ name: "renamed" })
+        expect("soundboard" in kept!).toBe(false)
         // A null join time is kept, and a body without the fields still arrives with them absent
         dispatch("GUILD_CREATE", { ...guildCreate("21"), online_count: 3, joined_at: null })
         dispatch("GUILD_CREATE", { ...guildCreate("22"), member_count: undefined, joined_at: undefined })
         await vi.waitFor(() => expect(seen).toHaveLength(3))
         expect(seen[1]!.value).toMatchObject({ memberCount: 1, onlineCount: 3, joinedAt: null })
-        for (const field of ["memberCount", "onlineCount", "joinedAt"]) expect(field in seen[2]!.value).toBe(false)
+        for (const field of ["memberCount", "onlineCount", "joinedAt", "soundboard"])
+            expect(field in seen[2]!.value).toBe(false)
         expect(calls).toHaveLength(0)
     },
 )
@@ -1087,6 +1098,7 @@ test.each([
     ["a negative online count", { online_count: -1 }],
     ["a text member count", { member_count: "12" }],
     ["a join time that is not a timestamp", { joined_at: "yesterday" }],
+    ["a text soundboard switch", { soundboard: "true" }],
 ])("a GUILD_CREATE with %s is rejected whole", (_name, overrides) => {
     expect(decodeGuildLifecycleEvent("GUILD_CREATE", { ...guildCreate(), ...overrides })).toBeUndefined()
 })

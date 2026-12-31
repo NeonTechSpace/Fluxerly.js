@@ -11,6 +11,7 @@
         "apiErrorCodes": {
             "ACCOUNT_ALREADY_CLAIMED": "User-account lifecycle error outside bot SDK scope",
             "ACCOUNT_BELOW_MINIMUM_AGE": "User-account age gate error outside bot SDK scope",
+            "ACCOUNT_DELETION_UNAVAILABLE": "User-account deletion error outside bot SDK scope",
             "ACCOUNT_IDENTITY_LOCKED": "User-account identity lock error outside bot SDK scope",
             "ACCOUNT_LIMITED": "User-account moderation enforcement error outside bot SDK scope",
             "ACCOUNT_SUSPENDED_PERMANENTLY": "User-account suspension error outside bot SDK scope",
@@ -291,6 +292,8 @@
             "GET /ip": "Public IP echo utility route, typed in client.rest.call only",
             "POST /auth/logout": "No-op for bot tokens because bot tokens have no user session",
             "POST /channels/{}/custom-call-sounds": "Plays the account's own entrance sound, which only user accounts can set (DefaultUserOnly in UserAccountController.ts), so it does nothing for a bot. Typed in client.rest.call only",
+            "POST /voice/fluxer-voice/outcome-reports": "Telemetry of a media client on Fluxer's new voice system, which the SDK leaves to the bot. Typed in client.rest.call only",
+            "POST /voice/fluxer-voice/server-checks": "Health check for a media client on Fluxer's new voice system, which the SDK leaves to the bot. Typed in client.rest.call only",
             "POST /channels/{}/messages/purge": "User-account personal notes channel purge route, typed in client.rest.call only",
             "POST /channels/{}/pins/ack": "User chat-app pin acknowledgement route, typed in client.rest.call only",
             "POST /guilds/{}/delete": "Requires guild ownership, which ordinary bot accounts cannot obtain",

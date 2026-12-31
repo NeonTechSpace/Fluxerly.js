@@ -249,7 +249,7 @@ export interface EdgeDiscoveredInstance {
     readonly discoveryApplicationsPaused: boolean
     /** Whether the instance has its soundboard on. Absent while it is off, on older servers and for an invalid value */
     readonly soundboard?: boolean
-    /** Whether voice channels on the instance can run on Fluxer's new voice system, which bots cannot join yet. Absent while
+    /** Whether voice channels on the instance can run on Fluxer's new voice system. Absent while
      * it is off, on older servers and for an invalid value
      */
     readonly fluxerVoice?: boolean

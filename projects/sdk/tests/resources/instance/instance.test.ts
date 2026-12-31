@@ -1229,3 +1229,43 @@ test.each(modes)("%s resolves extended InstanceEndpoints and optional discovery 
     expect(Object.isFrozen(resolved.guildBadges)).toBe(true)
     expect(Object.isFrozen(resolved.notice)).toBe(true)
 })
+
+test.each([
+    ["fluxer", true, "fluxer"],
+    ["instatus", true, "instatus"],
+    [null, true, null],
+    ["another", true, null],
+    [undefined, true, "instatus"],
+    [undefined, false, null],
+] as const)("a status page format of %s with Instatus %s reads as %s", async (wire, instatus, expected) => {
+    const none = Object.fromEntries(
+        [
+            ...["icon", "symbol", "logo", "wordmark", "favicon", "favicon_dark", "status_page"].map((k) => `${k}_url`),
+            ...["status_page_incident_history", "premium_info", "sign_in_backdrop"].map((name) => `${name}_url`),
+            ...["expressions", "profile", "stream", "upload"].map((name) => `premium_showcase_${name}_url`),
+            ...["theme_color", "premium_page_color", "custom_css", "upload_limit_message"],
+        ].map((name) => [name, null]),
+    )
+    const branding = {
+        ...none,
+        product_name: "Community",
+        premium_product_name: "Plus",
+        status_page_instatus: instatus,
+        ...(wire === undefined ? {} : { status_page_format: wire }),
+        trusted_domains: [],
+    }
+    vi.stubGlobal("fetch", async () =>
+        Response.json(
+            document({
+                app_public: {
+                    branding,
+                    setup: { configured: true, admin_url: null },
+                    legal: { terms_url: null, privacy_url: null, guidelines_url: null },
+                    registration: { collect_date_of_birth: false },
+                },
+            }),
+        ),
+    )
+    const value = await client("default")
+    expect((await settle(value.instance.resolve())).appPublic?.branding.statusPageFormat).toBe(expected)
+})

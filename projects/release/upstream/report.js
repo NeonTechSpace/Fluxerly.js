@@ -334,10 +334,14 @@ export function groupedSourceReport(repository, commits, { full = false } = {}) 
 }
 
 /**
- * Cuts a comment at a line end when GitHub would refuse it, because a refused comment would stop every later report
+ * Cuts a report at a line end when GitHub would refuse it, because a refused comment would stop every later report
  * @param {string} text
+ * @param {string} [rest] Where the part that is cut off can be read
  */
-export function limitComment(text) {
+export function limitComment(
+    text,
+    rest = "This report is too long for one comment. The run's job summary has all of it",
+) {
     if (text.length <= commentLimit) return text
     const cut = text.lastIndexOf("\n", commentLimit)
     let end = cut > 0 ? cut : commentLimit
@@ -345,5 +349,5 @@ export function limitComment(text) {
         const last = text.charCodeAt(end - 1)
         if (last >= 0xd800 && last <= 0xdbff) end -= 1
     }
-    return `${text.slice(0, end)}\n\nThis report is too long for one comment. The run's job summary has all of it`
+    return `${text.slice(0, end)}\n\n${rest}`
 }

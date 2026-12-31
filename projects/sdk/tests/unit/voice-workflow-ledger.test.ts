@@ -117,6 +117,28 @@ function makeShard() {
                 p2p: false,
                 iceServers: Object.freeze([]),
                 e2eeKey: null,
+                fluxerVoice: false,
+                regionId: null,
+                mediaTransport: null,
+                room: null,
+                shard: null,
+            })
+            return Effect.sync(() => events.offer("voiceServerUpdate", update, 64, 0)).pipe(Effect.andThen(settle))
+        },
+        /** The notice that a connection's server on the new voice system is gone */
+        serverGone: (channelId: string, connectionId: string) => {
+            const update: VoiceServerUpdate = Object.freeze({
+                connectionId,
+                channelId,
+                guildId,
+                endpoint: null,
+                token: null,
+                p2p: false,
+                iceServers: Object.freeze([]),
+                e2eeKey: null,
+                fluxerVoice: true,
+                regionId: null,
+                mediaTransport: null,
                 room: null,
                 shard: null,
             })
@@ -154,6 +176,38 @@ const scenario = (run: (shard: ReturnType<typeof makeShard>) => Effect.Effect<vo
 const granted = (connectionId: string) => ({ _tag: "Success", success: { connectionId } })
 const refused = (gatewayErrorCode: string) => ({ _tag: "Failure", failure: { reason: "refused", gatewayErrorCode } })
 const failed = (reason: string) => ({ _tag: "Failure", failure: { reason } })
+
+describe("a voice server that is gone", () => {
+    test("its notice for a channel answers neither a waiting join nor a plain one there", () =>
+        scenario((shard) =>
+            Effect.gen(function* () {
+                yield* shard.plain(other)
+                const join = yield* shard.join(waited)
+                yield* shard.serverGone(waited, "lost")
+                yield* shard.serverGone(other, "lost-too")
+                expect(join.pollUnsafe()).toBeUndefined()
+                // Whose refusal this is stays open while the plain join has no answer of its own
+                yield* shard.refuse("VOICE_PERMISSION_DENIED")
+                expect(join.pollUnsafe()).toBeUndefined()
+                yield* shard.grant(waited, "next")
+                expect(yield* Fiber.join(join)).toMatchObject(granted("next"))
+            }),
+        ))
+
+    test("its notice leaves a plain join open when nothing waits", () =>
+        scenario((shard) =>
+            Effect.gen(function* () {
+                yield* shard.plain(other)
+                yield* shard.serverGone(other, "lost")
+                expect(shard.listening()).toBe(true)
+                const wait = yield* shard.join(waited)
+                yield* shard.refuse("VOICE_PERMISSION_DENIED")
+                expect(wait.pollUnsafe()).toBeUndefined()
+                yield* shard.grant(other, "plain")
+                expect(yield* Fiber.join(wait)).toMatchObject(refused("VOICE_PERMISSION_DENIED"))
+            }),
+        ))
+})
 
 describe("plain voice commands beside joinVoiceAndWait", () => {
     test("a plain join granted before the first wait on the shard leaves a refusal of that wait clear", () =>

@@ -478,6 +478,25 @@ describeBothApis("client.voice signaling", (mode) => {
             ],
             e2ee_key: "fixture-only-p2p-key",
         })
+        // Grant for the new voice system, and the notice that its server is gone
+        server.dispatch("VOICE_SERVER_UPDATE", {
+            connection_id: "conn-new",
+            channel_id: channelId,
+            guild_id: guildId,
+            endpoint: "wss://voice-1.example.test",
+            token: "fixture-only-new-token",
+            fluxer_voice: true,
+            region_id: "eu-central",
+            media_transport: { v: 1, candidates: [{ port: 443 }] },
+        })
+        server.dispatch("VOICE_SERVER_UPDATE", {
+            connection_id: "conn-new",
+            channel_id: channelId,
+            guild_id: guildId,
+            endpoint: null,
+            token: "",
+            fluxer_voice: true,
+        })
         // Peer-to-peer signal with nested data
         server.dispatch("VOICE_SIGNAL", {
             guild_id: guildId,
@@ -495,6 +514,14 @@ describeBothApis("client.voice signaling", (mode) => {
         })
         // Malformed voice dispatches must be skipped cleanly without clearing cached guilds
         server.dispatch("VOICE_SERVER_UPDATE", { connection_id: "", channel_id: channelId })
+        // An empty token belongs only to the notice of the new system
+        server.dispatch("VOICE_SERVER_UPDATE", { connection_id: "conn-sfu", channel_id: channelId, token: "" })
+        server.dispatch("VOICE_SERVER_UPDATE", {
+            connection_id: "conn-new",
+            channel_id: channelId,
+            fluxer_voice: true,
+            media_transport: "quic",
+        })
         server.dispatch("VOICE_SIGNAL", {
             channel_id: channelId,
             from: "conn-peer-1",
@@ -503,9 +530,9 @@ describeBothApis("client.voice signaling", (mode) => {
         })
 
         await vi.waitFor(() => {
-            expect(grants).toHaveLength(2)
+            expect(grants).toHaveLength(4)
             expect(signals).toHaveLength(2)
-            expect(logs.withCode("gateway.dispatchRejected")).toHaveLength(2)
+            expect(logs.withCode("gateway.dispatchRejected")).toHaveLength(4)
         })
 
         expect(grants[0]).toEqual({
@@ -519,6 +546,9 @@ describeBothApis("client.voice signaling", (mode) => {
             e2eeKey: "fixture-only-e2ee-key",
             room: null,
             shard: null,
+            fluxerVoice: false,
+            regionId: null,
+            mediaTransport: null,
         })
         expect(Object.isFrozen(grants[0])).toBe(true)
         expect(Object.isFrozen(grants[0]!.iceServers)).toBe(true)
@@ -540,10 +570,23 @@ describeBothApis("client.voice signaling", (mode) => {
             e2eeKey: "fixture-only-p2p-key",
             room: null,
             shard: null,
+            fluxerVoice: false,
+            regionId: null,
+            mediaTransport: null,
         })
         expect(Object.isFrozen(grants[1])).toBe(true)
         expect(Object.isFrozen(grants[1]!.iceServers[0])).toBe(true)
         expect(Object.isFrozen(grants[1]!.iceServers[0]!.urls)).toBe(true)
+
+        expect(grants[2]).toMatchObject({
+            endpoint: "wss://voice-1.example.test",
+            token: "fixture-only-new-token",
+            fluxerVoice: true,
+            regionId: "eu-central",
+            mediaTransport: { v: 1, candidates: [{ port: 443 }] },
+        })
+        expect(Object.isFrozen((grants[2]!.mediaTransport!.candidates as unknown[])[0])).toBe(true)
+        expect(grants[3]).toMatchObject({ connectionId: "conn-new", endpoint: null, token: null, fluxerVoice: true })
 
         expect(signals[0]).toEqual({
             guildId,

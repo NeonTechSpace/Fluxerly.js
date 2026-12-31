@@ -613,6 +613,7 @@ describeBothApis("Phase 2: Unified DM voice, full opcode 4, Identify d.propertie
                 latitude: 37.7749,
                 longitude: "-122.4194",
                 p2p: true,
+                fluxerVoice: true,
             }),
         )
         await vi.waitFor(() => expect(server.commandsWithOp(Opcode.voiceStateUpdate)).toHaveLength(1))
@@ -626,6 +627,7 @@ describeBothApis("Phase 2: Unified DM voice, full opcode 4, Identify d.propertie
             latitude: 37.7749,
             longitude: "-122.4194",
             p2p: true,
+            fluxer_voice: true,
         })
 
         server.dispatch("VOICE_SERVER_UPDATE", {
@@ -670,6 +672,10 @@ describeBothApis("Phase 2: Unified DM voice, full opcode 4, Identify d.propertie
                 client.voice.updateState({ guildId: null, channelId: "900", viewerStreamKeys: ["bad-key"] }),
             ),
         ).toMatchObject({ _tag: "VoiceError", reason: "input" })
+        for (const send of [client.voice.join, client.voice.updateState] as const)
+            expect(
+                await expectErr(send({ guildId: null, channelId: "900", fluxerVoice: "yes" as unknown as boolean })),
+            ).toMatchObject({ _tag: "VoiceError", reason: "input", inputValidation: { path: "fluxerVoice" } })
     })
 
     test("rejects DM voice commands with notOwned when client does not own shard 0", async () => {

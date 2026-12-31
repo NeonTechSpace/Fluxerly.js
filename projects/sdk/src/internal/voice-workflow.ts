@@ -190,6 +190,12 @@ function enterSession(shardVoice: ShardVoiceState, session: number | undefined):
     shardVoice.ledger.clear()
 }
 
+/**
+ * Whether this is the notice that a connection's server on Fluxer's new voice system is gone, which answers no join
+ * (lost_server_update in fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:429-443 at 9309afd1)
+ */
+const isServerGone = (grant: VoiceServerUpdate): boolean => grant.fluxerVoice && grant.endpoint === null
+
 function rememberConnection(shardVoice: ShardVoiceState, grant: VoiceServerUpdate): void {
     shardVoice.connections.delete(grant.connectionId)
     if (shardVoice.connections.size >= maxKnownConnections)
@@ -325,11 +331,13 @@ function attachPassiveWatcher(
             grantSource.onArrival(() => {
                 let delivery = grantSource.takeFirst(() => true)
                 while (delivery !== undefined) {
-                    rememberConnection(shardVoice, delivery.message)
-                    ledger.expire(nowMs(clock))
-                    ledger.answer(delivery.message)
-                    detachWhenIdle(shardVoice)
-                    if (stopped) return
+                    if (!isServerGone(delivery.message)) {
+                        rememberConnection(shardVoice, delivery.message)
+                        ledger.expire(nowMs(clock))
+                        ledger.answer(delivery.message)
+                        detachWhenIdle(shardVoice)
+                        if (stopped) return
+                    }
                     delivery = grantSource.takeFirst(() => true)
                 }
             })
@@ -683,9 +691,11 @@ export function joinVoiceAndWait(
                                 host.events.open("voiceServerUpdate", undefined, { whenClosed: "fail" }),
                             )
                             grantSource.onArrival(() => {
-                                let delivery = grantSource.takeFirst(() => true)
-                                while (delivery !== undefined) {
+                                for (;;) {
+                                    const delivery = grantSource.takeFirst(() => true)
+                                    if (delivery === undefined) return
                                     const grant = delivery.message
+                                    if (isServerGone(grant)) continue
                                     rememberConnection(shardVoice, grant)
                                     ledger.expire(nowMs(clock))
                                     const owedToEndedCall = ledger.answer(grant)
@@ -696,7 +706,6 @@ export function joinVoiceAndWait(
                                             Deferred.doneUnsafe(grantKept, Effect.void)
                                         } else takeGrant(grant)
                                     }
-                                    delivery = grantSource.takeFirst(() => true)
                                 }
                             })
 

@@ -69,6 +69,15 @@ function decodeFeature(value: unknown) {
     return Object.freeze({ enabled: value.enabled, experimentEnabled: value.experiment_enabled })
 }
 
+function decodeFluxerVoice(value: unknown) {
+    if (!record(value) || typeof value.enabled !== "boolean") return undefined
+    if (value.soundboard !== undefined && typeof value.soundboard !== "boolean") return undefined
+    return Object.freeze({
+        enabled: value.enabled,
+        ...(value.soundboard === undefined ? {} : { soundboard: value.soundboard }),
+    })
+}
+
 function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     if (!record(value)) return undefined
     const domainMigration = decodeToggle(value.domain_migration)
@@ -84,7 +93,7 @@ function decodeAssignments(value: unknown): ExperimentAssignments | undefined {
     // Fluxer's experiments guide omits this field. ExperimentController still sends it with enabled set to true
     const tokenSendWarning = decodeToggle(value.token_send_warning)
     if (value.token_send_warning !== undefined && !tokenSendWarning) return undefined
-    const fluxerVoice = decodeToggle(value.fluxer_voice)
+    const fluxerVoice = decodeFluxerVoice(value.fluxer_voice)
     if (value.fluxer_voice !== undefined && !fluxerVoice) return undefined
     const favorites = decodeFeature(value.favorites)
     if (value.favorites !== undefined && !favorites) return undefined

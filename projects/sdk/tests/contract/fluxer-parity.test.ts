@@ -79,7 +79,7 @@ describe("unified offline Fluxer contract verifier", () => {
             closeCodesVerified: 12,
         })
         expect(byName.get("OpenAPI Bot Routes and Schema Fields")?.stats).toMatchObject({
-            botRoutesVerified: 165,
+            botRoutesVerified: 167,
             oauthRoutesVerified: 7,
             internalRoutesCovered: 150,
         })

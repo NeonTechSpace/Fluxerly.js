@@ -121,6 +121,7 @@ const parameterizedTemplates = [
     "user:read::user_id",
     "voice:custom_call_sound:send::user_id::channel_id",
     "voice:entrance_sound:play::user_id::channel_id",
+    "voice:soundboard:channel::channel_id",
     "voice:soundboard:send::user_id::channel_id",
     "webhook:create::channel_id",
     "webhook:delete::webhook_id",

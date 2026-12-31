@@ -106,6 +106,9 @@ test("every fixture builder produces a wire payload the SDK's real decoders acce
         p2p: false,
         iceServers: [],
         e2eeKey: null,
+        fluxerVoice: false,
+        regionId: null,
+        mediaTransport: null,
     })
     expect(decodeVoiceSignal(wire(set.voiceSignal()))).toMatchObject({
         guildId: ids.guild,

@@ -4,6 +4,7 @@ fluxerapp
 fluxerly
 Meilisearch
 msgpackr
+QUIC
 workerd
 neontechspace
 neonsy

@@ -537,8 +537,8 @@ export interface WireVoiceServerUpdate {
     readonly channel_id: string
     /** Community ID, omitted for a private call */
     readonly guild_id?: string
-    /** Media server WebSocket URL on a server-relayed grant */
-    readonly endpoint?: string
+    /** Media server WebSocket URL on a server-relayed grant, or null when a server of the new voice system is gone */
+    readonly endpoint?: string | null
     /** Media server access token on a server-relayed grant */
     readonly token?: string
     /** True on a peer-to-peer grant */
@@ -547,6 +547,12 @@ export interface WireVoiceServerUpdate {
     readonly ice_servers?: readonly WireVoiceIceServer[]
     /** Server-issued room key when encrypted call media is enabled */
     readonly e2ee_key?: string
+    /** True on a grant for Fluxer's new voice system */
+    readonly fluxer_voice?: boolean
+    /** Voice region of the server on a grant for Fluxer's new voice system */
+    readonly region_id?: string
+    /** Direct media addresses on a grant for Fluxer's new voice system */
+    readonly media_transport?: Readonly<Record<string, unknown>>
 }
 
 /**
@@ -681,6 +687,8 @@ export interface WireVoiceState {
     readonly e2ee_capable?: boolean
     /** Whether the connection uses peer-to-peer routing */
     readonly p2p?: boolean
+    /** Whether the connection is on Fluxer's new voice system */
+    readonly fluxer_voice?: boolean
     /** Monotonic state version */
     readonly version?: number
     /** Screen-share stream keys watched by this participant */

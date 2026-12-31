@@ -579,6 +579,7 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
     const currentDir = join(directory, "upstream-current")
     const baseline = join(currentDir, "baseline.json")
     const comment = join(currentDir, "comment.md")
+    const overview = join(currentDir, "overview.md")
     const body = join(currentDir, "issue.md")
     const calls = join(directory, "calls")
     const summary = join(directory, "posting-summary.md")
@@ -593,7 +594,8 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
         return 0
       fi
       if [[ "$3" == "PATCH" ]]; then
-        [[ "$GH_FAIL" != close ]] || return 1
+        [[ "$GH_FAIL" != close || "$*" != *state=closed* ]] || return 1
+        [[ "$GH_FAIL" != edit || "$*" != *body=@* ]] || return 1
         return 0
       fi
       if [[ "$4" == *"/comments" ]]; then
@@ -603,7 +605,7 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
       fi
       [[ "$GH_FAIL" != post ]]
     }\n`
-    const run = ({ issues = [], pin = newPin, withComment = true, fail = "" } = {}) => {
+    const run = ({ issues = [], pin = newPin, withComment = true, withOverview = true, fail = "" } = {}) => {
         rmSync(calls, { force: true })
         rmSync(summary, { force: true })
         rmSync(body, { force: true })
@@ -611,6 +613,8 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
         else writeFileSync(baseline, JSON.stringify(pin === "invalid" ? { pin: "main" } : { pin }))
         if (withComment) writeFileSync(comment, "## Upstream Fluxer drift\n\nReport\n")
         else rmSync(comment, { force: true })
+        if (withOverview) writeFileSync(overview, "## Upstream Fluxer drift\n\nSince the pin\n")
+        else rmSync(overview, { force: true })
         const output = spawnSync(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", fakeGh + post.run], {
             cwd: directory,
             encoding: "utf8",
@@ -656,8 +660,12 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
         // Missing or invalid baseline pin fails before touching GitHub
         assert.notEqual(run({ pin: null }).status, 0, "Missing baseline.json fails cleanly")
         assert.notEqual(run({ pin: "invalid" }).status, 0, "Invalid baseline pin fails cleanly")
+        const noOverview = run({ withOverview: false, issues: [issue(7, `<!-- fluxer-pin: ${oldPin} -->`)] })
+        assert.notEqual(noOverview.status, 0, "Missing overview.md fails cleanly")
+        assert.deepEqual(noOverview.calls, [], "Nothing is closed before the report is known to be complete")
 
-        // 1. Same pin + new comment -> appends comment to existing open issue without closing or opening a new issue
+        const renewal = (number) => ["api", "--method", "PATCH", `repos/owner/repo/issues/${number}`, "--silent", "-F", `body=@${body}`]
+        // 1. Same pin + new comment -> renews the open issue and appends a comment without closing or opening one
         const samePin = run({
             pin: newPin,
             issues: [
@@ -670,9 +678,18 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
         assert.equal(samePin.calls[0], "api")
         assert.equal(samePin.calls[1], lookupQuery)
         assert.deepEqual(samePin.calls.slice(4), [
+            ...renewal(7),
             "api", "--method", "POST", "repos/owner/repo/issues/7/comments", "--silent", "-F", `body=@${comment}`,
         ])
         assert.match(samePin.summary, /issue #7/)
+        assert.ok(samePin.body.startsWith(`<!-- fluxer-pin: ${newPin} -->\n\n`))
+        assert.ok(samePin.body.endsWith("\n\n## Upstream Fluxer drift\n\nSince the pin\n"))
+
+        // The same pin without news still renews the text, and posts no comment
+        const samePinQuiet = run({ withComment: false, issues: [issue(7, `<!-- fluxer-pin: ${newPin} -->`)] })
+        assert.equal(samePinQuiet.status, 0, samePinQuiet.stderr)
+        assert.deepEqual(samePinQuiet.calls.slice(4), renewal(7))
+        assert.match(samePinQuiet.summary, /Nothing to post/)
 
         // 2. Moved pin + new comment -> closes old issue and opens a fresh issue stamped with the new pin marker
         const movedWithComment = run({
@@ -685,8 +702,8 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
             "api", "--method", "POST", "repos/owner/repo/issues", "--silent",
             "-f", "title=Fluxer upstream changes to review", "-F", `body=@${body}`,
         ])
-        assert.match(movedWithComment.body, new RegExp(`^<!-- fluxer-pin: ${newPin} -->\\n\\nThis issue collects the reports of the \\[upstream drift check\\]\\(https://github\\.com/owner/repo/actions/workflows/upstream-drift\\.yml\\)`))
-        assert.match(movedWithComment.body, /Moving the review pin automatically closes this issue on the next run and opens a fresh one when new changes appear\n\n## Upstream Fluxer drift\n\nReport\n$/)
+        assert.match(movedWithComment.body, new RegExp(`^<!-- fluxer-pin: ${newPin} -->\\n\\nThe \\[upstream drift check\\]\\(https://github\\.com/owner/repo/actions/workflows/upstream-drift\\.yml\\)`))
+        assert.match(movedWithComment.body, /Moving the review pin automatically closes this issue on the next run and opens a fresh one when new changes appear\n\n## Upstream Fluxer drift\n\nSince the pin\n$/)
         assert.match(movedWithComment.summary, /Closed previous drift issue #7/)
 
         // 3. Moved pin + NO comment -> closes old issue and opens no new issue
@@ -697,7 +714,6 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
         })
         assert.equal(movedNoComment.status, 0, movedNoComment.stderr)
         assert.deepEqual(movedNoComment.calls.slice(4), closeCalls(12, newPin.slice(0, 10)))
-        assert.equal(movedNoComment.body, "")
         assert.match(movedNoComment.summary, /Closed previous drift issue #12/)
         assert.match(movedNoComment.summary, /Nothing to post/)
 
@@ -727,6 +743,9 @@ test("Upstream posting rotates issues by review pin, appends on the same pin, cl
             0,
             "A failed comment stops the job before the observation is retained",
         )
+        const failedEdit = run({ issues: [issue(7, `<!-- fluxer-pin: ${newPin} -->`)], fail: "edit" })
+        assert.notEqual(failedEdit.status, 0, "A failed renewal stops the job before the observation is retained")
+        assert.deepEqual(failedEdit.calls.slice(4), renewal(7), "A failed renewal posts no comment")
         assert.notEqual(run({ fail: "post" }).status, 0, "A failed new issue stops the job before the observation is retained")
     } finally {
         rmSync(directory, { recursive: true, force: true })
@@ -835,6 +854,7 @@ test("Upstream comparison passes distinct baseline, record and comment paths to 
             "--baseline", `${directory}/upstream-previous/baseline.json`,
             "--record", `${output}/baseline.json`,
             "--comment", `${output}/comment.md`,
+            "--overview", `${output}/overview.md`,
         ])
     } finally {
         rmSync(directory, { recursive: true, force: true })

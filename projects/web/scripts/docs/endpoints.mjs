@@ -248,6 +248,8 @@ export const routeExceptions = new Map([
     ]),
     // Entrance sounds are set in UserAccountController.ts, which accepts only people's accounts
     ["POST /channels/{}/custom-call-sounds", { fallback: "rest", note: "Plays the caller's own entrance sound, which only people can set. For a bot it does nothing" }],
+    ["POST /voice/fluxer-voice/server-checks", { fallback: "rest", note: "For the media client of a bot on Fluxer's new voice system: Tells whether the voice server of a grant is up after its connection broke" }],
+    ["POST /voice/fluxer-voice/outcome-reports", { fallback: "rest", note: "For the media client of a bot on Fluxer's new voice system: Reports to Fluxer how a voice connection ended" }],
     ["POST /channels/{}/messages/purge", { fallback: "rest", note: "Only for the caller's personal notes channel. A bot has no use for it" }],
     // fluxer_api/src/api/channel/controllers/ChannelController.ts guards it with a captcha check that has no bot exemption, and
     // GroupDmOperationsService.ts requires a friendship, which a bot cannot ask for

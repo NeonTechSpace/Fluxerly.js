@@ -41,6 +41,9 @@ const grant = (channelId: string): VoiceServerUpdate => ({
     p2p: false,
     iceServers: [],
     e2eeKey: null,
+    fluxerVoice: false,
+    regionId: null,
+    mediaTransport: null,
     room: null,
     shard: null,
 })

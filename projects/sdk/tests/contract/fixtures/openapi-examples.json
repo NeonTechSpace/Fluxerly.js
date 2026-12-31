@@ -1,9 +1,9 @@
 {
     "source": {
         "repository": "fluxerapp/fluxer",
-        "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
+        "commit": "9309afd16bcfe5596b552f69a3570a042d679776",
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "0348fe60874a1a1b4294599b8fde8a0bc105dd39a2698c8e5f573f851274a72c"
+        "sha256": "5281a96fe723b452819362d385e14675c5b400911bee2d66dd5879df17a38fb3"
     },
     "factsSha256": "c34dc9da7515930d017e95bb8d59097dfbb69e10f658ac0f1952a3671a0c2422",
     "schemas": {
@@ -7204,6 +7204,7 @@
                         "channel_count": 2147483647,
                         "message_count": 2147483647
                     },
+                    "pending_deletion_at": "2026-01-01T00:00:00.000Z",
                     "mature_content_unlocked": true,
                     "terms_agreed_at": "2026-01-01T00:00:00.000Z",
                     "privacy_agreed_at": "2026-01-01T00:00:00.000Z",
@@ -7278,6 +7279,7 @@
                     "has_unread_gift_inventory": true,
                     "unread_gift_inventory_count": 2147483647,
                     "pending_bulk_message_deletion": null,
+                    "pending_deletion_at": null,
                     "mature_content_unlocked": true,
                     "terms_agreed_at": null,
                     "privacy_agreed_at": null,

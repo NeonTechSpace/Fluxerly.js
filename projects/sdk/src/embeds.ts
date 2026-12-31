@@ -81,8 +81,8 @@ export interface EmbedInput {
      */
     readonly color?: number | string
     /** Time shown with the embed, as Unix epoch milliseconds such as `Date.now()` or an ISO 8601 string with seconds, such
-     * as `new Date().toISOString()`. Milliseconds are a whole number from 0 through 8,640,000,000,000,000. A string's offset
-     * is Z, ±hh:mm or ±hhmm. Fluxer reads a string without one in the server's own timezone, so include it.
+     * as `new Date().toISOString()`. Milliseconds are a whole number from 0 through 253,402,300,799,999, the end of the
+     * year 9999. A string's offset is Z, ±hh:mm or ±hhmm. Fluxer reads a string without one in the server's own timezone, so include it.
      * Invalid calendar dates are rejected locally. In a webhook message edit, an empty string counts as absent
      */
     readonly timestamp?: number | string

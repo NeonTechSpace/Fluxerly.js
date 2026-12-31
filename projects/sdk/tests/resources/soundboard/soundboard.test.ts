@@ -134,8 +134,14 @@ test.each(modes)("%s says that the soundboard is off when Fluxer answers with a 
         status: 404,
         body: { code: "UNKNOWN_SOUNDBOARD_SOUND", message: "Unknown soundboard sound." },
     })
+    api.rest.respond("GET /guilds/200/soundboard-sounds", {
+        status: 404,
+        body: { code: "NOT_FOUND", message: "Not found." },
+    })
     const off = await expectErr(api.client.soundboard.fetchDefaults())
-    expect(off.hint).toContain("soundboard switched off")
+    expect(off.hint).toContain("soundboard is switched off for the whole Fluxer instance")
+    const community = await expectErr(api.client.soundboard.fetchAll("200"))
+    expect(community.hint).toContain("soundboard is switched off for this community")
     const missing = await expectErr(api.client.soundboard.fetch(target))
     expect(missing.hint).not.toContain("switched off")
 })

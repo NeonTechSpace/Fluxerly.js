@@ -176,17 +176,30 @@ try {
                     client.on(event, (snapshot) => Effect.sync(() => observe(snapshot))).pipe(Scope.provide(scope)),
                 )
         }
+        let communitySoundboard
+        const observeGuild = (guild) => {
+            if (guild.id === guildId) communitySoundboard = guild.soundboard ?? false
+        }
+        if (mode === "default") client.on("guildCreate", observeGuild)
+        else
+            await Effect.runPromise(
+                client.on("guildCreate", (guild) => Effect.sync(() => observeGuild(guild))).pipe(Scope.provide(scope)),
+            )
         stage = "gateway_connect"
         await value(client.connect())
-        stage = "soundboard_follows_instance_switch"
-        // Fluxer switches the soundboard for a whole instance, and every route answers 404 while it is off
+        stage = "soundboard_follows_its_switches"
+        // Fluxer switches the soundboard for a whole instance and for each community, and a route whose switch is off
+        // answers 404 (fluxer_api/src/api/voice/soundboard/SoundboardSwitch.ts:46-65 at 9309afd1)
+        const deadline = Date.now() + 10_000
+        while (communitySoundboard === undefined && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+        assert.notEqual(communitySoundboard, undefined)
         const { soundboard = false } = await value(client.instance.resolve())
-        if (soundboard) {
-            assert.ok((await value(client.soundboard.fetchDefaults())).some((sound) => sound.id === "1"))
-            assert.ok(Array.isArray(await value(client.soundboard.fetchAll(guildId))))
-        } else
-            for (const read of [() => client.soundboard.fetchDefaults(), () => client.soundboard.fetchAll(guildId)])
-                await assert.rejects(value(read()), (error) => error.reason === "notFound" && error.status === 404)
+        const off = (error) => error.reason === "notFound" && error.status === 404
+        if (soundboard) assert.ok((await value(client.soundboard.fetchDefaults())).some((sound) => sound.id === "1"))
+        else await assert.rejects(value(client.soundboard.fetchDefaults()), off)
+        if (communitySoundboard) assert.ok(Array.isArray(await value(client.soundboard.fetchAll(guildId))))
+        else await assert.rejects(value(client.soundboard.fetchAll(guildId)), off)
         report(stage)
         let sticker, emoji
         for (const kind of ["emojis", "stickers"]) {

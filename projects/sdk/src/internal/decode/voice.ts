@@ -48,7 +48,13 @@ export interface GatewayVoiceStateUpdate {
     readonly latitude?: number | string
     readonly longitude?: number | string
     readonly p2p?: boolean
+    readonly fluxer_voice?: boolean
 }
+
+/** The token of a grant whose voice server is gone is empty (lost_server_update in
+ * fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:429-443 at 9309afd1)
+ */
+const isLostServer = (value: Record<string, unknown>): boolean => value.fluxer_voice === true && value.endpoint === null
 
 const optionalNullableNonEmptyString = (value: unknown): value is string | null | undefined =>
     value === undefined || value === null || (typeof value === "string" && value.length > 0)
@@ -69,7 +75,9 @@ function decodeVoiceIceServer(value: unknown): VoiceIceServer | undefined {
     })
 }
 
-/** VOICE_SERVER_UPDATE: Decode a server-relayed or peer-to-peer voice connection grant into a frozen snapshot */
+/** VOICE_SERVER_UPDATE: Decode a server-relayed or peer-to-peer voice connection grant, or the notice that a connection's
+ * server on Fluxer's new voice system is gone, into a frozen snapshot
+ */
 export function decodeVoiceServerUpdate(value: unknown): VoiceServerUpdate | undefined {
     if (
         !record(value) ||
@@ -78,8 +86,11 @@ export function decodeVoiceServerUpdate(value: unknown): VoiceServerUpdate | und
         !identifier(value.channel_id) ||
         (value.guild_id !== undefined && value.guild_id !== null && !identifier(value.guild_id)) ||
         !optionalNullableNonEmptyString(value.endpoint) ||
-        !optionalNullableNonEmptyString(value.token) ||
+        !(optionalNullableNonEmptyString(value.token) || (value.token === "" && isLostServer(value))) ||
         (value.p2p !== undefined && typeof value.p2p !== "boolean") ||
+        (value.fluxer_voice !== undefined && typeof value.fluxer_voice !== "boolean") ||
+        !optionalNullableNonEmptyString(value.region_id) ||
+        (value.media_transport !== undefined && value.media_transport !== null && !record(value.media_transport)) ||
         (value.ice_servers !== undefined && !Array.isArray(value.ice_servers)) ||
         !optionalNullableNonEmptyString(value.e2ee_key) ||
         !optionalNullableNonEmptyString(value.room) ||
@@ -94,22 +105,27 @@ export function decodeVoiceServerUpdate(value: unknown): VoiceServerUpdate | und
             iceServers.push(server)
         }
     }
+    const mediaTransport = record(value.media_transport) ? cloneSignalData(value.media_transport) : null
+    if (mediaTransport === undefined) return undefined
     return Object.freeze({
         connectionId: value.connection_id,
         channelId: value.channel_id,
         guildId: typeof value.guild_id === "string" ? value.guild_id : null,
         endpoint: typeof value.endpoint === "string" ? value.endpoint : null,
-        token: typeof value.token === "string" ? value.token : null,
+        token: typeof value.token === "string" && value.token.length > 0 ? value.token : null,
         p2p: value.p2p === true,
+        fluxerVoice: value.fluxer_voice === true,
         iceServers: Object.freeze(iceServers),
         e2eeKey: typeof value.e2ee_key === "string" ? value.e2ee_key : null,
         room: typeof value.room === "string" ? value.room : null,
         shard: typeof value.shard === "number" ? value.shard : null,
+        regionId: typeof value.region_id === "string" ? value.region_id : null,
+        mediaTransport,
     })
 }
 
 /**
- * Iteratively deep-clone and freeze a JSON object relayed in VOICE_SIGNAL.data without risking stack overflow or
+ * Iteratively deep-clone and freeze a JSON object relayed in VOICE_SIGNAL.data or a grant's media_transport without risking stack overflow or
  * prototype mutation on keys such as __proto__
  */
 function cloneSignalData(root: Record<string, unknown>): Readonly<Record<string, unknown>> | undefined {
@@ -242,7 +258,7 @@ function validateGatewayChannelId(value: unknown, nullable: boolean): string | n
 
 function validateOptionalBoolean(
     value: unknown,
-    path: "selfMute" | "selfDeaf" | "selfVideo" | "selfStream" | "isMobile" | "p2p",
+    path: "selfMute" | "selfDeaf" | "selfVideo" | "selfStream" | "isMobile" | "p2p" | "fluxerVoice",
 ): boolean | undefined | InputValidationFailure {
     if (value === undefined) return undefined
     if (typeof value !== "boolean") return inputValidationFailure(path, "type", `The ${path} flag must be a boolean`)
@@ -386,6 +402,7 @@ const joinKeys = [
     "latitude",
     "longitude",
     "p2p",
+    "fluxerVoice",
 ] as const
 const updateKeys = [
     "guildId",
@@ -400,6 +417,7 @@ const updateKeys = [
     "latitude",
     "longitude",
     "p2p",
+    "fluxerVoice",
 ] as const
 
 function checkVoicePayloadSize(payload: GatewayVoiceStateUpdate): InputValidationFailure | undefined {
@@ -437,6 +455,8 @@ export function validateVoiceJoin(value: unknown): GatewayVoiceStateUpdate | Inp
     if (coordinates instanceof InputValidationFailure) return coordinates
     const p2p = validateOptionalBoolean(value.p2p, "p2p")
     if (p2p instanceof InputValidationFailure) return p2p
+    const fluxerVoice = validateOptionalBoolean(value.fluxerVoice, "fluxerVoice")
+    if (fluxerVoice instanceof InputValidationFailure) return fluxerVoice
     const payload: GatewayVoiceStateUpdate = Object.freeze({
         guild_id: guildId,
         channel_id: channelId,
@@ -450,6 +470,7 @@ export function validateVoiceJoin(value: unknown): GatewayVoiceStateUpdate | Inp
             ? {}
             : { latitude: coordinates.latitude, longitude: coordinates.longitude }),
         ...(p2p === undefined ? {} : { p2p }),
+        ...(fluxerVoice === undefined ? {} : { fluxer_voice: fluxerVoice }),
     })
     return checkVoicePayloadSize(payload) ?? payload
 }
@@ -506,6 +527,8 @@ export function validateVoiceStateUpdate(value: unknown): GatewayVoiceStateUpdat
     if (coordinates instanceof InputValidationFailure) return coordinates
     const p2p = validateOptionalBoolean(value.p2p, "p2p")
     if (p2p instanceof InputValidationFailure) return p2p
+    const fluxerVoice = validateOptionalBoolean(value.fluxerVoice, "fluxerVoice")
+    if (fluxerVoice instanceof InputValidationFailure) return fluxerVoice
     const payload: GatewayVoiceStateUpdate = Object.freeze({
         guild_id: guildId,
         channel_id: channelId,
@@ -520,6 +543,7 @@ export function validateVoiceStateUpdate(value: unknown): GatewayVoiceStateUpdat
             ? {}
             : { latitude: coordinates.latitude, longitude: coordinates.longitude }),
         ...(p2p === undefined ? {} : { p2p }),
+        ...(fluxerVoice === undefined ? {} : { fluxer_voice: fluxerVoice }),
     })
     return checkVoicePayloadSize(payload) ?? payload
 }

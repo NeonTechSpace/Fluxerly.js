@@ -125,11 +125,8 @@
         },
         {
             "object": "guild-ready-object",
-            "reason": "In the first Guild Create burst the server replaces each member's user with a reference that holds only the id. It leaves soundboard_sounds out when the guild has none or the instance has the soundboard off, and the document lists it as always present",
-            "evidence": [
-                "fluxer_gateway/src/fluxer_gateway/core/guild_create.gleam:167-185",
-                "fluxer_gateway/src/fluxer_gateway/guild/data.gleam:120-126"
-            ],
+            "reason": "In the first Guild Create burst the server replaces each member's user with a reference that holds only the id",
+            "evidence": ["fluxer_gateway/src/fluxer_gateway/core/guild_create.gleam:167-185"],
             "replaceFields": [
                 {
                     "name": "members",
@@ -160,8 +157,7 @@
                         }
                     }
                 }
-            ],
-            "optional": ["soundboard_sounds"]
+            ]
         },
         {
             "object": "custom-status-object",
@@ -323,6 +319,21 @@
             }
         },
         {
+            "event": "GUILD_UPDATE",
+            "reason": "The gateway adds whether the soundboard is on for the guild, which the document says in its text and leaves out of a field table",
+            "evidence": ["fluxer_gateway/src/fluxer_gateway/guild/server.gleam:3068-3076"],
+            "addFields": [
+                {
+                    "name": "soundboard",
+                    "optional": true,
+                    "description": "Whether the soundboard is on for the guild, absent on older servers",
+                    "shape": {
+                        "kind": "boolean"
+                    }
+                }
+            ]
+        },
+        {
             "event": "INVITE_CREATE",
             "reason": "The server adds the guild ID to an invite created in a guild, and a group direct message invite has none",
             "evidence": [
@@ -471,6 +482,21 @@
                                 }
                             ]
                         }
+                    }
+                }
+            ]
+        },
+        {
+            "event": "VOICE_SERVER_UPDATE",
+            "reason": "A grant for the Fluxer voice server can carry details for opening its media transport early, which only the voice document lists",
+            "evidence": ["fluxer_gateway/src/fluxer_gateway/voice/engine.gleam:421-424"],
+            "addFields": [
+                {
+                    "name": "media_transport",
+                    "optional": true,
+                    "description": "On a Fluxer voice server grant, how to open its media transport before the server answers. Ignore an object whose `v` is not 1",
+                    "shape": {
+                        "kind": "object"
                     }
                 }
             ]

@@ -119,7 +119,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node release/upstream.js --baseline "$RUNNER_TEMP/upstream-previous/baseline.json" --record "$RUNNER_TEMP/upstream-current/baseline.json" --comment "$RUNNER_TEMP/upstream-current/comment.md"
+        run: node release/upstream.js --baseline "$RUNNER_TEMP/upstream-previous/baseline.json" --record "$RUNNER_TEMP/upstream-current/baseline.json" --comment "$RUNNER_TEMP/upstream-current/comment.md" --overview "$RUNNER_TEMP/upstream-current/overview.md"
       - name: Save the kept upstream files when they changed
         id: upstream_cache_save
         if: >-
@@ -158,8 +158,9 @@ jobs:
         with:
           name: upstream-report
           path: ${{ runner.temp }}/upstream-current
-      # Reports append to the open bot issue for the current review pin. When the review pin moves, open issues from an
-      # earlier pin (or without a pin marker) are closed automatically, and a new issue opens when new changes appear
+      # The open bot issue for the current review pin always lists everything since that pin, and each report adds a
+      # comment with what is new. When the review pin moves, open issues from an earlier pin (or without a pin marker)
+      # are closed automatically, and a new issue opens when new changes appear
       - name: Post to the drift issue
         id: post
         shell: bash
@@ -169,9 +170,14 @@ jobs:
         run: |
           baseline="$RUNNER_TEMP/upstream-current/baseline.json"
           comment="$RUNNER_TEMP/upstream-current/comment.md"
+          overview="$RUNNER_TEMP/upstream-current/overview.md"
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [[ ! -f "$baseline" ]]; then
             printf 'Upstream baseline file is missing at %s\n' "$baseline" >&2
+            exit 1
+          fi
+          if [[ ! -f "$overview" ]]; then
+            printf 'Upstream overview file is missing at %s\n' "$overview" >&2
             exit 1
           fi
           current_pin=$(jq -r '.pin // empty' "$baseline")
@@ -216,6 +222,19 @@ jobs:
               closed_summary="Closed previous drift issue ${closed_list} after the review pin moved to ${short_pin}"
             fi
           fi
+          body="$RUNNER_TEMP/upstream-current/issue.md"
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # The backticks are Markdown code spans, so the single quotes are meant
+          # shellcheck disable=SC2016
+          {
+            printf '<!-- fluxer-pin: %s -->\n\n' "$current_pin"
+            printf 'The [upstream drift check](%s/actions/workflows/upstream-drift.yml) keeps this summary of what changed in Fluxer since the review pin up to date: Its API description, its gateway event docs, its rate limit docs, its voice docs and code, new folders that may hold voice work and the Fluxer commits that touched the paths the SDK watches. Each comment lists only what was new on its day. Long lists are shortened, and `node release/upstream.js --commits --full` prints all of it. The next run replaces this text, so notes belong in a comment\n\n' "$repository"
+            printf 'A listed change is something to review, not proof that bots are affected. To finish a review, update the SDK where needed and move the review pin as [Repository](%s/blob/main/docs/REPOSITORY.md) describes for `node release/upstream.js`. Moving the review pin automatically closes this issue on the next run and opens a fresh one when new changes appear\n\n' "$repository"
+            cat "$overview"
+          } > "$body"
+          if [[ -n "$matching_issue" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$matching_issue" --silent -F "body=@$body"
+          fi
           if [[ ! -f "$comment" ]]; then
             {
               printf '## Upstream report posting\n\n'
@@ -233,20 +252,10 @@ jobs:
               if [[ -n "$closed_summary" ]]; then
                 printf '%s\n\n' "$closed_summary"
               fi
-              printf 'Posted the report as a comment on [issue #%s](%s/%s/issues/%s)\n\n### Next action\n\nReview each listed change. Update the SDK where needed and move the review pin\n' "$matching_issue" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$matching_issue"
+              printf 'Updated [issue #%s](%s/%s/issues/%s) and posted what is new as a comment\n\n### Next action\n\nReview each listed change. Update the SDK where needed and move the review pin\n' "$matching_issue" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$matching_issue"
             } >> "$summary"
             exit 0
           fi
-          body="$RUNNER_TEMP/upstream-current/issue.md"
-          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          # The backticks are Markdown code spans, so the single quotes are meant
-          # shellcheck disable=SC2016
-          {
-            printf '<!-- fluxer-pin: %s -->\n\n' "$current_pin"
-            printf 'This issue collects the reports of the [upstream drift check](%s/actions/workflows/upstream-drift.yml). Each report lists what changed in Fluxer since the last one: Its API description, its gateway event docs, its rate limit docs, its voice docs and code, new folders that may hold voice work and the Fluxer commits that touched the paths the SDK watches\n\n' "$repository"
-            printf 'A listed change is something to review, not proof that bots are affected. To finish a review, update the SDK where needed and move the review pin as [Repository](%s/blob/main/docs/REPOSITORY.md) describes for `node release/upstream.js`. Moving the review pin automatically closes this issue on the next run and opens a fresh one when new changes appear\n\n' "$repository"
-            cat "$comment"
-          } > "$body"
           gh api --method POST "repos/$GITHUB_REPOSITORY/issues" --silent -f "title=$TITLE" -F "body=@$body"
           {
             printf '## Upstream report posting\n\n'

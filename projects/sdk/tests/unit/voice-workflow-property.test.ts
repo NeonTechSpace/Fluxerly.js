@@ -93,6 +93,9 @@ function makeGrant(guildId: string, channelId: string, token: string): VoiceServ
         p2p: false,
         iceServers: Object.freeze([]),
         e2eeKey: null,
+        fluxerVoice: false,
+        regionId: null,
+        mediaTransport: null,
         room: null,
         shard: null,
     })

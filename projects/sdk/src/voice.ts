@@ -68,6 +68,12 @@ export interface VoiceJoinInput {
      * peer-to-peer voice, so this has no effect for a bot. Omitted on the wire unless supplied
      */
     readonly p2p?: boolean
+    /** Whether the bot's own media client can connect to Fluxer's new voice system, which needs QUIC and DAVE version 2.
+     * Fluxer admits only joins with true to a channel on that system and answers with a grant whose fluxerVoice is true.
+     * Any other join there is refused with VOICE_E2EE_REQUIRED. In every other channel the older grant arrives either
+     * way. Omitted on the wire unless supplied
+     */
+    readonly fluxerVoice?: boolean
 }
 
 /**
@@ -105,6 +111,12 @@ export interface VoiceStateUpdateInput {
      * peer-to-peer voice, so this has no effect for a bot. Omitted on the wire unless supplied
      */
     readonly p2p?: boolean
+    /** Whether the bot's own media client can connect to Fluxer's new voice system, which needs QUIC and DAVE version 2.
+     * Fluxer reads it only when this call opens a connection. One that moves keeps what it was opened with, so pass it on
+     * the first join. A private call on the new system cannot be reached by moving: Leave the old call and join again.
+     * Omitted on the wire unless supplied
+     */
+    readonly fluxerVoice?: boolean
 }
 
 /**
@@ -126,8 +138,12 @@ export interface VoiceIceServer {
 /**
  * Frozen voice connection grant delivered by Fluxer's VOICE_SERVER_UPDATE dispatch to the session that requested voice.
  * A server-relayed grant carries endpoint and token, while a peer-to-peer grant carries p2p true and iceServers.
+ * A grant with fluxerVoice true is for Fluxer's new voice system, whose servers speak another protocol than the older
+ * media servers, so check fluxerVoice before connecting. Only a join with fluxerVoice true gets one.
  * A new grant arrives when the connection opens, moves channels, switches regions or converts from peer-to-peer to
  * server-relayed media.
+ * With fluxerVoice true and endpoint null, the voice server of the connection is gone: Disconnect from it and wait for
+ * the next grant. client.voice.joinAndWait never returns such a notice.
  * The token, e2eeKey and any ICE credential grant media access, so treat them as secrets and keep them out of logs.
  * The SDK decodes and delivers this grant without opening a media connection or caching the grant, so bots needing
  * audio today can pass the typed grant straight to their own media client
@@ -141,6 +157,8 @@ export interface VoiceServerUpdate {
     readonly channelId: string
     /** Community that owns the channel, or null when the grant is for a private call */
     readonly guildId: string | null
+    /** Whether this grant is for a server of Fluxer's new voice system rather than an older media server */
+    readonly fluxerVoice: boolean
     /** Media server WebSocket URL when Fluxer issued a server-relayed grant, otherwise null */
     readonly endpoint: string | null
     /** Media server access token when Fluxer issued a server-relayed grant, otherwise null. Treat as secret */
@@ -155,6 +173,13 @@ export interface VoiceServerUpdate {
     readonly room: string | null
     /** Audience room number in a stage channel grant, or null for the main room or non-stage grants */
     readonly shard: number | null
+    /** Voice region of the server on a grant for Fluxer's new voice system, otherwise null */
+    readonly regionId: string | null
+    /** Deep-frozen details for opening the media transport of Fluxer's new voice system before its server answers, such as
+     * hostname, quic_port and quic_tls_authentication, with Fluxer's own field names. Null when the grant has none.
+     * Ignore an object whose v is not 1
+     */
+    readonly mediaTransport: Readonly<Record<string, unknown>> | null
 }
 
 /**
@@ -321,11 +346,13 @@ const hints: Record<VoiceError["reason"], string> = {
 
 /** Next steps for refusals that permissions and limits do not explain. A bot gets VOICE_E2EE_REQUIRED only for Fluxer's
  * new voice system, because Fluxer exempts bots from the encryption requirement that shares the code
- * (fluxer_gateway/src/fluxer_gateway/voice/e2ee.gleam:38 and core/error.gleam:185-189 at 6aa78b49)
+ * (fluxer_gateway/src/fluxer_gateway/voice/e2ee.gleam:38 and core/error.gleam:185-189 at 9309afd1)
  */
 const refusalHints: Readonly<Partial<Record<string, string>>> = {
     VOICE_E2EE_REQUIRED:
-        "This channel runs on Fluxer's new voice system, which bots cannot join yet, so retrying does not help. Use a channel whose participants are on the older voice system, or another community",
+        "This channel runs on Fluxer's new voice system, which admits only joins with fluxerVoice set to true. Pass it when the bot's media client can connect to that system. Otherwise use a channel whose participants are on the older voice system",
+    VOICE_ENGINE_UNAVAILABLE:
+        "No server of Fluxer's new voice system can take this join right now. Wait a little and join again",
     VOICE_P2P_CONSENT_REQUIRED:
         "Everyone in this channel uses peer-to-peer voice, which bots cannot join. Try again once the channel is empty",
     VOICE_TOKEN_FAILED:

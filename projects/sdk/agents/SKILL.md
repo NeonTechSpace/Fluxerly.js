@@ -67,7 +67,7 @@ Keep `FLUXER_BOT_TOKEN` in `.env` (never in code, logs or commits) and start wit
 - Event handlers in `runBot` receive a context object `{ message, reply, client, signal }`, not a bare message
 - Bot authors use `message.author.isBot`, not `message.author.bot` (`runBot` already skips bot messages unless `ignoreBots: false`)
 - Communities are named guilds in SDK identifiers such as `guildId`
-- Voice signaling and stages only, no LiveKit audio transport: Use `client.voice` for gateway voice signaling (community channels and private calls with `guildId: null` on shard 0) and `client.stages` for live stage channels, passing the typed `voiceServerUpdate` grant to a custom media client. Bots cannot join channels on the new voice system Fluxer is testing yet, where a join fails with `VOICE_E2EE_REQUIRED`
+- Voice signaling and stages only, no LiveKit audio transport: Use `client.voice` for gateway voice signaling (community channels and private calls with `guildId: null` on shard 0) and `client.stages` for live stage channels, passing the typed `voiceServerUpdate` grant to a custom media client. A join to a channel on Fluxer's new voice system fails with `VOICE_E2EE_REQUIRED` unless it passes `fluxerVoice: true`, which needs a media client that speaks QUIC and DAVE version 2
 
 ## Minimal testable TypeScript bot
 

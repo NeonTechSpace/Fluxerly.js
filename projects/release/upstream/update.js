@@ -33,6 +33,7 @@ import { groupCommitsByArea, groupedSourceReport, limitComment, renderReport, so
  *     baseline?: string,
  *     record?: string,
  *     comment?: string,
+ *     overview?: string,
  *     commits?: boolean,
  *     full?: boolean,
  *     json?: boolean,
@@ -54,12 +55,12 @@ function parseArguments(args) {
                 throw new Error("--update requires the full 40-character commit that was reviewed")
             options.update = commit
         } else if (
-            (arg === "--baseline" || arg === "--record" || arg === "--comment") &&
-            options[/** @type {"baseline" | "record" | "comment"} */ (arg.slice(2))] === undefined
+            ["--baseline", "--record", "--comment", "--overview"].includes(arg) &&
+            options[/** @type {"baseline" | "record" | "comment" | "overview"} */ (arg.slice(2))] === undefined
         ) {
             const path = args[++index]
             if (!path || path.startsWith("--")) throw new Error(`${arg} requires a file path`)
-            options[/** @type {"baseline" | "record" | "comment"} */ (arg.slice(2))] = path
+            options[/** @type {"baseline" | "record" | "comment" | "overview"} */ (arg.slice(2))] = path
         } else if (arg === "--commits" && options.commits === undefined) {
             options.commits = true
         } else if (arg === "--full" && options.full === undefined) {
@@ -70,11 +71,14 @@ function parseArguments(args) {
             options.manifestOnly = true
         } else
             throw new Error(
-                "Use --update <commit> [--manifest-only] [--full] [--json] or [--baseline <file>] [--record <file>] [--comment <file>] [--commits] [--full] [--json], with each argument at most once",
+                "Use --update <commit> [--manifest-only] [--full] [--json] or [--baseline <file>] [--record <file>] [--comment <file>] [--overview <file>] [--commits] [--full] [--json], with each argument at most once",
             )
     }
-    if (options.update && (options.baseline || options.record || options.comment || options.commits))
-        throw new Error("Use --update separately from --baseline, --record, --comment and --commits")
+    if (
+        options.update &&
+        (options.baseline || options.record || options.comment || options.overview || options.commits)
+    )
+        throw new Error("Use --update separately from --baseline, --record, --comment, --overview and --commits")
     if (options.manifestOnly && !options.update) throw new Error("--manifest-only requires --update <commit>")
     return options
 }
@@ -379,7 +383,9 @@ async function finishDriftCheck({ manifest, baseline, observed, result, source, 
     const sincePin =
         baseline.kind === "previous-run" ? await checkUpstream(manifest, atCommit(source, result.commit)) : undefined
     const commits =
-        options.comment || options.commits ? await watchedCommits(baseline.manifest, source, result.commit) : undefined
+        options.comment || options.overview || options.commits
+            ? await watchedCommits(baseline.manifest, source, result.commit)
+            : undefined
     const commitsByArea = commits ? groupCommitsByArea(commits) : undefined
     const renderOptions = { full: options.full }
     const sources = commits
@@ -398,6 +404,21 @@ async function finishDriftCheck({ manifest, baseline, observed, result, source, 
         await writeFile(
             options.comment,
             limitComment([renderReport(result, baseline), ...commentSources].join("\n")) + "\n",
+        )
+    }
+    // The issue itself covers everything since the pin, so a review needs no reading through every comment
+    if (options.overview) {
+        const pinned = sincePin ?? result
+        const listed = sincePin ? await watchedCommits(manifest, source, result.commit) : commits
+        await writeFile(
+            options.overview,
+            limitComment(
+                [
+                    renderReport(pinned, { kind: "repository-pin" }),
+                    ...(listed ? ["", ...sourceReport(manifest.repository, listed)] : []),
+                ].join("\n"),
+                `This report is too long for one issue. The newest commits are missing here, and \`node release/upstream.js --commits --full\` prints all of them. See also the [commit range](https://github.com/${manifest.repository}/compare/${manifest.commit}...${result.commit})`,
+            ) + "\n",
         )
     }
     await copies?.prune()

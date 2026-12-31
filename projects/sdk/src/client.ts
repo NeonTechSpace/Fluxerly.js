@@ -472,7 +472,7 @@ export interface GatewayOptions {
     /**
      * Advertise end-to-end voice encryption capability in Identify d.properties (e2ee_capable), which lets Fluxer
      * include VoiceServerUpdate.e2eeKey on grants for encrypted channels.
-     * It has no effect on Fluxer's new voice system, which bots cannot join yet.
+     * It has no effect on Fluxer's new voice system, which bots join with fluxerVoice in client.voice.join.
      * The SDK handles voice signaling only and opens no media or audio connection. Omitted on the wire unless supplied
      */
     readonly e2eeCapable?: boolean

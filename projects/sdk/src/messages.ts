@@ -928,6 +928,7 @@ export type EditMessageOptions = {
  * To clear files, supply attachments: [] together with visible text, embeds or flags.
  * To clear embeds, supply embeds: [] together with visible text, attachments or flags.
  * Empty or null content clears the text, so it needs a nonempty embeds or attachments list, or flags, in the same edit.
+ * Fluxer refuses an edit that would leave the message without text, embeds, files and stickers with CANNOT_SEND_EMPTY_MESSAGE.
  * Supplied flags replace the message's writable flags, so to keep its embeds and only clear the text, send
  * `content: ""` with the message's current flags. Fluxer may regenerate link previews when text
  * changes. A flags-only edit is accepted. An empty edit and unknown properties are rejected.

@@ -29,14 +29,25 @@ test.each(modes)("%s exposes the new voice system's assignment as fluxerVoice", 
     })
 })
 
+test.each(modes)("%s tells an account's own soundboard from the one of its communities", async (mode) => {
+    const api = await open(mode, { fluxer_voice: { enabled: true, soundboard: false } })
+    expect(await settle(api.client.instance.fetchExperiments())).toMatchObject({
+        assignments: { fluxerVoice: { enabled: true, soundboard: false } },
+    })
+})
+
 test.each(modes)("%s omits fluxerVoice while Fluxer leaves the assignment out", async (mode) => {
     const api = await open(mode, { guild_visits: { enabled: true } })
     const result = await settle(api.client.instance.fetchExperiments())
     expect(result.modified && Object.keys(result.assignments)).toEqual(["guildVisits", "raw"])
 })
 
-test.each(modes)("%s rejects a malformed fluxer_voice assignment", async (mode) => {
-    const api = await open(mode, { fluxer_voice: { enabled: "true" } })
+test.each(
+    modes.flatMap((mode) =>
+        [{ enabled: "true" }, { enabled: true, soundboard: 1 }].map((wire) => [mode, wire] as const),
+    ),
+)("%s rejects the malformed fluxer_voice assignment %j", async (mode, wire) => {
+    const api = await open(mode, { fluxer_voice: wire })
     expect(await expectErr(api.client.instance.fetchExperiments())).toMatchObject({
         operation: "instance.fetchExperiments",
         reason: "response",

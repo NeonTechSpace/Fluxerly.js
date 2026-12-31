@@ -672,6 +672,22 @@ describe("moderation and repeats", () => {
         expect(await expectErr(plain.client.messages.edit(plain.post(theirs), { flags: 4 }))).toMatchObject(foreign)
     })
 
+    test("an edit has to leave text, an embed or a file", async () => {
+        const file = { id: "77", filename: "a.png", size: 1, flags: 0, url: "https://example.com/a.png" }
+        await using open = await openWorld({
+            botPermissions: basic | Permissions.ManageMessages | Permissions.EmbedLinks,
+        })
+        const empty = refusal(400, "CANNOT_SEND_EMPTY_MESSAGE")
+        const own = await settle(open.client.messages.send(open.ch, { content: "Buy", embeds: [{ title: "Ad" }] }))
+        expect(await settle(open.client.messages.edit(own, { content: "", flags: 0 }))).toMatchObject({ content: "" })
+        expect(await expectErr(open.client.messages.edit(own, { embeds: [], flags: 0 }))).toMatchObject(empty)
+        // A message that is already without text can still be changed in other ways
+        const bare = open.post({ content: "", attachments: [file] })
+        expect(await expectErr(open.client.messages.edit(bare, { attachments: [], flags: 0 }))).toMatchObject(empty)
+        await settle(open.client.messages.edit(bare, { flags: MessageFlags.SuppressEmbeds }))
+        expect(open.world.messages.get(own.id)).toMatchObject({ embeds: [{ title: "Ad" }] })
+    })
+
     test("a repeated nonce returns the first message for five minutes", async () => {
         const world = createTestWorld({ syncGateway: true, channels: [{ id: "201", name: "other" }] })
         await using api = createTestClient({ world, clock: "manual" })

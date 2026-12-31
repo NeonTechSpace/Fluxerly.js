@@ -472,8 +472,8 @@ export const GuildFeatures: Readonly<{
     VipVoice: "VIP_VOICE"
     /** Community supports end-to-end encrypted voice */
     VoiceE2ee: "VOICE_E2EE"
-    /** Fluxer starts this community's empty voice and stage channels on its new voice system, which bots cannot join yet.
-     * Joins then fail with VOICE_E2EE_REQUIRED, except in peer-to-peer voice channels
+    /** Fluxer starts this community's empty voice and stage channels on its new voice system, except peer-to-peer voice
+     * channels. A bot joins them with fluxerVoice set to true. Other joins fail with VOICE_E2EE_REQUIRED
      */
     FluxerVoice: "FLUXER_VOICE"
     /** Community is temporarily unavailable to everyone */

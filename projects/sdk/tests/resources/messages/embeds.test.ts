@@ -308,8 +308,12 @@ test.each(modes)("%s sends every embed time form Fluxer accepts as given", async
         "2026-09-08T14:30:00",
         "2026-09-08T14:30:00.25+0200",
         "2026-09-08T14:30:00Z",
+        "9999-12-31T23:59:59",
+        "9999-12-31T23:59:59.999Z",
+        "0000-01-01T00:00:00Z",
         0,
         1_788_877_800_000,
+        253_402_300_799_999,
     ]) {
         const embeds = [{ title: "Timed", timestamp }] as unknown as EmbedInput[]
         expect(validateMessageInput({ embeds })).toEqual([])
@@ -339,7 +343,9 @@ test.each(modes)("%s rejects invalid input before dispatch without exposing priv
         { timestamp: "2026-09-08" },
         { timestamp: -1 },
         { timestamp: 1.5 },
-        { timestamp: 8_640_000_000_000_001 },
+        { timestamp: 253_402_300_800_000 },
+        { timestamp: "9999-12-31T23:59:59-00:01" },
+        { timestamp: "0000-01-01T00:00:00+00:01" },
         { url: "javascript:alert(1)" },
         { image: { url: "attachment://file.png" } },
         // Timestamp does not use omitEmptyString, so empty timestamps stay invalid on sends, replies and channel edits

@@ -1416,7 +1416,7 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
         const guild = Object.freeze({ ...guildState.guild, self_assignable_role_sections: sections })
         guildState.guild = guild
         state.guilds.set(guild.id, guild)
-        dispatch("GUILD_UPDATE", guild)
+        dispatch("GUILD_UPDATE", { ...guild, soundboard: false })
         return answer(request, 200, sections, guard.violation ? { capabilityViolation: guard.violation } : undefined)
     })
 
@@ -1562,7 +1562,7 @@ function installRoleAndMemberRoutes(ctx: RouteContext): void {
                 self_assignable_role_sections: Object.freeze(pruned),
             })
             state.guilds.set(guildState.guild.id, guildState.guild)
-            dispatch("GUILD_UPDATE", guildState.guild)
+            dispatch("GUILD_UPDATE", { ...guildState.guild, soundboard: false })
         }
         for (const [memberId, member] of guildState.members) {
             if (member.roles.includes(existing.id)) {
@@ -3055,6 +3055,9 @@ function moderateMessage(
     })
 }
 
+const isEmptyMessage = (message: WireMessage): boolean =>
+    !message.content && [message.embeds, message.attachments, message.stickers].every((items) => !items?.length)
+
 /** Check, store and announce an edit. Notices, polls and forwards refuse one, whoever wrote them */
 function storeEdit(
     ctx: RouteContext,
@@ -3069,6 +3072,12 @@ function storeEdit(
     if (edit.own && previous.message_snapshots)
         throw WorldRefusal.field("message", "MESSAGES_WITH_SNAPSHOTS_CANNOT_BE_EDITED")
     const stored = (edit.own ? editOwnMessage : moderateMessage)(ctx, previous, { ...edit, parts })
+    // An edit that touches the text, embeds or files must leave something. A moderator changes only the files
+    // (MessagePersistenceService.ts:755-758 and MessageProcessingService.ts:293-299 at 9309afd1)
+    const { content, embeds } = edit.body
+    const editsBody = parts.attachments !== undefined || (edit.own && (content !== undefined || embeds !== undefined))
+    if (editsBody && !stored.message_snapshots && isEmptyMessage(stored))
+        throw new WorldRefusal(400, "CANNOT_SEND_EMPTY_MESSAGE")
     state.messages.set(stored.id, stored)
     dispatchMessage(ctx, "MESSAGE_UPDATE", stored, { location: edit.location })
     return stored

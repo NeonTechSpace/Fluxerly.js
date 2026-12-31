@@ -1,15 +1,15 @@
 {
     "repository": "fluxerapp/fluxer",
-    "commit": "6aa78b49b8c9992f0acbcc959beaa6abb1f64f65",
+    "commit": "9309afd16bcfe5596b552f69a3570a042d679776",
     "openapi": {
         "path": "fluxer_api/src/api/openapi/openapi.json",
-        "sha256": "0348fe60874a1a1b4294599b8fde8a0bc105dd39a2698c8e5f573f851274a72c"
+        "sha256": "5281a96fe723b452819362d385e14675c5b400911bee2d66dd5879df17a38fb3"
     },
     "files": [
         {
             "key": "apiErrorCodes",
             "path": "fluxer_common/js/fluxer-constants/src/ApiErrorCodes.ts",
-            "sha256": "a1b644b6f7a480e4e636ff6ebf7013da09932bde41145403cb4eff6115648b91"
+            "sha256": "b6631d6cd357c429dc79969008267d13a2025d2141054ba05d56eb5f89148410"
         },
         {
             "key": "validationErrorCodes",
@@ -54,7 +54,7 @@
         {
             "key": "gatewayConstants",
             "path": "fluxer_common/js/fluxer-constants/src/GatewayConstants.ts",
-            "sha256": "d004520e429e97b9d2b33e550a8509d1149c7298877a31262fe822d1ce37f542"
+            "sha256": "32adb46383e1541c701aadee89822252d539c07b16dadbd3f76991a4d0979534"
         },
         {
             "key": "stageConstants",
@@ -89,7 +89,7 @@
         {
             "key": "gatewayError",
             "path": "fluxer_gateway/src/fluxer_gateway/core/error.gleam",
-            "sha256": "65c67e92a169bde6499031284375ff656628d34963dbbe0ab6d95a6ff1c258b3"
+            "sha256": "b0e22ae79929de4f35a320d0ab88fb3191c902cd4a246709212e10a8116337cf"
         },
         {
             "key": "gatewayIdentify",
@@ -117,6 +117,7 @@
             "ACCESS_DENIED",
             "ACCOUNT_ALREADY_CLAIMED",
             "ACCOUNT_BELOW_MINIMUM_AGE",
+            "ACCOUNT_DELETION_UNAVAILABLE",
             "ACCOUNT_IDENTITY_LOCKED",
             "ACCOUNT_LIMITED",
             "ACCOUNT_SUSPENDED_PERMANENTLY",
@@ -1325,6 +1326,7 @@
                 "VOICE_MISSING_CONNECTION_ID",
                 "VOICE_NOT_CONFIGURED",
                 "VOICE_P2P_CONSENT_REQUIRED",
+                "VOICE_P2P_NATIVE_REQUIRED",
                 "VOICE_P2P_UNAVAILABLE",
                 "VOICE_PERMISSION_DENIED",
                 "VOICE_TOKEN_FAILED",
@@ -2287,6 +2289,18 @@
                     "tokens": ["botToken", "sessionToken"],
                     "query": []
                 },
+                "POST /voice/fluxer-voice/outcome-reports": {
+                    "method": "POST",
+                    "path": "/voice/fluxer-voice/outcome-reports",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
+                "POST /voice/fluxer-voice/server-checks": {
+                    "method": "POST",
+                    "path": "/voice/fluxer-voice/server-checks",
+                    "tokens": ["botToken", "sessionToken"],
+                    "query": []
+                },
                 "PUT /channels/{}/messages/{}/reactions/{}/@me": {
                     "method": "PUT",
                     "path": "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me",
@@ -2978,7 +2992,7 @@
                 "FavoritesAssignmentResponse": ["enabled", "experiment_enabled"],
                 "FavoritesSearchResponse": ["items", "next_cursor", "partial", "scanned"],
                 "FavoritesStateResponse": ["mode", "ram_limit", "ready", "total", "version"],
-                "FluxerVoiceAssignmentResponse": ["enabled"],
+                "FluxerVoiceAssignmentResponse": ["enabled", "soundboard"],
                 "FollowedChannelResponse": ["channel_id", "webhook_id"],
                 "ForgotPasswordRequest": ["email"],
                 "ForumTagRequest": ["emoji_id", "emoji_name", "moderated", "name"],
@@ -3637,6 +3651,7 @@
                     "premium_showcase_upload_url",
                     "product_name",
                     "sign_in_backdrop_url",
+                    "status_page_format",
                     "status_page_incident_history_url",
                     "status_page_instatus",
                     "status_page_url",
@@ -4534,7 +4549,7 @@
                 ],
                 "SoundboardSoundSendRequest": ["sound_id", "source_guild_id"],
                 "SsoCompleteRequest": ["client_binding", "code", "state"],
-                "SsoStartRequest": ["redirect_to", "redirect_uri"],
+                "SsoStartRequest": ["redirect_to", "redirect_uri", "registration_url_code"],
                 "SsoStartResponse": ["authorization_url", "client_binding", "redirect_uri", "state"],
                 "SsoStatusResponse": [
                     "button_label",
@@ -4911,6 +4926,7 @@
                     "operator_pass_since",
                     "password_last_changed_at",
                     "pending_bulk_message_deletion",
+                    "pending_deletion_at",
                     "premium_badge_hidden",
                     "premium_badge_masked",
                     "premium_badge_sequence_hidden",
@@ -5087,6 +5103,7 @@
                     "operator_pass_since",
                     "password_last_changed_at",
                     "pending_bulk_message_deletion",
+                    "pending_deletion_at",
                     "premium_badge_hidden",
                     "premium_badge_masked",
                     "premium_badge_sequence_hidden",
@@ -5161,6 +5178,7 @@
                 "VoiceDavePublicKeyMatchRequest": ["key_version", "public_key"],
                 "VoiceDavePublicKeyMatchResponse": ["is_match"],
                 "VoiceDavePublicKeyUploadRequest": ["key_version", "public_key", "signature"],
+                "VoiceDirectTurn": ["secret", "stun_urls", "urls"],
                 "VoiceFluxerVoiceOutcomeReportQoe": [
                     "av_offset_p50_ms",
                     "av_out_of_sync_ratio",
@@ -5195,6 +5213,7 @@
                 ],
                 "VoiceJoinPreviewResponse": [
                     "api_code_version",
+                    "direct_turn",
                     "events_url",
                     "expires_at",
                     "hostname",
@@ -5223,6 +5242,7 @@
                     "soft_connection_limit"
                 ],
                 "VoiceJoinResponse": [
+                    "direct_turn",
                     "endpoint",
                     "events_url",
                     "node_url",
@@ -5232,6 +5252,7 @@
                     "webhook_url"
                 ],
                 "VoiceNodeResponse": [
+                    "direct_turn",
                     "draining",
                     "endpoint",
                     "features",

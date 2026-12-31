@@ -199,6 +199,7 @@ function workspace(t, manifest) {
         recordFile: join(directory, "current.json"),
         summaryFile: join(directory, "summary.md"),
         commentFile: join(directory, "comment.md"),
+        overviewFile: join(directory, "overview.md"),
     }
 }
 
@@ -569,6 +570,7 @@ test("The CLI rejects missing paths, repeated arguments and updates mixed with o
         ["--update", current, "--record", files.recordFile],
         ["--update", current, "--baseline", files.baselineFile],
         ["--update", current, "--comment", files.commentFile],
+        ["--update", current, "--overview", files.overviewFile],
         ["--comment"],
         ["--unknown"],
     ])
@@ -1058,7 +1060,7 @@ test("A week with nothing new writes no comment, and a document change alone wri
     assert.match(readFileSync(changedFiles.commentFile, "utf8"), /READY/)
 })
 
-test("A comment reports only the change since the last report, while the job summary also compares with the pin", async (t) => {
+test("A comment reports only the change since the last report, while the job summary and the issue also compare with the pin", async (t) => {
     const next = "c".repeat(40)
     const nextDocument = {
         ...changedDocument,
@@ -1081,14 +1083,23 @@ test("A comment reports only the change since the last report, while the job sum
     )
     const history = [
         commit("c", "Bucket change", "fluxer_api/src/api/limits.ts"),
-        commit("b", "Baseline", "fluxer_app/src/Old.tsx"),
+        commit("b", "Reported change", "fluxer_gateway/src/fluxer_gateway/session/ready.gleam"),
+        commit("a", "Pinned", "fluxer_app/src/Old.tsx"),
     ]
-    await runUpstream(commentArgs(files), {
+    await runUpstream([...commentArgs(files), "--overview", files.overviewFile], {
         ...files,
         source: withHistory({ ...source, resolveCommit: async () => next }, history),
     })
-    assert.doesNotMatch(readFileSync(files.commentFile, "utf8"), /Since the repository pin/)
+    const comment = readFileSync(files.commentFile, "utf8")
+    assert.doesNotMatch(comment, /Since the repository pin|Reported change/)
     assert.match(readFileSync(files.summaryFile, "utf8"), /Since the repository pin/)
+    // The issue lists what earlier comments reported as well
+    const overview = readFileSync(files.overviewFile, "utf8")
+    assert.match(overview, /Baseline: Repository pin/)
+    const order = ["Reported change", "Bucket change"].map((subject) => overview.indexOf(subject))
+    assert.ok(order[0] > 0 && order[0] < order[1], `The commits stand at ${order.join(" and ")}`)
+    assert.match(overview, /READY/)
+    assert.doesNotMatch(comment, /READY/)
 })
 
 test("A missing watched path or a baseline outside the branch history fails the check and writes no comment", async (t) => {

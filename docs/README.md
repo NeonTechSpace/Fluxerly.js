@@ -260,7 +260,7 @@ Fluxerly is tested against the lowest version in that range and against its Effe
 
 Stage channels (`ChannelType.Stage`) and engine-agnostic voice signaling work out of the box for both community channels and private calls (`guildId: null`). Manage live stages and speaker requests with `client.stages` and stage gateway events, and handle voice joins, `VoiceServerUpdate` grants, opcode 12 refusals, voice regions, opt-in voice-state caching and guild voice-state REST through `client.voice` without turning off `gateway.ignoredEvents: "auto"`. Member voice controls (move, mute, deafen, disconnect and atomic `members.edit`), voice notes and audio or video attachments also work today
 
-Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Fluxer is testing its own voice system, which bots cannot join yet, and built-in audio and video transport waits until they can. In every other voice channel, bots that need live media can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting
+Fluxerly covers voice signaling, states, caches and stage APIs only, with no LiveKit audio transport. Bots that need live media can pass the typed `VoiceServerUpdate` credentials directly to their own media client, while Fluxerly handles signaling, shard routing, stage management and refusal reporting. Fluxer is moving channels to its own voice system, whose servers need a client that speaks QUIC and DAVE version 2. A bot with such a client joins there with `fluxerVoice: true`
 
 ## Repository activity
 

@@ -28,7 +28,14 @@ import type {
     RoleReference,
 } from "#sdk/guilds"
 import { GuildNsfwLevels, GuildVerificationLevels } from "#sdk/guilds"
-import type { GuildCreate, GuildSnapshotMember, GuildVoiceState, VoiceState, VoiceStateSnapshot } from "#sdk/events"
+import type {
+    GuildCreate,
+    GuildSnapshotMember,
+    GuildUpdate,
+    GuildVoiceState,
+    VoiceState,
+    VoiceStateSnapshot,
+} from "#sdk/events"
 import type { StageCounts, StageInstance } from "#sdk/stages"
 import { InputValidationFailure, inputValidationFailure, unsupportedKeyFailure } from "#sdk/input-validation"
 import {
@@ -147,23 +154,25 @@ export function decodeGuildEvent(event: keyof typeof guildEvents, value: unknown
 }
 
 /**
- * The counts and join time of a GUILD_CREATE or GUILD_SYNC, or undefined when one is malformed. Fluxer documents them
- * on every snapshot, but a body without them was accepted before they were read, so each is optional and checked only
+ * The counts, join time and soundboard switch of a GUILD_CREATE or GUILD_SYNC, or undefined when one is malformed.
+ * Fluxer documents the first three on every snapshot, but a body without them was accepted before they were read, so each is optional and checked only
  * when present
  */
 export function guildSnapshotDetails(
     value: Record<string, unknown>,
-): Pick<GuildCreate, "memberCount" | "onlineCount" | "joinedAt"> | undefined {
+): Pick<GuildCreate, "memberCount" | "onlineCount" | "joinedAt" | "soundboard"> | undefined {
     if (
         (value.member_count !== undefined && !nonNegativeInt32(value.member_count)) ||
         (value.online_count !== undefined && !nonNegativeInt32(value.online_count)) ||
-        (value.joined_at !== undefined && value.joined_at !== null && !timestamp(value.joined_at))
+        (value.joined_at !== undefined && value.joined_at !== null && !timestamp(value.joined_at)) ||
+        (value.soundboard !== undefined && typeof value.soundboard !== "boolean")
     )
         return undefined
     return {
         ...(value.member_count === undefined ? {} : { memberCount: value.member_count }),
         ...(value.online_count === undefined ? {} : { onlineCount: value.online_count }),
         ...(value.joined_at === undefined ? {} : { joinedAt: value.joined_at }),
+        ...(value.soundboard === undefined ? {} : { soundboard: value.soundboard }),
     }
 }
 
@@ -234,12 +243,14 @@ export function decodeGuildLifecycleEvent(event: keyof typeof guildLifecycleEven
         } satisfies GuildDeletion)
     }
     if (
-        event === "GUILD_UPDATE" &&
-        (!record(value) ||
-            (value.guild_id !== undefined && (!identifier(value.guild_id) || value.guild_id !== value.id)))
+        !record(value) ||
+        (value.guild_id !== undefined && (!identifier(value.guild_id) || value.guild_id !== value.id)) ||
+        (value.soundboard !== undefined && typeof value.soundboard !== "boolean")
     )
         return undefined
-    return decodeGuild(value)
+    const guild = decodeGuild(value)
+    if (guild === undefined || value.soundboard === undefined) return guild
+    return Object.freeze({ ...guild, soundboard: value.soundboard } satisfies GuildUpdate)
 }
 
 /** Decodes a complete nested GUILD_CREATE snapshot while leaving its collections unretained */

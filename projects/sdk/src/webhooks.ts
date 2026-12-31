@@ -376,7 +376,8 @@ export interface WebhookTokenEdit {
  * Supply content, embeds or flags. Omitted values stay unchanged, while empty text or an empty embed array clears that part.
  * Fluxer checks the edit itself, not the message it leaves: Unless flags are supplied, the edit needs visible content or
  * an embed, so clearing the text or the embeds alone fails locally with reason input. Send flags, such as the message's
- * current flags, in the same edit to clear one of them alone.
+ * current flags, in the same edit to clear one of them alone. Something has to stay: Fluxer refuses an edit that would
+ * leave the message without text, embeds and files with CANNOT_SEND_EMPTY_MESSAGE.
  * This operation cannot upload or replace attachments
  *
  * @category Invites and webhooks

@@ -20,9 +20,10 @@ import type {
  * `voiceServerUpdate` grants, `voiceSignal` peer relays, `voiceStateUpdate` observations and opcode 12 `gatewayError`
  * refusals while keeping `gateway.ignoredEvents: "auto"` active
  *
- * Built-in audio transport waits until bots can join Fluxer's new voice system, which Fluxer is testing. Until then a
- * join to a channel on that system fails with `VOICE_E2EE_REQUIRED`. In every other channel, bots needing audio can pass
- * the typed `VoiceServerUpdate` grant straight to their own media client.
+ * The SDK has no audio transport. Bots needing audio pass the typed `VoiceServerUpdate` grant to their own media client.
+ * Fluxer is moving channels to a new voice system, whose servers need another media client: One that speaks QUIC and
+ * DAVE version 2. Pass `fluxerVoice: true` when the bot has such a client, and check `fluxerVoice` on the grant to know
+ * which system it is for. Without the option, a join to a channel on the new system fails with `VOICE_E2EE_REQUIRED`.
  * Voice-state caching is opt-in through `cache.voiceStates`. When disabled, cache lookup methods return `undefined` or
  * an empty list without making network requests
  *
@@ -46,7 +47,7 @@ export interface Voice {
      * Community joins require `guildId` and `channelId` as positive canonical decimal IDs no greater than
      * 9223372036854775807. Private-call joins pass `guildId: null` and a positive canonical decimal `channelId`.
      * Omitted `selfMute` and `selfDeaf` default to false, while `selfVideo`, `selfStream`, `isMobile`,
-     * `viewerStreamKeys`, paired `latitude` / `longitude` and `p2p` are sent only when supplied.
+     * `viewerStreamKeys`, paired `latitude` / `longitude`, `p2p` and `fluxerVoice` are sent only when supplied.
      * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an enabled cache) and opens no media connection.
      * Completion means the frame was handed to the target shard's connection, not that Fluxer admitted the join: A
      * refused join arrives as an opcode 12 `gatewayError` event with codes such as `VOICE_PERMISSION_DENIED` or
@@ -197,7 +198,7 @@ export interface Voice {
      * Pass `connectionId` to target an existing voice connection rather than opening a new connection or disconnecting
      * every session connection in the community (or on shard 0 when `guildId` is `null`).
      * Omitted `selfMute` and `selfDeaf` default to false, while `selfVideo`, `selfStream`, `isMobile`,
-     * `viewerStreamKeys`, paired `latitude` / `longitude` and `p2p` are sent only when supplied.
+     * `viewerStreamKeys`, paired `latitude` / `longitude`, `p2p` and `fluxerVoice` are sent only when supplied.
      * This command does not write to the voice-state cache directly (Fluxer's resulting VOICE_STATE_UPDATE updates an enabled cache) and manages no media connection.
      * Completion means the frame was handed to the target shard's connection, not that Fluxer applied the update: A
      * refusal arrives as an opcode 12 `gatewayError` event.

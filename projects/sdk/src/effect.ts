@@ -372,6 +372,7 @@ export type {
     GuildSnapshotMember,
     GuildSnapshotCollections,
     GuildCreate,
+    GuildUpdate,
     GuildSyncAvailable,
     GuildSyncUnavailable,
     GuildSync,

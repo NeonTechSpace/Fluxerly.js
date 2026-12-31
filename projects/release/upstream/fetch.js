@@ -128,7 +128,7 @@ export const githubSource = {
 
 /**
  * Reads each file and listing at an exact commit once per run. A comparison with the previous run and with the pin reads
- * the same upstream commit twice, and its contents can't change
+ * the same upstream commit twice, and neither its contents nor its history can change
  * @param {Source} source
  * @returns {Source}
  */
@@ -146,6 +146,12 @@ export function remembering(source) {
         listDirectory: (repository, commit, directory) =>
             once(`list ${repository} ${commit} ${directory}`, () =>
                 source.listDirectory(repository, commit, directory),
+            ),
+        checkPath: (repository, commit, path) =>
+            once(`path ${repository} ${commit} ${path}`, () => source.checkPath(repository, commit, path)),
+        listCommits: (repository, commit, query) =>
+            once(`commits ${repository} ${commit} ${query.path ?? ""} ${query.page}`, () =>
+                source.listCommits(repository, commit, query),
             ),
         ...(source.listTree
             ? {

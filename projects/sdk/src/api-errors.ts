@@ -1386,7 +1386,7 @@ const apiErrorHints: Readonly<Record<ApiErrorCode, string>> = /* @__PURE__ */ ((
     userNotInVoice:
         "Check that the member is connected to voice before moving or disconnecting them. To play a soundboard sound, the bot itself must be connected to that channel",
     voiceMoveTargetUnsupported:
-        "Choose an empty channel or one whose participants use the older voice system, or ask the member to update their app. Bots cannot join the new voice system yet",
+        "Choose an empty channel or one whose participants use the older voice system, or ask the member to update their app. A bot can only be moved there when it joined with fluxerVoice set to true",
     voiceMovePeerToPeer:
         "Ask the member to join the channel themselves, for example by sending them its mention. Retrying does not help while everyone in the channel uses peer-to-peer voice",
     voiceMoveAgeRestricted: "Choose a channel without an age restriction for this member",
@@ -1803,10 +1803,15 @@ export function operationFailureHint(input: {
             ? `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again with a new stream or with the file as bytes`
             : `Fluxer's upload slots were busy and nothing was applied. ${wait}, then send it again`
     }
-    // A missing sound, community or channel has its own code, so the bare one means the route itself is off
-    // (fluxer_api/src/api/voice/soundboard/SoundboardSwitch.ts:13-16 at 6aa78b49)
+    // A missing sound, community or channel has its own code, so the bare one means that the soundboard is off, for the
+    // instance or the community, or that someone in the call is not on Fluxer's new voice system
+    // (fluxer_api/src/api/voice/soundboard/SoundboardSwitch.ts:46-65 and SoundboardSendService.ts:119 at 9309afd1)
     if (input.operation?.startsWith("soundboard.") === true && input.apiError?.providerCode === "NOT_FOUND")
-        return "This Fluxer instance has its soundboard switched off. Read soundboard from client.instance.resolve before using it"
+        return input.operation === "soundboard.play"
+            ? "Fluxer plays sounds only in a call where everyone, the bot included, is on its new voice system, and while the instance has its soundboard on. Join with fluxerVoice set to true, and read soundboard from client.instance.resolve"
+            : input.operation === "soundboard.fetchDefaults"
+              ? "The soundboard is switched off for the whole Fluxer instance. Read soundboard from client.instance.resolve before using it"
+              : "The soundboard is switched off for this community or for the whole Fluxer instance. Read soundboard from client.instance.resolve and from the community's guildCreate event before using it"
     if (reason === "rejected" || reason === "notFound")
         return (
             (input.requirement === undefined ? undefined : requiredPermissionsHint(input.requirement)) ??
