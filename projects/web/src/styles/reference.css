@@ -166,9 +166,10 @@ html[data-still] .ref a.go-link {
     background: none;
 }
 
-/* What a member belongs to, before its name: always on a method's heading, and on a property once a link has led to it */
+/* What a member belongs to, before its name: always on a method's heading, and on a property once a link has led to it. The space
+   without a width lets a long pair wrap between the two instead of inside the name */
 :is(.ref-heading > code, .ref-row:target > dt > .ref-name)[data-owner]::before {
-    content: attr(data-owner);
+    content: attr(data-owner) "\200b";
     font-weight: var(--weight-regular);
     color: var(--ink-muted);
 }

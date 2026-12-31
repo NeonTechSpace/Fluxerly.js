@@ -1010,9 +1010,10 @@ html[data-course-settling] .course-station::details-content {
     }
 }
 
-/* The current page is written in the badge's gold, on a plate of its light */
+/* The current page is written in the badge's gold, on a plate of its light. A current entry is bold by a line around its letters,
+   since a bolder font is wider and would wrap its words elsewhere and push the entries below */
 .course-list a[aria-current] {
-    font-weight: var(--weight-semibold);
+    -webkit-text-stroke: 0.03em;
     color: var(--gold-bright);
     transition: color var(--speed-normal) var(--ease-out);
 }
@@ -3125,7 +3126,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .toc-list a[aria-current] {
-    font-weight: var(--weight-medium);
+    -webkit-text-stroke: 0.015em;
     color: var(--ink-high);
 }
 
@@ -3317,7 +3318,7 @@ html[data-lang="ts"] [data-lang-variant="js"] {
 }
 
 .toc-fold .toc-list a[aria-current] {
-    font-weight: var(--weight-semibold);
+    -webkit-text-stroke: 0.03em;
     background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
