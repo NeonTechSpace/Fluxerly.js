@@ -1,5 +1,34 @@
 # @neontechspace/fluxerly
 
+## 1017.1.0
+
+### Minor Changes
+
+- c4974a1: ### Join Fluxer's new voice system
+
+    Fluxer now lets bots join channels on its new voice system. Its servers need a media client that speaks QUIC and DAVE version 2, which the SDK does not have
+
+    - **Join:** `client.voice.join`, `joinAndWait` and `updateState` accept `fluxerVoice: true` when the bot has such a client. A connection that moves keeps what it was opened with, so pass it on the first join. Without it, a join there still fails with `VOICE_E2EE_REQUIRED`
+    - **Grants:** `VoiceServerUpdate` has `fluxerVoice`, `regionId` and `mediaTransport`. Check `fluxerVoice` before connecting, since a LiveKit client cannot use such a grant
+    - **Lost voice servers:** When a server of the new system goes away, `voiceServerUpdate` delivers a grant with `fluxerVoice: true` and `endpoint: null`. `joinAndWait` never returns it
+    - **Hints:** `VOICE_ENGINE_UNAVAILABLE` has its own next step
+
+- c4974a1: ### Follow Fluxer's soundboard switch for each community
+
+    - **Where it is on:** Fluxer can switch the soundboard on for single communities. `soundboard` on `guildCreate`, `guildSync` and `guildUpdate` tells it for each one, and `instance.fetchExperiments` reports `assignments.fluxerVoice.soundboard` for the bot's own account
+    - **Playing:** `client.soundboard.play` only works while the channel is on Fluxer's new voice system. A bot can play four sounds at once and then one every 1.25 seconds, and a channel takes eight in ten seconds from everyone together
+    - **Type:** `guildUpdate` delivers the new `GuildUpdate` type, which is a `Guild` with `soundboard`
+
+### Patch Changes
+
+- a29c2ee: The edge client no longer slows down when an instance address contains a very long run of slashes
+- c4974a1: ### Match Fluxer's newest limits
+
+    - Embed timestamps end with the year 9999, and later ones fail locally with reason `input`
+    - The test world refuses an edit that would leave a message without text, embeds, files and stickers, as Fluxer does with `CANNOT_SEND_EMPTY_MESSAGE`
+    - The resolved instance reports what its status page serves for programs as `appPublic.branding.statusPageFormat`
+    - `errors` hints and guides say when the soundboard is off for one community, and when an edit would leave a message empty
+
 ## 1017.0.0
 
 ### Major Changes
