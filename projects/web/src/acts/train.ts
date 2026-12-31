@@ -20,6 +20,10 @@ const trails = 0.5
 const leads = 0.5
 // The engine stops this far before the install command
 const buffer = 12
+// A page that moves by this share of the screen at once was sent there by a key, the scrollbar or a link, and nobody read on the way
+const leap = 0.8
+// So long after its last move, in milliseconds, it has arrived
+const arrival = 200
 
 // From 0 to 1, slow at both ends
 const glide = (share: number) => {
@@ -49,6 +53,10 @@ export function mount(driver: HTMLElement) {
     let frame = 0
     let unloaded = false
     let unloadTimer = 0
+    // While the page leaps past whole sections the train is not there. Racing after the page, it would tear through the screen
+    let away = false
+    let awayTimer = 0
+    let lastY = window.scrollY
 
     // From the engine's middle to the end of the line, which is right before its nose
     const ahead = () => (noseLength * scale + buffer) * line!.zoom
@@ -137,7 +145,7 @@ export function mount(driver: HTMLElement) {
             if (on === passed.has(element)) continue
             if (on) {
                 passed.add(element)
-                if (Math.abs(speed) < 6000) play(element)
+                if (!away && Math.abs(speed) < 6000) play(element)
             } else passed.delete(element)
         }
         const arrived = at > total - (noseLength * scale + buffer + 4) * zoom
@@ -164,9 +172,37 @@ export function mount(driver: HTMLElement) {
         return true
     }
 
+    // It stands where the reader arrived, as if it had been waiting there
+    const arrive = () => {
+        awayTimer = 0
+        if (line && !document.documentElement.dataset.heroGliding) {
+            ride.at = aim()
+            ride.speed = 0
+            last = 0
+            drawLine()
+            draw()
+        }
+        away = false
+        delete train.dataset.away
+        wake()
+    }
+    const leave = () => {
+        away = true
+        train.dataset.away = ""
+        window.clearTimeout(awayTimer)
+        awayTimer = window.setTimeout(arrive, arrival)
+    }
+
     const step = (now: number) => {
         frame = 0
         if (!line || dives()) return
+        if (away) {
+            line.drawTo(undefined)
+            ride.at = aim()
+            ride.speed = 0
+            last = 0
+            return
+        }
         // The load is fetched once the train moves, which it doesn't on the first screen
         for (const picture of pictures.splice(0)) void lightest(picture.dataset.src!).then((src) => (picture.src = src))
         const goal = aim()
@@ -200,7 +236,14 @@ export function mount(driver: HTMLElement) {
         draw()
         wake()
     })
-    window.addEventListener("scroll", wake, { passive: true, signal })
+    const onScroll = () => {
+        const moved = Math.abs(window.scrollY - lastY)
+        lastY = window.scrollY
+        if (away || moved > window.innerHeight * leap) leave()
+        wake()
+    }
+    window.addEventListener("scroll", onScroll, { passive: true, signal })
+    window.addEventListener("fluxerly:jump", leave, { signal })
     window.addEventListener("fluxerly:hero-glide", wake, { signal })
     window.addEventListener("resize", wake, { passive: true, signal })
 
@@ -208,6 +251,8 @@ export function mount(driver: HTMLElement) {
         ended.abort()
         unfollow()
         cancelAnimationFrame(frame)
+        window.clearTimeout(awayTimer)
+        delete train.dataset.away
         line?.drawTo(undefined)
         reload()
         delete train.dataset.running

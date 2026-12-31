@@ -387,8 +387,10 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
             const chosen = colors.find((color) => color.getAttribute("aria-pressed") === "true")
             name.style.setProperty("--role", chosen?.style.getPropertyValue("--role") || "var(--color-ink)")
         }
+        let dressing = 0
         for (const color of colors)
             color.addEventListener("click", () => {
+                window.clearTimeout(dressing)
                 undo = color.getAttribute("aria-pressed") === "true"
                 wear(undo ? undefined : color)
                 if (getExperience() === "still") {
@@ -396,7 +398,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
                     return dress()
                 }
                 run(1)
-                window.setTimeout(dress, waits[1]! + waits[2]!)
+                dressing = window.setTimeout(dress, waits[1]! + waits[2]!)
             })
 
         subscribeExperience(() => run(last))

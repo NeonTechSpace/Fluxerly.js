@@ -877,8 +877,9 @@ html:not([data-still]) .pg-refusing {
     content: "";
     position: absolute;
     inset: 0 auto 0 -3px;
-    width: 3px;
-    background: linear-gradient(180deg, var(--color-cyan), var(--color-violet));
+    width: 2px;
+    /* One calm line however many lines of code it marks, so it has no fade that would start over on each of them */
+    background: rgb(126 190 246 / 0.55);
     pointer-events: none;
 }
 

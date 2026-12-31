@@ -13,6 +13,8 @@ interface Toy {
     part(name: string): HTMLElement | undefined
     /** The whole object */
     readonly whole: HTMLElement
+    /** Does something a little later, unless the object starts over before */
+    later(act: () => void, delay: number): void
 }
 
 const move = (element: HTMLElement | undefined, frames: Frames, duration: number, delay = 0, easing = "linear") =>
@@ -104,7 +106,7 @@ const tricks: Record<string, (toy: Toy) => void> = {
             1300,
         )
         move(toy.whole, [{ translate: "0 0" }, { translate: "0 0", offset: 0.5 }, { translate: "-1.2% 0.6%" }, { translate: "0.8% 0" }, { translate: "0 0" }], 460)
-        setTimeout(() => drops(toy, 6, { x: 74, y: 52 }, { x: 40, y: 46 }, "#f0c36a"), 260)
+        toy.later(() => drops(toy, 6, { x: 74, y: 52 }, { x: 40, y: 46 }, "#f0c36a"), 260)
     },
     "production-server": (toy) => {
         for (const [index, name] of ["drawer-1", "drawer-2", "drawer-3"].entries()) pop(toy.part(name), -7, 1.5, index * 110)
@@ -135,7 +137,7 @@ const tricks: Record<string, (toy: Toy) => void> = {
             move(toy.part(name), [{ rotate: "0deg", easing: easeOut }, { rotate: `${turn}deg`, offset: 0.3 }, { rotate: `${turn * 0.8}deg`, offset: 0.6, easing: spring }, { rotate: "0deg" }], 1100, 620)
         lift("left-arm", 34)
         lift("right-arm", -34)
-        setTimeout(() => hop(toy, 9), 700)
+        toy.later(() => hop(toy, 9), 700)
     },
     "deploy-balloon": (toy) => {
         move(toy.whole, [{ translate: "0 0", easing: soft }, { translate: "3% -17%", rotate: "4deg", offset: 0.45, easing: soft }, { translate: "0 0", rotate: "0deg" }], 2200)
@@ -202,7 +204,7 @@ const tricks: Record<string, (toy: Toy) => void> = {
     // Pulled out and plugged back in
     "effect-plug": (toy) => {
         move(toy.part("plug"), [{ translate: "0 0", easing: soft }, { translate: "-9% 3%", offset: 0.35, easing: "cubic-bezier(0.6, 0, 0.9, 0.4)" }, { translate: "1.5% 0", offset: 0.62, easing: spring }, { translate: "0 0" }], 1100)
-        setTimeout(() => drops(toy, 6, { x: 60, y: 48 }, { x: 34, y: 44 }, "#46e3ef"), 640)
+        toy.later(() => drops(toy, 6, { x: 60, y: 48 }, { x: 34, y: 44 }, "#46e3ef"), 640)
     },
     // The lightning strikes and the two halves jump apart
     "cache-disc": (toy) => {
@@ -253,21 +255,45 @@ const reactions: Record<string, (toy: Toy) => void> = {
     },
 }
 
-/** Plays what a painted object does. A second press starts it over instead of piling up */
+// What an object still has to do, while it plays
+const plans = new WeakMap<HTMLElement, Set<number>>()
+
+/** Plays what a painted object does, to its end. Presses meanwhile change nothing, so nobody can shake it to pieces. Only what falls into it does */
 export function play(figure: HTMLElement, reaction?: "bump" | "full") {
     const name = figure.dataset.toy
     const whole = figure.querySelector<HTMLElement>("[data-whole]")
-    if (!name || !whole) return
+    if (!name || !whole || (plans.has(figure) && !reaction)) return
+    for (const plan of plans.get(figure) ?? []) window.clearTimeout(plan)
+    const plan = new Set<number>()
+    plans.set(figure, plan)
     const parts = figure.dataset.live === undefined ? [] : [...figure.querySelectorAll<HTMLElement>("[data-part]")]
     // Only what play() started ends here. The slow sway is a CSS animation and goes on
     for (const element of [whole, ...parts]) for (const animation of element.getAnimations()) if (!(animation instanceof CSSAnimation)) animation.cancel()
     // It leaves its place for a moment, so nothing measures it meanwhile
     figure.dataset.passing = ""
-    const toy: Toy = { figure, whole, part: (wanted) => parts.find((part) => part.dataset.part === wanted) }
+    const toy: Toy = {
+        figure,
+        whole,
+        part: (wanted) => parts.find((part) => part.dataset.part === wanted),
+        later(act, delay) {
+            const timer = window.setTimeout(() => {
+                plan.delete(timer)
+                act()
+                rest()
+            }, delay)
+            plan.add(timer)
+        },
+    }
+    /** It is back in its place once nothing of it moves and nothing is left to come */
+    const rest = () => {
+        const running = [whole, ...parts].flatMap((element) => element.getAnimations()).filter((animation) => !(animation instanceof CSSAnimation))
+        void Promise.allSettled(running.map((animation) => animation.finished)).then(() => {
+            if (plan.size > 0 || plans.get(figure) !== plan) return
+            plans.delete(figure)
+            delete figure.dataset.passing
+        })
+    }
     if (reaction) reactions[reaction]!(toy)
     else (tricks[name] ?? hop)(toy)
-    const running = [whole, ...parts].flatMap((element) => element.getAnimations()).filter((animation) => !(animation instanceof CSSAnimation))
-    void Promise.allSettled(running.map((animation) => animation.finished)).then(() => {
-        if (running.every((animation) => animation.playState === "finished")) delete figure.dataset.passing
-    })
+    rest()
 }

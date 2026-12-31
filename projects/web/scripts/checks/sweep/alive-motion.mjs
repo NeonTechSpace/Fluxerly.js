@@ -51,6 +51,57 @@ function pageInteractionTasks(ctx, screen) {
             },
         })),
 
+        // A link takes the page past whole sections. The train does not race after it, it stands at its place once the page has arrived. And a
+        // painted object does what it does to its end, however often it is pressed meanwhile
+        {
+            priority: 175,
+            run: async () => {
+                const { context, page } = await openPage(wide, "immersive", { webgl: false })
+                try {
+                    await page.goto(`${ctx.site.url}/`, { waitUntil: "load" })
+                    await page.waitForFunction(() => document.querySelector("[data-train]").dataset.running !== undefined, null, { timeout: 20000 })
+                    const raced = await page.evaluate(async () => {
+                        const train = document.querySelector("[data-train]")
+                        const engine = train.querySelector("[data-engine]")
+                        const frame = () => new Promise((done) => requestAnimationFrame(done))
+                        document.querySelector("a.dream").click()
+                        const places = []
+                        for (let rested = 0, last = scrollY, tries = 0; rested < 90 && tries < 1200; tries++) {
+                            await frame()
+                            rested = scrollY === last && scrollY > innerHeight ? rested + 1 : 0
+                            last = scrollY
+                            const shown = Number(getComputedStyle(train).opacity) * Number(getComputedStyle(engine).opacity)
+                            if (shown > 0.1 && scrollY > innerHeight * 1.5) places.push(Math.round(engine.getBoundingClientRect().top))
+                        }
+                        return { seen: places.length, way: Math.max(...places) - Math.min(...places) }
+                    })
+                    if (!raced.seen) report("the train isn't there after a link to a section", "/")
+                    else if (raced.way > 60) report(`the train races ${raced.way} px after a link to a section`, "/")
+                    const hops = await page.evaluate(async () => {
+                        const figure = document.querySelector('[data-toy="neonflux-bot"]')
+                        const whole = figure.querySelector("[data-whole]")
+                        const wait = (time) => new Promise((done) => setTimeout(done, time))
+                        for (let tries = 0; figure.dataset.passing !== undefined && tries < 60; tries++) await wait(100)
+                        let count = 0
+                        const animate = whole.animate
+                        whole.animate = function (...how) {
+                            count++
+                            return animate.apply(this, how)
+                        }
+                        for (let press = 0; press < 12; press++) {
+                            figure.click()
+                            await wait(70)
+                        }
+                        for (let tries = 0; (!count || figure.dataset.passing !== undefined) && tries < 80; tries++) await wait(100)
+                        return count
+                    })
+                    if (hops !== 1) report(`twelve quick presses make the NeonFlux bot jump ${hops} times`, "/")
+                } finally {
+                    await context.close()
+                }
+            },
+        },
+
         // The water carries on across a page change instead of starting over: from one page to the next, it has moved on by exactly the
         // time between them, whichever page it is on
         {

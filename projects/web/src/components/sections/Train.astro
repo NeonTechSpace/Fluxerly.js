@@ -51,10 +51,17 @@ const cargo: IconName[] = ["messages-plane", "commands-key", "deploy-balloon", "
         height: 0;
         pointer-events: none;
         visibility: hidden;
+        transition: opacity var(--speed-slow) var(--ease-out);
     }
 
     .train[data-running] {
         visibility: visible;
+    }
+
+    /* The page leaps past whole sections */
+    .train[data-away] {
+        opacity: 0;
+        transition-duration: 90ms;
     }
 
     /* Every car is placed by its middle on the line. Its load stays upright whichever way the car turns */
