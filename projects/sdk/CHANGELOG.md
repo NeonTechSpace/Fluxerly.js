@@ -1,5 +1,48 @@
 # @neontechspace/fluxerly
 
+## 1017.1.0
+
+### Minor Changes
+
+- b1634f7: The CLI names the command or option that a misspelled one probably meant, wraps help and doctor output to the terminal width and returns a common `error` field on standard output when a command with `--json` fails
+
+    Project checks compare Node.js and the installed SDK with the declared ranges, follow local imports and flag scan limits. Simulator and audit failures distinguish the application source from the replay line. Triage briefs start with the evidence and suggested checks
+
+- c4974a1: ### Join Fluxer's new voice system
+
+    Fluxer now lets bots join channels on its new voice system. Its servers need a media client that speaks QUIC and DAVE version 2, which the SDK does not have
+
+    - **Join:** `client.voice.join`, `joinAndWait` and `updateState` accept `fluxerVoice: true` when the bot has such a client. A connection that moves keeps what it was opened with, so pass it on the first join. Without it, a join there still fails with `VOICE_E2EE_REQUIRED`
+    - **Grants:** `VoiceServerUpdate` has `fluxerVoice`, `regionId` and `mediaTransport`. Check `fluxerVoice` before connecting, since a LiveKit client cannot use such a grant
+    - **Lost voice servers:** When a server of the new system goes away, `voiceServerUpdate` delivers a grant with `fluxerVoice: true` and `endpoint: null`. `joinAndWait` never returns it
+    - **Hints:** `VOICE_ENGINE_UNAVAILABLE` has its own next step
+
+- b1634f7: The CLI can tell a supervisor log, in JSON or readable form, as a timeline that names where to look next, read a saved permission report locally, compare doctor checks and check several project folders in order
+
+    The simulator says why a message got no answer, prints a replay line by line with what the bot did, and checks intended replies with `:expect reply "Pong!"` in scripts, audits and exported tests. Doctor and audit reports lead with the verdict, list only what needs a person and sum up the rest in one line. States appear in the terminal's own red, yellow and green, which stay readable on a light background. Running `fluxerly` alone shows the commands by the moment they are for. Starter setup offers numbered choices with `NO_COLOR` or `TERM=dumb`
+
+- c4974a1: ### Follow Fluxer's soundboard switch for each community
+
+    - **Where it is on:** Fluxer can switch the soundboard on for single communities. `soundboard` on `guildCreate`, `guildSync` and `guildUpdate` tells it for each one, and `instance.fetchExperiments` reports `assignments.fluxerVoice.soundboard` for the bot's own account
+    - **Playing:** `client.soundboard.play` only works while the channel is on Fluxer's new voice system. A bot can play four sounds at once and then one every 1.25 seconds, and a channel takes eight in ten seconds from everyone together
+    - **Type:** `guildUpdate` delivers the new `GuildUpdate` type, which is a `Guild` with `soundboard`
+
+### Patch Changes
+
+- b1634f7: Project reports mask credentials in dependency URLs and keep the selected folder in repair commands. Launch checks reject control characters in tokens and doctor flags outdated GitHub Copilot rules
+
+    Triage recognizes simulator codes, distinguishes an optional `.env` file from checked credentials and includes the context in portable briefs. Audits explain skipped simulations and end with the overall result
+
+    Piped or unattended triage no longer starts an installed agent without an explicit selection
+
+- a29c2ee: The edge client no longer slows down when an instance address contains a very long run of slashes
+- c4974a1: ### Match Fluxer's newest limits
+
+    - Embed timestamps end with the year 9999, and later ones fail locally with reason `input`
+    - The test world refuses an edit that would leave a message without text, embeds, files and stickers, as Fluxer does with `CANNOT_SEND_EMPTY_MESSAGE`
+    - The resolved instance reports what its status page serves for programs as `appPublic.branding.statusPageFormat`
+    - `errors` hints and guides say when the soundboard is off for one community, and when an edit would leave a message empty
+
 ## 1017.0.0
 
 ### Major Changes
