@@ -239,10 +239,11 @@ export function registerChromeParts(ctx) {
                         await drawn()
                         const whole = await page.screenshot({ clip })
                         await figure.evaluate((element) => (element.dataset.live = ""))
-                        // Soft focus, so a browser smoothing thin edges its own way doesn't count, and a wrong shadow or a shifted part still does
+                        // Soft focus, so a browser smoothing thin edges its own way doesn't count, and a wrong shadow or a shifted part still does.
+                        // At 2 the fine lines of a correct icon already reach 2.1 levels in the smallest sizes, at 3 they stay below 1.8
                         const [a, b] = await Promise.all([
-                            sharp(parts).removeAlpha().blur(2).raw().toBuffer(),
-                            sharp(whole).removeAlpha().blur(2).raw().toBuffer(),
+                            sharp(parts).removeAlpha().blur(3).raw().toBuffer(),
+                            sharp(whole).removeAlpha().blur(3).raw().toBuffer(),
                         ])
                         let total = 0
                         for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i])

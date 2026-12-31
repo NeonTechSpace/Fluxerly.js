@@ -112,7 +112,21 @@ const tricks: Record<string, (toy: Toy) => void> = {
     toolbox: (toy) => {
         move(toy.part("lid"), [{ rotate: "0deg", easing: soft }, { rotate: "-13deg", offset: 0.3, easing: spring }, { rotate: "0deg" }], 1000)
         pop(toy.part("wrench"), 0, -26, 80, 900)
-        pop(toy.part("vial"), 0, -34, 200, 900)
+        pop(toy.part("screwdriver"), 0, -22, 200, 900)
+    },
+    // Someone types: the keyboard goes down a few times, the cursor runs along the line, and the answer comes
+    "cli-terminal": (toy) => {
+        const typed = [0, 1.6, 0, 1.6, 0, 1.6, 0].map((down) => ({ translate: `0 ${down}%`, easing: soft }))
+        move(toy.part("keyboard"), typed, 660)
+        move(toy.part("cursor"), [0, 32, 64, 96, 96, 0].map((along) => ({ translate: `${along}% ${along * -0.12}%`, easing: "steps(1)" })), 1300)
+        blink(toy.part("output"), 700)
+    },
+    // The fire flares up and throws sparks
+    "community-campfire": (toy) => {
+        for (const [name, tall, delay] of [["flame-outer", 1.1, 0], ["flame-middle", 1.16, 70], ["flame-inner", 1.24, 130]] as const)
+            move(toy.part(name), [{ scale: "1 1", easing: easeOut }, { scale: `1.03 ${tall}`, offset: 0.3, easing: spring }, { scale: "1 1" }], 1000, delay)
+        swing(toy.part("marshmallows"), 5, 1100, 120)
+        drops(toy, 10, { x: 48, y: 34 }, { x: 58, y: 92 }, "#f0a35a")
     },
     // Wound up: the key turns, then it jumps with its arms up
     "neonflux-bot": (toy) => {

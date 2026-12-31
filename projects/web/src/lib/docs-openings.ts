@@ -7,7 +7,7 @@ export type DocsLight = "cyan" | "violet" | "teal" | "gold"
 
 const guideObjects: Readonly<Record<string, IconName>> = {
     "multi-file-bot": "sdk-package",
-    "core-concepts": "api-book",
+    "core-concepts": "getting-started-compass",
     "different-patterns": "results-signpost",
     // A forum's posts are sorted by tags
     "forum-channels": "roles-tags",
@@ -29,13 +29,13 @@ const entryObjects: Readonly<Record<string, IconName>> = {
     preflight: "guard-shield",
     panels: "messages-plane",
     bulk: "data-database",
-    health: "support-lifebuoy",
-    otel: "logs-scroll",
+    health: "health-gauge",
+    otel: "monitoring-telescope",
 }
 
 // A category of the reference is about one thing, which its address names. The first match counts
 const topicObjects: readonly (readonly [RegExp, IconName])[] = [
-    [/builder|formatting/, "toolbox"],
+    [/builder|formatting/, "theme-palette"],
     [/cach/, "cache-disc"],
     [/command/, "commands-key"],
     [/emoji/, "emoji-jack"],
@@ -45,8 +45,11 @@ const topicObjects: readonly (readonly [RegExp, IconName])[] = [
     [/guild|member/, "roles-tags"],
     [/invite|webhook/, "webhook-hook"],
     [/logging|diagnostic/, "logs-scroll"],
-    [/shard|supervis/, "production-server"],
-    [/oauth/, "guard-shield"],
+    [/shard|supervis/, "shard-crystals"],
+    [/oauth/, "oauth-keycard"],
+    [/health/, "health-gauge"],
+    [/telemetry|metric/, "monitoring-telescope"],
+    [/sound|voice/, "voice-microphone"],
     [/option/, "config-sliders"],
     [/message/, "messages-plane"],
     [/channel|thread/, "announce-megaphone"],

@@ -1,9 +1,11 @@
 // Builds the web derivatives in public/art from the accepted originals in art-source: the mascot's parts in mascot/layers with their
 // order and strengths in mascot/layers.json, its water in mascot/strips, the icons in icons and the social preview. Only the originals this script reads are kept there.
 // The originals stay untouched. Run with: pnpm prepare:art
-// Name steps to run only those, for example: pnpm prepare:art face icons
+// Name steps to run only those, for example: pnpm prepare:art face icons. Names of icons after them cut only those icons:
+// pnpm prepare:art icons parts toolbox
 
 import sharp from "sharp"
+import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
@@ -19,6 +21,16 @@ const crop = { left: 450, top: 98, width: 1168, height: 1676 }
 const webp = (quality, alphaQuality = 88) => ({ quality, alphaQuality, effort: 6, smartSubsample: true })
 const avif = (quality) => ({ quality, effort: 6 })
 const rawCanvas = { width: canvas, height: canvas, channels: 4 }
+
+// Runs the work of a list with a few of them side by side, since most of an icon's time goes into encoding its files
+async function each(list, work) {
+    const left = [...list]
+    await Promise.all(
+        Array.from({ length: 4 }, async () => {
+            for (let next = left.shift(); next !== undefined; next = left.shift()) await work(next)
+        }),
+    )
+}
 
 const pixels = async (input) => (await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })).data
 const png = (data, raw = rawCanvas) => sharp(data, { raw }).png().toBuffer()
@@ -142,12 +154,41 @@ const icons = [
     "emoji-jack",
     "config-sliders",
     "errors-beacon",
+    "support-ticket",
+    "cli-terminal",
+    "voice-microphone",
+    "search-magnifier",
+    "health-gauge",
+    "shard-crystals",
+    "theme-palette",
+    "rate-limit-signal",
+    "quick-start-rocket",
+    "getting-started-compass",
+    "docs-map",
+    "status-lighthouse",
+    "oauth-keycard",
+    "monitoring-telescope",
+    "automation-gears",
+    "conductor-whistle",
+    "inventory-backpack",
+    "community-campfire",
 ]
 
 // The icons in the hero's sky, src/scene/companion-specs.ts
 const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon", "events-bell", "first-reply-radio", "messages-plane", "star-drop"])
 // The icons no menu or card shows, only a section or a docs opening
-const largeIcons = new Set(["cooldown-hourglass", "data-database", "roles-tags", "sdk-package"])
+const largeIcons = new Set([
+    "community-campfire",
+    "cooldown-hourglass",
+    "data-database",
+    "getting-started-compass",
+    "health-gauge",
+    "monitoring-telescope",
+    "oauth-keycard",
+    "roles-tags",
+    "sdk-package",
+    "voice-microphone",
+])
 
 // The objects that stand largest: the ten that open the feature pages, NeonFlux on the homepage, and the 404 page's plane
 const sharpIcons = new Set([
@@ -160,7 +201,7 @@ const sharpIcons = new Set([
     "production-server",
     "data-database",
     "api-book",
-    "toolbox",
+    "cli-terminal",
     "neonflux-bot",
     "messages-plane",
 ])
@@ -178,7 +219,7 @@ async function wholeIcon(slug) {
 const iconWidths = [160, 320, 640, 1200]
 async function writeIcons(slugs = icons) {
     await mkdir(art("icons"), { recursive: true })
-    for (const slug of slugs) {
+    await each(slugs, async (slug) => {
         const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
         const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
         for (const longest of iconWidths) {
@@ -194,7 +235,7 @@ async function writeIcons(slugs = icons) {
             if (inWebp) await sized.webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
-    }
+    })
 }
 
 // The icons that move part by part, listed with their motions in scripts/icon-parts/parts.json. Each part is cut at a square
@@ -208,6 +249,7 @@ const outlineReach = 12
 const shadowRoom = 0.25
 const largePartIcons = new Set(["effect-plug", "neonflux-bot"])
 const mediumPartIcons = new Set([
+    "cli-terminal",
     "commands-key",
     "data-database",
     "first-reply-radio",
@@ -215,22 +257,52 @@ const mediumPartIcons = new Set([
     "production-server",
     "results-signpost",
     "testing-flask",
-    "toolbox",
 ])
+// A part may bring the soft shadow it throws on what lies under it, in a file of its own. The two are one picture from here on, so a
+// moving part takes its shadow along
+async function partWithShadow(file) {
+    const shadow = file.replace(/\.png$/, "-shadow.png")
+    return existsSync(shadow) ? sharp(shadow).composite([{ input: file }]).png({ compressionLevel: 1 }).toBuffer() : file
+}
+// Whether a pixel of a part that slides or turns comes to lie on one of the parts below it on its way, half of it or all of it, either way
+async function landsOnBelow(files, { x = 0, y = 0, turn = 0, around = [0, 0] }) {
+    if (files.length === 0 || (x === 0 && y === 0 && turn === 0)) return () => false
+    const under = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+        .composite(files.map((input) => ({ input })))
+        .raw()
+        .toBuffer()
+    const steps = [-1, -0.5, 0.5, 1].map((share) => {
+        const angle = (turn * share * Math.PI) / 180
+        return { cos: Math.cos(angle), sin: Math.sin(angle), right: x * share, down: y * share }
+    })
+    const covered = (column, row) => column >= 0 && row >= 0 && column < canvas && row < canvas && under[(row * canvas + column) * 4 + 3] >= 128
+    return (at) => {
+        const across = (at % canvas) - around[0]
+        const along = Math.floor(at / canvas) - around[1]
+        return steps.some(({ cos, sin, right, down }) => covered(Math.round(around[0] + across * cos - along * sin + right), Math.round(around[1] + across * sin + along * cos + down)))
+    }
+}
 const partSizeOf = (slug) => (largePartIcons.has(slug) ? 480 : mediumPartIcons.has(slug) ? 400 : 320)
 
-async function writeParts() {
+async function writeParts(slugs = icons) {
     const parts = JSON.parse(await readFile(new URL("./icon-parts/parts.json", import.meta.url), "utf8"))
-    const out = {}
-    await rm(art("icons/parts"), { recursive: true, force: true })
+    const list = new URL("../src/lib/icon-parts.json", import.meta.url)
+    const written = JSON.parse(await readFile(list, "utf8"))
+    // Named up front, so the list keeps its order whichever icon is done first
+    const out = Object.fromEntries(Object.keys(parts).map((slug) => [slug, written[slug]]))
+    if (slugs === icons) await rm(art("icons/parts"), { recursive: true, force: true })
     const folders = await readdir(family)
-    for (const [slug, slices] of Object.entries(parts)) {
+    const wanted = Object.entries(parts).filter(([slug]) => slugs.includes(slug))
+    await each(wanted, async ([slug, slices]) => {
+        await rm(art(`icons/parts/${slug}`), { recursive: true, force: true })
         const folder = folders.find((name) => name.endsWith(`-${slug}`))
         const source = `${family}${folder}/`
         const whole = `${source}${folder}.png`
         await mkdir(art(`icons/parts/${slug}`), { recursive: true })
         const { info: trim } = await sharp(whole).trim({ threshold: 0 }).toBuffer({ resolveWithObject: true })
         const box = { left: -trim.trimOffsetLeft, top: -trim.trimOffsetTop, width: trim.width, height: trim.height }
+        // What a part turns around unless its entry names a place
+        const middle = [box.left + box.width / 2, box.top + box.height / 2]
         const partSize = partSizeOf(slug)
         const pad = partSize / 80
         const scale = (partSize - 2 * pad) / Math.max(box.width, box.height)
@@ -238,9 +310,11 @@ async function writeParts() {
         const frame = { left: (partSize - shown.width) / 2, top: (partSize - shown.height) / 2 }
         const share = (value) => Math.round((value / partSize) * 100000) / 100000
 
+        const files = await Promise.all(slices.map((slice, index) => partWithShadow(`${source}${index + 1}-${slice.name}.png`)))
+
         // What the whole icon has around the stacked parts, as a layer under them
         const stacked = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-            .composite(slices.map((slice, index) => ({ input: `${source}${index + 1}-${slice.name}.png` })))
+            .composite(files.map((input) => ({ input })))
             .raw()
             .toBuffer()
         const finished = await pixels(whole)
@@ -261,18 +335,22 @@ async function writeParts() {
         const stillOutline = Buffer.from(outline)
         const inputs = new Map()
         for (const [index, slice] of slices.entries()) {
-            const file = `${source}${index + 1}-${slice.name}.png`
+            const file = files[index]
             // One that moves inside another part, such as the lines on a wheel, has no outline of its own
             if (!slice.move || slice.inside) {
                 inputs.set(slice.name, file)
                 continue
             }
-            const shape = await sharp(file).ensureAlpha().extractChannel(3).raw().toBuffer()
+            // The part alone, since its shadow lies on other parts and has no outline
+            const shape = await sharp(`${source}${index + 1}-${slice.name}.png`).ensureAlpha().extractChannel(3).raw().toBuffer()
             const near = await sharp(shape, { raw: { width: canvas, height: canvas, channels: 1 } }).blur(outlineReach).toColourspace("b-w").raw().toBuffer()
+            // Where the outline would slide over a part below as it moves, it stays: In a gap between the two, such as the one between
+            // the prongs of a plug and its socket, it would cover the edge of the part below
+            const lands = await landsOnBelow(files.slice(0, index), { around: middle, ...slice.move })
             const own = Buffer.alloc(outline.length)
             for (let i = 0; i < near.length; i++) {
                 const at = i * 4
-                if (near[i] < 6 || stillOutline[at + 3] === 0) continue
+                if (near[i] < 6 || stillOutline[at + 3] === 0 || lands(i)) continue
                 outline.copy(own, at, at, at + 4)
                 stillOutline[at + 3] = 0
             }
@@ -300,7 +378,7 @@ async function writeParts() {
             }
             const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height) }
             if (entry.move) {
-                const around = entry.move.around ?? [box.left + box.width / 2, box.top + box.height / 2]
+                const around = entry.move.around ?? middle
                 piece.move = {
                     kind: entry.move.kind ?? "sway",
                     seconds: entry.move.seconds,
@@ -332,8 +410,8 @@ async function writeParts() {
 
         out[slug] = { size: partSize, finest, shadow: `/art/icons/parts/${slug}/shadow.webp`, shadowRoom, pieces }
         console.log(`wrote icons/parts/${slug} (${pieces.length} parts)`)
-    }
-    await writeFile(new URL("../src/lib/icon-parts.json", import.meta.url), `${JSON.stringify(out)}\n`)
+    })
+    await writeFile(list, `${JSON.stringify(out)}\n`)
 }
 
 // The living face: the PSD's parts of the glass, stacked as the PSD stacks them and cut to their boxes, so the shader can move
@@ -594,19 +672,46 @@ async function writeBadgeGlow() {
 // intermediate rungs keep phones, laptops and 1.5x desktops from overshooting into a much larger file. src/lib/art.ts lists the same widths
 const mascotWidths = [1168, 876, 680, 584, 440]
 
-// The share picture every page's link preview shows, from the dedicated OG master at the size link previews ask for, and the
-// favicon at the sizes browsers, phones and search results ask for, from the one drawing in public/favicon.svg
+// The share picture every page's link preview shows, from the dedicated OG master at the size link previews ask for. The favicon comes
+// at the small sizes from the drawing in public/favicon.svg, which keeps the conductor readable there, and at the large ones, where
+// a phone or a search result shows it, from the painted conductor itself
 const ogPreview = `${originals}fluxerly-og.png`
+const publicFile = (name) => fileURLToPath(new URL(`../public/${name}`, import.meta.url))
+
+// Several PNG files as one .ico, which is a list of where each lies followed by the files
+function ico(files) {
+    const list = Buffer.alloc(6 + 16 * files.length)
+    list.writeUInt16LE(1, 2)
+    list.writeUInt16LE(files.length, 4)
+    let at = list.length
+    for (const [index, { size, data }] of files.entries()) {
+        const entry = 6 + 16 * index
+        list.writeUInt8(size, entry)
+        list.writeUInt8(size, entry + 1)
+        list.writeUInt16LE(1, entry + 4)
+        list.writeUInt16LE(32, entry + 6)
+        list.writeUInt32LE(data.length, entry + 8)
+        list.writeUInt32LE(at, entry + 12)
+        at += data.length
+    }
+    return Buffer.concat([list, ...files.map(({ data }) => data)])
+}
 
 async function writeSiteIcons() {
-    await sharp(ogPreview).resize(1200, 630, { fit: "cover", position: "centre" }).flatten().jpeg({ quality: 90, mozjpeg: true }).toFile(fileURLToPath(new URL("../public/og-image.jpg", import.meta.url)))
-    const drawing = await readFile(new URL("../public/favicon.svg", import.meta.url))
-    const write = (size, name) => sharp(drawing, { density: 72 * (size / 32) }).resize(size, size).png({ compressionLevel: 9 }).toFile(fileURLToPath(new URL(`../public/${name}`, import.meta.url)))
-    await write(48, "favicon-48.png")
-    // iOS turns a transparent icon's background black, so this one size gets the night behind it
-    await sharp(drawing, { density: 72 * (180 / 32) }).resize(180, 180).flatten({ background: "#0a0d33" }).png({ compressionLevel: 9 }).toFile(fileURLToPath(new URL("../public/apple-touch-icon.png", import.meta.url)))
-    await write(192, "icon-192.png")
-    await write(512, "icon-512.png")
+    await sharp(ogPreview).resize(1200, 630, { fit: "cover", position: "centre" }).flatten().jpeg({ quality: 90, mozjpeg: true }).toFile(publicFile("og-image.jpg"))
+    const drawing = await readFile(publicFile("favicon.svg"))
+    const drawn = (size) => sharp(drawing, { density: 72 * (size / 32) }).resize(size, size).png({ compressionLevel: 9 }).toBuffer()
+    await writeFile(publicFile("favicon.ico"), ico(await Promise.all([16, 32, 48].map(async (size) => ({ size, data: await drawn(size) })))))
+    await writeFile(publicFile("favicon-48.png"), await drawn(48))
+    const conductor = await sharp(await finished()).trim({ threshold: 0 }).png().toBuffer()
+    const clear = { r: 0, g: 0, b: 0, alpha: 0 }
+    const painted = async (size, share) => {
+        const figure = await sharp(conductor).resize(size, Math.round(size * share), { fit: "contain", background: clear, kernel: "lanczos3" }).png().toBuffer()
+        return sharp({ create: { width: size, height: size, channels: 4, background: clear } }).composite([{ input: figure }]).png({ compressionLevel: 9, palette: true, quality: 92 })
+    }
+    // iOS turns a transparent icon's background black, so this one size gets the night behind it, and room for its round corners
+    await sharp(await (await painted(180, 0.84)).toBuffer()).flatten({ background: "#0a0d33" }).png({ compressionLevel: 9 }).toFile(publicFile("apple-touch-icon.png"))
+    for (const size of [192, 512]) await (await painted(size, 0.98)).toFile(publicFile(`icon-${size}.png`))
     console.log("wrote og-image.jpg and the favicon sizes")
 }
 
@@ -676,16 +781,20 @@ async function writeTrain() {
     }
 }
 
+// The icons named on the command line, or all of them
+const onlyIcons = icons.filter((slug) => process.argv.slice(2).includes(slug))
+const named = onlyIcons.length > 0 ? onlyIcons : icons
+
 const steps = {
     mascot: async () => writeSizes(await finished(), "mascot", 84, mascotWidths, 64),
     preview: writeMascotPreview,
     glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84, [584], 68),
     face: writeFace,
-    parts: writeParts,
+    parts: () => writeParts(named),
     ending: writeEnding,
     bow: writeBow,
     site: writeSiteIcons,
-    icons: () => writeIcons(),
+    icons: () => writeIcons(named),
     depth: writeDepth,
     badge: writeBadgeGlow,
     train: writeTrain,

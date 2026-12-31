@@ -1,69 +1,69 @@
 {
     "star-drop": [
         { "name": "drop", "layers": ["Glass shell", "Water inside the drop"] },
-        { "name": "back-wave", "layers": ["Back wave"], "move": { "x": -30, "y": 10, "turn": 2, "seconds": 4.2, "around": [1065,1540] } },
-        { "name": "front-wave", "layers": ["Front wave"], "move": { "x": 28, "y": -10, "turn": -2, "seconds": 3.3, "around": [1050,1300] } },
+        { "name": "back-wave", "layers": ["Back wave"], "move": { "x": -7, "y": 7, "turn": 0.5, "seconds": 4.2, "around": [1065,1540] } },
+        { "name": "front-wave", "layers": ["Front wave"], "move": { "x": 7, "y": -7, "turn": -0.5, "seconds": 3.3, "around": [1050,1300] } },
         { "name": "star", "layers": ["Four-point star"], "move": { "y": -78, "turn": 25, "seconds": 5.4, "around": [1042,983] } }
     ],
     "toolbox": [
         { "name": "lid", "layers": ["Open lid"], "move": { "turn": -4, "seconds": 5.8, "around": [1200,1000] } },
-        { "name": "box", "layers": ["Inside of the box", "Box front", "Box side", "Fluxer medallion on the end panel", "Soft shade across the end panel and medallion", "Box rim", "Back latches"] },
-        { "name": "wrench", "layers": ["Wrench"], "move": { "y": -24, "turn": 12.5, "seconds": 3.8, "around": [950,1120] } },
-        { "name": "vial", "layers": ["Star vial", "Vial star", "Vial specks", "Vial neck and cork"], "move": { "y": -42, "turn": -8.7, "seconds": 4.7, "around": [1300,1200] } },
-        { "name": "front", "layers": ["Front latches", "Rivets", "Carry handle"] }
+        { "name": "box", "layers": ["Inside of the box", "Back edge of the box rim", "Left back latch", "Right back latch"] },
+        { "name": "wrench", "layers": ["Wrench", "Clip that holds the wrench"], "move": { "y": -10, "turn": 4, "seconds": 3.8, "around": [1010, 1260] } },
+        { "name": "screwdriver", "layers": ["Screwdriver"], "move": { "y": -5, "turn": -3, "seconds": 4.7, "around": [1215, 1330] } },
+        { "name": "front", "layers": ["Box front", "Box side", "Fluxer medallion on the end panel", "Soft shade across the end panel and medallion", "Front and side edges of the box rim", "Left front latch", "Right front latch", "Rivet 1", "Rivet 5", "Rivet 4", "Rivet 3", "Rivet 2", "Carry handle"] }
     ],
     "neonflux-bot": [
         { "name": "legs", "layers": ["Left foot", "Left leg joint", "Right foot", "Right leg joint"] },
         { "name": "left-arm", "layers": ["Left shoulder", "Left claw", "Left forearm"], "move": { "turn": 15, "seconds": 3.4, "around": [680,1180] } },
         { "name": "body", "layers": ["Body", "Fluxer medallion on the chest", "Soft shade across the chest and medallion"] },
-        { "name": "head", "layers": ["Neck", "Head", "Screen face", "Eyes", "Antenna"], "move": { "y": -24, "turn": 4, "seconds": 4.9, "around": [1010,1040] } },
+        { "name": "head", "layers": ["Neck", "Head", "Screen face", "Left eye", "Right eye", "Antenna"], "move": { "y": -24, "turn": 4, "seconds": 4.9, "around": [1010,1040] } },
         { "name": "antenna-star", "layers": ["Antenna star"], "move": { "y": -36, "turn": 17.5, "seconds": 3, "around": [1178,320] } },
-        { "name": "key-axle", "layers": ["Wind-up key: Socket, Axle, Collar"] },
-        { "name": "key", "layers": ["Wind-up key: Bow thickness, Bow face"], "move": { "kind": "stretch", "tall": -0.5, "seconds": 4.1, "around": [1620,775] } },
+        { "name": "key-axle", "layers": ["Socket in the side of the head", "Axle", "Collar on the head"] },
+        { "name": "key", "layers": ["Bow thickness, violet", "Bow face"], "move": { "kind": "stretch", "tall": -0.5, "seconds": 4.1, "around": [1620,775] } },
         { "name": "right-arm", "layers": ["Right shoulder", "Right claw", "Right forearm"], "move": { "turn": -12.5, "seconds": 4.5, "around": [1300,1230] } }
     ],
     "deploy-balloon": [
-        { "name": "balloon", "layers": ["Balloon envelope", "Seam stitches", "Fluxer medallion on the center panel of the balloon", "Soft shade across the medallion", "Balloon mouth", "Copper ring"], "move": { "y": -27, "turn": 3.5, "seconds": 5.7, "around": [1040,1230] } },
-        { "name": "parcel", "layers": ["Parcel", "Teal ribbon", "Copper buckle", "Left rope", "Right rope", "Rope eyelets"], "move": { "y": -12, "turn": -5.5, "seconds": 4.2, "around": [1040,1290] } }
+        { "name": "balloon", "layers": ["Balloon envelope", "Gold cap on top of the balloon", "Left stitches, shadow edge", "Left stitches, lit edge", "Left stitches", "Right stitches, shadow edge", "Right stitches, lit edge", "Right stitches", "Far right stitches, shadow edge", "Far right stitches, lit edge", "Far right stitches", "Fluxer medallion on the center panel of the balloon", "Soft shade across the medallion", "Balloon mouth", "Copper ring", "Ropes at the back"], "move": { "y": -27, "turn": 3.5, "seconds": 5.7, "around": [1040,1230] } },
+        { "name": "parcel", "layers": ["Parcel", "Teal ribbon", "Copper buckle", "Left rope", "Right rope", "Upper left eyelet", "Lower right eyelet", "Lower left eyelet", "Upper right eyelet"], "move": { "y": -12, "turn": -5.5, "seconds": 4.2, "around": [1040,1290] } }
     ],
     "support-lifebuoy": [
-        { "name": "ring", "layers": ["Ring body", "Rope", "Gold straps"] },
-        { "name": "knot", "layers": ["Rope knot"], "move": { "turn": 3, "seconds": 3.9, "around": [1034,1650] } }
+        { "name": "ring", "layers": ["Ring body", "Rope, upper left", "Rope, lower left", "Rope, upper right", "Rope, lower right", "Top strap", "Left strap", "Right strap", "Bottom strap"] },
+        { "name": "knot", "layers": ["Knot strand from the right collar, passing under", "Knot strand from the left collar, crossing over", "Rope end, right", "Rope end, left", "Left rope collar", "Right rope collar"], "move": { "turn": 3, "seconds": 3.9, "around": [1034,1650] } }
     ],
     "retry-loop": [
         { "name": "rod", "layers": ["Violet thickness of the rod"], "move": { "turn": 7.5, "seconds": 5, "around": [1030,1440] } },
         { "name": "stand", "layers": ["Enamel base disc", "Gold piping on the base", "Post"] },
-        { "name": "loop", "layers": ["Enamel tube", "Gold bands on the tube", "Gold cap on the tube end", "Gold and enamel arrowhead", "Riveted plate", "Plate rivets"], "move": { "turn": 7.5, "seconds": 5, "around": [1030,1440] } },
+        { "name": "loop", "layers": ["Enamel tube", "Gold axle of the medallion", "Gold band 1", "Gold band 5", "Gold band 4", "Gold band 3", "Gold band 2", "Gold cap on the tube end", "Gold and enamel arrowhead", "Riveted plate", "Plate rivet 1", "Plate rivet 2"], "move": { "turn": 7.5, "seconds": 5, "around": [1030,1440] } },
         { "name": "clamp", "layers": ["Enamel clamp on the post", "Gold piping on the clamp", "Clamp rivet"] },
         { "name": "medallion", "layers": ["Fluxer medallion floating in the loop"], "move": { "y": -48, "turn": 20, "seconds": 3.7, "around": [1064,856] } }
     ],
     "first-reply-radio": [
-        { "name": "arcs", "layers": ["Signal arcs"], "move": { "kind": "pulse", "seconds": 2.1 } },
+        { "name": "arcs", "layers": ["Arcs on the right of the antenna", "Arcs on the left of the antenna"], "move": { "kind": "pulse", "seconds": 2.1 } },
         { "name": "antenna", "layers": ["Antenna"], "move": { "turn": 6, "seconds": 4.1, "around": [860,540] } },
-        { "name": "knob", "layers": ["Tuning knob: Knob stem, Knob"] },
-        { "name": "knob-lines", "layers": ["Tuning knob: Knurl lines on the knob"], "inside": true, "move": { "x": 26, "y": 4, "seconds": 5 } },
-        { "name": "knob-rim", "layers": ["Tuning knob: Gold piping under the knob"] },
+        { "name": "knob", "layers": ["Knob stem", "Knob"] },
+        { "name": "knob-lines", "layers": ["Knurl lines on the knob"], "inside": true, "move": { "x": 26, "y": 4, "seconds": 5 } },
+        { "name": "knob-rim", "layers": ["Gold piping under the knob"] },
         { "name": "button", "layers": ["Push-to-talk button"], "move": { "x": 18, "y": 6, "seconds": 3 } },
-        { "name": "radio", "layers": ["Radio body", "Dark screen", "Fluxer waves on the screen", "Controls under the screen", "Speaker grille"] }
+        { "name": "radio", "layers": ["Radio body", "Dark screen", "Fluxer waves on the screen", "Mint status light", "Button 1", "Button 2", "Speaker grille"] }
     ],
     "effect-plug": [
-        { "name": "socket", "layers": ["Socket body", "Socket face", "Socket holes", "Socket screws"] },
-        { "name": "plug", "layers": ["Cable", "Plug body", "Strain relief", "Engraved Fluxer waves", "Soft shade across the plug front and waves", "Copper collar", "Prongs"], "move": { "x": -34, "turn": 1, "seconds": 3.9, "around": [740,1040] } }
+        { "name": "socket", "layers": ["Socket body", "Socket face", "Upper socket hole", "Lower socket hole", "Upper screw", "Lower screw"] },
+        { "name": "plug", "layers": ["Cable", "Gold end of the cable", "Plug body", "Strain relief", "Engraved Fluxer waves", "Soft shade across the plug front and waves", "Copper collar", "Upper prong base", "Lower prong base", "Upper prong", "Sparks at the contacts", "Lower prong"], "move": { "x": -34, "turn": 1, "seconds": 3.9, "around": [740,1040] } }
     ],
     "results-signpost": [
-        { "name": "post", "layers": ["Post base", "Post", "Top ball", "Post cap"] },
+        { "name": "post", "layers": ["Edge of the foot plate", "Foot plate", "Post base", "Post", "Top ball", "Post cap"] },
         { "name": "yes", "layers": ["Yes sign pointing left", "Checkmark"], "move": { "turn": -6, "seconds": 4.6, "around": [1030,780] } },
         { "name": "upper-band", "layers": ["Upper copper band"] },
         { "name": "no", "layers": ["No sign pointing right", "Copper X"], "move": { "turn": 5.5, "seconds": 5.5, "around": [1030,1270] } },
-        { "name": "bands", "layers": ["Lower copper band", "Band rivets"] }
+        { "name": "bands", "layers": ["Lower copper band", "Upper band rivet", "Lower band rivet"] }
     ],
     "commands-key": [
         { "name": "base", "layers": ["Key base lip", "Right skirt", "Left skirt", "Front skirt", "Fluxer waves on the front face", "Soft shade across the front face and waves"] },
         { "name": "top", "layers": ["Top rim", "Top face", "Slash cut into the top"], "move": { "y": 26, "seconds": 2.5 } }
     ],
     "logs-scroll": [
-        { "name": "bracket", "layers": ["Wall bracket", "Bracket rivet", "Spool rod, right end", "Right spool flange", "Roll collar, right end", "Roll collar, left end", "Left spool flange", "Left spool rod", "Left knob"] },
-        { "name": "paper", "layers": ["Hanging paper", "Printed prompt", "Lines of output", "Soft shade across the paper and lines", "Bottom roll", "Roll opening"], "move": { "kind": "stretch", "tall": 0.045, "seconds": 4.7, "around": [1100,560] } },
+        { "name": "bracket", "layers": ["Wall bracket", "Collar on the bracket", "Bracket rivet", "Spool rod, right end", "Right spool flange", "Roll collar, right end", "Roll collar, left end", "Left spool flange", "Left spool rod", "Left knob"] },
+        { "name": "paper", "layers": ["Hanging paper", "Printed prompt", "First line", "Second line", "Third line", "Fourth line", "Fifth line", "Sixth line", "Soft shade across the paper and lines", "Bottom roll", "Roll opening"], "move": { "kind": "stretch", "tall": 0.045, "seconds": 4.7, "around": [1100,560] } },
         { "name": "top-roll", "layers": ["Top roll"] }
     ],
     "testing-flask": [
@@ -78,7 +78,7 @@
         { "name": "drawer-1", "layers": ["Server drawer 1"], "move": { "x": -24, "y": 9, "seconds": 4.1 } },
         { "name": "drawer-3", "layers": ["Server drawer 3"], "move": { "x": -24, "y": 9, "seconds": 5.4 } },
         { "name": "drawer-2", "layers": ["Server drawer 2"], "move": { "x": -24, "y": 9, "seconds": 3.4 } },
-        { "name": "fittings", "layers": ["Copper corner brackets", "Rivets"] }
+        { "name": "fittings", "layers": ["Back top bracket", "Far top right bracket", "Far bottom right bracket", "Top left bracket", "Top front corner bracket", "Bottom left bracket", "Bottom front corner bracket", "Rivet 1", "Rivet 4", "Rivet 3", "Rivet 2"] }
     ],
     "data-database": [
         { "name": "base", "layers": ["Base under the bottom disc"] },
@@ -86,12 +86,12 @@
         { "name": "third", "layers": ["Third disc"], "move": { "y": -21, "seconds": 4.1 } },
         { "name": "second", "layers": ["Second disc"], "move": { "y": 24, "seconds": 5.8 } },
         { "name": "top", "layers": ["Top disc", "Fluxer waves on the water", "Soft shade across the water and waves"], "move": { "y": -27, "seconds": 3.8 } },
-        { "name": "stars", "layers": ["Stars in the water", "Tiny sparks in the water"], "move": { "kind": "pulse", "seconds": 2.5 } }
+        { "name": "stars", "layers": ["Star 1", "Star 11", "Star 10", "Star 9", "Star 8", "Star 7", "Star 6", "Star 5", "Star 4", "Star 3", "Star 2", "Spark 1", "Spark 20", "Spark 19", "Spark 18", "Spark 17", "Spark 16", "Spark 15", "Spark 14", "Spark 13", "Spark 12", "Spark 11", "Spark 10", "Spark 9", "Spark 8", "Spark 7", "Spark 6", "Spark 5", "Spark 4", "Spark 3", "Spark 2"], "move": { "kind": "pulse", "seconds": 2.5 } }
     ],
     "cooldown-hourglass": [
-        { "name": "glass", "layers": ["Enamel bottom stand", "Gold piping on the stand", "Turned pillars", "Glass bulbs", "Dark inside of the glass", "Star sand above", "Star sand below", "Glass bulb bottom", "Stars in the sand"] },
-        { "name": "falling", "layers": ["Falling stars"], "move": { "kind": "fall", "y": 61, "seconds": 1.9 } },
-        { "name": "top", "layers": ["Sand grains", "Glass highlights", "Enamel top cap", "Gold piping on the cap"] }
+        { "name": "glass", "layers": ["Enamel bottom stand", "Gold piping on the stand", "Left pillar", "Right pillar", "Glass bulbs", "Dark inside of the glass", "Star sand above", "Falling sand stream", "Star sand below", "Glass bulb bottom", "Sand star 1", "Sand star 7", "Sand star 6", "Sand star 5", "Sand star 4", "Sand star 3", "Sand star 2"] },
+        { "name": "falling", "layers": ["Falling star 1", "Falling star 6", "Falling star 5", "Falling star 4", "Falling star 3", "Falling star 2"], "move": { "kind": "fall", "y": 61, "seconds": 1.9 } },
+        { "name": "top", "layers": ["Grain 1", "Grain 15", "Grain 14", "Grain 13", "Grain 12", "Grain 11", "Grain 10", "Grain 9", "Grain 8", "Grain 7", "Grain 6", "Grain 5", "Grain 4", "Grain 3", "Grain 2", "Glass highlights", "Enamel top cap", "Gold piping on the cap"] }
     ],
     "cache-disc": [
         { "name": "bottom", "layers": ["Bottom disc"], "move": { "y": 15, "seconds": 4.6 } },
@@ -99,14 +99,14 @@
         { "name": "bolt", "layers": ["Cut through the discs", "Lightning bolt"], "move": { "y": -12, "seconds": 2.6 } }
     ],
     "shutdown-switch": [
-        { "name": "panel", "layers": ["Panel side and back", "Panel front", "Power symbol plate", "Plate rivets", "Terminal blocks", "Right contact fork", "Left hinge post"] },
+        { "name": "panel", "layers": ["Panel side and back", "Panel front", "Power symbol plate", "Plate rivet 1", "Plate rivet 2", "Left terminal block", "Right terminal block", "Right contact fork", "Left hinge post"] },
         { "name": "lever", "layers": ["Lever arm", "Lever hinge", "Handle ferrule", "Lever handle"], "move": { "turn": 6.3, "seconds": 3.3, "around": [812,1140] } },
-        { "name": "screws", "layers": ["Corner screws", "Terminal screws"] }
+        { "name": "screws", "layers": ["Top left screw", "Bottom right screw", "Bottom left screw", "Top right screw", "Left terminal screw", "Right terminal screw"] }
     ],
     "errors-beacon": [
-        { "name": "dome", "layers": ["Glass dome", "Tiny stars in the dome"] },
+        { "name": "dome", "layers": ["Glass dome", "Lamp plate inside the dome", "Lamp socket under the mark", "Tiny stars in the dome"] },
         { "name": "mark", "layers": ["Glowing exclamation mark"], "move": { "y": -24, "seconds": 2.7 } },
-        { "name": "rays", "layers": ["Warning rays"], "move": { "kind": "pulse", "seconds": 1.8 } },
+        { "name": "rays", "layers": ["Upper left ray", "Lower left ray", "Upper right ray", "Lower right ray"], "move": { "kind": "pulse", "seconds": 1.8 } },
         { "name": "base", "layers": ["Enamel lamp base", "Gold piping on the base", "Fluxer symbol in mint on the front of the base"] }
     ],
     "events-bell": [
@@ -116,14 +116,43 @@
         { "name": "bolt", "layers": ["Lightning bolt"], "move": { "y": -24, "turn": 10, "seconds": 3.1, "around": [1487,868] } }
     ],
     "messages-plane": [
-        { "name": "trail", "layers": ["Wave trail", "Spray dots"], "move": { "y": 30, "turn": 3.8, "seconds": 4.2, "around": [900,1100] } },
+        { "name": "trail", "layers": ["Wave trail", "Large spray dot", "Small dot under the wave", "Medium dot under the wave", "Small dot beside the wave"], "move": { "y": 30, "turn": 3.8, "seconds": 4.2, "around": [900,1100] } },
         { "name": "keel", "layers": ["Folded keel", "Left underwing"] },
         { "name": "right-wing", "layers": ["Right wing"], "move": { "turn": -1.6, "seconds": 3, "around": [1975,375] } },
         { "name": "left-wing", "layers": ["Left wing"], "move": { "turn": 1.6, "seconds": 3, "around": [1975,375] } },
         { "name": "clip", "layers": ["Copper center clip"] }
     ],
     "announce-megaphone": [
-        { "name": "waves", "layers": ["Sound waves"], "move": { "kind": "pulse", "seconds": 1.5 } },
-        { "name": "horn", "layers": ["Rear tube", "Cone", "Fluxer waves stamped on the cone", "Soft form shade across the lower cone and the waves", "Bell inside", "Inner tube", "Copper bell rim", "Seam rivets", "Copper tube band", "Pistol grip", "Grip screws"] }
+        { "name": "waves", "layers": ["Outer sound wave", "Inner sound wave"], "move": { "kind": "pulse", "seconds": 1.5 } },
+        { "name": "horn", "layers": ["Rear tube", "Cone", "Fluxer waves stamped on the cone", "Riveted plate on the seam", "Soft form shade across the lower cone and the waves", "Bell inside", "Inner tube", "Copper bell rim", "Rivet 1", "Rivet 3", "Rivet 2", "Copper tube band", "Trigger", "Pistol grip", "Screw 1", "Screw 2"] }
+    ],
+    "support-ticket": [
+        { "name": "ticket-behind", "layers": ["Edge of the ticket behind", "Ticket behind", "Gold piping of the ticket behind"] },
+        { "name": "front-ticket", "layers": ["Edge of the front ticket", "Front ticket", "Gold piping of the front ticket", "Night window", "Mint Fluxer waves", "Gold frame of the window", "Mint bar 1", "Mint bar 2", "Mint bar 3"] },
+        { "name": "stub", "layers": ["Edge of the stub", "Stub of the front ticket", "Gold piping of the stub", "Gold star on the stub"], "move": { "turn": 2.5, "seconds": 4.3, "around": [1430,1370] } }
+    ],
+    "cli-terminal": [
+        { "name": "foot", "layers": ["Monitor foot, edge", "Monitor foot"] },
+        { "name": "monitor", "layers": ["Top of the case", "Side of the case", "Front of the case", "Screen recess", "Dark screen", "Gold frame of the screen"] },
+        { "name": "prompt", "layers": ["Prompt"] },
+        { "name": "cursor", "layers": ["Gold cursor"], "move": { "kind": "pulse", "seconds": 1.3 } },
+        { "name": "output", "layers": ["Output bar 1", "Output bar 2"], "move": { "kind": "pulse", "seconds": 4.1 } },
+        { "name": "controls", "layers": ["Dial skirt gold", "Dial", "Status lamp"] },
+        { "name": "keyboard", "layers": ["Keyboard edge", "Keyboard", "Keys", "Gold key"] }
+    ],
+    "theme-palette": [
+        { "name": "palette", "layers": ["Edge of the palette", "Palette", "Gold piping of the palette", "Gold ring of the thumb hole"] },
+        { "name": "paints", "layers": ["Teal paint", "Blue paint", "Violet paint", "Gold paint", "Pink paint"] },
+        { "name": "brush", "layers": ["Brush handle", "Gold ferrule", "Brush hair"], "move": { "turn": 4, "seconds": 4.6, "around": [870,1447] } }
+    ],
+    "community-campfire": [
+        { "name": "ground", "layers": ["Ground in the firelight", "Stone, back 1", "Stone, back 2", "Stone, back 3", "Stone, back 4"] },
+        { "name": "flame-outer", "layers": ["Outer flame"], "move": { "kind": "stretch", "tall": -0.05, "seconds": 2.9, "around": [1029,1580] } },
+        { "name": "flame-middle", "layers": ["Middle flame"], "move": { "kind": "stretch", "tall": 0.07, "seconds": 2.3, "around": [1029,1580] } },
+        { "name": "flame-inner", "layers": ["Inner flame"], "move": { "kind": "stretch", "tall": -0.16, "seconds": 1.7, "around": [1029,1580] } },
+        { "name": "logs", "layers": ["Log on the right", "End of log on the right", "Log on the left", "End of log on the left"] },
+        { "name": "stones-front", "layers": ["Stone, front 1", "Stone, front 2", "Stone, front 3", "Stone, front 4", "Stone, front 5"] },
+        { "name": "marshmallows", "layers": ["Marshmallow stick", "Marshmallow 1", "Marshmallow 2"], "move": { "turn": 2.5, "seconds": 4.8, "around": [1835,590] } },
+        { "name": "sparks", "layers": ["Embers"], "move": { "y": -26, "seconds": 3.7 } }
     ]
 }

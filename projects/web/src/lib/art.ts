@@ -144,6 +144,24 @@ export type IconName =
     | "emoji-jack"
     | "config-sliders"
     | "errors-beacon"
+    | "support-ticket"
+    | "cli-terminal"
+    | "voice-microphone"
+    | "search-magnifier"
+    | "health-gauge"
+    | "shard-crystals"
+    | "theme-palette"
+    | "rate-limit-signal"
+    | "quick-start-rocket"
+    | "getting-started-compass"
+    | "docs-map"
+    | "status-lighthouse"
+    | "oauth-keycard"
+    | "monitoring-telescope"
+    | "automation-gears"
+    | "conductor-whistle"
+    | "inventory-backpack"
+    | "community-campfire"
 
 /** The WebP file, for a browser without AVIF. Only the objects of the homepage's sky have one at 320 */
 export const iconSrc = (name: IconName, width: 160 | 320 | 640) => `/art/icons/${name}-${width}.webp`
@@ -213,10 +231,10 @@ export const lightest = async (webpFile: string): Promise<string> => ((await sup
 export const docsIcons: Readonly<Record<string, IconName>> = {
     index: "star-drop",
     "create-a-bot": "neonflux-bot",
-    "quick-start": "first-reply-radio",
+    "quick-start": "quick-start-rocket",
     "small-bot": "neonflux-bot",
-    examples: "toolbox",
-    cli: "toolbox",
+    examples: "inventory-backpack",
+    cli: "cli-terminal",
     messages: "messages-plane",
     "announcement-channels": "announce-megaphone",
     commands: "commands-key",
@@ -230,20 +248,20 @@ export const docsIcons: Readonly<Record<string, IconName>> = {
     configuration: "config-sliders",
     logging: "logs-scroll",
     reliability: "retry-loop",
-    "starter-lifetime": "shutdown-switch",
+    "starter-lifetime": "conductor-whistle",
     deploying: "deploy-balloon",
-    sharding: "production-server",
-    "application-supervision": "shutdown-switch",
+    sharding: "shard-crystals",
+    "application-supervision": "automation-gears",
     testing: "testing-flask",
     "effect-first-bot": "effect-plug",
     "effect-workflows": "effect-plug",
     "effect-application-testing": "testing-flask",
-    "where-do-i": "results-signpost",
+    "where-do-i": "docs-map",
     troubleshooting: "errors-beacon",
-    codes: "errors-beacon",
+    codes: "search-magnifier",
     faq: "support-lifebuoy",
     glossary: "api-book",
-    "support-and-compatibility": "support-lifebuoy",
+    "support-and-compatibility": "status-lighthouse",
     api: "api-book",
 }
 
@@ -258,5 +276,5 @@ export const featureIcons = {
     production: "production-server",
     data: "data-database",
     raw: "api-book",
-    cli: "toolbox",
+    cli: "cli-terminal",
 } as const satisfies Record<string, IconName>
