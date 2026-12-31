@@ -33,12 +33,12 @@ export const playgroundPresets: readonly PlaygroundPreset[] = [
         filename: "bot.ts",
         quickMessages: ["!ping", "!ban <@42> 7 spam", "!ban oops", "!help"],
         quickPrompts: [
-            { message: "!ping", hint: "Reply with a live Fluxer embed" },
+            { message: "!ping", hint: "Get an answer in the channel" },
             { message: "!ban <@42> 7 spam", hint: "Parse typed user mention, days and reason" },
             { message: "!ban oops", hint: "See typed argument validation catch bad input" },
             { message: "!help", hint: "List every registered command automatically" },
         ],
-        code: `import { builders, colors, commands, defineBot } from "@neontechspace/fluxerly"
+        code: `import { commands, defineBot } from "@neontechspace/fluxerly"
 
 export default defineBot({
     commands: {
@@ -46,21 +46,8 @@ export default defineBot({
         parse: commands.parseQuoted,
         commands: {
             ping: {
-                description: "Reply with a live Fluxer embed",
-                execute: ({ reply }) =>
-                    reply({
-                        content: "Pong!",
-                        embeds: [
-                            builders
-                                .embed()
-                                .title("Fluxerly.js Sandbox")
-                                .description("Running the real SDK on an in-memory Fluxer gateway")
-                                .color(colors.parse("#46e3ef"))
-                                .field("Transport", "createTestBot", { inline: true })
-                                .field("Network", "Zero external I/O", { inline: true })
-                                .build(),
-                        ],
-                    }),
+                description: "Answer with Pong!",
+                execute: ({ reply }) => reply("Pong!"),
             },
             greet: {
                 description: "Greet a quoted name",

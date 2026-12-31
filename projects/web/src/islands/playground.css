@@ -3225,6 +3225,26 @@ button.pg-stop:hover .pg-stop-text {
     }
 }
 
+/* Each half of a phone that would show one view at a time otherwise is one view, so there is nothing to switch */
+@media (min-width: 620px) and (max-width: 739px) and (min-height: 560px) and (horizontal-viewport-segments: 2) {
+    .pg:has(.pg-workbench:not([data-layout="single"])) {
+        padding-bottom: 0;
+    }
+
+    .pg-workbench:not([data-layout="single"]) .pg-mobile-switcher {
+        display: none;
+    }
+
+    .pg .pg-split:not([data-layout="single"])[data-mobile-pane] > :is(.pg-editor-pane, .pg-right-pane) {
+        display: flex;
+    }
+
+    /* The bar between them has no place of its own on this width */
+    .pg .pg-split:not([data-layout="single"])[data-mobile-pane] > .pg-right-pane {
+        grid-column: 3;
+    }
+}
+
 /* A fold across a phone that stands like a laptop: the code upright in the upper half, and the channel with its commands and its line
    to type into flat in the lower one. The last 48 px of the screen are the row under both */
 @media (min-width: 620px) and (min-height: 600px) and (vertical-viewport-segments: 2) {

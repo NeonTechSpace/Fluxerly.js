@@ -53,6 +53,7 @@ import {
     maxWideSplitPct,
     minSplitPct,
     minTriPanePct,
+    halvesQuery,
     narrowViewportQuery,
     parseStoredPanePref,
     parseStoredSplitPct,
@@ -835,6 +836,7 @@ export default function Playground({
 
     useEffect(() => {
         const narrowMedia = window.matchMedia(narrowViewportQuery)
+        const halvesMedia = window.matchMedia(halvesQuery)
         const wideMedia = window.matchMedia(wideTriPaneQuery)
         const tallMedia = window.matchMedia(tallQuery)
         try {
@@ -864,7 +866,7 @@ export default function Playground({
         const syncViewport = (isInitial: boolean) => {
             dragCleanupRef.current?.()
             dragCleanupRef.current = null
-            const nextNarrow = narrowMedia.matches
+            const nextNarrow = narrowMedia.matches && !halvesMedia.matches
             const nextWide = wideMedia.matches
             const nextEffective = resolveEffectivePanes(panePrefRef.current, nextNarrow, nextWide)
             const nextSingle = nextEffective === 1
@@ -922,6 +924,7 @@ export default function Playground({
         syncViewport(true)
         setLayoutReady(true)
         narrowMedia.addEventListener("change", onViewportChange)
+        halvesMedia.addEventListener("change", onViewportChange)
         wideMedia.addEventListener("change", onViewportChange)
         tallMedia.addEventListener("change", onViewportChange)
         syncQuickOverflow()
@@ -931,6 +934,7 @@ export default function Playground({
         return () => {
             quickObserver?.disconnect()
             narrowMedia.removeEventListener("change", onViewportChange)
+            halvesMedia.removeEventListener("change", onViewportChange)
             wideMedia.removeEventListener("change", onViewportChange)
             tallMedia.removeEventListener("change", onViewportChange)
         }

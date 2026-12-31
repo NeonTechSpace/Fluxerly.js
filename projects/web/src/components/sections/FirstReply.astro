@@ -61,4 +61,25 @@ import { guide, links } from "../../lib/links"
             grid-column: 1 / -1;
         }
     }
+
+    /* On a phone the conversation comes first, and the ways to go on after it */
+    @media (max-width: 619px) {
+        .intro {
+            display: contents;
+        }
+
+        .section-title,
+        .actions {
+            grid-column: 1 / -1;
+        }
+
+        .actions {
+            order: 1;
+            margin-top: 28px;
+        }
+
+        .scene {
+            margin-top: 28px;
+        }
+    }
 </style>

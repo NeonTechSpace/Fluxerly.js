@@ -8,18 +8,21 @@ import { guide } from "../../lib/links"
 const columns = [
     {
         title: "Your First Bot",
+        short: "First Bot",
         text: "One options object in a plain JavaScript file, which Node.js runs without a build step",
         filename: "bot.js",
         code: firstBot,
     },
     {
         title: "A Real Application",
+        short: "Application",
         text: "Own the connection and shutdown when full lifecycle control is needed",
         filename: "app.js",
         code: clientApp,
     },
     {
         title: "Effect, When You Want It",
+        short: "Effect",
         text: `Build a reusable Effect program with typed failures and scoped cleanup. The <a class="prose-link" href="${guide("effect-first-bot", "run-the-complete-bot")}">First Effect Bot</a> guide shows a complete runnable file`,
         filename: "app.ts",
         code: effectLayer,
@@ -62,6 +65,11 @@ const partsOf = (code: string, step: number) => {
                 {parts.map((part) => <label class="follow-part"><input type="radio" name="follow-part" value={part.id} />{part.label}</label>)}
             </fieldset>
         </div>
+        <!-- On a phone one step stands here at a time. The styles do it as well -->
+        <fieldset class="follow steps">
+            <legend class="sr-only">Show One Step</legend>
+            {columns.map((column, index) => <label class="follow-part"><input type="radio" name="grows-step" value={index} checked={index === 0} />{column.short}</label>)}
+        </fieldset>
         <!-- What grows lifts off: the balloon watches over the steps -->
         <Companion toy class="keepsake" name="deploy-balloon" alt="A hot-air balloon lifting a small parcel upward" size={200} />
         <div class="columns" data-rise>
@@ -297,9 +305,13 @@ const partsOf = (code: string, step: number) => {
         }
     }
 
+    .steps {
+        display: none;
+    }
+
     @media (max-width: 899px) {
         /* The steps are screens apart here, so there is nothing to compare at a glance */
-        .follow {
+        .follow:not(.steps) {
             display: none;
         }
 
@@ -319,6 +331,19 @@ const partsOf = (code: string, step: number) => {
         .column {
             grid-template-rows: auto;
             grid-row: auto;
+        }
+    }
+
+    @media (max-width: 619px) {
+        .steps {
+            display: flex;
+            grid-column: 1 / -1;
+        }
+
+        .steps:has([value="0"]:checked) ~ .columns > :not(:nth-child(1)),
+        .steps:has([value="1"]:checked) ~ .columns > :not(:nth-child(2)),
+        .steps:has([value="2"]:checked) ~ .columns > :not(:nth-child(3)) {
+            display: none;
         }
     }
 

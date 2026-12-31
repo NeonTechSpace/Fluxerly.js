@@ -7,6 +7,8 @@ export const tallQuery =
 // A phone, or a window with no room for two views: One view at a time. A foldable's inner screen has the room, from 740 px side by side
 export const narrowViewportQuery =
     "(max-width: 619px), (max-width: 1080px) and (max-height: 559px), (max-width: 739px) and (max-height: 779px), (max-width: 739px) and (min-aspect-ratio: 9001/10000)"
+// A folded phone that would be too narrow for two views still has a half for each. playground.css repeats this one
+export const halvesQuery = "(min-width: 620px) and (max-width: 739px) and (min-height: 560px) and (horizontal-viewport-segments: 2)"
 // Room for the inspector beside the channel, side by side with the code or below it. playground.css repeats these three
 export const wideTriPaneQuery =
     "(min-width: 1600px) and (min-aspect-ratio: 7991/10000), (min-width: 1000px) and (min-height: 1200px) and (max-aspect-ratio: 799/1000)"
