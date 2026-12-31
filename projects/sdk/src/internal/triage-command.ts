@@ -29,9 +29,19 @@ import { arch, homedir, platform as osPlatform, release as osRelease, tmpdir } f
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
-import { isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
+import { directoryFlag, isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
+import { isSensitiveLogFile, readCliFile } from "./cli-files.js"
 import { endWithSignal, onStopSignals, slowStopNoticeMs, stopGraceMs, type StopSignal } from "./cli-exit.js"
-import { createCliErrorWriter, createCliTheme, stripAnsi, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import {
+    cliJson,
+    createCliErrorWriter,
+    createCliTheme,
+    stripAnsi,
+    wrapCliText,
+    type CliStreamLike,
+    type CliTheme,
+    type ReportState,
+} from "./cli-theme.js"
 import {
     errorCodes,
     logCodes,
@@ -126,6 +136,8 @@ export interface TriageOptions {
     readonly agent?: TriageAgentOption | undefined
     readonly model?: string | undefined
     readonly dir?: string | undefined
+    readonly logOnly?: boolean
+    readonly preflight?: string
     readonly log?: string | undefined
     readonly run?: string | undefined
     readonly timeoutMs?: number | undefined
@@ -200,6 +212,7 @@ interface TriageTraceContext {
 }
 
 export interface TriageJsonEnvelope {
+    readonly evidence: ReturnType<typeof triageEvidence>
     readonly schemaVersion: 1
     readonly generatedAt: string
     readonly facts: {
@@ -362,6 +375,8 @@ interface MutableTriageParseState {
     agent?: TriageAgentOption | undefined
     model?: string | undefined
     dir?: string | undefined
+    logOnly?: boolean
+    preflight?: string
     log?: string | undefined
     run?: string | undefined
     timeoutMs?: number | undefined
@@ -395,6 +410,12 @@ const valueOptionHandlers: Readonly<Record<string, OptionValueHandler>> = {
         if (state.dir !== undefined) return "The --dir option was passed more than once"
         if (!value || value.trim() === "" || value.startsWith("-")) return "The --dir option requires a folder path"
         state.dir = value
+        return undefined
+    },
+    "--preflight": (value, state) => {
+        if (state.preflight !== undefined || !value?.trim() || value.startsWith("-"))
+            return "Pass --preflight once with a report path"
+        state.preflight = value
         return undefined
     },
     "--log": (value, state) => {
@@ -461,6 +482,12 @@ function applyTriageOption(
     state: MutableTriageParseState,
 ): { readonly ok: true; readonly nextIndex: number } | { readonly ok: false; readonly message: string } {
     const { flag, inlineValue } = splitOption(args[index]!)
+    if (flag === "--log-only") {
+        if (inlineValue !== undefined || state.logOnly)
+            return { ok: false, message: "Pass --log-only once without a value" }
+        state.logOnly = true
+        return { ok: true, nextIndex: index }
+    }
     if (flag === "--print" || flag === "--json") {
         const message = applyBooleanOption(flag, inlineValue, state)
         return message === undefined ? { ok: true, nextIndex: index } : { ok: false, message }
@@ -520,6 +547,13 @@ export function parseTriageArguments(
         }
     }
 
+    if (state.logOnly && !state.log) return { ok: false, message: "Use --log <file|-> with --log-only" }
+    if (state.preflight && state.log) return { ok: false, message: "Choose a saved permission check or a log" }
+    if (
+        (state.logOnly || state.preflight) &&
+        (state.run || state.agent || state.model || state.out || problemParts.length)
+    )
+        return { ok: false, message: "Local reports accept only a source, --dir and --json or --print" }
     const combinationError = validateTriageOptionCombinations(state)
     if (combinationError !== undefined) return { ok: false, message: combinationError }
 
@@ -532,6 +566,8 @@ export function parseTriageArguments(
             model: state.model,
             dir: state.dir,
             log: state.log,
+            ...(state.logOnly && { logOnly: true }),
+            ...(state.preflight && { preflight: state.preflight }),
             run: state.run,
             timeoutMs: state.timeoutMs,
             debug: state.debug,
@@ -584,20 +620,9 @@ function readBundledPlaybook(packageRoot: string): string {
     return [
         "# Fluxerly triage playbook",
         "",
-        "Investigate the reported Fluxerly problem using triage-context.md and the installed SDK source.",
+        "Use the accompanying triage context and the installed SDK source to investigate the reported problem",
         "Separate bot configuration, Fluxer behavior and SDK bugs, prefer createTestBot reproductions, redact all secrets and ask before modifying files or posting issues",
     ].join("\n")
-}
-
-const sensitiveLogFilePattern =
-    /^(?:\.env(?:\..+)?|.*\.env|\.npmrc|[._]netrc|auth\.json|service[-_]account.*\.json|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..+)?|secrets?(?:\..+)?)$/i
-const sensitivePathSegments = new Set([".ssh", ".aws", ".gnupg"])
-
-function isSensitiveLogFile(filePath: string): boolean {
-    const name = basename(filePath)
-    if (sensitiveLogFilePattern.test(name)) return true
-    const segments = filePath.split(/[/\\]+/)
-    return segments.some((segment) => sensitivePathSegments.has(segment.toLowerCase()))
 }
 
 const explicitSecretEnvKeys = new Set(["FLUXER_BOT_TOKEN", "FLUXER_TOKEN", "BOT_TOKEN"])
@@ -663,11 +688,17 @@ function dropLeadingPartialLine(raw: string): string {
     return firstNewline === -1 ? "[omitted oversized line]" : raw.slice(firstNewline + 1)
 }
 
+function firstCompleteLine(tail: Buffer, total: number) {
+    const firstBreak = tail.indexOf(10)
+    return firstBreak < 0 ? total : total - tail.length + firstBreak + 1
+}
+
 function readBoundedFileTail(
     realPath: string,
     displayPath: string,
+    limit: number,
 ):
-    | { readonly ok: true; readonly raw: string; readonly byteTruncated: boolean }
+    | { readonly ok: true; readonly raw: string; readonly startByte: number; readonly byteTruncated: boolean }
     | { readonly ok: false; readonly message: string } {
     let fd: number | undefined
     try {
@@ -679,8 +710,8 @@ function readBoundedFileTail(
                 message: `Refusing to read "${displayPath}" with --log because it is not a regular file`,
             }
         const fileSize = fdStats.size
-        const byteTruncated = fileSize > maxLogReadBytes
-        const startOffset = byteTruncated ? fileSize - maxLogReadBytes : 0
+        const byteTruncated = fileSize > limit
+        const startOffset = byteTruncated ? fileSize - limit : 0
         const toRead = fileSize - startOffset
         const buffer = Buffer.allocUnsafe(toRead)
         let totalRead = 0
@@ -693,6 +724,7 @@ function readBoundedFileTail(
         return {
             ok: true,
             raw: byteTruncated ? dropLeadingPartialLine(decoded) : decoded,
+            startByte: byteTruncated ? firstCompleteLine(buffer.subarray(0, totalRead), fileSize) : 0,
             byteTruncated,
         }
     } catch (error) {
@@ -714,8 +746,15 @@ function readRedactedLogTail(
     filePath: string,
     home: string,
     secrets: readonly string[] = [],
+    limit = maxLogReadBytes,
 ):
-    | { readonly ok: true; readonly excerpt: string; readonly redactedFull: string; readonly truncated: boolean }
+    | {
+          readonly ok: true
+          readonly startByte: number
+          readonly excerpt: string
+          readonly redactedFull: string
+          readonly truncated: boolean
+      }
     | { readonly ok: false; readonly message: string } {
     if (isSensitiveLogFile(filePath))
         return {
@@ -750,11 +789,12 @@ function readRedactedLogTail(
             ok: false,
             message: `Refusing to read "${basename(filePath)}" with --log because it resolves to a credential or secret file`,
         }
-    const loaded = readBoundedFileTail(realPath, filePath)
+    const loaded = readBoundedFileTail(realPath, filePath, limit)
     if (!loaded.ok) return loaded
     const tailed = redactAndTail(loaded.raw, maxLogExcerptChars, home, secrets)
     return {
         ok: true,
+        startByte: loaded.startByte,
         excerpt: tailed.text.trimEnd(),
         redactedFull: tailed.redactedFull,
         truncated: loaded.byteTruncated || tailed.truncated,
@@ -765,35 +805,44 @@ function readRedactedStreamTail(
     stream: NodeJS.ReadableStream,
     home: string,
     secrets: readonly string[] = [],
+    limit = maxLogReadBytes,
 ): Promise<
-    | { readonly ok: true; readonly excerpt: string; readonly redactedFull: string; readonly truncated: boolean }
+    | {
+          readonly ok: true
+          readonly startByte: number
+          readonly excerpt: string
+          readonly redactedFull: string
+          readonly truncated: boolean
+      }
     | { readonly ok: false; readonly message: string }
 > {
     const streamState = stream as { readonly readableEnded?: boolean; readonly destroyed?: boolean }
     if (streamState.readableEnded === true || streamState.destroyed === true) {
-        return Promise.resolve({ ok: true, excerpt: "", redactedFull: "", truncated: false })
+        return Promise.resolve({ ok: true, startByte: 0, excerpt: "", redactedFull: "", truncated: false })
     }
     return new Promise((resolveStream) => {
         const chunks: Buffer[] = []
+        let totalBytes = 0
         let bufferedBytes = 0
         let byteTruncated = false
         let settled = false
 
         const onData = (rawChunk: Buffer | string) => {
             const chunk = typeof rawChunk === "string" ? Buffer.from(rawChunk, "utf8") : rawChunk
+            totalBytes += chunk.length
             if (chunk.length === 0) return
-            if (chunk.length >= maxLogReadBytes) {
-                if (bufferedBytes > 0 || chunk.length > maxLogReadBytes) byteTruncated = true
+            if (chunk.length >= limit) {
+                if (bufferedBytes > 0 || chunk.length > limit) byteTruncated = true
                 chunks.length = 0
-                chunks.push(chunk.subarray(chunk.length - maxLogReadBytes))
-                bufferedBytes = maxLogReadBytes
+                chunks.push(chunk.subarray(chunk.length - limit))
+                bufferedBytes = limit
                 return
             }
             chunks.push(chunk)
             bufferedBytes += chunk.length
-            while (bufferedBytes > maxLogReadBytes) {
+            while (bufferedBytes > limit) {
                 byteTruncated = true
-                const excess = bufferedBytes - maxLogReadBytes
+                const excess = bufferedBytes - limit
                 const head = chunks[0]!
                 if (head.length <= excess) {
                     chunks.shift()
@@ -816,11 +865,13 @@ function readRedactedStreamTail(
             if (settled) return
             settled = true
             cleanup()
-            const decoded = Buffer.concat(chunks, bufferedBytes).toString("utf8")
+            const retained = Buffer.concat(chunks, bufferedBytes)
+            const decoded = retained.toString("utf8")
             const raw = byteTruncated ? dropLeadingPartialLine(decoded) : decoded
             const tailed = redactAndTail(raw, maxLogExcerptChars, home, secrets)
             resolveStream({
                 ok: true,
+                startByte: byteTruncated ? firstCompleteLine(retained, totalBytes) : 0,
                 excerpt: tailed.text.trimEnd(),
                 redactedFull: tailed.redactedFull,
                 truncated: byteTruncated || tailed.truncated,
@@ -1073,6 +1124,13 @@ function scanTextLineForCodes(line: string, counts: Map<string, DetectedCodeAccu
         } catch {
             // allow-silent: Non-JSON lines fall through to bracket and property scanning
         }
+    }
+    const simulator = /^(?:\[expected\] )?\[(?:failure|expected|trace|debug|info|warn|error|fatal)\]\s+([\w.]+):/.exec(
+        trimmed,
+    )
+    if (simulator) recordCatalogCode(counts, simulator[1]!, "log")
+    for (const match of line.matchAll(/\(([a-z][\w]*(?:\.[a-z][\w]*)+)\)/g)) {
+        recordCatalogCode(counts, match[1]!, "error")
     }
     bracketCodePattern.lastIndex = 0
     for (let match = bracketCodePattern.exec(line); match !== null; match = bracketCodePattern.exec(line)) {
@@ -1538,7 +1596,7 @@ function defaultRunTraceCommand(
 }
 
 function formatDependencyLine(label: string, installed: string | undefined, declared: string | null): string {
-    const installedText = installed ?? "not installed in node_modules"
+    const installedText = installed === undefined ? "not installed in node_modules" : maskText(installed)
     return declared ? `- ${label}: ${installedText} (declared ${declared})` : `- ${label}: ${installedText}`
 }
 
@@ -1589,6 +1647,67 @@ interface TriageContextRenderInput {
     readonly detectedCodes: readonly DetectedSdkCode[]
 }
 
+function triageEvidence(input: TriageContextRenderInput) {
+    const { trace, logExcerpt, detectedCodes, facts } = input
+    const symptom = input.problem ? redactInlineText(input.problem, input.homedir, input.secrets) : null
+    const failed = facts.doctor.checks.filter((check) => check.status === "fail")
+    const result = trace?.result
+    const output = [trace?.redactedOutput, logExcerpt?.excerpt].filter(Boolean).join("\n")
+    const intentional = output.split(/\r?\n/).some((line) => line.startsWith("[expected] "))
+    const failureLine = output
+        .split(/\r?\n/)
+        .find((line) => /^\s*(?:\[(?:failure|error|fatal)\]|(?:\w*Error|Audit failed):)/i.test(line))
+    const failure =
+        failureLine?.trim().slice(0, 320) ??
+        (result?.errorMessage
+            ? redactInlineText(result.errorMessage, input.homedir, input.secrets)
+            : result?.timedOut
+              ? "The command timed out"
+              : result?.signal
+                ? `The command stopped with ${result.signal}`
+                : result?.exitCode
+                  ? `The command exited with code ${result.exitCode}`
+                  : (failed[0]?.message ?? null))
+    const next = new Set<string>()
+    if (intentional && !failureLine)
+        next.add("The simulated rejection was deliberate. Check the delivered replies against the scenario")
+    else for (const item of detectedCodes) if (item.action) next.add(item.action)
+    for (const check of failed) next.add(check.fix ?? check.message)
+    if (!next.size)
+        next.add(
+            symptom || failure
+                ? "Reproduce the symptom with an offline test and compare the log with the installed SDK"
+                : "Collect the symptom and a redacted failure log",
+        )
+    return { symptom, failure, codes: detectedCodes.map((item) => item.code), next: [...next].slice(0, 3) }
+}
+
+function fullSymptom(input: TriageContextRenderInput): string[] {
+    if (!input.problem || (input.problem.length <= 320 && !input.problem.includes("\n"))) return []
+    return ["", "## Reported symptom", "", redactInlineText(input.problem, input.homedir, input.secrets)]
+}
+
+function evidenceMarkdown(input: TriageContextRenderInput): string[] {
+    const { symptom, failure, codes, next } = triageEvidence(input)
+    const short = (value: string) => value.replace(/\s+/g, " ").slice(0, 320)
+    return [
+        "## Evidence",
+        "",
+        `- Reported symptom: ${symptom ? short(symptom) : "Not provided"}`,
+        `- Failure: ${failure ? short(failure) : "None identified"}`,
+        `- Detected codes: ${codes.slice(0, 5).join(", ") || "None"}`,
+        "",
+        "### Next Checks",
+        "",
+        ...next.map((item) => `- ${item}`),
+        "",
+        failure
+            ? "The cause still needs confirmation. Repeat the failing step after the suggested check"
+            : "The failing step is unknown. Capture its output to identify it",
+        "",
+    ]
+}
+
 /** Render redacted machine, SDK and static doctor facts as Markdown for `triage-context.md` */
 function formatTriageContext(input: TriageContextRenderInput): string {
     const { facts, extraFacts } = input
@@ -1609,6 +1728,7 @@ function formatTriageContext(input: TriageContextRenderInput): string {
     const lines = [
         "# Fluxerly triage context",
         "",
+        ...evidenceMarkdown(input),
         intro,
         "",
         "## Environment",
@@ -1624,7 +1744,7 @@ function formatTriageContext(input: TriageContextRenderInput): string {
         `- Target Fluxer server commit (installed SDK): ${installedPin}`,
         ...(versionMismatch
             ? [
-                  `- Version mismatch warning: Triage CLI is ${facts.cliVersion} while installed @neontechspace/fluxerly is ${facts.installedSdkVersion}. Ground diagnosis and issue version fields in the installed SDK version`,
+                  `- Version mismatch warning: Triage CLI is ${facts.cliVersion} while installed @neontechspace/fluxerly is ${maskText(facts.installedSdkVersion!)}. Ground diagnosis and issue version fields in the installed SDK version`,
               ]
             : []),
         formatDependencyLine("Installed effect version", facts.installedEffectVersion, declared.effect),
@@ -1651,9 +1771,7 @@ function formatTriageContext(input: TriageContextRenderInput): string {
         if (check.fix) lines.push(`  Fix: ${check.fix}`)
     }
     lines.push(...formatDetectedCodesMarkdown(input.detectedCodes))
-    if (input.problem) {
-        lines.push("", "## Reported symptom", "", redactInlineText(input.problem, input.homedir, input.secrets))
-    }
+    lines.push(...fullSymptom(input))
     if (input.logExcerpt) {
         const displaySource = input.logExcerpt.path === "stdin" ? "stdin" : redact(input.logExcerpt.path)
         const heading = input.logExcerpt.truncated
@@ -1711,6 +1829,7 @@ function buildTriageJsonEnvelope(input: TriageContextRenderInput): TriageJsonEnv
         facts.cliVersion !== facts.installedSdkVersion
     return {
         schemaVersion: 1,
+        evidence: triageEvidence(input),
         generatedAt: input.generatedAt,
         facts: {
             operatingSystem: {
@@ -1942,7 +2061,7 @@ async function pickTriageAgent(
 ): Promise<TriageAgentSpec | "other" | undefined> {
     const streamState = input as { readonly readableEnded?: boolean; readonly destroyed?: boolean }
     if (streamState.readableEnded === true || streamState.destroyed === true) return undefined
-    const rl = createInterface({ input, output })
+    const rl = createInterface({ input, output, terminal: false })
     const closeAbort = new AbortController()
     rl.once("close", () => closeAbort.abort())
     try {
@@ -1964,7 +2083,7 @@ async function pickTriageAgent(
             )
             const picked = matchTriagePickerAnswer(sortedAgents, answer)
             if (picked !== undefined) return picked
-            output.write(`${theme.gold(`Enter a number from 1 to ${otherIndex}, an agent name or other`)}\n`)
+            output.write(`${theme.bold(`Enter a number from 1 to ${otherIndex}, an agent name or other`)}\n`)
         }
     } catch (error) {
         if (error instanceof Error && (error.name === "AbortError" || error.message.includes("readline was closed")))
@@ -2148,6 +2267,7 @@ function resolveAgentStateDir(
 }
 
 function formatAgnosticHandoff(options: {
+    readonly dirFlag: string
     readonly theme: CliTheme
     readonly useAgnosticHandoff: boolean
     readonly copied: boolean
@@ -2155,13 +2275,14 @@ function formatAgnosticHandoff(options: {
     readonly launchPrompt: string
 }): string {
     const { theme, useAgnosticHandoff, copied, sessionFilePaths, launchPrompt } = options
+    const retry = `\`fluxerly triage${options.dirFlag} --print\``
     const intro = useAgnosticHandoff
         ? "Use any coding agent with this redacted triage session"
         : "No supported coding agent CLI (agy, claude, codex, opencode or t3) was found on PATH"
     if (theme.capabilities.color === "none") {
         const promptHeading = copied
-            ? "Prompt copied to the clipboard. Paste it into any coding agent, or run `fluxerly triage --print`:"
-            : "Paste this prompt into any coding agent, or run `fluxerly triage --print`:"
+            ? `Prompt copied to the clipboard. Paste it into any coding agent, or run ${retry}:`
+            : `Paste this prompt into any coding agent, or run ${retry}:`
         return [
             intro,
             "",
@@ -2177,13 +2298,13 @@ function formatAgnosticHandoff(options: {
         ? `${theme.cyan(theme.symbols.pointer)} ${theme.bold(intro)}`
         : `${theme.gold(theme.symbols.warn)} ${theme.bold(intro)}`
     const styledPromptHeading = copied
-        ? `${theme.success(theme.symbols.pass)} ${theme.bold("Prompt copied to the clipboard.")} ${theme.muted("Paste it into any coding agent, or run `fluxerly triage --print`:")}`
-        : theme.bold("Paste this prompt into any coding agent, or run `fluxerly triage --print`:")
+        ? `${theme.success(theme.symbols.pass)} ${theme.bold("Prompt copied to the clipboard.")} ${theme.muted(`Paste it into any coding agent, or run ${retry}:`)}`
+        : theme.bold(`Paste this prompt into any coding agent, or run ${retry}:`)
     return [
         styledIntro,
         "",
         theme.muted("The triage playbook and project context were written to:"),
-        ...sessionFilePaths.map((file) => `  ${theme.cyanLight(file)}`),
+        ...sessionFilePaths.map((file) => `  ${file}`),
         "",
         styledPromptHeading,
         `  ${launchPrompt}`,
@@ -2222,7 +2343,7 @@ function formatExitRecovery(options: {
         `${theme.muted(`${agent.label} stores its state in`)} ${theme.cyanLight(redactedStateDir)} ${theme.faint(`(override with ${agent.stateDirEnv})`)}`,
         "",
         theme.muted("The triage playbook and project context remain at:"),
-        ...sessionFilePaths.map((file) => `  ${theme.cyanLight(file)}`),
+        ...sessionFilePaths.map((file) => `  ${file}`),
         "",
         `${theme.bold("To retry:")} ${theme.muted(`Start \`${agent.command}\` manually or use any coding agent with:`)}`,
         `  ${launchPrompt}`,
@@ -2304,7 +2425,7 @@ async function captureOptionalTrace(options: {
         FLUXERLY_DEBUG: effectiveDebug,
     }
     if (!triageOptions.print && !triageOptions.json) {
-        const notice = `Running trace command with FLUXERLY_DEBUG=${effectiveDebug}`
+        const notice = `Running the command for up to ${effectiveTimeoutMs >= 1000 ? `${Math.round(effectiveTimeoutMs / 100) / 10} s` : `${effectiveTimeoutMs} ms`}, with FLUXERLY_DEBUG=${effectiveDebug}. Ctrl+C stops it`
         environment.output.write(
             theme.capabilities.color === "none"
                 ? `${notice}\n`
@@ -2423,6 +2544,7 @@ async function launchTriageAgent(options: {
 }
 
 function preflightAgentSelection(options: {
+    readonly dirFlag: string
     readonly triageOptions: TriageOptions
     readonly interactive: boolean
     readonly installed: readonly InstalledTriageAgent[]
@@ -2435,39 +2557,15 @@ function preflightAgentSelection(options: {
             const spec = triageAgents.find((item) => item.id === triageOptions.agent)!
             writeError(`The "${spec.command}" CLI (${spec.label}) was not found on PATH`)
             output.write(
-                "\nRun `fluxerly triage --print`, `fluxerly triage --out triage.md` or `fluxerly triage --agent other` to use any coding agent\n",
+                `\nRun \`fluxerly triage${options.dirFlag} --print\`, \`fluxerly triage${options.dirFlag} --out triage.md\` or \`fluxerly triage${options.dirFlag} --agent other\` to use any coding agent\n`,
             )
             return false
         }
-    } else if (triageOptions.agent === undefined && !interactive && installed.length > 1) {
-        writeError(
-            "Multiple supported agent CLIs are installed and there is no terminal to pick one. Re-run with --agent antigravity, --agent claude, --agent codex, --agent opencode, --agent t3code, --agent other, --out <file>, --json or --print",
-        )
+    } else if (triageOptions.agent === undefined && !interactive && installed.length > 0) {
+        writeError("No agent started. Use --print for a local brief or choose an agent explicitly with --agent <name>")
         return false
     }
     return true
-}
-
-function emitTriageBanner(options: {
-    readonly triageOptions: TriageOptions
-    readonly cliVersion: string | undefined
-    readonly targetProject: string
-    readonly home: string
-    readonly theme: CliTheme
-    readonly output: NodeJS.WritableStream
-}): void {
-    const { triageOptions, cliVersion, targetProject, home, theme, output } = options
-    if (triageOptions.print || triageOptions.json || theme.capabilities.color === "none") return
-    const banner = theme.renderBanner({
-        version: cliVersion,
-        subtitle: "Agent-powered SDK and bot triage",
-        detail: redactHomePath(targetProject, home),
-        hint:
-            triageOptions.run !== undefined
-                ? "Static facts plus --run trace. Never reads .env directly or edits without asking"
-                : "Offline facts only. Never reads .env secrets or edits without asking",
-    })
-    if (banner) output.write(`${banner}\n`)
 }
 
 function handleDirectOutputMode(options: {
@@ -2482,15 +2580,15 @@ function handleDirectOutputMode(options: {
 }): 0 | 1 | undefined {
     const { triageOptions, resolvedOut, packageRoot, contextInput, home, theme, output, writeError } = options
     if (triageOptions.json) {
-        output.write(`${JSON.stringify(buildTriageJsonEnvelope(contextInput), null, 2)}\n`)
+        output.write(cliJson(buildTriageJsonEnvelope(contextInput), undefined, 2))
         return 0
     }
-    if (triageOptions.print) {
-        output.write(`${readBundledPlaybook(packageRoot)}\n\n---\n\n${formatTriageContext(contextInput)}`)
+    if (!triageOptions.print && resolvedOut === undefined) return undefined
+    const brief = `${formatTriageContext(contextInput)}\n---\n\n${readBundledPlaybook(packageRoot)}\n`
+    if (resolvedOut === undefined) {
+        output.write(brief)
         return 0
     }
-    if (resolvedOut === undefined) return undefined
-    const brief = `${readBundledPlaybook(packageRoot)}\n\n---\n\n${formatTriageContext(contextInput)}`
     const written = writeTriageBriefFile(resolvedOut, brief)
     if (!written.ok) {
         writeError(written.message, written.hint)
@@ -2500,7 +2598,7 @@ function handleDirectOutputMode(options: {
     output.write(
         theme.capabilities.color === "none"
             ? `Wrote redacted triage brief to ${displayOut}\n`
-            : `${theme.success(theme.symbols.pass)} Wrote redacted triage brief to ${theme.cyanLight(displayOut)}\n`,
+            : `${theme.success(theme.symbols.pass)} Wrote redacted triage brief to ${displayOut}\n`,
     )
     return 0
 }
@@ -2546,7 +2644,6 @@ async function resolveAgentChoice(options: {
     }
     return {
         cancelled: false,
-        selected: installed.length === 1 ? installed[0] : undefined,
         useAgnosticHandoff: false,
     }
 }
@@ -2566,6 +2663,7 @@ function resolveUserPath(baseDir: string, maybeRelative: string | undefined): st
 }
 
 async function completeAgnosticHandoff(options: {
+    readonly dirFlag: string
     readonly environment: TriageEnvironment
     readonly env: Readonly<Record<string, string | undefined>>
     readonly platform: NodeJS.Platform
@@ -2583,7 +2681,14 @@ async function completeAgnosticHandoff(options: {
         // allow-silent: Failed clipboard copies fall back to printing the prompt heading and text below
     }
     environment.output.write(
-        formatAgnosticHandoff({ theme, useAgnosticHandoff, copied, sessionFilePaths, launchPrompt }),
+        formatAgnosticHandoff({
+            dirFlag: options.dirFlag,
+            theme,
+            useAgnosticHandoff,
+            copied,
+            sessionFilePaths,
+            launchPrompt,
+        }),
     )
     return 0
 }
@@ -2606,6 +2711,7 @@ function prepareAgentSession(options: {
     const detect = environment.detectCommand ?? ((command: string) => findCommandOnPath(command, env, platform))
     const installed = detectInstalledAgents(detect)
     const allowed = preflightAgentSelection({
+        dirFlag: directoryFlag(triageOptions.dir, platform),
         triageOptions,
         interactive,
         installed,
@@ -2613,6 +2719,47 @@ function prepareAgentSession(options: {
         writeError,
     })
     return allowed ? { ok: true, installed, interactive } : { ok: false }
+}
+
+async function runLocalTriage(
+    options: TriageOptions,
+    environment: TriageEnvironment,
+    targetProject: string,
+    writeError: (message: string) => void,
+): Promise<0 | 1> {
+    const home = environment.homedir ?? homedir()
+    const env = environment.env ?? process.env
+    const { localLogReport, savedAccessReport } = await import("./triage-local.js")
+    const secrets = envSecrets(env)
+    const display = (value: string) => redactInlineText(value, home, secrets)
+    const theme = createCliTheme(environment.output, { env, platform: environment.platform })
+    const show = (text: string, state?: ReportState) => wrapCliText(theme.report(text, state), environment.output)
+    if (options.preflight) {
+        const file = readCliFile(resolve(targetProject, options.preflight))
+        if ("error" in file) {
+            writeError(file.error)
+            return 1
+        }
+        const report = await savedAccessReport(file.text, display)
+        if (!report) {
+            writeError("Expected a complete evaluatePreflight JSON report")
+            return 1
+        }
+        environment.output.write(options.json ? cliJson(report.data, undefined, 2) : show(report.text, report.state))
+    } else {
+        const limit = 1024 * 1024
+        const loaded =
+            options.log === "-"
+                ? await readRedactedStreamTail(environment.input, home, secrets, limit)
+                : readRedactedLogTail(resolve(targetProject, options.log!), home, secrets, limit)
+        if (!loaded.ok) {
+            writeError(loaded.message)
+            return 1
+        }
+        const report = localLogReport(loaded.redactedFull, loaded.startByte, detectSdkCodes)
+        environment.output.write(options.json ? cliJson(report.data, undefined, 2) : show(report.text, report.state))
+    }
+    return 0
 }
 
 /** Run `fluxerly triage` and return exit code 0, 1, "help" or "usage" */
@@ -2650,6 +2797,7 @@ export async function runTriage(
         }
     }
 
+    if (options.logOnly || options.preflight) return runLocalTriage(options, environment, targetProject, writeError)
     const sessionPreflight = prepareAgentSession({
         triageOptions: options,
         resolvedOut,
@@ -2675,7 +2823,12 @@ export async function runTriage(
     }
     const { logExcerpt } = logLoaded
 
-    const rawFacts = collectProjectFacts(targetProject, environment.packageRoot, nodeVersion, { readEnvFile: false })
+    const rawFacts = collectProjectFacts(targetProject, environment.packageRoot, nodeVersion, {
+        readEnvFile: false,
+        cwd: environment.project,
+        platform,
+        ...(options.dir && { dir: options.dir }),
+    })
     const facts: ProjectFacts = {
         ...rawFacts,
         doctor: {
@@ -2685,15 +2838,6 @@ export async function runTriage(
     }
     const extraFacts = collectExtraProjectFacts(targetProject, home, env, secrets)
     const theme = createCliTheme(environment.output, { env, platform })
-
-    emitTriageBanner({
-        triageOptions: options,
-        cliVersion: facts.cliVersion,
-        targetProject,
-        home,
-        theme,
-        output: environment.output,
-    })
 
     const trace = await captureOptionalTrace({
         triageOptions: options,
@@ -2742,6 +2886,13 @@ export async function runTriage(
     })
     if (directExit !== undefined) return directExit
 
+    const evidence = triageEvidence(contextInput)
+    const found = evidence.codes.length ? `The log holds ${evidence.codes.slice(0, 3).join(", ")}` : undefined
+    const headline = evidence.failure ?? found ?? "Nothing in the project points to a failure"
+    const state = evidence.failure ? "fail" : found ? "warn" : undefined
+    environment.output.write(
+        wrapCliText(`${theme.report(headline, state)}\n${evidence.next[0]}\n\n`, environment.output),
+    )
     const choice = await resolveAgentChoice({
         triageOptions: options,
         installed,
@@ -2770,6 +2921,7 @@ export async function runTriage(
     const launchPrompt = buildTriageLaunchPrompt(session.promptFilePath, hasInput)
     if (choice.useAgnosticHandoff || !choice.selected) {
         return completeAgnosticHandoff({
+            dirFlag: directoryFlag(options.dir, platform),
             environment,
             env,
             platform,

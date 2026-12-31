@@ -1,4 +1,4 @@
-// What fluxerly init prints before it installs, for every template. tests/feature-models.test.ts runs the CLI and compares
+// The files fluxerly init lists before it installs, for every template. tests/feature-models.test.ts runs the CLI and compares
 
 export type Template = "ts" | "js" | "effect"
 
@@ -15,4 +15,4 @@ export const filesOf = (template: Template) => [
     "AGENTS.md",
 ]
 
-export const createdLine = (template: Template) => `Created ${filesOf(template).join(", ")}`
+export const createdLine = (template: Template) => filesOf(template).join(", ")

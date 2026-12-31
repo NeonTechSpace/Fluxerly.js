@@ -2,12 +2,15 @@
  * Static checks never import the bot or read its token. Only an explicit script opts into loading
  * the caller's project in the simulator, with the same trust requirements as fluxerly simulate
  */
+import { resolveEntryFile } from "./cli-entry.js"
 import { resolve } from "node:path"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter } from "./cli-theme.js"
+import { directoryFlag, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { countLabel, cliJson, createCliErrorWriter, createCliTheme, wrapCliText } from "./cli-theme.js"
+import { maskText } from "./masking.js"
+import { replayLocation } from "./simulate-report.js"
 import { projectReport, type DoctorEnvironment, type DoctorJsonReport } from "./doctor-command.js"
 import { inspectBotPermissions } from "./invite-command.js"
-import { readStepTimeout, resolveEntryFile, runSimulateCommand, type SimulateEnvironment } from "./simulate-command.js"
+import { simulationWait, readStepTimeout, runSimulateCommand, type SimulateEnvironment } from "./simulate-command.js"
 
 interface AuditArgs {
     entry?: string
@@ -55,10 +58,11 @@ async function simulate(
 ) {
     const reports: Simulation[] = []
     const timeout = timeoutMs === undefined ? [] : ["--timeout", String(timeoutMs)]
+    const waiting = simulationWait(environment.errorOutput, timeoutMs)
     const code = await runSimulateCommand([entry, "--script", script, "--strict", "--json", ...timeout], {
         ...environment,
         onReport: (report) => reports.push(report),
-    })
+    }).finally(() => clearTimeout(waiting))
     const report = reports[0]
     if (!report) throw new Error("Missing simulator report")
     const exercised = report.steps.some((step) => ["say", "emit", "react", "clock"].includes(step.kind))
@@ -92,37 +96,63 @@ interface AuditReport {
     readonly simulation: Awaited<ReturnType<typeof simulate>> | null
 }
 
-function formatReport({ doctor, permissions, simulation }: AuditReport) {
-    const lines = [doctor.ok ? "Offline setup passed" : "Offline setup needs attention"]
-    for (const check of doctor.checks) {
-        if (check.status !== "pass") lines.push(check.message, ...(check.fix ? [check.fix] : []))
-    }
-    if ("error" in permissions) lines.push(permissions.error, permissions.hint)
-    else {
-        lines.push(`Bot permissions: ${permissions.permissions.join(", ") || "None"}`, ...permissions.warnings)
-    }
-    if (!simulation) lines.push("Static checks only. Pass --script <file> to run a trusted bot locally")
-    else {
-        const { steps, attempts, delivered, unconfirmedWrites } = simulation.summary
-        lines.push(
-            `Simulation ${simulation.ok ? "passed" : "failed"}: ${steps} steps, ${attempts} attempted sends, ${delivered} confirmed`,
-        )
-        if (unconfirmedWrites) lines.push(`Unconfirmed writes: ${unconfirmedWrites}`)
-        for (const item of [...simulation.errors, ...simulation.failures.filter((f) => !f.expected)]) {
-            lines.push(item.line === null ? item.message : `Line ${item.line}: ${item.message}`)
-        }
-        for (const violation of simulation.lifecycle?.capabilityViolations ?? []) {
-            lines.push(`Outside script steps: Undeclared permissions: ${violation.missingPermissions.join(", ")}`)
-        }
-        for (const step of simulation.steps) {
-            for (const warning of step.warnings ?? []) lines.push(`Line ${step.line}: ${warning.message}`)
-            for (const violation of step.capabilityViolations ?? []) {
-                lines.push(`Line ${step.line}: Undeclared permissions: ${violation.missingPermissions.join(", ")}`)
-            }
-        }
-    }
-    return lines.join("\n") + "\n"
+function auditFailures({ doctor, permissions, simulation }: AuditReport) {
+    const failed = doctor.checks.filter((check) => check.status !== "pass").map((check) => check.id)
+    if (!permissions.ok) failed.push("permissions")
+    if (simulation && !simulation.ok) failed.push("simulation")
+    return failed
 }
+
+const auditError = (report: AuditReport) => `Audit failed: ${auditFailures(report).join(", ")}`
+
+/** The verdict once, then each part of the check with what it found */
+function formatReport(report: AuditReport, requested: boolean) {
+    const { doctor, permissions, simulation } = report
+    const failures = auditFailures(report)
+    const lines = [report.ok ? "Audit passed" : `Audit failed   ${failures.join(", ")}`, ""]
+    const problems = doctor.checks.filter((check) => check.status !== "pass")
+    lines.push(
+        `Setup         ${problems.length ? "" : `${countLabel(doctor.checks.length, "check")} passed`}`.trimEnd(),
+    )
+    for (const { status, message, fix } of problems)
+        lines.push(
+            `  ${status === "fail" ? "FAIL" : "WARN"}  ${message}`,
+            ...(fix && fix !== message ? [`        ${fix}`] : []),
+        )
+    if ("error" in permissions) {
+        lines.push("Permissions", `  FAIL  ${permissions.error}`, `        ${permissions.hint}`)
+        if (requested) lines.push("Simulation    skipped, because there is no bot to run")
+        return finish(lines)
+    }
+    lines.push(`Permissions   ${permissions.permissions.join(", ") || "none"}`)
+    for (const warning of permissions.warnings) lines.push(`  WARN  ${warning}`)
+    if (!simulation) lines.push("Simulation    not run, --script <file> replays messages through the bot")
+    else {
+        const { attempts, delivered, expectedFailures, unconfirmedWrites } = simulation.summary
+        const sent =
+            attempts === delivered
+                ? countLabel(delivered, "answer")
+                : `${delivered} of ${countLabel(attempts, "answer")} delivered`
+        const planned = expectedFailures ? `, ${expectedFailures} refused on purpose` : ""
+        lines.push(`Simulation    ${countLabel(simulation.summary.steps, "step")}, ${sent}${planned}`)
+        if (unconfirmedWrites) lines.push(`  WARN  ${countLabel(unconfirmedWrites, "write")} without a confirmation`)
+        const at = (line: number | null) => (line === null ? "" : `${replayLocation(simulation.script, line)}   `)
+        for (const item of [...simulation.errors, ...simulation.failures.filter((f) => !f.expected)]) {
+            lines.push(`  FAIL  ${at(item.line)}${item.message}`)
+            if ("source" in item && item.source) lines.push(`        The handler is at ${item.source}`)
+        }
+        const undeclared = (line: number | null, { missingPermissions }: { missingPermissions: readonly string[] }) =>
+            lines.push(`  FAIL  ${at(line)}Permissions the bot does not ask for: ${missingPermissions.join(", ")}`)
+        for (const violation of simulation.lifecycle?.capabilityViolations ?? []) undeclared(null, violation)
+        for (const step of simulation.steps) {
+            for (const warning of step.warnings ?? []) lines.push(`  WARN  ${at(step.line)}${warning.message}`)
+            for (const violation of step.capabilityViolations ?? []) undeclared(step.line, violation)
+        }
+    }
+    return finish(lines)
+}
+
+const finish = (lines: readonly string[]) => lines.map((line) => maskText(line)).join("\n") + "\n"
 
 /** Return a single report even when a check fails, so a tool can explain each failure in one pass */
 export async function runAudit(
@@ -138,8 +168,12 @@ export async function runAudit(
         return "usage"
     }
     const project = resolve(environment.project, parsed.dir ?? ".")
-    const doctor = projectReport(project, environment, true, "offline")
-    const entry = resolveEntryFile(project, parsed.entry, "audit")
+    const doctor = projectReport(project, environment, true, {
+        mode: "offline",
+        ...(parsed.dir && { dir: parsed.dir }),
+        ...(parsed.entry && { entry: parsed.entry }),
+    })
+    const entry = resolveEntryFile(project, parsed.entry, "audit", directoryFlag(parsed.dir, environment.platform))
     const permissions = inspect(project, entry)
     const simulation =
         parsed.script && typeof entry === "string" && !("error" in permissions)
@@ -152,6 +186,14 @@ export async function runAudit(
         permissions,
         simulation,
     }
-    environment.output.write(parsed.json ? JSON.stringify(result) + "\n" : formatReport(result))
+    const theme = createCliTheme(environment.output, { env: environment.env, platform: environment.platform })
+    environment.output.write(
+        parsed.json
+            ? cliJson(result, result.ok ? undefined : "error" in permissions ? permissions.error : auditError(result))
+            : wrapCliText(
+                  theme.report(formatReport(result, parsed.script !== undefined), result.ok ? "pass" : "fail"),
+                  environment.output,
+              ),
+    )
     return result.ok ? 0 : 1
 }

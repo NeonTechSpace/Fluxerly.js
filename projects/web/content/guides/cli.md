@@ -19,15 +19,25 @@ search:
 
 The `@neontechspace/fluxerly` package includes the `fluxerly` CLI. Start with `init`, check the project with `audit` and try the bot with `simulate` in a terminal or `dev` in a browser. All four work without a bot token
 
+Run `fluxerly` to see the commands by the moment they are for, and `fluxerly <command> --help` for the options of one. Reports start with their verdict, then name what needs a person. They wrap to the terminal width and use its own red, yellow and green. Set `NO_COLOR=1` for plain text. A close misspelling suggests the nearest command
+
 Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands can report a version mismatch even when Node.js is too old to run the bot
 
 Run installed subcommands with `npx --no`, `pnpm exec` or `bunx --no-install` so the package manager executes the local package rather than downloading an unscoped `fluxerly` package from npm
+
+With `--json`, a failed command writes one object to standard output and exits with status 1. Read `error` for the masked message. A completed check keeps its usual report fields, while an argument or file error can return just the common fields
+
+```json
+{ "schemaVersion": 1, "ok": false, "error": "The --dir option requires a folder path" }
+```
 
 ## Generate a starter with init
 
 Create a new JavaScript, TypeScript or Effect bot project from the default starter or a bundled example without replacing existing files, then install dependencies:
 
 {{init}}
+
+The starter lists the first offline test separately from live setup. Install commands appear only for skipped or unfinished installs. Set `NO_COLOR=1` or `TERM=dumb` for numbered choices without cursor movement
 
 Pass a target folder directly or pick a bundled example, for example `npx @neontechspace/fluxerly init my-bot --example moderation`
 
@@ -58,11 +68,27 @@ Available options:
 - `--offline`: Skips credential checks so a project can pass without a token. File permission checks still apply to an existing `.env`
 - `--launch`: Requires `FLUXER_BOT_TOKEN` and values for blank, uncommented settings in `.env.example`. Names ending in `_ID` require decimal IDs
 
-Choose either `--offline` or `--launch`. Both run locally. Only `verify` checks a token against Fluxer
+Choose either `--offline` or `--launch`. Both run locally. Launch and verification reject authorization prefixes and control characters in tokens. Only `verify` checks a token against Fluxer
+
+The `node-engine` check compares the running Node.js version with the project's `engines.node`. The `sdk-version` check compares the installed package with the declared version range. Tags, workspace references and URLs give no concrete range to compare. The separate `sdk-version-drift` warning compares the CLI with the installed package
+
+When a GitHub Copilot instructions file exists, doctor checks its Fluxerly section. Suggested repairs keep the selected `--dir`, including the workspace folder for inherited rules
+
+The project scan covers up to 100 source files, three directory levels and 256,000 bytes per file. When the directory scan falls short, doctor also follows bounded local imports from the bot entry. A `source-scan` warning means some files still need manual review
+
+### Compare Two Checks
+
+Save the baseline with `npx --no fluxerly doctor --offline --strict --json > before.json`. After the upgrade, run `npx --no fluxerly doctor --offline --strict --compare before.json`. New and resolved findings use check IDs and statuses. The current report determines the exit status. Missing mode information, different modes or strictness, and ambiguous IDs skip the comparison with a reason
+
+### Check Several Projects
+
+List one project folder per line in `bots.txt`. Run `npx --no fluxerly doctor --offline --strict --projects bots.txt` to check each folder in order. Relative paths start in the working directory. A missing folder counts as a failure and the remaining projects still run
+
+With `--json`, `projects` contains each `path` and its `report`. The summary counts passed and failed projects. Use `--dir` or `--compare` for a single project only
 
 ## Check a project with audit
 
-Run the strict offline setup checks and inspect [invite permissions](/docs/cli/#build-an-installation-url-with-invite) together. The default check reads the source without running the bot
+Run the strict offline setup checks and inspect [invite permissions](/docs/cli/#build-an-installation-url-with-invite) together. The default check reads the source without running the bot. The first line names every failed check, also after a successful simulation. If the entry cannot be inspected, the report explains why a requested simulation was skipped
 
 ```command
 {"kind":"exec","command":"fluxerly audit --json"}
@@ -105,6 +131,8 @@ Generated examples supply local roles, channels and permission settings for `sim
 - In **Tickets**, send `!ticket` as a member, then check [who can access the new channel](/docs/cli/#run-a-script)
 - In **Reaction roles**, `:react 100 ✅` requests the notification role and `:react 100 ✅ remove` removes it
 
+A message without an answer says why: A missing prefix, a nearby command name, a guard denial, a cooldown or a reply in another channel. Enter `:why` to see whether the bot tried to answer at all. Both use what was recorded during that message and never call the bot again
+
 ### Run a Script
 
 Save one message or command per line in `session.sim`. Empty lines and lines starting with `#` are ignored. This **Tickets** session opens a private channel, lists channels visible to a different member and closes the ticket as a moderator
@@ -125,6 +153,21 @@ Save one message or command per line in `session.sim`. Empty lines and lines sta
 ```
 
 Check the recorded channel access. The requester and moderator should see the ticket. The outsider should have no access. An invalid script step reports its line and makes the script exit with code 1. The report covers the whole run, even across `:reset`
+
+A replay from `--script` prints every line of the script with what the bot did below it
+
+In simulator and audit reports, `line` counts lines in the replay `script`. When a handler throws and its stack includes a project file, the failure also has a project-relative `source` such as `commands/ping.ts:14`
+
+### Test an Expected Reply
+
+A script can specify the intended reply even while the bot is broken
+
+```text
+!ping
+:expect reply "Pong!"
+```
+
+Place the expectation immediately after the message. It requires exactly one delivered reply with the given text, written as a JSON string. A mismatch fails simulation and scripted audits. With `--export ping.test.js`, the test checks the intended text and retains checks for other actions and failures. Run `node --test --test-timeout=30000 --test-force-exit ping.test.js` again after fixing the bot
 
 ### Set a Time Limit
 
@@ -218,6 +261,18 @@ Available options:
 - `--json`: Prints structured JSON code catalogue results for scripts or tooling
 
 ## Investigate failures with triage
+
+To read a log locally, run `npx --no fluxerly triage --log night.log --log-only` or pipe it with `--log - --log-only`. The scan starts at the first whole record in the last 1 MiB and reports the byte offset. Supervisor events stay in input order with their own child, shards and UTC time when available. Repeat summaries count separately. Logs can span runs, so a nearby record alone cannot prove the cause of an exit
+
+For a saved JSON report from `evaluatePreflight`, run `npx --no fluxerly triage --preflight access.json`. The result uses `formatPreflightFix` for the recorded findings. Current permissions may differ
+
+Both local modes skip project checks and agent startup. Add `--json` for structured results. Saved reports and project lists must be regular files of at most 1 MiB
+
+A handoff requires a selection at the terminal or an explicit `--agent`. Piped input cannot select an agent. Use `--print` for a brief without a handoff
+
+Printed and saved briefs open with the symptom, observed failure, detected codes and next checks, followed by project context and the playbook. JSON exposes the same summary in `evidence`. Simulator failure lines and parenthesized error codes count toward the code table
+
+The `env-file` check reports whether the optional `.env` exists. Triage leaves credentials unchecked. Use `doctor --launch` for a local settings check
 
 Collect redacted project facts, `tsconfig.json` settings, proxy and `NODE_OPTIONS` hints, the pinned Fluxer commit and static `doctor` checks in one brief. When logs or command traces are attached, `triage` adds an automatic **Detected SDK codes** table alongside Fluxerly's triage playbook so a coding agent can separate application, Fluxer and SDK bugs:
 

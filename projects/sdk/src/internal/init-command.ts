@@ -12,7 +12,7 @@ import { join, resolve } from "node:path"
 import { emitKeypressEvents, type Key } from "node:readline"
 import { createInterface } from "node:readline/promises"
 import { AgentsSectionError } from "./agents-section.js"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { directoryFlag, quoteFolder, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { maskText } from "./masking.js"
 import { isSupportedNodeVersion, nodeEngineRange } from "./node-support.js"
 import {
@@ -239,6 +239,11 @@ export function parseInitArguments(args: readonly string[]): ParsedInitArguments
     return "error" in parsed ? "invalid" : parsed
 }
 
+function calmPrompt(env: InitStreams["env"]) {
+    const settings = env ?? process.env
+    return Boolean(settings.NO_COLOR) || settings.TERM === "dumb"
+}
+
 async function pickFromNumberedPrompt<T extends string>(options: {
     readonly menu: string
     readonly promptText: string
@@ -247,7 +252,13 @@ async function pickFromNumberedPrompt<T extends string>(options: {
     readonly streams: InitStreams
 }): Promise<T | "cancelled"> {
     const { input, output } = options.streams
-    const prompt = createInterface({ input, output })
+    const calm = calmPrompt(options.streams.env)
+    const prompt = createInterface({ input, output, ...(calm && { terminal: false }) })
+    // Non-terminal readline does not interpret Ctrl+C on raw or injected input.
+    const cancel = (chunk: Buffer | string) => {
+        if (chunk.includes("\x03")) prompt.close()
+    }
+    if (calm) input.on("data", cancel)
     // Ctrl+C and the end of input close the prompt, which cancels the question
     const closed = new Promise<"cancelled">((resolve) => prompt.once("close", () => resolve("cancelled")))
     try {
@@ -265,6 +276,7 @@ async function pickFromNumberedPrompt<T extends string>(options: {
             output.write(`${options.retryHint}\n`)
         }
     } finally {
+        if (calm) input.off("data", cancel)
         prompt.close()
     }
 }
@@ -280,7 +292,7 @@ export async function selectStarterTemplate(
     const { input, output, env, platform } = streams
     if (template !== undefined) return template
     if (!input.isTTY || !output.isTTY) return "js"
-    if (typeof input.setRawMode === "function")
+    if (!calmPrompt(env) && typeof input.setRawMode === "function")
         return pickFromMenu({
             input: input as MenuInput,
             output,
@@ -309,7 +321,7 @@ export async function selectStarterExample(
     const { input, output, env, platform } = streams
     if (example !== undefined) return example
     if (!input.isTTY || !output.isTTY) return "starter"
-    if (typeof input.setRawMode === "function")
+    if (!calmPrompt(env) && typeof input.setRawMode === "function")
         return pickFromMenu({
             input: input as MenuInput,
             output,
@@ -354,7 +366,7 @@ async function pickFromMenu<T extends string>(options: {
         [
             ...menuChoices.map(({ name, description }, index) => {
                 const active = index === selected
-                const lead = active ? theme.cyan(`${theme.symbols.pointer} ${name}`) : `  ${name}`
+                const lead = active ? `${theme.cyan(theme.symbols.pointer)} ${name}` : `  ${name}`
                 const detail = description ? `  ${theme.muted(description)}` : ""
                 return `\x1b[2K${fit(`${lead}${detail}`)}\n`
             }),
@@ -401,7 +413,7 @@ async function pickFromMenu<T extends string>(options: {
             // An earlier menu paused the input, and adding a key listener does not resume it
             input.resume()
         })
-        const answer = picked === null ? "" : ` ${theme.cyan(menuChoices[picked]!.label)}`
+        const answer = picked === null ? "" : ` ${menuChoices[picked]!.label}`
         output.write(`\x1b[${totalLines}A\x1b[0J${heading}${answer}\n`)
         return picked === null ? "cancelled" : menuChoices[picked]!.value
     } finally {
@@ -453,11 +465,6 @@ const managers = {
         watch: "bun run dev",
         cli: "bunx --no-install fluxerly",
     },
-}
-const installed = {
-    js: "the SDK",
-    ts: "the SDK, TypeScript and the Node.js types",
-    effect: "the SDK, Effect, TypeScript and the Node.js types",
 }
 
 // Where the token and the invite are explained, under the address that the SDK's other documentation links use
@@ -523,7 +530,7 @@ function unsupportedNodeWarning(nodeVersion: string | undefined): string | undef
     return `Warning: Node.js ${found} does not meet ${nodeEngineRange}. Install the latest Node.js LTS before running the bot`
 }
 
-function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager): string | undefined {
+function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager, dirFlag: string): string | undefined {
     const detected: { readonly label: string; readonly target: "claude" | "gemini" | "cursor" | "copilot" }[] = []
     for (const [name, target] of [
         ["CLAUDE.md", "claude"],
@@ -556,13 +563,7 @@ function detectUnlinkedAgentTools(targetProject: string, manager: PackageManager
                   .map((item) => item.label)
                   .join(", ")} and ${detected.at(-1)!.label}`
     const targetFlag = detected.length === 1 ? detected[0]!.target : "all"
-    return `Detected ${labels}. Link Fluxerly agent rules with: ${managers[manager].cli} agents --target ${targetFlag}`
-}
-
-/** The command that enters a folder, quoted when a shell would split or expand the path */
-function enterFolder(dir: string, platform: NodeJS.Platform): string {
-    if (/^[\w./:@+-]+$/.test(dir) || (platform === "win32" && /^[\w./\\:@+-]+$/.test(dir))) return `cd ${dir}`
-    return platform === "win32" ? `cd "${dir}"` : `cd '${dir.replaceAll("'", String.raw`'\''`)}'`
+    return `Detected ${labels}. Link Fluxerly agent rules with: ${managers[manager].cli} agents${dirFlag} --target ${targetFlag}`
 }
 
 function nextSteps(
@@ -576,8 +577,8 @@ function nextSteps(
     install?: readonly (readonly string[])[],
 ) {
     const { run, check, watch, cli } = managers[manager]
-    const cmd = (text: string) => (theme.capabilities.color === "none" ? text : theme.cyanLight(text))
-    const guideLink = theme.capabilities.color === "none" ? createBotGuide : theme.cyan(createBotGuide)
+    const cmd = (text: string) => theme.bold(text)
+    const guideLink = createBotGuide
     const exampleInputs: Record<StarterExample, string> = {
         welcome: ":emit GUILD_MEMBER_ADD",
         tickets: "!ticket",
@@ -588,28 +589,39 @@ function nextSteps(
     }
     const botFile = template === "js" ? "bot.js" : "bot.ts"
     const required = starterSettings[example].required.join(", ")
-    const roleHint =
-        example === "welcome"
-            ? `\n   With WELCOME_ROLE_ID, add ${cmd("--permissions ManageRoles")} to the invite command`
-            : ""
-    const steps = [
-        ...(folder === undefined ? [] : [`Open the project folder: ${cmd(folder)}`]),
-        ...(install
-            ? [[`Install ${installed[template]}:`, ...install.map((args) => `   ${cmd(args.join(" "))}`)].join("\n")]
-            : []),
-        `Test offline without a token or IDs: ${cmd(`${run} test`)}\n   Explore in a browser with ${cmd(`${manager} run playground`)} or run ${cmd(`${manager} run simulate`)} and try ${cmd(exampleInputs[example])}`,
-        ...(template === "js" ? [] : [`Check the types: ${cmd(check)}`]),
-        `For a live bot, set ${required} in .env\n   Check the settings with ${cmd(`${cli} doctor --launch`)}\n   Build an invite with ${cmd(`${cli} invite <applicationId> --from ${botFile}`)}${roleHint}\n   Verify the token with ${cmd(`${cli} verify`)}. Guide:\n   ${guideLink}`,
-        `Start the bot: ${cmd(`${run} start`)}\n   While changing the bot, ${cmd(watch)} restarts it after each saved change`,
+    const invite = `${cli} invite <applicationId> --from ${botFile}`
+    const first: (readonly [string, string])[] = [
+        ...(folder === undefined ? [] : [[folder, ""] as const]),
+        ...(install ?? []).map((args) => [args.join(" "), ""] as const),
+        [`${run} test`, "Its first test, without a token"],
+        [`${manager} run simulate`, `Talk to it here. Try ${exampleInputs[example]}`],
+        [`${manager} run playground`, "The same in the browser"],
+        ...(template === "js" ? [] : [[check, "Check the types"] as const]),
     ]
-    const heading = theme.capabilities.color === "none" ? "Next steps:" : theme.bold(theme.violet("Next steps:"))
+    const live: (readonly [string, string])[] = [
+        [`${cli} doctor --launch`, "Is everything set"],
+        [`${cli} verify`, "Does the token work"],
+        [example === "welcome" ? `${invite} --permissions ManageRoles` : invite, "Make the invite link"],
+        [`${run} start`, `Start it (${watch} restarts on save)`],
+    ]
+    const rows = (list: readonly (readonly [string, string])[]) => {
+        // A long command would push every note to the edge, so its own note goes below it
+        const wide = Math.max(...list.map(([command]) => command.length).filter((length) => length <= 36))
+        return list.flatMap(([command, note]) =>
+            command.length > wide
+                ? [`  ${cmd(command)}`, ...(note ? [`  ${" ".repeat(wide)}   ${note}`] : [])]
+                : [`  ${cmd(command)}${note ? `${" ".repeat(wide - command.length)}   ${note}` : ""}`],
+        )
+    }
     return [
         "",
-        heading,
-        ...steps.map(
-            (step, index) =>
-                `${theme.capabilities.color === "none" ? `${index + 1}.` : theme.gold(`${index + 1}.`)} ${step}`,
-        ),
+        theme.bold("Try it now"),
+        ...rows(first),
+        "",
+        theme.bold(`Go live, with ${required} in .env`),
+        ...rows(live),
+        "",
+        guideLink,
     ].join("\n")
 }
 
@@ -666,7 +678,7 @@ export async function runInit(
     const printOk = (text: string) =>
         print(theme.capabilities.color === "none" ? text : `${theme.success(theme.symbols.pass)} ${text}`)
     const printWarn = (text: string) =>
-        print(theme.capabilities.color === "none" ? text : `${theme.gold(theme.symbols.warn)} ${theme.gold(text)}`)
+        print(theme.capabilities.color === "none" ? text : `${theme.gold(theme.symbols.warn)} ${text}`)
     const printError = createCliErrorWriter(errorOutput, { env, platform })
 
     const parsed = parseInitArgumentsDetailed(args)
@@ -677,18 +689,6 @@ export async function runInit(
     }
 
     const release = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as SdkRelease
-    if (theme.capabilities.color !== "none") {
-        const banner = theme.renderBanner({
-            version: release.version,
-            subtitle:
-                parsed.example === undefined || parsed.example === "starter"
-                    ? "Starter bot setup"
-                    : `Example bot setup (${parsed.example})`,
-            detail: parsed.dir !== undefined ? resolve(project, parsed.dir) : project,
-        })
-        if (banner) output.write(`${banner}\n`)
-    }
-
     const template = await selectStarterTemplate(parsed.template, environment)
     if (template === "cancelled") {
         printError("The init command was cancelled and wrote nothing")
@@ -717,9 +717,19 @@ export async function runInit(
         return 1
     }
     const { written, ignored } = result
-    printOk(
-        `Created ${theme.capabilities.color === "none" ? written.join(", ") : written.map((name) => theme.cyan(name)).join(", ")}`,
-    )
+    const folder =
+        parsed.dir === undefined || targetProject === resolve(project)
+            ? undefined
+            : `cd ${quoteFolder(parsed.dir, platform)}`
+    const commands = installCommands(manager, template, release)
+    printOk(`Created a bot in ${maskText(parsed.dir ?? "this folder")}`)
+    const banner = theme.renderBanner({
+        version: release.version,
+        subtitle: "Starter bot setup",
+        detail: maskText(targetProject),
+    })
+    if (banner) output.write(`${banner}\n`)
+    print(theme.muted(written.join(", ")))
     if (!written.includes("AGENTS.md")) printOk("Updated the existing AGENTS.md with the Fluxerly section")
     if (!written.includes(".env")) printOk("Kept the existing .env")
     if (!written.includes(".gitignore"))
@@ -728,34 +738,29 @@ export async function runInit(
                 ? `Added ${ignored.join(" and ")} to the existing .gitignore`
                 : "Kept the existing .gitignore, which already ignores node_modules and .env",
         )
-    const agentToolNote = detectUnlinkedAgentTools(targetProject, manager)
+    const agentToolNote = detectUnlinkedAgentTools(targetProject, manager, directoryFlag(parsed.dir, platform))
     if (agentToolNote !== undefined) printWarn(agentToolNote)
     const nodeWarning = unsupportedNodeWarning(environment.nodeVersion)
 
-    const folder =
-        parsed.dir === undefined || targetProject === resolve(project)
-            ? undefined
-            : enterFolder(parsed.dir, platform ?? process.platform)
+    print(
+        parsed.install
+            ? `Installing with ${manager}. Ctrl+C stops it`
+            : `Not installed yet. The commands for it are below`,
+    )
     const starter = { template, example, folder }
-    const commands = installCommands(manager, template, release)
     if (!parsed.install) {
         if (nodeWarning !== undefined) printWarn(nodeWarning)
         print(nextSteps(manager, starter, theme, commands))
         return 0
     }
-    print(
-        theme.capabilities.color === "none"
-            ? `Installing ${installed[template]} with ${manager}`
-            : `${theme.cyan(theme.symbols.bullet)} Installing ${installed[template]} with ${theme.cyan(manager)}`,
-    )
     const run = environment.run ?? runCommand
-    for (const [command, ...commandArgs] of commands) {
+    for (const [index, [command, ...commandArgs]] of commands.entries()) {
         if (await run(command!, commandArgs, targetProject)) continue
         printError(
             `Installing with ${manager} failed or ${manager} could not start. The written files are kept, and the next steps include the install. Pass --pm npm|pnpm|bun to use another manager or --no-install to skip installing`,
         )
         if (nodeWarning !== undefined) printWarn(nodeWarning)
-        print(nextSteps(manager, starter, theme, commands))
+        print(nextSteps(manager, starter, theme, commands.slice(index)))
         return 1
     }
     if (nodeWarning !== undefined) printWarn(nodeWarning)

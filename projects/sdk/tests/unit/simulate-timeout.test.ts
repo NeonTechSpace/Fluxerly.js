@@ -85,7 +85,7 @@ describe.concurrent("fluxerly simulate --script step limit", () => {
                     ...strict,
                 )
                 expect(run.code).toBe(1)
-                expect(run.stderr).toMatch(/^Line 3: .*\b1s\b.*\bhang\b/m)
+                expect(run.stderr).toMatch(/session\.sim:3: .*\b1s\b.*\bhang\b/m)
                 // Only the first of the two pings ran, and the reply sent before the hang is still shown
                 expect(run.stdout.match(/Pong!/g)).toHaveLength(1)
                 expect(run.stdout).toContain("Working")
@@ -216,7 +216,9 @@ export const bot = defineBot({ setup: () => (++starts > 1 ? new Promise(() => {}
         expect(json.code).toBe(1)
         const { simulation } = JSON.parse(json.stdout) as { simulation: Report }
         expect(simulation.steps[0]?.stuck).toMatchObject({ limitMs: 500, handlers: [{ command: "hang" }] })
-        expect((await audit(["--script", "session.sim", "--timeout", "500ms"])).stdout).toMatch(/^Line 1: .*\bhang\b/m)
+        expect((await audit(["--script", "session.sim", "--timeout", "500ms"])).stdout).toMatch(
+            /session\.sim:1 .*\bhang\b/m,
+        )
         expect((await audit(["--timeout", "5s"])).code).toBe("usage")
     })
 })

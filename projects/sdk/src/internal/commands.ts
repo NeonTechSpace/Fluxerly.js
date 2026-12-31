@@ -41,6 +41,7 @@ import type { ClientLogger } from "./logging.js"
 import { closestMatch, unsupportedKeyHint } from "./suggest.js"
 import { identifyCommand } from "./events.js"
 import { shareReportQueue, type HookQueue } from "./failures.js"
+import { commandTrace } from "./command-trace.js"
 import { clientServices } from "./client-registry.js"
 
 const commandName = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
@@ -295,8 +296,12 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
     }
 
     /** Match a message against the prefixes the adapter resolved for it, then consume groups and parse the command */
-    resolve(message: M, prefixes: unknown): PrefixCommandMatch<D> | PrefixCommandUnmatchedMatch | undefined {
-        const prefix = this.matchPrefix(message, prefixes)
+    resolve(
+        message: M,
+        prefixes: unknown,
+        missed?: (prefix?: string) => void,
+    ): PrefixCommandMatch<D> | PrefixCommandUnmatchedMatch | undefined {
+        const prefix = this.matchPrefix(message, prefixes, missed)
         if (prefix === undefined) return undefined
         let source = message.content.slice(prefix.length)
         let parent: readonly string[] = Object.freeze([])
@@ -425,10 +430,13 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         return closestMatch(this.normalize(name), candidates)
     }
 
-    private matchPrefix(message: M, resolved: unknown): string | undefined {
+    private matchPrefix(message: M, resolved: unknown, missed?: (prefix?: string) => void): string | undefined {
         const prefixes = typeof resolved === "string" ? [resolved] : resolved
         if (!Array.isArray(prefixes)) {
-            if (prefixes === undefined) return undefined
+            if (prefixes === undefined) {
+                missed?.()
+                return undefined
+            }
             throw new ConfigurationError("prefix", "A prefix resolver must return a string, string array or undefined")
         }
         const values = copyNonemptyStringArray(prefixes, "prefix")
@@ -436,6 +444,7 @@ export class PrefixCommandRegistry<D extends PrefixCommandDefinition, M extends 
         for (const prefix of values)
             if (message.content.startsWith(prefix) && (selected === undefined || prefix.length > selected.length))
                 selected = prefix
+        if (selected === undefined) missed?.(values[0])
         return selected
     }
 
@@ -873,6 +882,12 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                 feedback === "reply" &&
                 limit !== undefined &&
                 registry.feedback.suppress(limit.key, limit.until(now), now)
+            commandTrace(adapter.logger)?.(message.id, {
+                reason:
+                    rejection._tag === "CommandGuardRejected" && rejection.reason
+                        ? `Guard denied ${definition.name}: ${rejection.reason}`
+                        : `Command ${definition.name} did not run because ${rejectionText(rejection, now)}`,
+            })
             adapter.logger?.drop("commandRejections", {
                 level: "debug",
                 category: "commands",
@@ -900,7 +915,25 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
         yield* active()
         if (registry.ignores(message)) return false
         const prefixes = yield* prefixesFor(registry, message, adapter)
-        const resolved = yield* configurationEffect(() => registry.resolve(message, prefixes))
+        const trace = commandTrace(adapter.logger)
+        const resolved = yield* configurationEffect(() =>
+            registry.resolve(
+                message,
+                prefixes,
+                trace &&
+                    ((prefix) => {
+                        trace(
+                            message.id,
+                            prefix
+                                ? {
+                                      reason: `The message arrived without the ${prefix} prefix`,
+                                      suggestion: prefix + message.content,
+                                  }
+                                : { reason: "The router supplied no prefix for this message in this channel" },
+                        )
+                    }),
+            ),
+        )
         if (resolved === undefined) return false
         if ("unmatched" in resolved) {
             yield* active()
@@ -912,6 +945,13 @@ export function dispatchCommand<D extends PrefixCommandDefinition, C, X, E, R, M
                     : resolved.unmatched._tag === "CommandParserRejected" && resolved.unmatched.reason !== undefined
                       ? ` (${resolved.unmatched.reason})`
                       : ""
+            trace?.(message.id, {
+                reason:
+                    resolved.unmatched._tag === "CommandUnknownName"
+                        ? `Unknown command ${resolved.unmatched.name}`
+                        : unmatchedText[resolved.unmatched._tag] + detail,
+                ...(suggestion && { suggestion: resolved.prefix + suggestion }),
+            })
             adapter.logger?.drop("unmatchedCommands", {
                 level: "debug",
                 category: "commands",

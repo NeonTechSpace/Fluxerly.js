@@ -100,3 +100,129 @@ describe("offline audit and launch checks", () => {
         })
     })
 })
+
+test("dependency credentials stay masked in plain and structured project reports", async () => {
+    const { path, invoke } = setup()
+    const secret = "SYNTHETIC_ABC"
+    const dependency = `git+https://label:${secret}@example.invalid/mock/sdk.git`
+    writeFileSync(
+        path("package.json"),
+        JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": dependency, effect: dependency } }),
+    )
+    for (const args of [
+        ["doctor", "--offline", "--strict"],
+        ["doctor", "--json"],
+        ["audit", "--json"],
+        ["audit"],
+        ["triage", "--json"],
+        ["triage", "--print"],
+    ]) {
+        const { out, err } = await invoke(args)
+        expect(out + err).not.toContain(secret)
+        if (args.includes("--json")) expect(JSON.parse(out)).toBeDefined()
+        // The readable reports only say that the dependency is fine
+        if (args.includes("--json") || args[0] === "triage") expect(out).toContain("example.invalid")
+    }
+})
+
+test("launch rejects embedded control characters without disclosing either token fragment", async () => {
+    const { invoke } = setup()
+    for (const separator of ["\n", "\t", "\x7f"]) {
+        const env = {
+            FLUXER_BOT_TOKEN: `first-part${separator}last-part`,
+            TICKET_CATEGORY_ID: "1",
+            TICKET_STAFF_ROLE_ID: "2",
+        }
+        const { code, out, err } = await invoke(["doctor", "--launch", "--json"], env)
+        expect(code).toBe(1)
+        expect(JSON.parse(out).checks).toContainEqual(expect.objectContaining({ id: "env-token", status: "fail" }))
+        expect(out + err).not.toMatch(/first-part|last-part/)
+    }
+})
+
+test("audit distinguishes skipped simulation and failed setup from a successful replay", async () => {
+    const { invoke, path } = setup()
+    writeFileSync(path("ping.txt"), "!ping\n")
+    const skipped = await invoke(["audit", "missing.js", "--script", "ping.txt"])
+    expect(skipped.code).toBe(1)
+    expect(skipped.out).toContain("missing.js")
+    expect(skipped.out).toMatch(/^Simulation +skipped/m)
+    expect(skipped.out).not.toContain("Pass --script")
+    writeFileSync(
+        path("bot.js"),
+        'export const bot = { commands: { prefix: "!", commands: { ping: { execute: ({reply}) => reply("Pong!") } } } }',
+    )
+    const args = ["audit", "--script", "ping.txt"]
+    const clean = await invoke(args)
+    expect(clean.out.split("\n")[0]).toBe("Audit passed")
+    expect(clean.out).toMatch(/^Simulation .*1 answer$/m)
+    rmSync(path(".gitignore"))
+    const failed = await invoke(args)
+    expect(failed.code).toBe(1)
+    expect(failed.out).toMatch(/^Simulation .*1 answer$/m)
+    expect(failed.out.split("\n")[0]).toMatch(/failed.*gitignore/i)
+})
+
+test("simulation and audit separate a handler frame from the physical replay line", async () => {
+    const { invoke, path } = setup()
+    writeFileSync(
+        path("bot.js"),
+        'import { execute } from "./handler.js"\nexport const bot = { commands: { prefix: "!", commands: { ping: { execute } } } }',
+    )
+    writeFileSync(path("handler.js"), 'export function execute() {\n  throw new Error("broken ping")\n}')
+    writeFileSync(path("ping.txt"), "!ping\n")
+    for (const command of ["simulate", "audit"]) {
+        const args = [command, "--script", "ping.txt", ...(command === "simulate" ? ["--strict"] : [])]
+        const plain = await invoke(args)
+        expect(plain.code).toBe(1)
+        expect(plain.out).not.toContain(path(""))
+        expect(plain.out).toContain("handler.js:2")
+        // A replay shows the line itself, an audit names it
+        expect(plain.out).toMatch(command === "simulate" ? /^ +1 +!ping$/m : /ping\.txt:1/)
+        const json = await invoke([...args, "--json"])
+        expect(json.out).not.toContain(path(""))
+        const data = JSON.parse(json.out)
+        expect(data.simulation ?? data).toMatchObject({
+            script: "ping.txt",
+            failures: [{ line: 1, source: "handler.js:2" }],
+        })
+    }
+})
+
+test("simulator replies mask URL credentials on screen and in the replay report", async () => {
+    const { invoke, path } = setup()
+    writeFileSync(
+        path("bot.js"),
+        'export const bot = { commands: { prefix: "!", commands: { ping: { execute: ({reply}) => reply("git+https://label:SYNTHETIC_ABC@example.invalid/mock/sdk.git") } } } }',
+    )
+    writeFileSync(path("ping.txt"), "!ping\n")
+    for (const flags of [[], ["--json"]]) {
+        const result = await invoke(["simulate", "--script", "ping.txt", ...flags])
+        expect(result.out).toContain("example.invalid")
+        expect(result.out + result.err).not.toContain("SYNTHETIC_ABC")
+    }
+})
+
+test("audit checks delivered reply expectations and identifies injected rejections", async () => {
+    const { invoke, path } = setup()
+    writeFileSync(
+        path("bot.js"),
+        'export const bot={commands:{prefix:"!",commands:{ping:{execute:({reply})=>reply("Pong!")}}}}',
+    )
+    const args = ["audit", "--script", "expected.sim"]
+    for (const [text, code] of [
+        ["Pong!", 0],
+        ["Other", 1],
+    ] as const) {
+        writeFileSync(path("expected.sim"), `!ping\n:expect reply "${text}"\n`)
+        const result = await invoke([...args, "--json"])
+        expect(result.code).toBe(code)
+        expect(JSON.parse(result.out).simulation.steps[1].expectation.passed).toBe(code === 0)
+    }
+    writeFileSync(path("expected.sim"), ':fault 403\n!ping\n:expect reply "Pong!"\n')
+    const failed = await invoke(args)
+    expect(failed.code).toBe(1)
+    expect(failed.out.split("\n")[0]).toContain("simulation")
+    expect(failed.out).toContain("1 refused on purpose")
+    expect(failed.out).toContain("expected.sim:3")
+})

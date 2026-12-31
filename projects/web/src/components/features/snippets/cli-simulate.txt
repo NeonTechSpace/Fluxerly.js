@@ -1,13 +1,13 @@
+fluxerly [owner]> ping
+No answer. The message arrived without the ! prefix. Try !ping
 fluxerly [owner]> !ping
-bot [1456074443980800011]: Pong!
-fluxerly [owner]> :persona member
-Switched persona to member
-fluxerly [member]> :fault 429
-Armed one-shot HTTP 429 fault (Retry-After: 0.35s) on the next message send
-fluxerly [member]> !ping
-Injected HTTP 429 on POST /channels/1456074443980800002/messages
-Message sends: 2 attempted, 1 delivered
-bot [1456074443980800013]: Pong!
-fluxerly [member]> :export session.test.ts
+bot   Pong!   1456074443980800011
+fluxerly [owner]> :fault 429
+The next message fails with HTTP 429 and a wait of 0.35s
+fluxerly [owner]> !ping
+HTTP 429 for POST /channels/1456074443980800002/messages, as asked
+1 of 2 answers delivered
+bot   Pong!   1456074443980800013
+fluxerly [owner]> :export session.test.ts
 Exported test file to /home/alex/my-bot/session.test.ts
-fluxerly [member]> :quit
+fluxerly [owner]> :quit

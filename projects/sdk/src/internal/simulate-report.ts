@@ -1,4 +1,6 @@
 /** Session diagnostics survive :reset and :reload even when the replay history starts over */
+import { basename, isAbsolute, relative, resolve, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { FailureReport } from "#sdk/failures"
 import type { Observation, RestObservation, RestOperationObservation } from "#sdk/observer"
 import { errorInfo } from "./logging.js"
@@ -30,6 +32,8 @@ interface PermissionViolation extends Omit<TestWorldCapabilityViolation, "requir
 }
 
 interface SimulateStep {
+    explanation?: string
+    expectation?: { reply: string; passed: boolean }
     readonly line: number
     readonly kind: string
     persona: string
@@ -50,6 +54,7 @@ interface SimulateStep {
 }
 
 interface SimulateFailure {
+    readonly source?: string
     readonly line: number | null
     readonly code: string
     readonly errorCode?: string
@@ -58,8 +63,50 @@ interface SimulateFailure {
     readonly status?: number
 }
 
+function projectPath(root: string, file: string): string | undefined {
+    const path = relative(root, file)
+    if (!path || isAbsolute(path) || path.split(sep).some((part) => part === ".." || part === "node_modules"))
+        return undefined
+    return path.split(sep).join("/")
+}
+
+// Only a project frame can identify a handler. Never include a raw stack, loader URL or parent directory.
+function applicationFrame(root: string, error: LogRecord["error"]): string | undefined {
+    for (let info = error; info; info = info.cause) {
+        for (const frame of info.stack?.split("\n").slice(1) ?? []) {
+            const match = /^\s*at (?:.*? \()?(?:async )?(file:\/\/.*|\/.*|[a-zA-Z]:[\\/].*):(\d+):\d+\)?$/.exec(frame)
+            if (!match) continue
+            try {
+                const file = match[1]!
+                const name = projectPath(root, file.startsWith("file:") ? fileURLToPath(file) : file)
+                if (name) return `${name}:${match[2]}`
+            } catch {
+                // allow-silent: Ignore malformed file URLs supplied in application stacks
+            }
+        }
+    }
+    return undefined
+}
+
+export function replayLocation(script: string | undefined, line: number): string {
+    return script ? `${script}:${line}` : `Line ${line}`
+}
+
 export class SimulationReport {
     mode: SimulateMode | undefined
+    #project: string | undefined
+    script: string | undefined
+
+    setProject(project: string, script?: string) {
+        this.#project = project
+        if (script) this.script = this.displayFile(script)
+    }
+
+    displayFile(file: string): string {
+        const path = this.#project && projectPath(this.#project, resolve(this.#project, file))
+        return maskText(path ?? basename(file), this.#secrets)
+    }
+
     readonly steps: SimulateStep[] = []
     readonly errors: { line: number | null; message: string; hint?: string }[] = []
     readonly failures: SimulateFailure[] = []
@@ -209,6 +256,14 @@ export class SimulationReport {
         return error
     }
 
+    explain(text: string) {
+        if (this.#current) this.#current.explanation = maskText(text, this.#secrets)
+    }
+
+    expectReply(reply: string, passed: boolean) {
+        if (this.#current) this.#current.expectation = { reply: maskText(reply, this.#secrets), passed }
+    }
+
     arm(status: number, matcher: string) {
         if (this.#current) this.#current.armed = { status, matcher: maskText(matcher, this.#secrets) }
     }
@@ -234,15 +289,18 @@ export class SimulationReport {
             this.#current?.requests.filter((request) => request.status === status).length === 1 &&
             !record.otherErrors?.length
         if (expected) this.#expected = undefined
-        this.failures.push({
+        const source = this.#project && applicationFrame(this.#project, record.error)
+        const failure: SimulateFailure = {
+            ...(source && { source: maskText(source, this.#secrets) }),
             line: this.#current?.line ?? null,
             code: record.code,
             ...(typeof status === "number" ? { status } : {}),
             ...(record.error?.code === undefined ? {} : { errorCode: maskText(record.error.code, this.#secrets) }),
             message: maskText(record.message, this.#secrets),
             expected,
-        })
-        return expected
+        }
+        this.failures.push(failure)
+        return failure
     }
 
     delivery({
@@ -284,6 +342,7 @@ export class SimulationReport {
             this.#lifecycle.capabilityViolations.length > 0 || this.#lifecycle.unconfirmedWrites.length > 0
         return {
             schemaVersion: 1,
+            ...(this.script && { script: this.script }),
             ok:
                 this.errors.length === 0 &&
                 unexpectedFailures === 0 &&

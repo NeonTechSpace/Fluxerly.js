@@ -1,6 +1,6 @@
 # Artwork sources
 
-The [README banner](/docs/assets/banner.jpg) and CLI demos ([demo](/docs/assets/demo.webp), [doctor](/docs/assets/doctor.webp) and [triage](/docs/assets/triage.webp)) use the accepted Fluxerly artwork
+The [README banner](/docs/assets/banner.jpg) and CLI demos ([demo](/docs/assets/demo.webp), [doctor](/docs/assets/doctor.webp) and [triage](/docs/assets/triage.webp)) use the accepted Fluxerly artwork. The demos show what the CLI prints in a terminal 64 columns wide, with names and times made up for the picture
 
 Original mascot concept: Neonsy's NeonConductor project and NTS organization mascot
 

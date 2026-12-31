@@ -352,11 +352,11 @@ describe("fluxerly triage execution modes", () => {
         expect(serializedChecks).toContain("~/local-ts")
     })
 
-    test("auto-starts the sole installed agent with a single-line prompt and antigravity interactive flag", async () => {
+    test("starts the explicitly chosen agent with a single-line prompt and antigravity interactive flag", async () => {
         const project = makeBotProject()
         const sessions = makeTempDir("fluxerly-triage-sessions-")
         const calls: TriageSpawnRequest[] = []
-        const res = await invokeTriage(["--model", "gemini-4"], {
+        const res = await invokeTriage(["--agent", "antigravity", "--model", "gemini-4"], {
             project,
             nodeVersion: "26.13.1",
             sessionRoot: sessions,
@@ -592,7 +592,7 @@ describe("fluxerly triage execution modes", () => {
 
         // Interactive session writes scrubbed triage-trace.log alongside triage-context.md
         const calls: TriageSpawnRequest[] = []
-        const traceSession = await invokeTriage(["--run", "node bot.js"], {
+        const traceSession = await invokeTriage(["--agent", "codex", "--run", "node bot.js"], {
             project,
             homedir: "/home/alice",
             sessionRoot: sessions,
@@ -646,7 +646,7 @@ describe("fluxerly triage execution modes", () => {
         })
         expect(logRes.code).toBe(0)
         expect(logRes.stderr).toBe("")
-        expect(logRes.stdout).toContain("[OK] (env-token)")
+        expect(logRes.stdout).toContain("[OK] (env-file)")
         expect(logRes.stdout).not.toContain("[FAIL] (env-token)")
         expect(logRes.stdout).not.toContain("DO_NOT_READ_ENV_SECRET_42")
         expect(logRes.stdout).not.toContain(boundarySecret)
@@ -1219,7 +1219,7 @@ describe("fluxerly triage execution modes", () => {
         expect(res.stdout).toContain("short=abc1234")
     })
 
-    test("avoids orphaned temp dirs on errors/cancel, validates --dir directory, orders TTY banner before --run and styles TTY blocks", async () => {
+    test("avoids orphaned temp dirs on errors/cancel, validates --dir directory, shows the trace deadline and styles TTY blocks", async () => {
         const project = makeBotProject()
         const sessions = makeTempDir("fluxerly-triage-no-orphan-")
 
@@ -1258,7 +1258,7 @@ describe("fluxerly triage execution modes", () => {
         expect(cancelled.stdout).toContain("No agent started")
         expect(readdirSync(sessions)).toEqual([])
 
-        // Banner prints BEFORE "Running trace command" when --run is passed on TTY, and TTY agnostic/recovery blocks carry ANSI styling
+        // A trace tells the operator when it stops and how to interrupt it
         const ttyRun = await invokeTriage(
             ["--agent", "other", "--run", "node bot.js"],
             {
@@ -1280,7 +1280,7 @@ describe("fluxerly triage execution modes", () => {
         )
         expect(ttyRun.code).toBe(0)
         expect(ttyRun.stdout).toContain("\x1b[")
-        expect(ttyRun.stdout.indexOf("Fluxerly")).toBeLessThan(ttyRun.stdout.indexOf("Running trace command"))
+        expect(ttyRun.stdout).toMatch(/30 s.*Ctrl\+C/)
         expect(ttyRun.stdout).toContain("Prompt copied to the clipboard")
 
         // TTY non-zero exit recovery block uses cli-theme ANSI styling
@@ -1540,4 +1540,154 @@ describe("fluxerly triage execution modes", () => {
         })
         expect(envelope.log).toBeNull()
     })
+})
+
+test("triage reports optional file presence without claiming the credentials passed", async () => {
+    for (const present of [true, false]) {
+        const project = makeBotProject(present ? { envSecret: "" } : {})
+        const result = await invokeTriage(["--json"], {
+            project,
+            env: present ? {} : { FLUXER_BOT_TOKEN: "synthetic-marker" },
+        })
+        const { doctor } = JSON.parse(result.stdout) as TriageJsonEnvelope
+        expect(doctor.checks.some((c) => c.id === "env-token")).toBe(false)
+        const file = doctor.checks.find((c) => c.id === "env-file")
+        expect(file?.status).toBe("pass")
+        expect(file?.message).toContain(present ? "present" : "absent")
+        expect(file?.message).toMatch(/not checked/i)
+        expect(result.stdout).not.toContain("synthetic-marker")
+    }
+})
+
+test("simulator log prefixes and parenthesized codes lead the portable evidence", async () => {
+    const project = makeBotProject()
+    const runTraceCommand = async (command: string) => ({
+        command,
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        truncated: false,
+        output: "[failure] commands.failed: ping broke\n  Error: GuildOperationError (guild.rejected): permission denied\n[warn] rest.rejected: failed\n",
+    })
+    const args = ["--run", "fluxerly simulate --script ping.txt --strict", "no ping reply"]
+    const json = await invokeTriage(["--json", ...args], { project, runTraceCommand })
+    const data = JSON.parse(json.stdout) as TriageJsonEnvelope
+    expect(data.detectedCodes.map((c) => c.code)).toEqual(
+        expect.arrayContaining(["commands.failed", "guild.rejected", "rest.rejected"]),
+    )
+    expect(data.evidence.failure).toContain("ping broke")
+    expect(data.evidence.next.length).toBeGreaterThan(0)
+    const printed = await invokeTriage(["--print", ...args], { project, runTraceCommand })
+    expect((await invokeTriage(["--out", "bundle.md", ...args], { project, runTraceCommand })).code).toBe(0)
+    for (const brief of [printed.stdout, readFileSync(join(project, "bundle.md"), "utf8")]) {
+        const context = brief.indexOf("## Environment")
+        const evidence = brief.slice(0, context)
+        for (const fact of ["no ping reply", "ping broke", "commands.failed", data.evidence.next[0]!])
+            expect(evidence).toContain(fact)
+        expect(brief.indexOf("# Fluxerly triage playbook")).toBeGreaterThan(context)
+        expect(brief).not.toContain("triage-context.md")
+    }
+})
+
+test("a pipe, a model name and unattended input never select an agent", async () => {
+    const project = makeBotProject()
+    const sessions = makeTempDir()
+    let calls = 0
+    for (const args of [[], ["--model", "example"], ["--log", "-"]]) {
+        const input = new PassThrough()
+        input.end("test output\n")
+        const result = await invokeTriage(args, {
+            project,
+            input,
+            sessionRoot: sessions,
+            detectCommand: (cmd) => (cmd === "agy" ? "/fixture/agy" : undefined),
+            spawnSession: async () => {
+                calls++
+                return 0
+            },
+        })
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain("--agent")
+    }
+    expect(calls).toBe(0)
+    expect(readdirSync(sessions)).toEqual([])
+})
+
+test("local log reading retains a crash before 300 KB of noise and distinguishes children and repeats", async () => {
+    const project = makeTempDir()
+    const row = (code: string, child: string, fields: object) =>
+        JSON.stringify({
+            time: "2026-10-15T08:08:50.600Z",
+            category: "supervisor",
+            code: `supervisor.${code}`,
+            fields: { child, shards: "0", ...fields },
+        })
+    const log = [
+        row("exit", "one", { exitCode: 7 }),
+        row("restart", "two", { restarts: 1, delayMs: 25 }),
+        row("crash", "one", { restarts: 1 }),
+        row("exit", "one", { exitCode: 7, repeated: 1 }),
+        "x".repeat(300000),
+    ].join("\n")
+    writeFileSync(join(project, "night.log"), log)
+    const args = ["--log", "night.log", "--log-only"]
+    const result = await invokeTriage([...args, "--json"], {
+        project,
+        detectCommand: () => {
+            throw new Error("Agent detection attempted")
+        },
+    })
+    const data = JSON.parse(result.stdout)
+    expect(data).toMatchObject({
+        startByte: 0,
+        events: 3,
+        crashes: 1,
+        summaries: 1,
+        timeline: [{ child: "one" }, { child: "two" }, { child: "one" }, { child: "one", summary: true }],
+    })
+    expect(data.detectedCodes).toContainEqual(expect.objectContaining({ code: "supervisor.exit", count: 1 }))
+    expect(data.doctor).toBeUndefined()
+    const input = new PassThrough()
+    input.end("x".repeat(1100000) + "\n" + log)
+    const piped = await invokeTriage(["--log", "-", "--log-only", "--json"], { project, input })
+    expect(JSON.parse(piped.stdout)).toMatchObject({ startByte: 1100001, crashes: 1 })
+    for (const flags of [
+        ["--agent", "other"],
+        ["--run", "node bot.js"],
+    ])
+        expect((await invokeTriage([...args, ...flags], { project })).code).toBe("usage")
+})
+
+test("saved permission findings use the preflight formatter without live or project checks", async () => {
+    const project = makeTempDir()
+    const problem = {
+        kind: "missingChannelPermissions",
+        channelId: "500",
+        feature: "ping",
+        missingPermissions: ["SendMessages"],
+    } as const
+    const file = join(project, "access.json")
+    writeFileSync(
+        file,
+        JSON.stringify({
+            ok: false,
+            guildId: "100",
+            missingPermissions: ["SendMessages"],
+            unmanageableRoleIds: [],
+            problems: [problem],
+        }),
+    )
+    const result = await invokeTriage(["--preflight", "access.json", "--json"], { project })
+    const { formatPreflightFix } = await import("../../src/preflight.js")
+    expect(JSON.parse(result.stdout)).toMatchObject({
+        guildId: "100",
+        currentPermissionsChecked: false,
+        findings: [
+            { channelId: "500", missing: ["SendMessages"], fix: formatPreflightFix(problem, { useMentions: false }) },
+        ],
+    })
+    writeFileSync(file, JSON.stringify({ ok: true, guildId: "100", problems: [problem] }))
+    expect((await invokeTriage(["--preflight", "access.json"], { project })).code).toBe(1)
+    writeFileSync(join(project, ".env"), "SYNTHETIC_MARKER")
+    expect((await invokeTriage(["--preflight", ".env"], { project })).stderr).not.toContain("SYNTHETIC_MARKER")
 })

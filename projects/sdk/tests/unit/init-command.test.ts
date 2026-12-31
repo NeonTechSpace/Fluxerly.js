@@ -246,13 +246,13 @@ test("the menu highlights in color only when the terminal supports color", async
     const ansi16Pick = selectStarterTemplate(undefined, ansi16)
     ansi16.input.write("\r")
     await ansi16Pick
-    expect(ansi16.printed()).toContain("\x1b[36m> JavaScript\x1b[39m")
+    expect(ansi16.printed()).toContain("\x1b[36m>\x1b[39m JavaScript")
 
     const truecolor = menuTerminal({ truecolor: true, platform: "linux" })
     const truecolorPick = selectStarterTemplate(undefined, truecolor)
     truecolor.input.write("\r")
     await truecolorPick
-    expect(truecolor.printed()).toContain("\x1b[38;2;70;227;239m› JavaScript\x1b[39m")
+    expect(truecolor.printed()).toContain("\x1b[38;2;70;227;239m›\x1b[39m JavaScript")
 
     const plain = menuTerminal()
     const plainPick = selectStarterTemplate(undefined, plain)
@@ -454,7 +454,9 @@ test("a failed install keeps the written files, prints the install commands and 
     expect(errors).toContain("pnpm")
     expect(errors).toContain("--pm")
     expect(errors).toContain("--no-install")
-    for (const { args } of expectedInstall("pnpm", "effect")) expect(printed).toContain(`pnpm ${args.join(" ")}`)
+    expect(printed).not.toContain("pnpm add @neontechspace/fluxerly")
+    for (const { args } of expectedInstall("pnpm", "effect").slice(1))
+        expect(printed).toContain(`pnpm ${args.join(" ")}`)
 })
 
 test("--no-install writes the starter and .env without installing, and prints the install commands", async () => {
@@ -552,7 +554,7 @@ test("positional [dir] creates the target folder, scaffolds into it and runs ins
 })
 
 /** The first command of the next steps when it enters a folder */
-const enterCommand = (printed: string) => /^1\. .*: (cd .+)$/m.exec(printed)?.[1]
+const enterCommand = (printed: string) => /^ {2}(cd .+)$/m.exec(printed)?.[1]
 
 test.skipIf(process.platform === "win32").each(["nested/my-bot", "my bot", "it's $HOME `x`"])(
     "the next steps first enter the new folder %s",
@@ -746,4 +748,21 @@ test("init warns on unsupported Node versions without blocking scaffolding, dete
     expect(out).toContain("pnpm exec fluxerly invite")
     expect(out).toContain("pnpm exec fluxerly verify")
     expect(out).toContain("pnpm exec fluxerly doctor --launch")
+})
+
+test.each([{ NO_COLOR: "1" }, { TERM: "dumb" }])(
+    "calm terminals use numbered prompts without cursor motion",
+    async (env) => {
+        const terminal = menuTerminal({ env, truecolor: true })
+        const choice = selectStarterTemplate(undefined, terminal)
+        terminal.input.write("2\n")
+        expect(await choice).toBe("ts")
+        expect(terminal.rawModes).toEqual([])
+        expect(terminal.printed()).not.toContain("\x1b")
+    },
+)
+test("the first offline test precedes the live settings and successful installs are not repeated", async () => {
+    const result = await init(["--template", "js"], userAgents.npm)
+    expect(result.printed.indexOf("npm test")).toBeLessThan(result.printed.indexOf("FLUXER_BOT_TOKEN"))
+    expect(result.printed).not.toContain("npm install @neontechspace")
 })

@@ -23,10 +23,8 @@ type Nested =
     | { kind: "plain"; text: string }
 type Entry = {
     level?: string
-    levelTone?: string
     category?: string
     code?: string
-    codeWrap?: "brackets" | "parens"
     message: string
     fields: Field[]
     nested: Nested[]
@@ -64,7 +62,6 @@ function nested(text: string): Nested {
 }
 
 const head = /^(INFO|WARN|ERROR|DEBUG)\s+(\w+)\s+\[([\w.]+)\]\s*(.*)$/
-const checkHead = /^\[(OK|WARN|FAIL)\s*\]\s+\(([\w.-]+)\)\s*(.*)$/
 const entries: Entry[] = []
 for (const raw of log.replace(/\n$/, "").split("\n")) {
     const text = raw.trimStart()
@@ -78,30 +75,14 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
     if (match) {
         entries.push({
             level: match[1],
-            levelTone: match[1].toLowerCase(),
             category: match[2],
             code: match[3],
-            codeWrap: "brackets",
             ...split(match[4]),
             nested: [],
         })
         continue
     }
-    const check = checkHead.exec(text)
-    if (check) {
-        const level = check[1]
-        entries.push({
-            level,
-            levelTone: level === "OK" ? "info" : level === "WARN" ? "warn" : "error",
-            code: check[2],
-            codeWrap: "parens",
-            message: check[3],
-            fields: [],
-            nested: [],
-        })
-    } else {
-        entries.push({ message: text, fields: [], nested: [] })
-    }
+    entries.push({ message: text, fields: [], nested: [] })
 }
 ---
 
@@ -112,13 +93,11 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
             entries.map((entry) => (
                 <div class="rec">
                     {entry.level && (
-                        <p data-line class:list={["rec-head", !entry.category && "rec-head-check"]}>
-                            <span class={`lvl lvl-${entry.levelTone ?? entry.level.toLowerCase()}`}>{entry.level}</span>
-                            {entry.category && <span class="cat">{entry.category}</span>}
+                        <p data-line class="rec-head">
+                            <span class={`lvl lvl-${entry.level.toLowerCase()}`}>{entry.level}</span>
+                            <span class="cat">{entry.category}</span>
                             <span class="rec-code">
-                                {entry.codeWrap === "parens" ? "(" : "["}
-                                <Fragment set:html={seams(entry.code ?? "")} />
-                                {entry.codeWrap === "parens" ? ")" : "]"}
+                                [<Fragment set:html={seams(entry.code ?? "")} />]
                             </span>
                         </p>
                     )}
@@ -225,10 +204,6 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
         display: grid;
         grid-template-columns: var(--level) var(--category) minmax(0, 1fr);
         align-items: baseline;
-    }
-
-    .rec-head-check {
-        grid-template-columns: var(--level) minmax(0, 1fr);
     }
 
     .rec-body {
@@ -353,12 +328,7 @@ for (const raw of log.replace(/\n$/, "").split("\n")) {
             column-gap: 1ch;
         }
 
-        .rec-head-check {
-            grid-template-columns: auto minmax(0, 1fr);
-            column-gap: 10px;
-        }
-
-        .rec-head:not(.rec-head-check) .rec-code {
+        .rec-head .rec-code {
             grid-column: 1 / -1;
         }
 

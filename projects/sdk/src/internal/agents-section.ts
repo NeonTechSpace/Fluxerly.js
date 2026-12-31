@@ -6,8 +6,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { agentsSection, AgentsSectionError, between, end, start } from "./agents-template.js"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { directoryFlag, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { countLabel, createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 
 export { AgentsSectionError }
 
@@ -58,9 +58,10 @@ export function writeAgentsSection(
     project: string,
     packageRoot: string,
     manager?: AgentsPackageManager,
+    dirFlag = "",
 ): AgentsSectionResult {
     const file = join(project, "AGENTS.md")
-    const notes = [...linkNotes(project)]
+    const notes = [...linkNotes(project, dirFlag)]
     if (!existsSync(file)) {
         writeFileSync(file, newAgentsFile(project, packageRoot, manager))
         return { status: "created", file, notes }
@@ -87,7 +88,7 @@ export function writeAgentsSection(
 }
 
 // Some tools read their own instruction file instead of AGENTS.md. Their files are reported, never changed
-function* linkNotes(project: string) {
+function* linkNotes(project: string, dirFlag: string) {
     for (const [name, fix] of [
         ["CLAUDE.md", "add a line containing @AGENTS.md to it"],
         ["GEMINI.md", "reference AGENTS.md from it"],
@@ -100,7 +101,7 @@ function* linkNotes(project: string) {
     if (existsSync(copilotPath)) {
         const text = readFileSync(copilotPath, "utf8")
         if (!text.includes("AGENTS.md") && !text.includes(start))
-            yield `${copilotRelativePath} does not include the Fluxerly section, so GitHub Copilot can miss these rules. Run fluxerly agents --target copilot to add it`
+            yield `${copilotRelativePath} does not include the Fluxerly section, so GitHub Copilot can miss these rules. Run fluxerly agents${dirFlag} --target copilot to add it`
     }
 }
 
@@ -487,12 +488,11 @@ function checkAgentsTarget(options: CheckAgentsTargetOptions): 0 | 1 {
 
 function applyAgentsTarget(
     chosen: AgentsTarget,
-    project: string,
-    packageRoot: string,
+    { project, packageRoot, dirFlag }: { project: string; packageRoot: string; dirFlag: string },
     writeLine: (text: string, kind?: "ok" | "note") => void,
 ): void {
     if (chosen === "agents" || chosen === "claude" || chosen === "gemini" || chosen === "all") {
-        const result = writeAgentsSection(project, packageRoot)
+        const result = writeAgentsSection(project, packageRoot, undefined, dirFlag)
         writeLine(agentsMessages[result.status], "ok")
         if (chosen === "agents") for (const note of result.notes) writeLine(note, "note")
     }
@@ -572,19 +572,36 @@ export function runAgentsCommand(
         output.write(`${formatAgentsSection(targetProject, packageRoot)}\n`)
         return 0
     }
-    const command = localAgentsCommand(targetProject)
+    const command = localAgentsCommand(targetProject) + directoryFlag(parsed.dir, platform)
     if (parsed.mode === "check") {
-        return checkAgentsTarget({
+        const current: string[] = []
+        const issues: string[] = []
+        const code = checkAgentsTarget({
             target: parsed.target,
             project: targetProject,
             packageRoot,
             command,
-            writeOut,
-            writeError,
+            writeOut: (text) => current.push(text),
+            writeError: (text) => issues.push(text),
         })
+        const summary = `Agent rules   ${current.length} current, ${issues.length} need attention`
+        if (issues.length) {
+            writeError(summary)
+            for (const item of issues) writeError(item)
+        } else writeOut(summary)
+        for (const item of current) writeOut(item)
+        return code
     }
     try {
-        applyAgentsTarget(parsed.target, targetProject, packageRoot, writeOut)
+        const results: { text: string; kind: "ok" | "note" }[] = []
+        applyAgentsTarget(
+            parsed.target,
+            { project: targetProject, packageRoot, dirFlag: directoryFlag(parsed.dir, platform) },
+            (text, kind = "ok") => results.push({ text, kind }),
+        )
+        writeOut(`Agent rules ready   ${countLabel(results.filter((item) => item.kind === "ok").length, "file")}`)
+        writeOut(`Check with ${command}${parsed.target === "agents" ? "" : " --target " + parsed.target} --check`)
+        for (const { text, kind } of results) writeOut(text, kind)
         return 0
     } catch (error) {
         if (!(error instanceof AgentsSectionError)) throw error

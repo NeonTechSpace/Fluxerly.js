@@ -82,7 +82,7 @@ await runBot({
 ```
 
 <p align="center">
-  <img src="/docs/assets/demo.webp" width="720" alt="Terminal running npx @neontechspace/fluxerly init with the interactive starter menu and npm start alongside a #general Fluxer channel where !ping gets the reply Pong!">
+  <img src="/docs/assets/demo.webp" width="720" alt="Terminal creating my-bot with fluxerly init, then talking to it with npm run simulate. The message ping gets no answer and the hint to try !ping, which gets the reply Pong! as a painted radio starts to send">
 </p>
 
 Try [`!ping` in the Playground](https://fluxerly.neontechspace.com/playground/#commands) or see a production bot built with Fluxerly in [NeonFlux](https://github.com/NeonTechSpace/NeonFlux)
@@ -171,18 +171,20 @@ For a terminal session, run `npm run simulate`. Try `!ping`, then `:fault 403` a
 
 The [Fluxerly CLI](https://fluxerly.neontechspace.com/docs/cli/) runs from the installed SDK. For a trusted project, add `--script session.sim` to `fluxerly audit` to [run a scripted conversation](https://fluxerly.neontechspace.com/docs/cli/#run-a-script) and catch unexpected failures
 
-| Command | What it does | Key flags |
+| Moment | Command | What it does |
 | --- | --- | --- |
-| `fluxerly init` | Creates a JavaScript, TypeScript or Effect starter or bundled example bot with a working test and `AGENTS.md`, then installs dependencies | `[dir]`, `--template js\|ts\|effect`, `--example starter\|small-bot\|moderation\|reaction-roles\|tickets\|welcome`, `--dir <folder>`, `--pm npm\|pnpm\|bun`, `--no-install` |
-| `fluxerly doctor` | Checks local setup, installed dependencies, source imports and settings | `--offline`, `--launch`, `--strict`, `--json` |
-| `fluxerly audit` | Combines strict offline checks and permission inspection. Only `--script` executes the bot | `[entry]`, `--dir <folder>`, `--script <file>`, `--timeout <duration>`, `--json` |
-| `fluxerly verify` | Runs one opt-in, read-only check against Fluxer (`GET /users/@me` and `GET /gateway/bot`) to verify the token and show the shard count Fluxer recommends, without retrying 429s | `--dir <folder>`, `--instance <url>`, `--timeout <duration>`, `--json` |
-| `fluxerly simulate` | Rehearses commands in a terminal, with different personas, channels, faults and export to a `node:test` file | `[entry]`, `--persona owner\|moderator\|member\|dm`, `--script <file>`, `--timeout <duration>`, `--strict`, `--json`, `--export <file>` |
-| `fluxerly dev` | Opens the local Playground with automatic reloads, permission checks and REST cost warnings | `[entry]`, `--port <number>`, `--no-open` |
-| `fluxerly codes` | Looks up errors, operation reasons and log codes offline | `[query]`, `--kind <kind>`, `--json` |
-| `fluxerly triage` | Bundles redacted project facts, doctor checks, detected SDK codes, optional logs or debug traces and the triage playbook for a coding agent | `[problem]`, `--agent antigravity\|claude\|codex\|opencode\|t3code\|other`, `--model <id>`, `--dir <folder>`, `--log <file\|->`, `--run <command>`, `--timeout <duration>`, `--debug <categories>`, `--print`, `--out <file>`, `--json` |
-| `fluxerly agents` | Writes, refreshes or checks Fluxerly rules for coding agents across `AGENTS.md`, skills and IDE rule files | `--target agents\|skill\|cursor\|claude\|gemini\|copilot\|all`, `--dir <folder>`, `--check`, `--print` |
-| `fluxerly invite` | Estimates permissions from source without executing it and builds an invite link when given the application ID | `[applicationId]`, `--from <file>`, `--check`, `--json`, `--permissions <value>`, `--instance <url>` |
+| **Start** | `fluxerly init` | Writes a JavaScript, TypeScript or Effect bot with a working test, from 6 examples |
+| | `fluxerly simulate` | Talks to the bot in the terminal, without a token |
+| | `fluxerly dev` | Does the same in the browser, reloading on save |
+| **Go live** | `fluxerly doctor` | Says whether the project is ready and what is missing |
+| | `fluxerly verify` | Asks Fluxer once whether the token works |
+| | `fluxerly invite` | Estimates permissions from the source and makes the invite link |
+| **When something is wrong** | `fluxerly triage` | Tells what happened from a log or a run, or briefs a coding agent |
+| | `fluxerly codes` | Looks up an error or log code offline |
+| **Keep it in shape** | `fluxerly audit` | Checks setup, permissions and a scripted conversation at once, for CI |
+| | `fluxerly agents` | Writes and refreshes the rules for coding agents |
+
+Every option is listed by `fluxerly <command> --help` and in the [CLI guide](https://fluxerly.neontechspace.com/docs/cli/)
 
 ### Diagnose project setup offline with `fluxerly doctor`
 
@@ -192,13 +194,15 @@ Use `--offline --strict` to check a project without credentials. Before going li
 npx --no fluxerly doctor
 ```
 
-- **Runtime and modules:** Checks the Node.js version against the installed SDK's requirements, ESM `"type": "module"`, `tsconfig.json`, TypeScript 7, `@types/node` and Effect 4 peer alignment
+- **Says what to do first:** One line tells whether the project is ready. Below it stands only what needs a person, each with its fix
+- **Runtime and modules:** Checks the Node.js version against the installed SDK's and the project's requirements, ESM `"type": "module"`, `tsconfig.json`, TypeScript 7, `@types/node` and Effect 4 peer alignment
 - **Code and agent hygiene:** Flags local or monorepo-hoisted `node_modules` drift, blocked `require()` or deep `/dist/` and `/src/` imports, and outdated `AGENTS.md` rules
 - **Secret safety:** Runs completely offline without contacting Fluxer or printing token values, while catching `.gitignore` gaps, POSIX `.env` permissions and extra `Bot` or `Bearer` prefixes in `.env`
+- **More than one check:** Compare with an earlier report through `--compare before.json`, or check a list of folders with `--projects bots.txt`
 - **Works everywhere:** Run with `pnpm exec fluxerly doctor` or `bunx --no-install fluxerly doctor`, and pass `--strict` or `--json` for CI scripts
 
 <p align="center">
-  <img src="/docs/assets/doctor.webp" width="720" alt="Terminal running npx --no fluxerly doctor, catching an outdated AGENTS.md warning and a Bot token prefix failure with exact fixes, then re-running after the fixes to show all 7 checks passing">
+  <img src="/docs/assets/doctor.webp" width="720" alt="Terminal running fluxerly doctor --launch twice. The first run says Not ready to launch and names the missing token, and the needle of a painted gauge jumps to the alarm range. With the token in .env it says Ready to launch, and the needle swings back">
 </p>
 
 ### Verify tokens on demand and simulate locally
@@ -211,23 +215,28 @@ npx --no fluxerly simulate
 ```
 
 - **Opt-in live check:** The `fluxerly verify` command reads `GET /users/@me` and `GET /gateway/bot` once (including `--instance <url>` for self-hosted Fluxer), stops immediately on HTTP 429 and never prints token values
+- **Explains silence:** A message without an answer gets the reason, such as a missing prefix, a misspelled command, a guard or a cooldown. Enter `:why` for the bot's own decision
+- **Checks replies in scripts:** Put `:expect reply "Pong!"` below a message in a script. The replay prints every line with what the bot did
 - **Interactive offline REPL:** The `fluxerly simulate` command boots a bot against a seeded `TestWorld`, switches personas (`:persona moderator`), emits reactions (`:react last ✅`), injects faults (`:fault 429`) and exports the session straight to a `node:test` file with `:export`
 
 ### Root-cause bot and SDK issues with `fluxerly triage`
 
-When startup fails, the gateway drops or an API call rejects unexpectedly, bundle redacted project facts and trace the root cause with a coding agent
+When the bot stopped overnight, read its log first. When startup fails or an API call rejects unexpectedly, bundle redacted project facts and trace the root cause with a coding agent
 
 ```sh
+npx --no fluxerly triage --log night.log --log-only
 npx --no fluxerly triage --run "npm test" "replies fail with 403"
 ```
+
+- **Read a log without an agent:** With `--log-only`, supervisor logs become a timeline of exits and restarts, and known codes get their next step. A saved permission report opens with `--preflight access.json`
 
 - **Automatic context:** Collects SDK and CLI versions, pinned Fluxer server commit, shipped `src/` paths and `doctor` results, plus optional `--log` tails or live `FLUXERLY_DEBUG=rest,gateway` traces from `--run`
 - **Three fault layers:** Reads shipped TypeScript source inside `node_modules/@neontechspace/fluxerly/src` and verifies with `createTestBot` to separate bot code, Fluxer permissions and real SDK bugs
 - **Any coding agent:** Launches Antigravity, Claude Code, Codex, OpenCode or T3 Code, or hands off a harness-agnostic prompt and session files via the picker's Other option, `--agent other` or `--print`
-- **Safe by default:** Never reads `.env`, masks tokens and home paths automatically, and asks before editing files or opening an issue
+- **Safe by default:** Starts an agent only when a person picks one or passes `--agent`, never reads `.env`, masks tokens and home paths automatically, and asks before editing files or opening an issue
 
 <p align="center">
-  <img src="/docs/assets/triage.webp" width="720" alt="Terminal running npx --no fluxerly triage with --run trace capture and the agent picker alongside a triage session panel showing redacted context, shipped source tracing, createTestBot verification and a proven permissions verdict">
+  <img src="/docs/assets/triage.webp" width="720" alt="Terminal reading a supervisor log with fluxerly triage --log-only. It lists when a child exited and restarted that night while a painted warning lamp flashes, then hands the log to a coding agent picked from a menu">
 </p>
 
 ## Choosing an API

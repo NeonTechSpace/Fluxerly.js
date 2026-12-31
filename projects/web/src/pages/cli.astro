@@ -5,12 +5,13 @@ import CodePanel from "../components/features/CodePanel.astro"
 import { demos } from "../components/features/demos"
 import FeatureDemo from "../components/features/FeatureDemo.astro"
 import FeaturePage from "../components/features/FeaturePage.astro"
-import LogPanel from "../components/features/LogPanel.astro"
+import ReportPanel from "../components/features/ReportPanel.astro"
 import Step from "../components/features/Step.astro"
 import { execCommands, guide, initCommandsFor, links } from "../lib/links"
 import cliInit from "../components/features/snippets/cli-init.sh.txt?raw"
 import cliDoctor from "../components/features/snippets/cli-doctor.log.txt?raw"
 import cliVerify from "../components/features/snippets/cli-verify.log.txt?raw"
+import cliTriage from "../components/features/snippets/cli-triage.log.txt?raw"
 import cliSimulate from "../components/features/snippets/cli-simulate.txt?raw"
 
 const accent = "cyan"
@@ -21,7 +22,7 @@ const stops = {
     doctor: "Check the Project Offline",
     simulate: "Simulate a Rate Limit and Save the Test",
     verify: "Verify a Live Bot Token",
-    triage: "Investigate a Failed Reply",
+    triage: "Find Out What Happened at Night",
     agents: "Check Agent Rules and Build an Invite",
 }
 ---
@@ -52,21 +53,21 @@ const stops = {
 
     <Step id="doctor" title={stops.doctor} layout="prompt" light="cyan" {accent} guide={guide("cli", "check-setup-offline-with-doctor")} guideLabel="All Doctor Checks">
         <Fragment slot="text">
-            <p data-lines="1-6">Run <code class="inline-code">fluxerly audit</code> to check setup and invite permissions without a token. Add <code class="inline-code">--json</code> for a coding agent or an automated check</p>
-            <p data-lines="7-9">For setup alone, <code class="inline-code">fluxerly doctor</code> warns about an empty token. Use <code class="inline-code flag">--offline</code> while testing or <code class="inline-code flag">--launch</code> to catch missing settings before connecting</p>
+            <p>Run <code class="inline-code">fluxerly audit</code> to check setup and invite permissions without a token. Add <code class="inline-code">--json</code> for a coding agent or an automated check</p>
+            <p data-lines="1-3">For setup alone, <code class="inline-code">fluxerly doctor</code> starts with what needs a person, here an empty token. Use <code class="inline-code flag">--offline</code> while testing or <code class="inline-code flag">--launch</code> to catch missing settings before connecting</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly audit")} />
-        <LogPanel log={cliDoctor} caption="fluxerly doctor" label="An excerpt from doctor before adding a token" />
+        <ReportPanel report={cliDoctor} caption="fluxerly doctor" tone="good" label="An excerpt from doctor before adding a token" />
     </Step>
 
     <Step id="simulate" title={stops.simulate} layout="prompt" light="violet" {accent} guide={guide("cli", "simulate-a-bot-offline-with-simulate")} guideLabel="Simulator Commands">
         <Fragment slot="text">
-            <p data-lines="1-10">Run <code class="inline-code">fluxerly simulate</code> and type <code class="inline-code">!ping</code>. Switch to a member and enter <code class="inline-code">:fault 429</code> before the next ping. The simulator rejects the first send and the SDK retries once, so the member sees just one reply</p>
+            <p data-lines="1-10">Run <code class="inline-code">fluxerly simulate</code> and type <code class="inline-code">!ping</code>. A message without an answer says why. Enter <code class="inline-code">:fault 429</code> before the next ping, and the simulator rejects the first send. The SDK retries once, so the channel shows just one reply</p>
             <p data-lines="11-13">Save the session with <code class="inline-code">:export session.test.ts</code>, then leave with <code class="inline-code">:quit</code>. Run the test command again to replay both tests. For a browser view with live reload, use <code class="inline-code">fluxerly dev</code></p>
             <p class="point" data-lines="11-12">Choose an unused filename for each export to avoid overwriting the starter test</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
-        <CodePanel file="Simulator" label="Two pings, a simulated HTTP 429 and a new test file" code={cliSimulate} language="transcript" copyable={false} />
+        <CodePanel file="Simulator" label="A missing prefix, two pings, a simulated HTTP 429 and a new test file" code={cliSimulate} language="transcript" copyable={false} />
         <CommandChip commands={{ npm: "npm test", pnpm: "pnpm test", bun: "bun run test" }} />
     </Step>
 
@@ -75,16 +76,17 @@ const stops = {
             <p data-lines="1-4">For a live connection, set <code class="inline-code">FLUXER_BOT_TOKEN</code> in <code class="inline-code">.env</code>. Run <code class="inline-code">fluxerly verify</code> to confirm which bot owns the token and that Fluxer's gateway answers</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly verify")} />
-        <LogPanel log={cliVerify} label="Example verification for a live bot" />
+        <ReportPanel report={cliVerify} caption="fluxerly verify" tone="good" label="Example verification for a live bot" />
     </Step>
 
     <Step id="triage" title={stops.triage} layout="prompt" light="gold" {accent} guide={guide("cli", "investigate-failures-with-triage")} guideLabel="Troubleshoot with Triage">
         <Fragment slot="text">
-            <p>Look up a log or error code with <code class="inline-code">fluxerly codes</code>. For a rejected send, check the suggested action and the permissions listed in the error details</p>
-            <p>For more context, <code class="inline-code">fluxerly triage --print</code> prints a redacted report with project settings and doctor checks without starting an agent. Review the report before sharing it</p>
+            <p data-lines="1-10">Hand the bot's log to <code class="inline-code">fluxerly triage</code>. With <code class="inline-code flag">--log-only</code>, it reads the file on this computer and lists each exit and restart in order, with where to look next</p>
+            <p>Look up any other code with <code class="inline-code">fluxerly codes</code>. For a coding agent, <code class="inline-code">fluxerly triage --print</code> adds project settings and doctor checks. Review that report before sharing it</p>
         </Fragment>
+        <CommandChip commands={execCommands("fluxerly triage --log night.log --log-only")} />
+        <ReportPanel report={cliTriage} caption="fluxerly triage" tone="bad" label="A night in which one child gave up after two restarts" />
         <CommandChip commands={execCommands("fluxerly codes message.send.rejected")} />
-        <CommandChip commands={execCommands("fluxerly triage --print")} />
     </Step>
 
     <Step id="agents" title={stops.agents} layout="prompt" light="cyan" {accent} guide={guide("cli", "build-an-installation-url-with-invite")} guideLabel="Invite Permissions">

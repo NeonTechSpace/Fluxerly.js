@@ -139,7 +139,7 @@ test("the terminal shows the files fluxerly init writes and the line it prints",
                 cwd: folder,
                 env: { ...process.env, NO_COLOR: "1" },
             })
-            assert.equal(stdout.split("\n").find((line) => line.startsWith("Created ")), createdLine(template))
+            assert.equal(stdout.split("\n").find((line) => line.startsWith("package.json, ")), createdLine(template))
             assert.deepEqual((await readdir(join(folder, template))).sort(), [...filesOf(template)].sort())
         }),
     )

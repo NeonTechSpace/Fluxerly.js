@@ -7,10 +7,21 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
-import { checkAgentsSection, checkCursorRule, checkSkillFile } from "./agents-section.js"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { checkCopilotInstructions, checkAgentsSection, checkCursorRule, checkSkillFile } from "./agents-section.js"
+import { directoryFlag, quoteFolder, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { readCliFile } from "./cli-files.js"
+import { maskText } from "./masking.js"
+import { resolveEntryFile } from "./cli-entry.js"
+import { walkInviteSources } from "./invite-files.js"
+import {
+    countLabel,
+    cliJson,
+    wrapCliText,
+    createCliErrorWriter,
+    createCliTheme,
+    type CliStreamLike,
+} from "./cli-theme.js"
 import { pinnedFluxerCommit } from "./fluxer-pin.js"
 import { isSupportedNodeVersion, nodeEngineRange } from "./node-support.js"
 
@@ -42,6 +53,8 @@ export interface DoctorVersions {
 }
 
 export interface DoctorJsonReport extends DoctorReport {
+    readonly mode: "default" | "offline" | "launch"
+    readonly strict: boolean
     readonly schemaVersion: 1
     readonly summary: DoctorSummary
     readonly versions: DoctorVersions
@@ -66,6 +79,9 @@ export interface ProjectFacts {
 export interface DoctorInspectOptions {
     readonly mode?: "offline" | "launch"
     readonly readEnvFile?: boolean
+    readonly cwd?: string
+    readonly dir?: string
+    readonly entry?: string
     readonly env?: Readonly<Record<string, string | undefined>>
     readonly platform?: NodeJS.Platform
 }
@@ -253,6 +269,44 @@ function computeBranchBounds(branch: string): SemverBounds {
         }
     }
     return { lower, upper, hasPrerelease, parsedAny }
+}
+
+/** Compare only concrete versions and understood ranges. Tags, URLs and workspace aliases are not ranges */
+function declaredVersionCheck(id: string, label: string, actual: string, declared: string): DoctorCheck | undefined {
+    const version = parseConcreteSemver(actual)
+    const range = normalizeSpecifierRange(declared)
+    if (!version || !range) return undefined
+    const alternatives = range.split("||").map((branch) => branch.trim())
+    let matches = false
+    for (const branch of alternatives) {
+        const exact = parseConcreteSemver(branch.replace(/^=\s*/, ""))
+        if (exact) {
+            matches ||= compareSemver(version, exact) === 0 && version.prerelease === exact.prerelease
+            continue
+        }
+        const tokens = splitComparatorTokens(branch.replace(/\s+-\s+/, " "))
+        if (!tokens.length || tokens.some((token) => !isWildcardPart(token) && !parseComparatorToken(token)))
+            return undefined
+        const { lower, upper, hasPrerelease } = computeBranchBounds(branch)
+        if (hasPrerelease) return undefined
+        matches ||=
+            !version.prerelease &&
+            (!lower || compareSemver(version, lower) >= 0) &&
+            (!upper || compareSemver(version, upper) < 0)
+    }
+    return {
+        id,
+        status: matches ? "pass" : "fail",
+        message: `${label} ${actual} ${matches ? "matches" : "does not match"} ${declared} in package.json`,
+        ...(matches
+            ? {}
+            : {
+                  fix:
+                      id === "node-engine"
+                          ? "Use a Node.js release allowed by the project and the SDK"
+                          : "Install the SDK version declared in package.json",
+              }),
+    }
 }
 
 const minimumTypeScriptVersion: SemverTriple = { major: 7, minor: 0, patch: 0 }
@@ -596,10 +650,23 @@ function parseDotEnvValue(raw: string): string {
     return withoutComment.trim()
 }
 
-type EnvFileTokenState = "missing" | "unreadable" | "empty" | "scheme" | "set"
+function hasControlCharacters(value: string): boolean {
+    for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index)
+        if (code <= 0x1f || code === 0x7f) return true
+    }
+    return false
+}
+
+/** Shared validation for trimmed raw tokens from the shell and project settings */
+export function tokenState(value: string): "empty" | "scheme" | "control" | "set" {
+    if (!value) return "empty"
+    if (/^(?:bot|bearer)\s+/i.test(value)) return "scheme"
+    return hasControlCharacters(value) ? "control" : "set"
+}
 
 export type DotEnvTokenResult =
-    | { readonly state: "missing" | "unreadable" | "empty" | "scheme" }
+    | { readonly state: "missing" | "unreadable" | "empty" | "scheme" | "control" }
     | { readonly state: "set"; readonly value: string }
 
 /** Parse FLUXER_BOT_TOKEN from `<project>/.env` using last-wins semantics without throwing */
@@ -621,13 +688,9 @@ export function readDotEnvToken(project: string): DotEnvTokenResult {
         if (!match) continue
         lastValue = parseDotEnvValue(match[1] ?? "")
     }
-    if (lastValue === undefined || lastValue.length === 0) return { state: "empty" }
-    if (/^(?:bot|bearer)\s+/i.test(lastValue)) return { state: "scheme" }
-    return { state: "set", value: lastValue }
-}
-
-function readEnvFileTokenState(project: string): EnvFileTokenState {
-    return readDotEnvToken(project).state
+    const value = lastValue ?? ""
+    const state = tokenState(value)
+    return state === "set" ? { state, value } : { state }
 }
 
 // Starter templates use blank assignments for required settings, comments for optional ones.
@@ -658,8 +721,15 @@ function launchSettings(project: string, env: Readonly<Record<string, string | u
     for (const key of required) {
         const value = (env[key] ?? settings.get(key))?.trim()
         const id = key === "FLUXER_BOT_TOKEN" ? "env-token" : `launch-${key}`
+        const state = key === "FLUXER_BOT_TOKEN" ? tokenState(value ?? "") : undefined
         if (!value) checks.push({ id, status: "fail", message: `Set ${key} before starting the bot` })
-        else if (key === "FLUXER_BOT_TOKEN" && /^(?:bot|bearer)\s+/i.test(value))
+        else if (state === "control")
+            checks.push({
+                id,
+                status: "fail",
+                message: "Remove line breaks or control characters from FLUXER_BOT_TOKEN",
+            })
+        else if (state === "scheme")
             checks.push({ id, status: "fail", message: "Use the raw FLUXER_BOT_TOKEN without an authorization prefix" })
         else if (key.endsWith("_ID") && !/^[1-9]\d*$/.test(value))
             checks.push({ id, status: "fail", message: `Set ${key} to a positive decimal ID` })
@@ -668,16 +738,7 @@ function launchSettings(project: string, env: Readonly<Record<string, string | u
     return checks
 }
 
-function readShellTokenState(
-    env: Readonly<Record<string, string | undefined>> | undefined,
-): "unset" | "scheme" | "set" {
-    const raw = env?.FLUXER_BOT_TOKEN?.trim()
-    if (!raw) return "unset"
-    if (/^(?:bot|bearer)\s+/i.test(raw)) return "scheme"
-    return "set"
-}
-
-function checkEnvPermissions(project: string, platform: NodeJS.Platform): DoctorCheck | undefined {
+function checkEnvPermissions(project: string, platform: NodeJS.Platform, dir?: string): DoctorCheck | undefined {
     if (platform === "win32") return undefined
     const envPath = join(project, ".env")
     if (!existsSync(envPath)) return undefined
@@ -689,7 +750,7 @@ function checkEnvPermissions(project: string, platform: NodeJS.Platform): Doctor
             id: "env-permissions",
             status: "warn",
             message: `The .env file permissions (${modeOctal}) allow group or other users to read it`,
-            fix: "Run chmod 600 .env so only the owner can read bot secrets",
+            fix: `Run chmod 600 ${quoteFolder(join(dir ?? ".", ".env"), platform)} so only the owner can read bot secrets`,
         }
     } catch {
         // allow-silent: Unreadable .env metadata is handled by the env-token check
@@ -703,23 +764,22 @@ function checkEnvToken(project: string, options: DoctorInspectOptions | undefine
     const envPath = join(project, ".env")
 
     if (options?.readEnvFile === false) {
-        if (existsSync(envPath))
-            checks.push({
-                id: "env-token",
-                status: "pass",
-                message: "The .env file is present (contents not read by triage)",
-            })
-        else
-            checks.push({
-                id: "env-token",
-                status: "warn",
-                message: "The .env file was not found (not needed for createTestBot tests, required to connect)",
-                fix: "Create .env with FLUXER_BOT_TOKEN=... and run with node --env-file=.env",
-            })
+        const present = existsSync(envPath)
+        checks.push({
+            id: "env-file",
+            status: "pass",
+            message: `The optional .env file is ${present ? "present" : "absent"}. Credentials were not checked`,
+        })
     } else {
-        const fileState = readEnvFileTokenState(project)
-        const shellState = readShellTokenState(options?.env)
-        if (fileState === "scheme")
+        const fileState = readDotEnvToken(project).state
+        const shellState = tokenState(options?.env?.FLUXER_BOT_TOKEN?.trim() ?? "")
+        if (fileState === "control" || shellState === "control")
+            checks.push({
+                id: "env-token",
+                status: "fail",
+                message: "Remove line breaks or control characters from FLUXER_BOT_TOKEN",
+            })
+        else if (fileState === "scheme")
             checks.push({
                 id: "env-token",
                 status: "fail",
@@ -748,19 +808,19 @@ function checkEnvToken(project: string, options: DoctorInspectOptions | undefine
             checks.push({
                 id: "env-token",
                 status: "warn",
-                message: "The .env file was not found (not needed for createTestBot tests, required to connect)",
-                fix: "Create .env with FLUXER_BOT_TOKEN=... and run with node --env-file=.env, or set FLUXER_BOT_TOKEN in the environment",
+                message: "No FLUXER_BOT_TOKEN was found in the environment or a project .env file",
+                fix: "Set FLUXER_BOT_TOKEN in the project .env file or in the environment",
             })
         else
             checks.push({
                 id: "env-token",
                 status: "warn",
-                message: "FLUXER_BOT_TOKEN is empty in .env (not needed for createTestBot tests, required to connect)",
+                message: "FLUXER_BOT_TOKEN is empty in .env. Tests run without it, going online does not",
                 fix: "Set FLUXER_BOT_TOKEN in .env before running the bot against Fluxer",
             })
     }
 
-    const permissionCheck = checkEnvPermissions(project, platform)
+    const permissionCheck = checkEnvPermissions(project, platform, options?.dir)
     if (permissionCheck) checks.push(permissionCheck)
     return checks
 }
@@ -1127,6 +1187,8 @@ function effectFailureMessage(
 
 function checkInstalledVersions(options: {
     readonly project: string
+    readonly dirFlag: string
+    readonly folder: string
     readonly manifest: Record<string, unknown>
     readonly cliSdkManifest: Record<string, unknown> | undefined
     readonly installedSdkDir: string | undefined
@@ -1135,7 +1197,8 @@ function checkInstalledVersions(options: {
 }): readonly DoctorCheck[] {
     const { project, manifest, cliSdkManifest, installedSdkDir, installedSdkManifest, peerRange } = options
     const checks: DoctorCheck[] = []
-    const declaresSdk = dependencyRange(manifest, "@neontechspace/fluxerly") !== undefined
+    const sdkRange = dependencyRange(manifest, "@neontechspace/fluxerly")
+    const declaresSdk = sdkRange !== undefined
     const installedSdkVersion =
         typeof installedSdkManifest?.version === "string" ? installedSdkManifest.version : undefined
     const installedEffect = installedPackageVersion(project, "effect")
@@ -1153,14 +1216,14 @@ function checkInstalledVersions(options: {
                     status: "fail",
                     message:
                         "The @neontechspace/fluxerly package is declared in package.json but missing from node_modules",
-                    fix: `Run ${pm} install to populate node_modules/@neontechspace/fluxerly`,
+                    fix: `Run ${options.folder}${pm} install to populate node_modules/@neontechspace/fluxerly`,
                 })
             else
                 checks.push({
                     id: "installed-sdk",
                     status: "warn",
                     message: "Dependencies are not installed in node_modules yet",
-                    fix: `Run ${pm} install before running or type-checking the bot`,
+                    fix: `Run ${options.folder}${pm} install before running or type-checking the bot`,
                 })
         }
         return checks
@@ -1172,17 +1235,21 @@ function checkInstalledVersions(options: {
             id: "installed-sdk",
             status: "fail",
             message: "The @neontechspace/fluxerly package is declared in package.json but missing from node_modules",
-            fix: `Run ${pm} install to populate node_modules/@neontechspace/fluxerly`,
+            fix: `Run ${options.folder}${pm} install to populate node_modules/@neontechspace/fluxerly`,
         })
     }
 
+    if (declaresSdk && installedSdkVersion) {
+        const check = declaredVersionCheck("sdk-version", "Installed Fluxerly", installedSdkVersion, sdkRange)
+        if (check) checks.push(check)
+    }
     const cliVersion = typeof cliSdkManifest?.version === "string" ? cliSdkManifest.version : undefined
     if (cliVersion !== undefined && installedSdkVersion !== undefined && cliVersion !== installedSdkVersion) {
         checks.push({
             id: "sdk-version-drift",
             status: "warn",
             message: `Running CLI version ${cliVersion} differs from installed @neontechspace/fluxerly ${installedSdkVersion}`,
-            fix: `Run ${localCliPrefix(project)} doctor or align the installed @neontechspace/fluxerly version`,
+            fix: `Run ${localCliPrefix(project)} doctor${options.dirFlag} or align the installed @neontechspace/fluxerly version`,
         })
     }
 
@@ -1457,13 +1524,14 @@ function canPrecedeFromSpecifier(token: SourceToken | undefined): boolean {
     return token.kind === "ident" || isPunct(token, "}") || isPunct(token, "*")
 }
 
-function scanSourceImports(content: string): SourceImportScan {
+function scanSourceImports(content: string, follow?: (specifier: string) => void): SourceImportScan {
     const tokens = tokenizeSource(content)
     let hasRequireSdk = false
     let hasDeepImport = false
     let hasEffectSubpath = false
 
     const recordImportSpecifier = (specifier: string) => {
+        follow?.(specifier)
         if (deepSdkSpecifierPattern.test(specifier)) hasDeepImport = true
         if (isEffectSubpathSpecifier(specifier)) hasEffectSubpath = true
     }
@@ -1502,7 +1570,8 @@ function scanSourceImports(content: string): SourceImportScan {
     return { hasRequireSdk, hasDeepImport, hasEffectSubpath }
 }
 
-function collectProjectSourceFiles(root: string, maxFiles = 100): readonly string[] {
+function collectProjectSourceFiles(root: string, maxFiles = 100) {
+    const limits = new Set<string>()
     const found: string[] = []
     const queue: { readonly dir: string; readonly depth: number }[] = [{ dir: root, depth: 0 }]
     while (queue.length > 0 && found.length < maxFiles) {
@@ -1515,44 +1584,81 @@ function collectProjectSourceFiles(root: string, maxFiles = 100): readonly strin
             continue
         }
         for (const entry of entries) {
-            if (found.length >= maxFiles) break
             if (entry.isDirectory()) {
-                if (current.depth < 3 && !skippedSourceDirs.has(entry.name) && !entry.name.startsWith("."))
-                    queue.push({ dir: join(current.dir, entry.name), depth: current.depth + 1 })
+                if (skippedSourceDirs.has(entry.name) || entry.name.startsWith(".")) continue
+                if (current.depth >= 3) limits.add("Depth limit of 3 directory levels")
+                else queue.push({ dir: join(current.dir, entry.name), depth: current.depth + 1 })
                 continue
             }
-            if (entry.isFile() && sourceFilePattern.test(entry.name)) found.push(join(current.dir, entry.name))
+            if (entry.isFile() && sourceFilePattern.test(entry.name)) {
+                if (found.length >= maxFiles) {
+                    limits.add(`File limit of ${maxFiles} files`)
+                    break
+                }
+                found.push(join(current.dir, entry.name))
+            }
         }
     }
-    return found
+    if (queue.length) limits.add(`File limit of ${maxFiles} files`)
+    return { sourceFiles: found, limits }
 }
 
 function checkSourceImports(
     project: string,
-    sourceFiles: readonly string[],
-    manifest: Record<string, unknown> | undefined,
-    peerRange: string,
+    { sourceFiles, limits }: ReturnType<typeof collectProjectSourceFiles>,
+    {
+        entry,
+        manifest,
+        peerRange,
+    }: {
+        entry: string | undefined
+        manifest: Record<string, unknown> | undefined
+        peerRange: string
+    },
 ): readonly DoctorCheck[] {
     const requireMatches: string[] = []
     const deepMatches: string[] = []
     const effectMatches: string[] = []
-    for (const file of sourceFiles) {
-        let content: string
-        try {
-            if (statSync(file).size > 256_000) continue
-            content = readFileSync(file, "utf8")
-        } catch {
-            // allow-silent: Unreadable files are skipped during best-effort static import scan
-            continue
-        }
-        if (content.length > 256_000 || !content.includes("@neontechspace/fluxerly")) continue
-        const rel = file.startsWith(project) ? file.slice(project.length).replace(/^[/\\]/, "") : file
-        const scanned = scanSourceImports(content)
+    const visited = new Set<string>()
+    const inspect = (content: string, rel: string, follow?: (specifier: string) => void) => {
+        visited.add(rel)
+        if (!follow && !content.includes("@neontechspace/fluxerly")) return
+        const scanned = scanSourceImports(content, follow)
         if (scanned.hasRequireSdk) requireMatches.push(rel)
         if (scanned.hasDeepImport) deepMatches.push(rel)
         if (scanned.hasEffectSubpath) effectMatches.push(rel)
     }
+    // A broad directory scan can miss a deeply nested entry or handler. Prioritize its bounded local graph.
+    const bot = resolveEntryFile(project, entry)
+    if (typeof bot === "string" && (limits.size || !sourceFiles.includes(bot))) {
+        const graph = walkInviteSources(bot, project, (source, name, _warn, follow) => {
+            if (Buffer.byteLength(source) > 256_000) limits.add("Size limit of 256000 bytes per file")
+            else inspect(source, name, follow)
+        })
+        if ("error" in graph) limits.add(graph.error)
+        else for (const warning of graph.warnings) limits.add(warning)
+    }
+    for (const file of sourceFiles) {
+        const rel = relative(project, file).replaceAll("\\", "/")
+        if (visited.has(rel)) continue
+        try {
+            if (statSync(file).size > 256_000) {
+                limits.add("Size limit of 256000 bytes per file")
+                continue
+            }
+            inspect(readFileSync(file, "utf8"), rel)
+        } catch {
+            // allow-silent: Unreadable files are skipped during best-effort static import scan
+        }
+    }
     const checks: DoctorCheck[] = []
+    if (limits.size)
+        checks.push({
+            id: "source-scan",
+            status: "warn",
+            message: `Source scan incomplete: ${[...limits].slice(0, 4).join(", ")}`,
+            fix: "Review imports in files outside the scan limits",
+        })
     if (requireMatches.length > 0)
         checks.push({
             id: "source-require",
@@ -1810,7 +1916,7 @@ function hasValidAgentsGuide(sdkDir: string): boolean {
 function checkWorkspaceAgentsSection(
     workspaceRoots: readonly string[],
     agentsSdkRoot: string,
-    command: string,
+    command: (dir: string) => string,
 ): DoctorCheck | undefined {
     for (const root of workspaceRoots) {
         try {
@@ -1827,13 +1933,13 @@ function checkWorkspaceAgentsSection(
                     id: "agents",
                     status: "fail",
                     message: "Workspace AGENTS.md has malformed Fluxerly markers",
-                    fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command} --dir <workspace-root>`,
+                    fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command(root)}`,
                 }
             return {
                 id: "agents",
                 status: "warn",
                 message: "Workspace AGENTS.md Fluxerly section is out of date",
-                fix: `Run ${command} --dir <workspace-root> to sync the installed SDK's rules into AGENTS.md`,
+                fix: `Run ${command(root)}`,
             }
         } catch {
             // allow-silent: Unreadable workspace AGENTS.md is skipped when searching ancestor roots
@@ -1846,7 +1952,7 @@ function checkPrimaryAgentsSection(
     project: string,
     workspaceRoots: readonly string[],
     agentsSdkRoot: string,
-    command: string,
+    command: (dir: string) => string,
 ): DoctorCheck {
     try {
         const status = checkAgentsSection(project, agentsSdkRoot)
@@ -1857,7 +1963,7 @@ function checkPrimaryAgentsSection(
                 id: "agents",
                 status: "fail",
                 message: "AGENTS.md has malformed Fluxerly markers",
-                fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command}`,
+                fix: `Repair the ${fluxerlyStartMarker} and ${fluxerlyEndMarker} markers and run ${command(project)}`,
             }
         if (status === "missing") {
             const inherited = checkWorkspaceAgentsSection(workspaceRoots, agentsSdkRoot, command)
@@ -1866,14 +1972,14 @@ function checkPrimaryAgentsSection(
                 id: "agents",
                 status: "warn",
                 message: "AGENTS.md has no Fluxerly section",
-                fix: `Run ${command} to sync the installed SDK's rules into AGENTS.md`,
+                fix: `Run ${command(project)}`,
             }
         }
         return {
             id: "agents",
             status: "warn",
             message: "AGENTS.md Fluxerly section is out of date",
-            fix: `Run ${command} to sync the installed SDK's rules into AGENTS.md`,
+            fix: `Run ${command(project)}`,
         }
     } catch {
         // allow-silent: Unreadable AGENTS.md is reported as a doctor warning instead of crashing
@@ -1881,7 +1987,7 @@ function checkPrimaryAgentsSection(
             id: "agents",
             status: "warn",
             message: "The AGENTS.md file could not be read",
-            fix: `Check permissions on AGENTS.md and run ${command}`,
+            fix: `Check permissions on AGENTS.md and run ${command(project)}`,
         }
     }
 }
@@ -1890,10 +1996,14 @@ function checkAgents(
     project: string,
     packageRoot: string,
     installedSdkDir: string | undefined,
+    options?: DoctorInspectOptions,
 ): readonly DoctorCheck[] {
     const checks: DoctorCheck[] = []
     const agentsSdkRoot = installedSdkDir && hasValidAgentsGuide(installedSdkDir) ? installedSdkDir : packageRoot
-    const command = `${localCliPrefix(project)} agents`
+    const command = (dir: string) => {
+        const path = dir === project ? options?.dir : relative(options?.cwd ?? project, dir)
+        return `${localCliPrefix(project)} agents${directoryFlag(path, options?.platform)}`
+    }
     const workspaceRoots = findWorkspaceCheckRoots(project)
     const candidateDirs = [project, ...workspaceRoots]
 
@@ -1907,12 +2017,11 @@ function checkAgents(
         if (!foundDir) continue
         try {
             if (!readFileSync(join(foundDir, fileName), "utf8").includes("AGENTS.md")) {
-                const dirFlag = foundDir !== project ? " --dir <workspace-root>" : ""
                 checks.push({
                     id,
                     status: "warn",
                     message: `${fileName} does not reference AGENTS.md`,
-                    fix: `Run ${command}${dirFlag} --target ${target} or ${manualFix}`,
+                    fix: `Run ${command(foundDir)} --target ${target} or ${manualFix}`,
                 })
             }
         } catch {
@@ -1920,41 +2029,28 @@ function checkAgents(
         }
     }
 
-    for (const dir of candidateDirs) {
-        try {
-            const skillStatus = checkSkillFile(dir, agentsSdkRoot)
-            if (skillStatus === "missing") continue
-            if (skillStatus === "stale") {
-                const dirFlag = dir !== project ? " --dir <workspace-root>" : ""
-                checks.push({
-                    id: "agents-skill",
-                    status: "warn",
-                    message: "The .agents/skills/fluxerly/SKILL.md file is out of date",
-                    fix: `Run ${command}${dirFlag} --target skill to refresh the installed SDK's agent skill`,
-                })
+    for (const [target, file, check] of [
+        ["skill", ".agents/skills/fluxerly/SKILL.md", checkSkillFile],
+        ["cursor", ".cursor/rules/fluxerly.mdc", checkCursorRule],
+        ["copilot", ".github/copilot-instructions.md", checkCopilotInstructions],
+    ] as const) {
+        for (const dir of candidateDirs) {
+            if (!existsSync(join(dir, file))) continue
+            try {
+                const status = check(dir, agentsSdkRoot)
+                if (status !== "current") {
+                    const broken = status === "broken"
+                    checks.push({
+                        id: `agents-${target}`,
+                        status: broken ? "fail" : "warn",
+                        message: `The ${file} file ${broken ? "has malformed Fluxerly markers" : status === "missing" ? "has no Fluxerly section" : "is out of date"}`,
+                        fix: `${broken ? "Repair the Fluxerly markers and run" : "Run"} ${command(dir)} --target ${target}`,
+                    })
+                }
+                break
+            } catch {
+                // allow-silent: Skip unreadable optional instruction files
             }
-            break
-        } catch {
-            // allow-silent: Skip unreadable optional skill file
-        }
-    }
-
-    for (const dir of candidateDirs) {
-        try {
-            const cursorStatus = checkCursorRule(dir, agentsSdkRoot)
-            if (cursorStatus === "missing") continue
-            if (cursorStatus === "stale") {
-                const dirFlag = dir !== project ? " --dir <workspace-root>" : ""
-                checks.push({
-                    id: "agents-cursor",
-                    status: "warn",
-                    message: "The .cursor/rules/fluxerly.mdc file is out of date",
-                    fix: `Run ${command}${dirFlag} --target cursor to refresh the installed SDK's Cursor rule`,
-                })
-            }
-            break
-        } catch {
-            // allow-silent: Skip unreadable optional Cursor rule file
         }
     }
 
@@ -1975,14 +2071,16 @@ export function inspectProject(
     const peerRange = resolveEffectPeerRange(installedSdkManifest, cliSdkManifest)
     const manifestPath = join(project, "package.json")
     const manifest = existsSync(manifestPath) ? readJson(manifestPath) : undefined
-    const sourceFiles = collectProjectSourceFiles(project)
+    const sources = collectProjectSourceFiles(project)
+    const dirFlag = directoryFlag(options?.dir, options?.platform)
+    const folder = options?.dir ? `cd ${quoteFolder(options.dir, options.platform)} && ` : ""
 
     if (!existsSync(manifestPath))
         checks.push({
             id: "package-json",
             status: "fail",
             message: "The package.json file was not found in the project folder",
-            fix: 'Run fluxerly init or create a package.json with "type": "module"',
+            fix: `Run fluxerly init${dirFlag} or add an ESM package.json`,
         })
     else if (!manifest)
         checks.push({
@@ -2002,6 +2100,11 @@ export function inspectProject(
                 fix: 'Set "type": "module" in package.json',
             })
 
+        const engines = manifest.engines
+        if (engines && typeof engines === "object" && "node" in engines && typeof engines.node === "string") {
+            const check = declaredVersionCheck("node-engine", "Node.js", nodeVersion, engines.node)
+            if (check) checks.push(check)
+        }
         const sdkRange = dependencyRange(manifest, "@neontechspace/fluxerly")
         if (sdkRange === undefined)
             checks.push({
@@ -2017,13 +2120,15 @@ export function inspectProject(
                 message: `The @neontechspace/fluxerly package (${sdkRange}) is declared`,
             })
 
-        checks.push(...checkTypeScript(project, manifest, sourceFiles))
+        checks.push(...checkTypeScript(project, manifest, sources.sourceFiles))
         checks.push(...checkTsConfig(project))
         const effectCheck = checkEffectPeer(manifest, peerRange)
         if (effectCheck) checks.push(effectCheck)
         checks.push(
             ...checkInstalledVersions({
                 project,
+                dirFlag,
+                folder,
                 manifest,
                 cliSdkManifest,
                 installedSdkDir,
@@ -2033,16 +2138,23 @@ export function inspectProject(
         )
     }
 
-    checks.push(...checkSourceImports(project, sourceFiles, manifest, peerRange))
-    checks.push(...checkAgents(project, packageRoot, installedSdkDir))
+    checks.push(...checkSourceImports(project, sources, { entry: options?.entry, manifest, peerRange }))
+    checks.push(...checkAgents(project, packageRoot, installedSdkDir, options))
     checks.push(checkGitignore(project))
     if (options?.mode) {
         if (options.mode === "launch") checks.push(...launchSettings(project, options.env ?? process.env))
-        const permissions = checkEnvPermissions(project, options.platform ?? process.platform)
+        const permissions = checkEnvPermissions(project, options.platform ?? process.platform, options.dir)
         if (permissions) checks.push(permissions)
     } else checks.push(...checkEnvToken(project, options))
 
-    return { ok: checks.every((check) => check.status !== "fail"), checks }
+    return {
+        ok: checks.every((check) => check.status !== "fail"),
+        checks: checks.map((check) => ({
+            ...check,
+            message: maskText(check.message),
+            ...(check.fix ? { fix: maskText(check.fix) } : {}),
+        })),
+    }
 }
 
 function readInstalledFluxerCommit(sdkDir: string): string | undefined {
@@ -2129,57 +2241,10 @@ export function redactHomePath(target: string, home: string): string {
     return target
 }
 
-type DoctorSectionTitle = "Runtime and packages" | "TypeScript and imports" | "Project hygiene"
-
-const runtimeSectionIds = new Set([
-    "node",
-    "package-json",
-    "esm",
-    "sdk-dependency",
-    "installed-sdk",
-    "sdk-version-drift",
-    "effect",
-    "installed-effect",
-])
-
-const typeScriptSectionIds = new Set([
-    "typescript",
-    "types-node",
-    "installed-typescript",
-    "tsconfig",
-    "tsconfig-module",
-    "tsconfig-module-resolution",
-    "tsconfig-types",
-    "tsconfig-strict",
-    "tsconfig-erasable",
-    "tsconfig-verbatim-module-syntax",
-    "source-require",
-    "source-deep-import",
-    "source-effect-peer",
-])
-
-function groupChecksBySection(
-    checks: readonly DoctorCheck[],
-): readonly { readonly title: DoctorSectionTitle; readonly checks: readonly DoctorCheck[] }[] {
-    const runtime: DoctorCheck[] = []
-    const typeScript: DoctorCheck[] = []
-    const hygiene: DoctorCheck[] = []
-    for (const check of checks) {
-        if (runtimeSectionIds.has(check.id)) runtime.push(check)
-        else if (typeScriptSectionIds.has(check.id)) typeScript.push(check)
-        else hygiene.push(check)
-    }
-    return (
-        [
-            { title: "Runtime and packages", checks: runtime },
-            { title: "TypeScript and imports", checks: typeScript },
-            { title: "Project hygiene", checks: hygiene },
-        ] as const
-    ).filter((section) => section.checks.length > 0)
-}
-
 function parseDoctorArguments(args: readonly string[]):
     | {
+          readonly compare?: string
+          readonly projects?: string
           readonly asJson: boolean
           readonly strict: boolean
           readonly dir: string | undefined
@@ -2187,6 +2252,7 @@ function parseDoctorArguments(args: readonly string[]):
       }
     | "help"
     | { readonly error: string } {
+    const files: { compare?: string; projects?: string } = {}
     let asJson = false
     let strict = false
     let mode: DoctorInspectOptions["mode"]
@@ -2207,6 +2273,13 @@ function parseDoctorArguments(args: readonly string[]):
             if (inlineValue !== undefined) return { error: `The ${flag} option does not take a value` }
             if (mode !== undefined) return { error: "Choose only one of --offline and --launch" }
             mode = flag === "--offline" ? "offline" : "launch"
+        } else if (flag === "--compare" || flag === "--projects") {
+            const key = flag === "--compare" ? "compare" : "projects"
+            const { value, nextIndex } = readOptionValue(args, index, inlineValue)
+            if (files[key] !== undefined || !value?.trim() || value.startsWith("-"))
+                return { error: `Pass ${flag} once with a file path` }
+            files[key] = value
+            index = nextIndex
         } else if (flag === "--dir") {
             if (dir !== undefined) return { error: "The --dir option was passed more than once" }
             const { value, nextIndex } = readOptionValue(args, index, inlineValue)
@@ -2218,80 +2291,213 @@ function parseDoctorArguments(args: readonly string[]):
             return { error: `Unknown argument "${arg}" for doctor` }
         }
     }
-    return { asJson, strict, dir, mode }
+    if (files.projects && (files.compare || dir)) return { error: "Use --projects without --dir or --compare" }
+    return { asJson, strict, dir, mode, ...files }
 }
 
-function writePlainDoctorReport(
-    output: NodeJS.WritableStream,
-    checks: readonly DoctorCheck[],
-    summary: DoctorSummary,
-    strict: boolean,
-): void {
-    const labels: Record<DoctorStatus, string> = { pass: "OK  ", warn: "WARN", fail: "FAIL" }
-    for (const check of checks) {
-        output.write(`[${labels[check.status]}] (${check.id}) ${check.message}\n`)
-        if (check.fix) output.write(`       Fix: ${check.fix}\n`)
-    }
-    const summaryLine = `${summary.pass} passed, ${summary.warn} warning${summary.warn === 1 ? "" : "s"}, ${summary.fail} failed`
-    const strictNote = strict && summary.fail === 0 && summary.warn > 0 ? " (strict mode)" : ""
-    output.write(`\n${summaryLine}${strictNote}\n`)
-    if (summary.fail > 0) output.write("Next: Run fluxerly triage to investigate failures with a coding agent\n")
+function firstFinding(report: DoctorJsonReport) {
+    return report.checks.find((c) => c.status === "fail") ?? report.checks.find((c) => c.status === "warn")
 }
 
-interface TtyDoctorRenderOptions {
-    readonly output: NodeJS.WritableStream & CliStreamLike
-    readonly theme: CliTheme
-    readonly checks: readonly DoctorCheck[]
-    readonly summary: DoctorSummary
-    readonly strict: boolean
-    readonly cliVersion: string | undefined
-    readonly targetProject: string
-    readonly home: string
+function nextStep(report: DoctorJsonReport) {
+    const first = firstFinding(report)
+    if (first) return first.fix ?? first.message
+    return report.mode === "launch" ? "Start the bot when ready" : "Run the project's offline tests"
 }
 
-function writeTtyDoctorReport(options: TtyDoctorRenderOptions): void {
-    const { output, theme, checks, summary, strict, cliVersion, targetProject, home } = options
-    const banner = theme.renderBanner({
-        version: cliVersion,
-        subtitle: "Offline project check",
-        detail: redactHomePath(targetProject, home),
-        hint: "Offline only. No network calls and secrets stay hidden",
-    })
-    if (banner) output.write(`${banner}\n`)
-
-    const badges: Record<DoctorStatus, string> = {
-        pass: theme.success(`${theme.symbols.pass} OK  `),
-        warn: theme.gold(`${theme.symbols.warn} WARN`),
-        fail: theme.error(`${theme.symbols.fail} FAIL`),
-    }
-    const sections = groupChecksBySection(checks)
-    const idWidth = Math.min(
-        18,
-        checks.reduce((max, check) => Math.max(max, check.id.length), 0),
-    )
-    sections.forEach((section, sectionIndex) => {
-        if (sectionIndex > 0) output.write("\n")
-        output.write(`${theme.bold(theme.violet(section.title))}\n`)
-        for (const check of section.checks) {
-            const idLabel = check.id.length < idWidth ? check.id.padEnd(idWidth) : check.id
-            output.write(`${badges[check.status]}  ${theme.faint(idLabel)}  ${check.message}\n`)
-            if (check.fix) output.write(`        ${theme.faint("Fix:")} ${theme.muted(check.fix)}\n`)
-        }
-    })
-
-    const summaryParts = [
-        theme.success(`${summary.pass} passed`),
-        summary.warn > 0
-            ? theme.gold(`${summary.warn} warning${summary.warn === 1 ? "" : "s"}`)
-            : theme.faint("0 warnings"),
-        summary.fail > 0 ? theme.error(`${summary.fail} failed`) : theme.faint("0 failed"),
-    ]
-    if (strict && summary.fail === 0 && summary.warn > 0) summaryParts.push(theme.gold("(strict mode)"))
-    output.write(`\n${summaryParts.join(theme.faint("  "))}\n`)
-    if (summary.fail > 0)
-        output.write(
-            `${theme.cyan(theme.symbols.pointer)} ${theme.muted("Next: Run")} ${theme.cyanLight("fluxerly triage")} ${theme.muted("to investigate failures with a coding agent")}\n`,
+function checkStatuses(input: unknown) {
+    if (!Array.isArray(input) || !input.length) return undefined
+    const map = new Map<string, DoctorStatus>()
+    for (const check of input as unknown[]) {
+        if (
+            !check ||
+            typeof check !== "object" ||
+            !("id" in check) ||
+            typeof check.id !== "string" ||
+            !check.id.trim() ||
+            map.has(check.id) ||
+            !("status" in check) ||
+            (check.status !== "pass" && check.status !== "fail" && check.status !== "warn")
         )
+            return undefined
+        map.set(check.id, check.status)
+    }
+    return map
+}
+
+function compareDoctor(file: string, current: DoctorJsonReport) {
+    const read = readCliFile(file)
+    if ("error" in read) return { skipped: read.error }
+    let previous: unknown
+    try {
+        previous = JSON.parse(read.text)
+    } catch {
+        // allow-silent: A malformed baseline cannot invalidate today's result
+        return { skipped: "Expected a saved doctor JSON report" }
+    }
+    if (
+        !previous ||
+        typeof previous !== "object" ||
+        !("schemaVersion" in previous) ||
+        previous.schemaVersion !== 1 ||
+        !("mode" in previous) ||
+        previous.mode !== current.mode ||
+        !("strict" in previous) ||
+        previous.strict !== current.strict
+    )
+        return { skipped: "Missing or different check mode or strictness" }
+    const before = checkStatuses("checks" in previous ? previous.checks : undefined)
+    const after = checkStatuses(current.checks)
+    if (!before || !after) return { skipped: "Expected unique check IDs and valid statuses" }
+    const changes = []
+    let stillPassing = 0
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+        const from = before.get(id) ?? null
+        const to = after.get(id) ?? null
+        if (from === to) {
+            if (to === "pass") stillPassing++
+            continue
+        }
+        const kind = to === "pass" || to === null ? (from === "pass" || from === null ? "coverage" : "resolved") : "new"
+        changes.push({ id, from, to, kind })
+    }
+    const versions = "versions" in previous ? previous.versions : null
+    const previousSdk =
+        versions &&
+        typeof versions === "object" &&
+        "installedSdk" in versions &&
+        typeof versions.installedSdk === "string"
+            ? maskText(versions.installedSdk)
+            : null
+    return { changes, stillPassing, previousSdk }
+}
+
+function comparisonLines(comparison: ReturnType<typeof compareDoctor>, report: DoctorJsonReport) {
+    if (comparison.skipped) return [`Not compared: ${comparison.skipped}`]
+    const before = comparison.previousSdk ?? "unknown"
+    const now = report.versions.installedSdk ?? "unknown"
+    const lines = [
+        `Since the saved report   ${before === now ? `still Fluxerly ${now}` : `Fluxerly ${before} to ${now}`}, ${countLabel(comparison.stillPassing ?? 0, "check")} still passing`,
+    ]
+    for (const { kind, id, from, to } of comparison.changes ?? []) {
+        const current = report.checks.find((item) => item.id === id)
+        if (kind === "new") lines.push(`New       ${current?.message ?? id}`)
+        else if (kind === "resolved") lines.push(`Fixed     ${passedLabels.get(id) ?? id}`)
+        else
+            lines.push(
+                `Changed   ${passedLabels.get(id) ?? id}, ${from ?? "not checked"} before and ${to ?? "not checked"} now`,
+            )
+    }
+    return lines
+}
+
+/** What a check stands for in a word or two, since only the ones that failed need a sentence */
+const passedLabels: ReadonlyMap<string, string> = new Map([
+    ["esm", "ES modules"],
+    ["agents", "agent rules"],
+    ["gitignore", ".gitignore"],
+    ["env-token", "bot token"],
+    ["env-file", ".env"],
+    ["types-node", "Node.js types"],
+    ["typescript", "TypeScript"],
+    ["effect", "Effect"],
+    ["tsconfig", "tsconfig.json"],
+    ["sdk-dependency", "SDK dependency"],
+])
+
+function passedLabel({ id }: DoctorCheck, { versions }: DoctorJsonReport) {
+    if (id === "node") return `Node.js ${versions.node}`
+    if (id === "sdk-version") return `Fluxerly ${versions.installedSdk}`
+    return passedLabels.get(id) ?? id
+}
+
+function verdict({ ok, mode, summary: { pass, warn, fail } }: DoctorJsonReport) {
+    const ready = mode === "launch" ? "Ready to launch" : "Ready"
+    if (ok) return warn ? `${ready}   ${countLabel(warn, "warning")}` : `${ready}   ${countLabel(pass, "check")} passed`
+    const open = fail || warn
+    return `${mode === "launch" ? "Not ready to launch" : "Not ready"}   ${open} of ${countLabel(pass + warn + fail, "check")} ${open === 1 ? "needs" : "need"} you${fail ? "" : ", counting warnings"}`
+}
+
+const findingLabels = { pass: "OK  ", warn: "WARN", fail: "FAIL" }
+
+/** The verdict first, then what needs a person with its way out, and what is fine in one quiet line */
+function writeDoctorReport(
+    report: DoctorJsonReport,
+    env: DoctorEnvironment,
+    target: string,
+    comparison?: ReturnType<typeof compareDoctor>,
+) {
+    const theme = createCliTheme(env.output, { env: env.env, platform: env.platform })
+    const lines = [verdict(report)]
+    if (theme.capabilities.isTTY) lines.push(theme.muted(redactHomePath(target, env.homedir ?? homedir())))
+    const findings = report.checks
+        .filter((check) => check.status !== "pass")
+        .toSorted((one, other) => Number(other.status === "fail") - Number(one.status === "fail"))
+    for (const { status, message, fix } of findings) {
+        lines.push("", `${findingLabels[status]}  ${message}`)
+        if (fix && fix !== message) lines.push(`      ${fix}`)
+    }
+    const passed = report.checks.filter((check) => check.status === "pass")
+    // A declared range says nothing more once the installed version is known to fit
+    const known = passed.some((check) => check.id === "sdk-version") ? ["sdk-dependency"] : []
+    const labels = passed.filter(({ id }) => !known.includes(id)).map((check) => passedLabel(check, report))
+    if (labels.length) lines.push("", theme.muted(`Fine  ${labels.join(", ")}`))
+    if (comparison) lines.push("", ...comparisonLines(comparison, report))
+    if (!findings.length) lines.push("", nextStep(report))
+    const state = report.ok ? "pass" : report.summary.fail ? "fail" : "warn"
+    const text = lines.map((line) => maskText(line)).join("\n")
+    env.output.write(wrapCliText(theme.report(`${text}\n`, state), env.output))
+}
+
+function projectBatch(
+    file: string,
+    env: DoctorEnvironment,
+    options: { asJson: boolean; strict: boolean; mode: DoctorInspectOptions["mode"] },
+) {
+    const loaded = readCliFile(resolve(env.project, file))
+    if ("error" in loaded) return loaded
+    const paths = loaded.text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    if (!paths.length || paths.some((path) => path.startsWith("-") || path.includes("\0")))
+        return { error: "Use one valid project folder per line" }
+    const projects = paths.map((path) => {
+        const target = resolve(env.project, path)
+        const error = validateTargetDirectory(target)
+        if (error) return { path, report: { schemaVersion: 1, ok: false, error } }
+        const report = projectReport(target, env, options.strict, {
+            dir: path,
+            ...(options.mode && { mode: options.mode }),
+        })
+        return { path, report: report.ok ? report : { ...report, error: firstFinding(report)?.message } }
+    })
+    const passed = projects.filter((item) => item.report.ok).length
+    const ok = passed === projects.length
+    const summary = { total: projects.length, passed, failed: projects.length - passed }
+    const title = `${passed} of ${summary.total} projects passed`
+    if (options.asJson)
+        env.output.write(cliJson({ schemaVersion: 1, ok, summary, projects }, ok ? undefined : title, 2))
+    else {
+        const lines = [title, ""]
+        const wide = Math.max(...projects.map(({ path }) => path.length))
+        for (const { path, report } of projects) {
+            const finding = "checks" in report ? firstFinding(report) : undefined
+            const state = !("checks" in report) ? "FAIL" : finding ? findingLabels[finding.status] : findingLabels.pass
+            // The path stands in front already
+            const said =
+                "checks" in report
+                    ? finding?.message
+                    : report.error.replace(/^Project (?:folder|path) ".*" /, "The folder ")
+            lines.push(`${state}  ${path.padEnd(wide)}   ${said ?? ""}`.trimEnd())
+            if (finding?.fix) lines.push(`      ${" ".repeat(wide)}   ${finding.fix}`)
+        }
+        if (options.strict && !ok) lines.push("", "Warnings count as failures with --strict")
+        const theme = createCliTheme(env.output, { env: env.env, platform: env.platform })
+        const text = lines.map((line) => maskText(line)).join("\n")
+        env.output.write(wrapCliText(theme.report(`${text}\n`, ok ? "pass" : "fail"), env.output))
+    }
+    return { code: ok ? (0 as const) : (1 as const) }
 }
 
 function validateTargetDirectory(targetProject: string): string | undefined {
@@ -2311,11 +2517,12 @@ export function projectReport(
     targetProject: string,
     environment: DoctorEnvironment,
     strict: boolean,
-    mode?: DoctorInspectOptions["mode"],
+    options: Pick<DoctorInspectOptions, "mode" | "dir" | "entry">,
 ): DoctorJsonReport {
     const nodeVersion = environment.nodeVersion ?? process.versions.node
     const report = inspectProject(targetProject, environment.packageRoot, nodeVersion, {
-        ...(mode === undefined ? {} : { mode }),
+        cwd: environment.project,
+        ...options,
         ...(environment.env === undefined ? {} : { env: environment.env }),
         ...(environment.platform === undefined ? {} : { platform: environment.platform }),
     })
@@ -2327,6 +2534,8 @@ export function projectReport(
     const installedSdkVersion = installedPackageVersion(targetProject, "@neontechspace/fluxerly")
     return {
         schemaVersion: 1,
+        mode: options.mode ?? "default",
+        strict,
         ok,
         summary,
         versions: {
@@ -2352,6 +2561,14 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
         writeError(parsed.error)
         return "usage"
     }
+    if (parsed.projects) {
+        const result = projectBatch(parsed.projects, environment, parsed)
+        if ("error" in result) {
+            writeError(result.error)
+            return 1
+        }
+        return result.code
+    }
     const { asJson, strict, dir, mode } = parsed
     const targetProject =
         dir !== undefined ? (isAbsolute(dir) ? dir : resolve(environment.project, dir)) : environment.project
@@ -2363,28 +2580,16 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
         }
     }
 
-    const payload = projectReport(targetProject, environment, strict, mode)
-    const { summary, ok } = payload
-    if (asJson) {
-        environment.output.write(`${JSON.stringify(payload, null, 2)}\n`)
-        return ok ? 0 : 1
-    }
-
-    const theme = createCliTheme(environment.output, { env: environment.env, platform: environment.platform })
-    if (theme.capabilities.color === "none") {
-        writePlainDoctorReport(environment.output, payload.checks, summary, strict)
-        return ok ? 0 : 1
-    }
-
-    writeTtyDoctorReport({
-        output: environment.output,
-        theme,
-        checks: payload.checks,
-        summary,
-        strict,
-        cliVersion: payload.versions.cli ?? undefined,
-        targetProject,
-        home: environment.homedir ?? homedir(),
-    })
-    return ok ? 0 : 1
+    const payload = projectReport(targetProject, environment, strict, { ...(mode && { mode }), ...(dir && { dir }) })
+    const comparison = parsed.compare ? compareDoctor(resolve(environment.project, parsed.compare), payload) : undefined
+    if (asJson)
+        environment.output.write(
+            cliJson(
+                { ...payload, ...(comparison && { comparison }) },
+                payload.ok ? undefined : firstFinding(payload)?.message,
+                2,
+            ),
+        )
+    else writeDoctorReport(payload, environment, targetProject, comparison)
+    return payload.ok ? 0 : 1
 }

@@ -9,7 +9,8 @@ import { basename, resolve } from "node:path"
 import { Permissions, type MemberEdit } from "../guilds.js"
 import { createInstanceLinks, HelperError, links, permissionBits, type PermissionName } from "../helpers.js"
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { countLabel, cliJson, createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { maskText } from "./masking.js"
 import { closestMatch } from "./suggest.js"
 
 export interface InviteEnvironment {
@@ -1035,6 +1036,31 @@ function parseInviteArguments(args: readonly string[]): InviteArguments | "help"
     }
 }
 
+function inviteSummary(
+    environment: InviteEnvironment,
+    inspected: InspectedBotPermissions | undefined,
+    names: number,
+    { failed, hasUrl }: { failed: boolean; hasUrl: boolean },
+) {
+    if (!inspected && environment.output.isTTY)
+        environment.output.write(
+            `Invite ready   ${countLabel(names, "named permission")}\nReview the permissions before sharing the URL\n`,
+        )
+    if (inspected && (environment.output.isTTY || !hasUrl || failed)) {
+        const stream = failed ? environment.errorOutput : environment.output
+        stream.write(
+            `Permission check ${inspected.ok ? "passed" : "incomplete"}   ${countLabel(names, "permission")}, ${countLabel(inspected.warnings.length, "warning")}\n`,
+        )
+        stream.write(
+            `${maskText(inspected.warnings[0] ?? "Review the requested permissions before sharing the invite")}\n`,
+        )
+    }
+    if (inspected) {
+        for (const warning of inspected.warnings.slice(failed ? 1 : 0))
+            environment.errorOutput.write(`Permission check: ${maskText(warning)}\n`)
+    }
+}
+
 function printInvite(
     environment: InviteEnvironment,
     parsedArgs: InviteArguments,
@@ -1048,7 +1074,7 @@ function printInvite(
     const names = [...new Set([...(inspected?.permissions ?? []), ...inspection.names])]
     if (parsedArgs.json) {
         environment.output.write(
-            JSON.stringify(
+            cliJson(
                 {
                     schemaVersion: 1,
                     ...(inspected ?? {
@@ -1066,17 +1092,15 @@ function printInvite(
                     permissions: names,
                     url: failed ? null : url,
                 },
-                null,
+                failed ? (inspected?.warnings[0] ?? "Permission check failed") : undefined,
                 2,
-            ) + "\n",
+            ),
         )
         return failed ? 1 : 0
     }
-    if (inspected) {
-        for (const warning of inspected.warnings) environment.errorOutput.write(`Permission check: ${warning}\n`)
-    }
+    inviteSummary(environment, inspected, names.length, { failed, hasUrl: url !== null })
     if (failed) return 1
-    if (url !== null) environment.output.write(`${outTheme.capabilities.color === "none" ? url : outTheme.cyan(url)}\n`)
+    if (url !== null) environment.output.write(`${url}\n`)
     if (inspected !== undefined && (url === null || outTheme.capabilities.isTTY) && parsedArgs.rawFrom !== undefined) {
         const summaryText =
             inspection.unknownBits !== 0n
@@ -1100,8 +1124,7 @@ export function runInvite(args: readonly string[], environment: InviteEnvironmen
         platform: environment.platform,
     })
     const writeError = (error: string, hint?: string) => {
-        if (args.includes("--json"))
-            environment.output.write(JSON.stringify({ schemaVersion: 1, ok: false, error, hint }) + "\n")
+        if (args.includes("--json")) environment.output.write(cliJson({ hint }, error))
         else printError(error, hint)
     }
 

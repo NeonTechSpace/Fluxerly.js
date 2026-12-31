@@ -848,7 +848,7 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
         expect(strictJson.summary.fail).toBe(0)
     })
 
-    test("plain/NO_COLOR output includes summary footer and triage pointer on failures", () => {
+    test("plain output starts with the summary and a concrete repair", () => {
         const project = temporaryDir()
         writeFileSync(join(project, "package.json"), JSON.stringify({ name: "cjs-bot" }))
 
@@ -865,11 +865,12 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
         ).toBe(1)
         const out = plainStreams.stdout()
         expect(out).not.toContain("\x1b[")
-        expect(out).toMatch(/\d+ passed, \d+ warnings?, \d+ failed/)
-        expect(out).toContain("fluxerly triage")
+        expect(out.split("\n")[0]).toMatch(/^Not ready\s+1 of \d+ checks/)
+        expect(out).toMatch(/^FAIL .*\n +.*module/m)
+        expect(out).not.toContain("fluxerly triage")
     })
 
-    test("TTY output redacts home directory, groups checks into sections with IDs and points to triage on failure", () => {
+    test("TTY output redacts the home directory, puts failures before warnings and sums up what passed", () => {
         expect(redactHomePath("c:/users/alice/bot", "C:\\Users\\Alice\\")).toBe("~/bot")
         expect(redactHomePath("/home/alice2/bot", "/home/alice///")).toBe("/home/alice2/bot")
         expect(redactHomePath("/etc/hosts", "/")).toBe("/etc/hosts")
@@ -902,11 +903,11 @@ describe("fluxerly doctor --strict, enriched --json, usage errors, plain footer 
         const stripped = stripAnsi(ttyStreams.stdout())
         expect(stripped).toContain(`~${sep}my-bot`)
         expect(stripped).not.toContain(fakeHome)
-        expect(stripped).toContain("Runtime and packages")
-        expect(stripped).toContain("TypeScript and imports")
-        expect(stripped).toContain("Project hygiene")
-        expect(stripped).toContain("typescript")
-        expect(stripped).toContain("fluxerly triage")
+        const findings = [...stripped.matchAll(/^(FAIL|WARN) /gm)].map((match) => match[1])
+        expect(findings[0]).toBe("FAIL")
+        expect(findings.lastIndexOf("FAIL")).toBeLessThan(findings.indexOf("WARN"))
+        expect(stripped).toMatch(/^Fine .*Node\.js 26\.13\.1/m)
+        expect(stripped).not.toContain("fluxerly triage")
 
         // Every emitted check message and fix follows repository prose rules
         const report = inspectProject(botDir, sdkRoot, "26.13.1")
@@ -1144,7 +1145,7 @@ describe("fluxerly doctor monorepo workspace awareness", () => {
         expect(inheritedReport.checks.find((item) => item.id === "agents-skill")).toBeUndefined()
         expect(inheritedReport.checks.find((item) => item.id === "agents-cursor")).toBeUndefined()
 
-        // Stale workspace skill/cursor and unlinked workspace CLAUDE.md/GEMINI.md include --dir <workspace-root> in fix hints
+        // Stale workspace skill/cursor and unlinked workspace CLAUDE.md/GEMINI.md target the workspace in fix hints
         writeFileSync(join(workspace, "CLAUDE.md"), "# Workspace Claude rules\n")
         writeFileSync(join(workspace, "GEMINI.md"), "# Workspace Gemini rules\n")
         writeFileSync(join(workspace, ".agents/skills/fluxerly/SKILL.md"), "stale\n")
@@ -1153,16 +1154,16 @@ describe("fluxerly doctor monorepo workspace awareness", () => {
         for (const id of ["agents-claude", "agents-gemini", "agents-skill", "agents-cursor"] as const) {
             const check = staleReport.checks.find((item) => item.id === id)
             expect(check?.status, id).toBe("warn")
-            expect(check?.fix, id).toContain("--dir <workspace-root>")
+            expect(check?.fix, id).toContain(`--dir ${join("..", "..")}`)
         }
 
-        // Malformed workspace AGENTS.md also includes --dir <workspace-root> in its fix hint
+        // Malformed workspace AGENTS.md also targets the workspace
         writeFileSync(join(workspace, "AGENTS.md"), "# Workspace\n<!-- fluxerly:start -->\n")
         const brokenWorkspaceAgents = inspectProject(botPkg, sdkRoot, "26.13.1").checks.find(
             (item) => item.id === "agents",
         )
         expect(brokenWorkspaceAgents?.status).toBe("fail")
-        expect(brokenWorkspaceAgents?.fix).toContain("--dir <workspace-root>")
+        expect(brokenWorkspaceAgents?.fix).toContain(`--dir ${join("..", "..")}`)
     })
 
     test("hasWorkspaceNodeModules stops at .git so nested standalone repos do not inherit outer workspace node_modules", () => {
@@ -1208,4 +1209,160 @@ describe("fluxerly doctor monorepo workspace awareness", () => {
         const monoCheck = inspectProject(monoPkg, sdkRoot, "26.13.1").checks.find((item) => item.id === "installed-sdk")
         expect(monoCheck?.status).toBe("fail")
     })
+})
+
+test("the project engine and declared SDK range are independent of CLI drift", () => {
+    const project = temporaryDir()
+    createFakeInstalledSdk(project, "12.3.4")
+    const checks = (node: string, sdk: string) => {
+        writeFileSync(
+            join(project, "package.json"),
+            JSON.stringify({ type: "module", engines: { node }, dependencies: { "@neontechspace/fluxerly": sdk } }),
+        )
+        return inspectProject(project, sdkRoot, "26.15.0").checks
+    }
+    const compatible = checks("^24 || >=26.13.0 <27", "~12.3.0")
+    for (const id of ["node-engine", "sdk-version"])
+        expect(compatible).toContainEqual(expect.objectContaining({ id, status: "pass" }))
+    const mismatch = checks("22 - 24", "^13")
+    for (const id of ["node-engine", "sdk-version"])
+        expect(mismatch).toContainEqual(expect.objectContaining({ id, status: "fail" }))
+    expect(mismatch).toContainEqual(expect.objectContaining({ id: "sdk-version-drift", status: "warn" }))
+    expect(checks("26.x", "workspace:*").some((c) => c.id === "sdk-version")).toBe(false)
+})
+
+test("the import scan discloses depth, byte and file limits and follows a deep local cycle", () => {
+    const project = temporaryDir()
+    const nested = join(project, "one/two/three/four")
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(join(project, "bot.js"), 'import "./one/two/three/four/commands.js"')
+    writeFileSync(
+        join(nested, "commands.ts"),
+        'import "../../../../bot.js"\nimport "@neontechspace/fluxerly/src/private.js"',
+    )
+    const checks = () => inspectProject(project, sdkRoot, "26.15.0", { mode: "offline" }).checks
+    expect(checks()).toContainEqual(
+        expect.objectContaining({
+            id: "source-deep-import",
+            status: "fail",
+            message: expect.stringContaining("commands.ts"),
+        }),
+    )
+    const limit = () => checks().find((c) => c.id === "source-scan")
+    expect(limit()).toMatchObject({ status: "warn", message: expect.stringContaining("3") })
+    writeFileSync(join(project, "big.js"), " ".repeat(256001))
+    expect(limit()?.message).toContain("256000")
+    for (let i = 0; i < 101; i++) writeFileSync(join(project, `file${i}.js`), "")
+    expect(limit()?.message).toContain("100")
+    expect(checks().some((c) => c.id === "source-deep-import")).toBe(true)
+})
+
+test("Copilot freshness agrees with agents check and clears after a repair", () => {
+    const project = createHealthyProject()
+    const path = join(project, ".github/copilot-instructions.md")
+    const check = () => inspectProject(project, sdkRoot, "26.15.0").checks.find((c) => c.id === "agents-copilot")
+    expect(check()).toBeUndefined()
+    mkdirSync(join(project, ".github"))
+    writeFileSync(path, "<!-- fluxerly:start -->\nold\n<!-- fluxerly:end -->\n")
+    expect(check()).toMatchObject({ status: "warn", fix: expect.stringContaining("--target copilot") })
+    const run = (...args: string[]) =>
+        runAgentsCommand(["--target", "copilot", ...args], { ...captureCliStreams(), project, packageRoot: sdkRoot })
+    expect(run("--check")).toBe(1)
+    expect(run()).toBe(0)
+    expect(run("--check")).toBe(0)
+    expect(check()).toBeUndefined()
+    writeFileSync(path, "<!-- fluxerly:start -->\n")
+    expect(check()?.status).toBe("fail")
+})
+
+test("comparison uses status and ID, skips unclear modes and keeps the current exit status", () => {
+    const project = createHealthyProject()
+    const run = (...extra: string[]) => {
+        const streams = captureCliStreams()
+        const code = runDoctor(["--offline", "--strict", "--json", ...extra], {
+            ...streams,
+            project,
+            packageRoot: sdkRoot,
+            env: {},
+        })
+        return { code, data: JSON.parse(streams.stdout()) }
+    }
+    const before = run().data
+    const compare = (previous: unknown) => {
+        writeFileSync(join(project, "before.json"), JSON.stringify(previous))
+        return run("--compare", "before.json")
+    }
+    rmSync(join(project, ".gitignore"))
+    const failed = compare(before)
+    expect(failed.code).toBe(1)
+    expect(failed.data.comparison.changes).toContainEqual({ id: "gitignore", kind: "new", from: "pass", to: "warn" })
+    writeFileSync(join(project, ".gitignore"), "node_modules\n.env\n")
+    const recovered = compare(failed.data)
+    expect(recovered.code).toBe(0)
+    expect(recovered.data.comparison.changes).toContainEqual({
+        id: "gitignore",
+        kind: "resolved",
+        from: "warn",
+        to: "pass",
+    })
+    for (const baseline of [
+        { ...before, mode: undefined },
+        { ...before, mode: "launch" },
+        { ...before, checks: [...before.checks, before.checks[0]] },
+    ]) {
+        const result = compare(baseline)
+        expect(result.code).toBe(0)
+        expect(result.data.comparison.skipped).toBeTruthy()
+        expect(result.data.comparison.changes).toBeUndefined()
+    }
+})
+
+test("project lists preserve each folder's report and continue after a missing path", () => {
+    const project = temporaryDir()
+    const paths = ["new bot", "missing", "ready"]
+    mkdirSync(join(project, "new bot"))
+    mkdirSync(join(project, "ready"))
+    writeFileSync(
+        join(project, "ready", "package.json"),
+        JSON.stringify({ type: "module", dependencies: { "@neontechspace/fluxerly": sdkVersion } }),
+    )
+    createFakeInstalledSdk(join(project, "ready"), sdkVersion)
+    writeFileSync(join(project, "ready", ".gitignore"), "node_modules\n.env\n")
+    runAgentsCommand([], { ...captureCliStreams(), project: join(project, "ready"), packageRoot: sdkRoot })
+    writeFileSync(join(project, "bots.txt"), paths.join("\r\n") + "\n")
+    const run = (...args: string[]) => {
+        const streams = captureCliStreams()
+        const code = runDoctor(["--offline", "--strict", "--json", ...args], {
+            ...streams,
+            project,
+            packageRoot: sdkRoot,
+            env: {},
+        })
+        return { code, out: streams.stdout(), error: streams.stderr() }
+    }
+    const result = run("--projects", "bots.txt")
+    expect(result.code).toBe(1)
+    const batch = JSON.parse(result.out)
+    expect(batch.summary).toEqual({ total: 3, passed: 1, failed: 2 })
+    for (const [i, path] of paths.entries()) {
+        const single = run("--dir", path)
+        const report = single.out ? JSON.parse(single.out) : { schemaVersion: 1, ok: false, error: single.error.trim() }
+        expect(batch.projects[i]).toEqual({ path, report })
+    }
+})
+
+test("a strict batch warns on a warning-only folder while returning an unsuccessful status", () => {
+    const project = createHealthyProject()
+    rmSync(join(project, ".gitignore"))
+    writeFileSync(join(project, "bots.txt"), ".\n")
+    const streams = captureCliStreams()
+    expect(
+        runDoctor(["--offline", "--strict", "--projects", "bots.txt"], {
+            ...streams,
+            project,
+            packageRoot: sdkRoot,
+            env: {},
+        }),
+    ).toBe(1)
+    expect(streams.stdout()).toMatch(/^WARN\s+\.\s+.*\.gitignore/m)
 })

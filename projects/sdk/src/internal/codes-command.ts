@@ -4,7 +4,7 @@
  */
 
 import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
+import { countLabel, cliJson, createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
 import {
     errorCodes,
     logCodes,
@@ -331,7 +331,9 @@ export function runCodesCommand(args: readonly string[], environment: CodesEnvir
 
     const result = lookupSdkCodes(parsed.query, parsed.kind)
     if (parsed.json) {
-        environment.output.write(`${JSON.stringify(result, null, 2)}\n`)
+        environment.output.write(
+            cliJson(result, result.total ? undefined : `No SDK codes matched "${parsed.query ?? ""}"`, 2),
+        )
         return result.total > 0 ? 0 : 1
     }
 
@@ -344,11 +346,17 @@ export function runCodesCommand(args: readonly string[], environment: CodesEnvir
     }
 
     const plain = outTheme.capabilities.color === "none"
-    const section = (title: string) => (plain ? title : outTheme.bold(outTheme.violet(title)))
-    const codeLabel = (code: string) => (plain ? code : outTheme.cyan(code))
+    const section = (title: string) => (plain ? title : outTheme.bold(title))
+    const codeLabel = (code: string) => (plain ? code : outTheme.bold(code))
     const tag = (text: string) => (plain ? text : outTheme.muted(text))
-    const actionLabel = (text: string) => (plain ? `Action: ${text}` : `${outTheme.gold("Action:")} ${text}`)
-    const lines: string[] = []
+    const actionLabel = (text: string) => (plain ? `Action: ${text}` : `${outTheme.bold("Action:")} ${text}`)
+    const lines = [
+        `Matched ${countLabel(result.errors.length, "error code")}, ${countLabel(result.reasons.length, "operation reason")} and ${countLabel(result.logs.length, "log code")}`,
+        result.total === 1
+            ? (result.errors[0]?.action ?? result.logs[0]?.action ?? "Check the matching record and its context")
+            : "Use an exact code to narrow the results",
+        "",
+    ]
 
     if (result.errors.length > 0) {
         lines.push(section(`Error codes (${result.errors.length}):`))
@@ -357,12 +365,12 @@ export function runCodesCommand(args: readonly string[], environment: CodesEnvir
             lines.push(`    ${item.meaning}`)
             if (item.values !== undefined && item.values.length > 0)
                 lines.push(`    ${tag(`Values: ${item.values.join(", ")}`)}`)
-            if (item.action !== undefined) lines.push(`    ${actionLabel(item.action)}`)
+            if (result.total > 1 && item.action !== undefined) lines.push(`    ${actionLabel(item.action)}`)
         }
     }
 
     if (result.reasons.length > 0) {
-        if (lines.length > 0) lines.push("")
+        if (lines.length > 3) lines.push("")
         lines.push(section(`Operation reasons (${result.reasons.length}):`))
         for (const item of result.reasons) {
             lines.push(`  ${codeLabel(item.reason)}`)
@@ -371,21 +379,15 @@ export function runCodesCommand(args: readonly string[], environment: CodesEnvir
     }
 
     if (result.logs.length > 0) {
-        if (lines.length > 0) lines.push("")
+        if (lines.length > 3) lines.push("")
         lines.push(section(`Log codes (${result.logs.length}):`))
         for (const item of result.logs) {
             lines.push(`  ${codeLabel(item.code)}  ${tag(`[${item.levels.join(", ")}]`)}`)
             lines.push(`    ${item.meaning}`)
-            if (item.action !== undefined) lines.push(`    ${actionLabel(item.action)}`)
+            if (result.total > 1 && item.action !== undefined) lines.push(`    ${actionLabel(item.action)}`)
         }
     }
 
-    lines.push(
-        "",
-        tag(
-            `Matched ${result.errors.length} error codes, ${result.reasons.length} operation reasons and ${result.logs.length} log codes`,
-        ),
-    )
     environment.output.write(`${lines.join("\n")}\n`)
     return 0
 }

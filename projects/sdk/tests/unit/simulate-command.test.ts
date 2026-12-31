@@ -338,7 +338,7 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
 
         const out = streams.stdout()
         expect(out).toContain("Reset world, bot state and recorded session steps")
-        expect(out).toContain("Armed one-shot HTTP 429 fault")
+        expect(out).toContain("The next message fails with HTTP 429")
         expect(out).toContain("Cleared armed 403 fault")
         expect(out).toContain("welcome:newcomer")
 
@@ -376,7 +376,7 @@ describe("fluxerly simulate REPL, scripting, faults and export", () => {
         expect(streams.stdout()).toContain("effect mode")
         expect(streams.stdout()).toContain("Effect poll")
         expect(streams.stdout()).toContain("effect-voted:👍")
-        expect(streams.stdout()).toContain("[failure] commands.failed")
+        expect(streams.stdout()).toContain("[expected] commands.failed")
 
         const exportedPath = join(dir, "effect-session.test.ts")
         expect(existsSync(exportedPath)).toBe(true)
@@ -1442,7 +1442,7 @@ export const bot = defineBot({
             const running = runSimulateCommand([], { ...streams, project: dir, env: {}, platform: "linux" })
             await new Promise<void>((resolve) => {
                 const check = () => {
-                    if (streams.stdout().includes("Simulating ")) {
+                    if (streams.stdout().includes("Talking to ")) {
                         streams.output.off("data", check)
                         resolve()
                     }
@@ -1503,7 +1503,7 @@ export const bot = defineBot({
         // Wait until simulator prints its banner and starts waiting for input, then trigger an in-flight hang and SIGINT
         await new Promise<void>((resolve) => {
             const check = () => {
-                if (streams.stdout().includes("Simulating ")) {
+                if (streams.stdout().includes("Talking to ")) {
                     streams.output.off("data", check)
                     resolve()
                 }
@@ -1529,7 +1529,7 @@ export const bot = defineBot({
         const code = await runSimulateCommand([], { ...streams, project: dir, env: {}, platform: "linux" })
         expect(code).toBe(0)
         const out = streams.stdout()
-        expect(out).toContain("[failure] commands.failed")
+        expect(out).toContain("[expected] commands.failed")
         expect(out).toContain("Error: MessageError (message.send.rejected):")
         expect(out).toContain("Hint:")
         expect(out).toContain("Send messages")
@@ -1692,8 +1692,8 @@ export const bot = defineBot({
         const out = streams.stdout()
         expect(out).toContain("guild:Custom Sandbox Guild")
         expect(out).toContain("self:configured-bot")
-        expect(out).toContain("Armed one-shot HTTP 404 fault on GET /guilds/:id")
-        expect(out).toContain("Armed one-shot HTTP 500 fault on GET /guilds/:id")
+        expect(out).toContain("The next GET /guilds/:id fails with HTTP 404")
+        expect(out).toContain("The next GET /guilds/:id fails with HTTP 500")
         expect(out).toContain("guild-err:")
         expect(out).toContain("world preserved")
         expect(out).toContain("v1")
@@ -2235,3 +2235,68 @@ export const bot = {
         )
     })
 })
+
+test("silence is explained at once, and why adds to it without asking the bot again", async () => {
+    const project = temporaryDir()
+    writeFileSync(
+        join(project, "bot.js"),
+        `
+export let calls=0
+export const bot={commands:{
+    prefix:()=>{calls++;return "!"},
+    onReject:"silent",
+    commands:{
+        ping:{execute:({reply})=>reply("Pong!")},
+        guard:{guard:()=>({deny:"Use another channel"}), execute:()=>{}},
+        wait:{cooldown:{durationMs:60000},execute:()=>{}}
+    }
+}}`,
+    )
+    const streams = captureCliStreams()
+    streams.input.end("ping\n:why\n:why\n!pign\n:why\n!guard\n:why\n!wait\n!wait\n:why\n:reset\n:why\n")
+    expect(await runSimulateCommand([], { ...streams, project, env: {} })).toBe(0)
+    const text = streams.stdout()
+    expect(text).toMatch(/No answer\. .*! prefix\. Try !ping/)
+    expect(text).toContain("The bot did not try to answer")
+    expect(text).toMatch(/Unknown command pign[\s\S]+Try !ping/)
+    expect(text).toContain("Use another channel")
+    expect(text).toContain("cooldown")
+    expect(text).toContain("Send a message first")
+    const loaded = await import(pathToFileURL(join(project, "bot.js")).href)
+    expect(loaded.calls).toBe(5)
+})
+
+test.each(["default", "effect"] as const)(
+    "an exported %s expectation fails until the intended reply arrives",
+    async (mode) => {
+        const project = temporaryDir()
+        if (mode === "effect") linkEffectNodeModules(project)
+        const execute = mode === "effect" ? "Effect.void" : "undefined"
+        const body = `${mode === "effect" ? 'import {Effect} from "effect"' : ""}
+    export const bot={commands:{prefix:"!",commands:{ping:{execute:({reply})=>${execute}}}}}`
+        const bot = join(project, "bot.js")
+        writeFileSync(bot, body)
+        writeFileSync(join(project, "check.sim"), '!ping\n:expect reply "Pong!"\n')
+        const streams = captureCliStreams()
+        const result = await runSimulateCommand(
+            ["--mode", mode, "--strict", "--json", "--script", "check.sim", "--export", "reply.test.js"],
+            {
+                ...streams,
+                project,
+                env: {},
+                testingImportSpecifier: mode === "effect" ? effectTestingHref : defaultTestingHref,
+            },
+        )
+        expect(result).toBe(1)
+        expect(JSON.parse(streams.stdout())).toMatchObject({
+            steps: [{ line: 1 }, { expectation: { reply: "Pong!", passed: false } }],
+            errors: [{ line: 2 }],
+        })
+        const source = readFileSync(join(project, "reply.test.js"), "utf8")
+        await expect(runExportedTest(join(project, "before.mjs"), source)).rejects.toMatchObject({
+            code: "ERR_ASSERTION",
+        })
+        writeFileSync(join(project, "fixed.js"), body.replace(`=>${execute}`, '=>reply("Pong!")'))
+        await runExportedTest(join(project, "after.mjs"), source.replace("./bot.js", "./fixed.js"))
+    },
+)

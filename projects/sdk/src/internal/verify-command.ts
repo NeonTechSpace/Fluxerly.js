@@ -7,9 +7,9 @@
 
 import { statSync } from "node:fs"
 import { isAbsolute, resolve } from "node:path"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike } from "./cli-theme.js"
-import { readDotEnvToken } from "./doctor-command.js"
+import { directoryFlag, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { cliJson, createCliErrorWriter, createCliTheme, wrapCliText, type CliStreamLike } from "./cli-theme.js"
+import { readDotEnvToken, tokenState } from "./doctor-command.js"
 import { maskedMessage, maskText } from "./masking.js"
 
 /** Fetch-shaped HTTP transport injected by offline tests or backed by the SDK HTTP transport */
@@ -286,24 +286,17 @@ type TokenResolution =
     | { readonly ok: true; readonly token: string; readonly source: "env" | ".env" }
     | { readonly ok: false; readonly message: string; readonly hint: string }
 
-function hasControlCharacters(value: string): boolean {
-    for (let index = 0; index < value.length; index += 1) {
-        const code = value.charCodeAt(index)
-        if (code <= 0x1f || code === 0x7f) return true
-    }
-    return false
-}
-
 function resolveBotToken(targetProject: string, env: Readonly<Record<string, string | undefined>>): TokenResolution {
     const shellRaw = env.FLUXER_BOT_TOKEN?.trim()
     if (shellRaw && shellRaw.length > 0) {
-        if (/^(?:bot|bearer)\s+/i.test(shellRaw))
+        const state = tokenState(shellRaw)
+        if (state === "scheme")
             return {
                 ok: false,
                 message: 'FLUXER_BOT_TOKEN in the environment starts with a "Bot " or "Bearer " prefix',
                 hint: "Store only the raw bot token in FLUXER_BOT_TOKEN without a Bot or Bearer prefix",
             }
-        if (hasControlCharacters(shellRaw))
+        if (state === "control")
             return {
                 ok: false,
                 message: "FLUXER_BOT_TOKEN in the environment contains invalid control characters",
@@ -313,15 +306,13 @@ function resolveBotToken(targetProject: string, env: Readonly<Record<string, str
     }
 
     const dotEnv = readDotEnvToken(targetProject)
-    if (dotEnv.state === "set") {
-        if (hasControlCharacters(dotEnv.value))
-            return {
-                ok: false,
-                message: "FLUXER_BOT_TOKEN in .env contains invalid control characters",
-                hint: "Remove line breaks or control characters from FLUXER_BOT_TOKEN in .env",
-            }
-        return { ok: true, token: dotEnv.value, source: ".env" }
-    }
+    if (dotEnv.state === "set") return { ok: true, token: dotEnv.value, source: ".env" }
+    if (dotEnv.state === "control")
+        return {
+            ok: false,
+            message: "FLUXER_BOT_TOKEN in .env contains invalid control characters",
+            hint: "Remove line breaks or control characters from FLUXER_BOT_TOKEN in .env",
+        }
     if (dotEnv.state === "scheme")
         return {
             ok: false,
@@ -816,21 +807,9 @@ function writeSuccessOutput(
     options: { readonly env?: Readonly<Record<string, string | undefined>>; readonly platform?: NodeJS.Platform },
 ): void {
     const theme = createCliTheme(output, options)
-    if (theme.capabilities.color === "none") {
-        for (const step of report.steps) output.write(`[OK  ] (${step.step}) ${step.message}\n`)
-        return
-    }
-    const banner = theme.renderBanner({
-        subtitle: "Read-only bot verification",
-        detail: report.instance,
-        hint: "Read-only check via GET /users/@me and GET /gateway/bot",
-    })
-    if (banner) output.write(`${banner}\n`)
-    for (const step of report.steps) {
-        output.write(
-            `${theme.success(`${theme.symbols.pass} OK  `)}  ${theme.faint(step.step.padEnd(9))}  ${step.message}\n`,
-        )
-    }
+    const labels = { token: "Token", discovery: "Instance", user: "Bot", gateway: "Gateway" }
+    const lines = report.steps.map(({ step, message }) => `${labels[step].padEnd(8)}   ${maskText(message)}`)
+    output.write(wrapCliText(theme.report(["The token works", "", ...lines, ""].join("\n"), "pass"), output))
 }
 
 async function resolveHttpTransport(custom: VerifyFetch | undefined): Promise<VerifyFetch> {
@@ -869,11 +848,12 @@ export async function runVerifyCommand(
     }
 
     const emitFailure = (report: VerifyJsonReport, hint?: string): 1 => {
+        const advice = hint?.replace("fluxerly verify", () => `fluxerly verify${directoryFlag(parsed.dir, platform)}`)
         if (parsed.asJson) {
-            output.write(`${JSON.stringify(report, null, 2)}\n`)
+            output.write(cliJson({ ...report, hint: advice }, report.message, 2))
             return 1
         }
-        writeError(report.message, hint)
+        writeError(report.message, advice)
         return 1
     }
 
@@ -936,6 +916,8 @@ export async function runVerifyCommand(
             tokenSource === "env" ? "FLUXER_BOT_TOKEN loaded from environment" : "FLUXER_BOT_TOKEN loaded from .env",
     })
 
+    if (!parsed.asJson && errorOutput.isTTY)
+        errorOutput.write(`Asking Fluxer, for up to ${parsed.timeoutMs / 1000} s. Ctrl+C stops it\n`)
     const http = await resolveHttpTransport(environment.fetchImpl)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), parsed.timeoutMs)
@@ -1118,7 +1100,7 @@ export async function runVerifyCommand(
             steps,
         }
         if (parsed.asJson) {
-            output.write(`${JSON.stringify(report, null, 2)}\n`)
+            output.write(cliJson(report, undefined, 2))
             return 0
         }
         writeSuccessOutput(output, report, { env, platform })

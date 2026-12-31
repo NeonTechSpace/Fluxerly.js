@@ -116,7 +116,7 @@ function typed(line, cwd = bot) {
     const { command, args, env } = inTerminal(
         process.platform === "win32" ? [...shell, ...line.split(" ")] : [...shell, line],
     )
-    const terminal = start(command, args, { cwd, env })
+    const terminal = start(command, args, { cwd, env: { ...env, NO_COLOR: "" } })
     const screen = () => screenText(terminal.stdout())
     return {
         ...terminal,

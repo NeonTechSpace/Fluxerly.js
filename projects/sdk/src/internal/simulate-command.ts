@@ -3,6 +3,7 @@
  * interactive or scripted REPL for talking as personas, reacting, emitting dispatches and injecting faults, and
  * exports recorded sessions as standalone runnable node:test files
  */
+import { resolveEntryFile } from "./cli-entry.js"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as nodeModule from "node:module"
@@ -13,12 +14,21 @@ import { clearTimeout, setTimeout } from "node:timers"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ClientCounters, LogRecord } from "#sdk/logging"
 import { describeError } from "#sdk/error-tools"
-import { isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
+import { quoteFolder, directoryFlag, isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
 import { endWithSignal, onStopSignals, settlesWithin, stopGraceMs, type StopSignal } from "./cli-exit.js"
+import { traceMessage } from "./command-trace.js"
 import { clientServices } from "./client-registry.js"
-import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
+import {
+    countLabel,
+    cliJson,
+    createCliErrorWriter,
+    createCliTheme,
+    wrapCliText,
+    type CliStreamLike,
+    type CliTheme,
+} from "./cli-theme.js"
 import { createSimulatedEffectClock } from "./simulation-clock.js"
-import { SimulationReport, type StuckStep } from "./simulate-report.js"
+import { replayLocation, SimulationReport, type StuckStep } from "./simulate-report.js"
 import { replayReferences, type ReplayReference } from "./replay-references.js"
 import type { WireMessage } from "./testing/fixtures.js"
 import type {
@@ -108,19 +118,6 @@ interface ParsedSimulateArgs {
     readonly debug: boolean
 }
 
-const entryCandidates: readonly string[] = [
-    "bot.ts",
-    "bot.js",
-    "bot.mjs",
-    "src/bot.ts",
-    "src/bot.js",
-    "src/bot.mjs",
-    "index.ts",
-    "index.js",
-    "src/index.ts",
-    "src/index.js",
-]
-
 const strippedBotOptionKeys = new Set([
     "token",
     "transport",
@@ -145,6 +142,7 @@ export interface SimulateRestControls {
 }
 
 export interface SimulateBotAdapter {
+    readonly routeKey: object
     readonly mode: SimulateMode
     readonly clockMode: "manual" | "offset"
     readonly world: TestWorld
@@ -207,6 +205,8 @@ function currentActiveFault(state: SessionState): ActiveFault | undefined {
 }
 
 interface SessionState {
+    explanation?: string | undefined
+    expectStep?: number | undefined
     bot: SimulateBotAdapter
     persona: string
     channelId: string | undefined
@@ -227,6 +227,7 @@ interface SessionContext {
     readonly entryPath: string
     readonly reload: () => ReturnType<typeof loadBotModule>
     readonly targetDir: string
+    readonly baseDir: string
     readonly requestedMode: SimulateModeOption
     loadedModule: Record<string, unknown>
     botOptions: Readonly<Record<string, unknown>>
@@ -236,6 +237,8 @@ interface SessionContext {
     readonly testingImportSpecifier: string | undefined
     readonly disconnectRecoveryTimeoutMs: number
     readonly output: NodeJS.WritableStream & CliStreamLike
+    /** Heads the lines of a replayed step with its place and text in the script */
+    readonly onStep?: ((line: number, input: string) => void) | undefined
     readonly theme: CliTheme
     readonly writeError: (message: string, hint?: string, line?: number) => void
     readonly signal: AbortSignal
@@ -389,42 +392,6 @@ function parseSimulateArguments(args: readonly string[]): ParsedSimulateArgs | "
         debug: switches.has("--debug"),
         strict: switches.has("--strict"),
         json: switches.has("--json"),
-    }
-}
-
-export function resolveEntryFile(
-    targetDir: string,
-    explicitEntry: string | undefined,
-    commandName: "simulate" | "dev" | "audit" = "simulate",
-): string | { readonly error: string; readonly hint: string } {
-    if (explicitEntry !== undefined) {
-        const resolved = resolve(targetDir, explicitEntry)
-        if (!existsSync(resolved))
-            return {
-                error: `Bot entry file not found: ${resolved}`,
-                hint: "Pass a valid JavaScript or TypeScript bot file path, or omit [entry] to auto-detect",
-            }
-        return resolved
-    }
-    for (const candidate of entryCandidates) {
-        const full = resolve(targetDir, candidate)
-        if (existsSync(full)) return full
-    }
-    const manifestPath = resolve(targetDir, "package.json")
-    if (existsSync(manifestPath)) {
-        try {
-            const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { main?: unknown }
-            if (typeof parsed.main === "string" && parsed.main.trim() !== "") {
-                const mainPath = resolve(targetDir, parsed.main)
-                if (existsSync(mainPath)) return mainPath
-            }
-        } catch {
-            // allow-silent: Malformed package.json falls through to the missing-entry error below
-        }
-    }
-    return {
-        error: `Could not find a bot entry file in ${targetDir}`,
-        hint: `Expected bot.ts, bot.js, src/bot.ts or src/bot.js, or pass an explicit path with fluxerly ${commandName} <entry>`,
     }
 }
 
@@ -1296,6 +1263,7 @@ async function bootDefaultBot(options: SessionBootOptions): Promise<SimulateBotA
     }
 
     return {
+        routeKey: clientServices(bot.client)!.logging,
         mode: "default",
         clockMode: "manual",
         world,
@@ -1395,6 +1363,7 @@ async function bootEffectBot(options: SessionBootOptions): Promise<SimulateBotAd
         if (setup.afterBoot !== undefined) await setup.afterBoot({ rest: bot.rest, world })
         await runEffect(bot.ready())
         return {
+            routeKey: clientServices(bot.client)!.logging,
             mode: "effect",
             clockMode: "offset",
             world,
@@ -1475,8 +1444,9 @@ function printReplies(context: SessionContext, replies: readonly WireMessage[]):
     const { output, theme } = context
     const botName = context.theme.capabilities.color === "none" ? "bot" : theme.cyan("bot")
     for (const reply of replies) {
-        const idTag = theme.capabilities.color === "none" ? `[${reply.id}]` : theme.muted(`[${reply.id}]`)
-        output.write(`${botName} ${idTag}: ${summarizeReply(reply)}\n`)
+        // An ID is only good for :react, which a script cannot know in advance
+        const id = context.onStep ? "" : `   ${theme.muted(reply.id)}`
+        output.write(`${botName}   ${context.report.scrub(summarizeReply(reply))}${id}\n`)
     }
 }
 
@@ -1490,11 +1460,17 @@ function collectNewFailures(context: SessionContext, state: SessionState): void 
         state.failureCodes.push(record.code)
         const status = record.error?.details?.status
         state.failureStatuses.push(typeof status === "number" ? status : null)
-        const expected = context.report.failure(record)
-        const line = `${expected ? "[expected] " : ""}[failure] ${record.code}: ${record.message}`
-        context.output.write(`${plain ? line : context.theme.error(line)}\n`)
+        const { expected, source, line: step, message } = context.report.failure(record)
+        const line = expected
+            ? `[expected] ${record.code}: Simulated HTTP ${String(status)} rejected the request on purpose`
+            : `[failure] ${record.code}: ${message}`
+        context.output.write(`${line}\n`)
+        if (!expected && source) context.output.write(`  Handler: ${source}\n`)
+        if (step !== null && context.report.script && !context.onStep)
+            context.output.write(`  ${replayLocation(context.report.script, step)}\n`)
+        if (expected) continue
         for (const detail of formatLogDetails(record)) {
-            const indented = `  ${detail}`
+            const indented = `  ${context.report.scrub(detail)}`
             context.output.write(`${plain ? indented : context.theme.muted(indented)}\n`)
         }
     }
@@ -1513,8 +1489,8 @@ function recordDelivery(
     for (const reference of replayReferences(requests)) state.references.push(reference)
     const warnings = context.report.delivery({ attempts, replies, roleRequests, effects, requests })
     for (const warning of warnings) context.output.write(`[rest-profiler] ${warning.message}\n`)
-    if (attempts !== replies.length)
-        context.output.write(`Message sends: ${attempts} attempted, ${replies.length} delivered\n`)
+    if (replies.length && attempts !== replies.length)
+        context.output.write(`${replies.length} of ${countLabel(attempts, "answer")} delivered\n`)
     for (const change of roleRequests) context.output.write(`Role request: ${change}\n`)
     for (let index = 0; index < replies.length; index++) {
         const reply = replies[index]!
@@ -1528,6 +1504,8 @@ function helpLines(): readonly string[] {
     return [
         "Commands:",
         "  <message>                                   Send a message as the active persona",
+        "  :why                                        Explain the last message without running it again",
+        '  :expect reply "Pong!"                       Require exactly one delivered reply after a message',
         "  :help                                       Show available simulator commands",
         "  :persona [name]                            Show or switch the active persona (alias: :as)",
         "  :channel [name|id|last|default]             List visible channels or switch the active destination",
@@ -1817,7 +1795,9 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
     const label = spec.isDefaultRoute ? String(spec.status) : `${spec.status} (${spec.matcher})`
     const route = state.bot.rest.respondOnce(spec.matcher, (request) => {
         context.report.inject(spec.status, faultResponse.body.code, request)
-        context.output.write(`Injected HTTP ${spec.status} on ${request.method} ${request.path}\n`)
+        context.output.write(
+            `HTTP ${spec.status} for ${request.method} ${context.report.scrub(request.path)}, as asked\n`,
+        )
         if (state.activeFault?.route === route) state.activeFault = undefined
         return faultResponse
     })
@@ -1829,12 +1809,12 @@ async function handleFaultCommand(context: SessionContext, state: SessionState, 
         state.steps.push({ kind: "fault", fault: "http", status: spec.status, matcher: spec.matcher, routeVar })
     }
     if (spec.isDefaultRoute && spec.status === 429) {
-        context.output.write("Armed one-shot HTTP 429 fault (Retry-After: 0.35s) on the next message send\n")
+        context.output.write("The next message fails with HTTP 429 and a wait of 0.35s\n")
     } else if (spec.isDefaultRoute && spec.status === 403) {
-        context.output.write("Armed one-shot HTTP 403 MISSING_PERMISSIONS fault on the next message send\n")
+        context.output.write("The next message fails with HTTP 403 MISSING_PERMISSIONS\n")
     } else {
         const retryNote = spec.status === 429 ? " (Retry-After: 0.35s)" : ""
-        context.output.write(`Armed one-shot HTTP ${spec.status} fault${retryNote} on ${spec.matcher}\n`)
+        context.output.write(`The next ${spec.matcher} fails with HTTP ${spec.status}${retryNote}\n`)
     }
 }
 
@@ -1935,7 +1915,7 @@ async function handleReloadCommand(context: SessionContext, state: SessionState,
         context.writeError(`Failed to stop the previous bot: ${formatErrorLine(error)}`)
     })
     context.output.write(
-        `Reloaded ${context.entryPath} (${nextMode} mode, ${fresh ? "fresh world" : "world preserved"})\n`,
+        `Reloaded ${context.report.displayFile(context.entryPath)} (${nextMode} mode, ${fresh ? "fresh world" : "world preserved"})\n`,
     )
 }
 
@@ -1959,7 +1939,7 @@ function handleRestCommand(context: SessionContext, state: SessionState, restTex
     }
     for (const request of recent) {
         const tag = request.matched ? "matched" : "unmatched"
-        context.output.write(`  ${request.method} ${request.path} (${tag})\n`)
+        context.output.write(`  ${request.method} ${context.report.scrub(request.path)} (${tag})\n`)
     }
 }
 
@@ -1976,9 +1956,9 @@ function handleLogsCommand(context: SessionContext, state: SessionState, restTex
     }
     const plain = context.theme.capabilities.color === "none"
     for (const record of recent) {
-        context.output.write(`  [${record.level}] ${record.code}: ${record.message}\n`)
+        context.output.write(`  [${record.level}] ${record.code}: ${context.report.scrub(record.message)}\n`)
         for (const detail of formatLogDetails(record)) {
-            const indented = `    ${detail}`
+            const indented = `    ${context.report.scrub(detail)}`
             context.output.write(`${plain ? indented : context.theme.muted(indented)}\n`)
         }
     }
@@ -2021,7 +2001,7 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
     }
     try {
         mkdirSync(dirname(resolvedOutput), { recursive: true })
-        writeFileSync(resolvedOutput, source, { flag: "wx" })
+        writeFileSync(resolvedOutput, source, { flag: "wx", mode: 0o600 })
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") {
             context.writeError(
@@ -2033,7 +2013,12 @@ function writeExportOutput(context: SessionContext, state: SessionState, targetF
         }
         return false
     }
-    context.output.write(`Exported test file to ${resolvedOutput}\n`)
+    const label = context.report.displayFile(resolvedOutput)
+    context.output.write(`Exported test file to ${label}\n`)
+    if (state.steps.some((step) => step.kind === "say" && step.expectedReply !== undefined))
+        context.output.write(
+            `Run node --test ${quoteFolder(relative(context.baseDir, resolvedOutput))}${context.report.errors.length ? " after the fix" : ""}\n`,
+        )
     return true
 }
 
@@ -2080,10 +2065,6 @@ async function withinLimit<T>(work: Promise<T>, limitMs: number, clockMs: () => 
     }
 }
 
-function count(amount: number, one: string): string {
-    return `${amount} ${one}${amount === 1 ? "" : "s"}`
-}
-
 /** Say which step got stuck and on what, once the stopped bot has named its cancelled handlers */
 function reportStuckStep(context: SessionContext, { line, limitMs, ...work }: StuckStep): void {
     const names = work.handlers.map(({ event, command }) =>
@@ -2091,9 +2072,9 @@ function reportStuckStep(context: SessionContext, { line, limitMs, ...work }: St
     )
     const running = [
         ...new Set(names),
-        ...(work.scheduledTasks ? [count(work.scheduledTasks, "scheduled task")] : []),
+        ...(work.scheduledTasks ? [countLabel(work.scheduledTasks, "scheduled task")] : []),
         ...work.requests.map(({ method, path }) => `${method} ${path}`),
-        ...(work.waitingEvents ? [count(work.waitingEvents, "waiting event")] : []),
+        ...(work.waitingEvents ? [countLabel(work.waitingEvents, "waiting event")] : []),
     ]
     if (running.length === 0) running.push("the bot's own start, stop or reconnection")
     const hint = "Make this work finish, or raise --timeout when it only needs longer"
@@ -2146,6 +2127,8 @@ function updateSessionWorld(context: SessionContext, state: SessionState) {
 }
 
 function clearSessionSteps(state: SessionState) {
+    state.explanation = undefined
+    state.expectStep = undefined
     state.channelId = undefined
     state.stepSeq = 0
     state.faultSeq = 0
@@ -2197,7 +2180,14 @@ async function handleMessage(context: SessionContext, state: SessionState, line:
         const before = state.bot.requests().length
         const { channelId } = state
         const channelRef = channelId === undefined ? undefined : recordedChannelRef(state.references, channelId)
-        const replies = await state.bot.say(line, state.persona, channelId)
+        state.explanation = undefined
+        const {
+            replies,
+            channelId: inputChannel,
+            decisions,
+        } = await traceMessage(state.bot.routeKey, (remember) =>
+            state.bot.say(line, state.persona, channelId, remember),
+        )
         if (context.signal.aborted) return "quit"
         const delivery = recordDelivery(context, state, { stepVar, replies, before })
         state.steps.push({
@@ -2209,8 +2199,33 @@ async function handleMessage(context: SessionContext, state: SessionState, line:
             ...(channelId === undefined ? {} : { channelId }),
             ...(channelRef === undefined ? {} : { channelRef }),
         })
-        if (replies.length === 0 && delivery.attempts === 0) context.output.write("(no reply)\n")
-        else printReplies(context, replies)
+        state.expectStep = state.steps.length - 1
+        const decision = decisions.length === 1 ? decisions[0] : undefined
+        const lost = !replies.length && delivery.attempts > 0
+        const other = replies.length && inputChannel && replies.every((reply) => reply.channel_id !== inputChannel)
+        if (!replies.length || other) {
+            const reason = lost
+                ? "The bot answered, but nothing arrived"
+                : other
+                  ? "The bot replied in another channel"
+                  : (decision?.reason ??
+                    (decisions.length > 1
+                        ? "Several routers handled this message"
+                        : "No rejection was recorded for this message"))
+            const counts = delivery.attempts
+                ? `The bot tried to answer ${delivery.attempts === 1 ? "once" : `${delivery.attempts} times`}, and ${replies.length || "nothing"} arrived`
+                : "The bot did not try to answer"
+            const advice = decision?.suggestion ? [`Try ${decision.suggestion}`] : []
+            state.explanation = context.report.scrub([reason, counts, ...advice].join("\n"))
+            context.report.explain(state.explanation)
+            const why = context.report.scrub([reason, ...advice].join(". "))
+            const silence = lost ? why : `No answer${other ? " here" : ""}. ${why}`
+            context.output.write(`${silence}\n`)
+        } else
+            state.explanation = context.report.scrub(
+                `${decision ? decision.reason + "\n" : ""}Delivered ${replies.length} ${replies.length === 1 ? "reply" : "replies"}`,
+            )
+        printReplies(context, replies)
     } catch (error) {
         state.stepSeq--
         if (context.signal.aborted) return "quit"
@@ -2219,7 +2234,36 @@ async function handleMessage(context: SessionContext, state: SessionState, line:
     return "continue"
 }
 
+function expectReply(context: SessionContext, state: SessionState, raw: string, index: number | undefined) {
+    const step = index === undefined ? undefined : state.steps[index]
+    if (index === undefined || step?.kind !== "say") {
+        context.writeError("Place :expect reply immediately after a message")
+        return
+    }
+    const match = /^reply\s+(".*")\s*$/.exec(raw.trim())
+    let expected: unknown
+    try {
+        if (match) expected = JSON.parse(match[1]!)
+    } catch {
+        // allow-silent: Malformed quoted text uses the same usage error as a missing string
+    }
+    if (typeof expected !== "string") {
+        context.writeError('Use :expect reply "Pong!" with one JSON string')
+        return
+    }
+    const passed = step.replies.length === 1 && step.replies[0] === expected
+    state.steps[index] = { ...step, expectedReply: expected }
+    context.report.expectReply(expected, passed)
+    if (!passed) {
+        const [only, ...more] = step.replies
+        const got = only === undefined ? "nothing" : more.length ? JSON.stringify(step.replies) : JSON.stringify(only)
+        context.writeError(`Expected ${JSON.stringify(expected)} and got ${got}`)
+    } else context.output.write("As expected\n")
+}
+
 async function runStep(context: SessionContext, state: SessionState, line: string): Promise<"continue" | "quit"> {
+    const previous = state.expectStep
+    state.expectStep = undefined
     if (!line.startsWith(":")) return handleMessage(context, state, line)
 
     const space = line.search(/\s/)
@@ -2228,6 +2272,16 @@ async function runStep(context: SessionContext, state: SessionState, line: strin
 
     if (restText.trim() !== "" && [":quit", ":exit", ":help", ":world", ":reset"].includes(command)) {
         context.writeError(`Usage: ${command}`)
+        return "continue"
+    }
+    if (command === ":why") {
+        const explanation = state.explanation ?? "Send a message first"
+        context.report.explain(explanation)
+        context.output.write(`${explanation}\n`)
+        return "continue"
+    }
+    if (command === ":expect") {
+        expectReply(context, state, restText, previous)
         return "continue"
     }
     if (command === ":quit" || command === ":exit") return "quit"
@@ -2345,6 +2399,30 @@ async function runInteractiveLoop(
     }
 }
 
+/** Announce a slow replay without adding progress noise to a pipe or a quick check */
+export function simulationWait(stream: SimulateEnvironment["errorOutput"], timeoutMs: number | undefined) {
+    if (!stream?.isTTY) return undefined
+    const limit = formatDurationMs(timeoutMs ?? defaultStepTimeoutMs)
+    return setTimeout(() => stream.write(`Replaying with up to ${limit} per step. Press Ctrl+C to stop\n`), 500).unref()
+}
+
+/** Keeps what a replay says until its verdict is known. Everything a step leads to stands under the step */
+class ReplayTranscript extends Writable {
+    readonly lines: string[] = []
+    #inStep = false
+
+    override _write(chunk: unknown, _encoding: BufferEncoding, done: () => void) {
+        for (const line of String(chunk).replace(/\n$/, "").split("\n"))
+            this.lines.push(`${this.#inStep ? "      " : ""}${line}`)
+        done()
+    }
+
+    step(line: number, input: string) {
+        this.#inStep = true
+        this.lines.push(`${String(line).padStart(3)}   ${input}`)
+    }
+}
+
 /**
  * Run `fluxerly simulate [entry]` and return its exit code (0 or 1), "help" for help flags, or "usage" for invalid
  * CLI arguments. Invalid script steps fail the run. Strict mode also fails on unexpected bot failures.
@@ -2359,13 +2437,22 @@ export async function runSimulateCommand(
     const json = "error" in parsed ? argv.includes("--json") : parsed.json
     const stream = environment.output ?? process.stdout
     const report = new SimulationReport()
+    const scripted = !json && "script" in parsed && parsed.script !== undefined
+    const transcript = new ReplayTranscript()
+    let waiting: ReturnType<typeof setTimeout> | undefined
     const printError = createCliErrorWriter(environment.errorOutput ?? process.stderr, {
         env: environment.env ?? process.env,
         platform: environment.platform ?? process.platform,
     })
     const writeError = (message: string, hint?: string, line?: number) => {
         const error = report.error(message, hint, line)
-        if (!json) printError(error.line === null ? error.message : `Line ${error.line}: ${error.message}`, error.hint)
+        if (scripted && error.line !== null)
+            transcript.write(`FAIL  ${error.message}\n${error.hint ? `      ${error.hint}\n` : ""}`)
+        else if (!json)
+            printError(
+                error.line === null ? error.message : `${replayLocation(report.script, error.line)}: ${error.message}`,
+                error.hint,
+            )
     }
     // When the CLI owns stdout, keep logs from imported bots and Effect off the JSON stream.
     const redirect = json && (stream === process.stdout || environment.onReport !== undefined)
@@ -2379,34 +2466,68 @@ export async function runSimulateCommand(
         } else if (json && !parsed.script && (environment.input ?? process.stdin).isTTY) {
             writeError("Pass --script <file> or pipe simulator commands to --json")
         } else {
-            const output = json
-                ? new Writable({
-                      write(_chunk, _encoding, done) {
-                          done()
-                      },
-                  })
-                : stream
-            code = await runSession(parsed, environment, { output, report, writeError })
+            if (scripted) waiting = simulationWait(environment.errorOutput, parsed.timeoutMs)
+            const output = json || scripted ? transcript : stream
+            const onStep = scripted
+                ? (line: number, input: string) => transcript.step(line, report.scrub(input))
+                : undefined
+            code = await runSession(parsed, environment, { output, report, writeError, onStep })
         }
     } catch (error) {
         writeError(`Simulation failed: ${formatErrorLine(error)}`)
     } finally {
+        clearTimeout(waiting)
         if (redirect) {
             if (originalWrite) Object.defineProperty(process.stdout, "write", originalWrite)
             else Reflect.deleteProperty(process.stdout, "write")
         }
     }
     const result = report.result()
+    if (!("error" in parsed) && simulationFailed(parsed, result)) code = 1
     if (json) {
         if (environment.onReport) environment.onReport(result)
-        else stream.write(`${JSON.stringify(result)}\n`)
+        else stream.write(cliJson(result, code === 1 ? simulationError(result) : undefined))
     } else {
-        const { unexpectedFailures, unconfirmedWrites } = result.summary
-        if (unexpectedFailures) printError(`Unexpected bot failures: ${unexpectedFailures}`)
-        if (unconfirmedWrites) printError(`Unconfirmed writes: ${unconfirmedWrites}`)
+        displaySimulation(result, stream, printError, {
+            transcript: scripted ? transcript.lines : undefined,
+            errorsShown: Boolean((environment.errorOutput ?? process.stderr).isTTY),
+        })
     }
-    if (!("error" in parsed) && simulationFailed(parsed, result)) return 1
     return code
+}
+
+function displaySimulation(
+    result: ReturnType<SimulationReport["result"]>,
+    stream: NodeJS.WritableStream & CliStreamLike,
+    printError: (message: string, hint?: string) => void,
+    { transcript, errorsShown }: { readonly transcript?: readonly string[] | undefined; readonly errorsShown: boolean },
+) {
+    const { unexpectedFailures, unconfirmedWrites, expectedFailures, steps } = result.summary
+    if (transcript?.length) {
+        const messages = result.steps.filter((step) => step.kind === "say")
+        const answered = messages.filter((step) => step.delivered.length).length
+        const planned = expectedFailures ? `, ${expectedFailures} refused on purpose` : ""
+        const counts = messages.length
+            ? `${countLabel(messages.length, "message")}, ${answered} answered${planned}`
+            : `${countLabel(steps, "step")}${planned}`
+        const theme = createCliTheme(stream)
+        const text = [
+            `${result.ok ? "Passed" : "Failed"}   ${counts}${result.mode === "effect" ? ", in effect mode" : ""}`,
+            "",
+            ...transcript,
+        ].join("\n")
+        stream.write(wrapCliText(theme.report(`${text}\n`, result.ok ? "pass" : "fail"), stream))
+        // A terminal shows the failure under its step. Whoever reads the errors alone still needs all of it
+        if (!errorsShown)
+            for (const { line, message, hint } of result.errors)
+                if (line !== null) printError(`${replayLocation(result.script, line)}: ${message}`, hint)
+    }
+    if (unexpectedFailures) printError(`Unexpected bot failures: ${unexpectedFailures}`)
+    if (unconfirmedWrites) printError(`Unconfirmed writes: ${unconfirmedWrites}`)
+}
+
+function simulationError(result: ReturnType<SimulationReport["result"]>): string {
+    return result.errors[0]?.message ?? result.failures.find((item) => !item.expected)?.message ?? "Simulation failed"
 }
 
 function simulationFailed(parsed: ParsedSimulateArgs, result: ReturnType<SimulationReport["result"]>) {
@@ -2416,7 +2537,7 @@ function simulationFailed(parsed: ParsedSimulateArgs, result: ReturnType<Simulat
 async function runSession(
     parsed: ParsedSimulateArgs,
     environment: SimulateEnvironment,
-    { output, report, writeError }: Pick<SessionContext, "output" | "report" | "writeError">,
+    { output, report, writeError, onStep }: Pick<SessionContext, "output" | "report" | "writeError" | "onStep">,
 ): Promise<0 | 1> {
     const input = environment.input ?? process.stdin
     const project = environment.project ?? process.cwd()
@@ -2425,7 +2546,13 @@ async function runSession(
         platform: environment.platform ?? process.platform,
     })
     const targetDir = parsed.dir === undefined ? project : resolve(project, parsed.dir)
-    const resolvedEntry = resolveEntryFile(targetDir, parsed.entry)
+    report.setProject(targetDir, parsed.script)
+    const resolvedEntry = resolveEntryFile(
+        targetDir,
+        parsed.entry,
+        "simulate",
+        directoryFlag(parsed.dir, environment.platform),
+    )
     if (typeof resolvedEntry !== "string") {
         writeError(resolvedEntry.error, resolvedEntry.hint)
         return 1
@@ -2512,6 +2639,7 @@ async function runSession(
         entryPath: resolvedEntry,
         reload: reloader.reload,
         targetDir,
+        baseDir: project,
         requestedMode: parsed.mode,
         loadedModule: loaded.module,
         botOptions: loaded.options,
@@ -2524,6 +2652,7 @@ async function runSession(
         report,
         theme,
         writeError,
+        onStep,
         signal: interrupt.signal,
     }
     const state: SessionState = {
@@ -2567,17 +2696,20 @@ async function runSession(
     }
 
     try {
-        output.write(
-            `Simulating ${resolvedEntry} (${mode} mode, persona: ${state.persona}, guild: ${bot.world.guild.name})\n`,
-        )
+        if (!scriptLines) {
+            output.write(
+                `Talking to ${report.displayFile(resolvedEntry)} as ${state.persona} in ${report.scrub(bot.world.guild.name)} (${mode} mode)\n`,
+            )
+            output.write("Send a message or type :help. Use :quit or Ctrl+C to stop\n")
+        }
         updateSessionWorld(context, state)
         collectPermissionViolations(context, bot.world)
-        output.write("Type a message to send it, or :help for simulator commands\n")
         if (scriptLines !== undefined) {
             for (const [index, rawLine] of scriptLines.entries()) {
                 if (interrupt.signal.aborted) break
                 const line = rawLine.trim()
                 if (line === "" || line.startsWith("#")) continue
+                onStep?.(index + 1, line)
                 if ((await runLine(line, index + 1)) !== "continue") break
             }
         } else {

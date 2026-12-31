@@ -4,6 +4,8 @@
  * from a compact grid so CLI commands stay fast and degrade cleanly across terminals, pipes and classic Windows shells
  */
 
+import { maskText } from "./masking.js"
+
 export type ColorTier = "none" | "ansi16" | "truecolor"
 
 export type Rgb = readonly [red: number, green: number, blue: number]
@@ -318,6 +320,54 @@ export function truncateVisible(text: string, maxColumns: number, ellipsis = "â€
     return `${out}${styled ? reset : ""}${suffix}`
 }
 
+/** Keep ANSI escapes intact when a terminal is too narrow for a diagnostic or help row */
+export function wrapCliText(text: string, stream: CliStreamLike): string {
+    const width = stream.columns ?? (stream.isTTY ? 80 : 0)
+    if (width < 1) return text
+    return text
+        .split("\n")
+        .map((line) => {
+            if (visibleLength(line) <= width) return line
+            const lines: string[] = []
+            // What goes on stands under where its sentence began, behind a label or a flag when there is one
+            const parts = stripAnsi(line).match(/^\s+|\S(?:\S| (?=\S))*(?:\s{2,}|$)/g) ?? []
+            let label = 0
+            for (const part of parts.slice(0, -1)) {
+                if (label + part.length > width / 2) break
+                label += part.length
+            }
+            const indent = " ".repeat(label)
+            let start = 0
+            let space = -1
+            let columns = 0
+            for (let index = 0; index < line.length;) {
+                if (isAnsiLeadCode(line.charCodeAt(index))) {
+                    ansiSequenceStickyPattern.lastIndex = index
+                    if (ansiSequenceStickyPattern.test(line)) {
+                        index = ansiSequenceStickyPattern.lastIndex
+                        continue
+                    }
+                }
+                if (line[index] === " " && columns > 0) space = index
+                if (columns >= width) {
+                    const end = space > start ? space : index
+                    lines.push(line.slice(start, end).trimEnd())
+                    start = end
+                    while (line[start] === " ") start++
+                    index = start
+                    columns = indent.length
+                    space = -1
+                    continue
+                }
+                columns++
+                index += line.codePointAt(index)! > 0xffff ? 2 : 1
+            }
+            lines.push(line.slice(start))
+            return lines.join(`\n${indent}`)
+        })
+        .join("\n")
+}
+
 export interface CliSymbols {
     readonly brand: string
     readonly pass: string
@@ -348,6 +398,8 @@ export interface CliTheme {
     readonly error: (text: string) => string
     readonly muted: (text: string) => string
     readonly faint: (text: string) => string
+    /** Color a finished report: Its verdict, the words that call for a person, and the times that can wait */
+    readonly report: (text: string, state?: ReportState) => string
     readonly fit: (text: string, maxColumns?: number) => string
     readonly renderBanner: (options?: CliBannerOptions) => string
 }
@@ -374,6 +426,11 @@ const asciiSymbols: CliSymbols = Object.freeze({
     ellipsis: "...",
 })
 
+export type ReportState = "pass" | "warn" | "fail"
+
+const reportColors: Readonly<Record<ReportState, number>> = { pass: 32, warn: 33, fail: 31 }
+const reportLabels: Readonly<Record<string, ReportState>> = { OK: "pass", WARN: "warn", FAIL: "fail" }
+
 function makeColorizer(tier: ColorTier, rgb: Rgb, ansi16Code: string): (text: string) => string {
     if (tier === "none") return (text) => text
     if (tier === "truecolor") {
@@ -395,8 +452,24 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
     const gold = makeColorizer(color, cliPalette.gold, "33")
     const success = makeColorizer(color, cliPalette.success, "32")
     const error = makeColorizer(color, cliPalette.error, "31")
+    // Dimmed by the terminal itself, so it stays readable on a light background too
     const muted = color === "none" ? (text: string) => text : (text: string) => `\x1b[2m${text}\x1b[22m`
     const faint = muted
+
+    // The terminal's own red, yellow and green, which a person can read on whatever background they chose
+    const paint = (state: ReportState, text: string) => `\x1b[1;${reportColors[state]}m${text}\x1b[22;39m`
+    const report = (text: string, state?: ReportState) => {
+        if (color === "none") return text
+        const end = text.search(/ {3}|\n|$/)
+        const verdict = text.slice(0, end)
+        return (
+            (state ? paint(state, verdict) : bold(verdict)) +
+            text
+                .slice(end)
+                .replace(/(?<=\n *)(?:OK|WARN|FAIL)(?= {2})/g, (label) => paint(reportLabels[label]!, label))
+                .replace(/(?<=\n)\d\d:\d\d:\d\d\.\d{3}(?= )/g, muted)
+        )
+    }
 
     const fit = (text: string, maxColumns = Math.max(20, capabilities.columns - 1)) =>
         truncateVisible(text, maxColumns, symbols.ellipsis)
@@ -417,7 +490,7 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
             `${bold(cyan("Fluxerly"))}${faint(versionTag)}`,
             muted(subtitle),
             faint(symbols.dash.repeat(ruleWidth)),
-            banner.detail ? cyanLight(banner.detail) : faint("Node.js LTS  JavaScript  TypeScript  Effect"),
+            banner.detail ? banner.detail : faint("Node.js LTS  JavaScript  TypeScript  Effect"),
             faint(banner.hint ?? "https://fluxerly.neontechspace.com"),
             "",
         ]
@@ -442,6 +515,7 @@ export function createCliTheme(stream: CliStreamLike | undefined, options: CliDe
         error,
         muted,
         faint,
+        report,
         fit,
         renderBanner,
     }
@@ -453,13 +527,32 @@ export function createCliErrorWriter(
     options: CliDetectOptions = {},
 ): (message: string, hint?: string) => void {
     const theme = createCliTheme(stream, options)
-    return (message: string, hint?: string) => {
+    return (rawMessage: string, rawHint?: string) => {
+        const message = maskText(rawMessage)
+        const hint = rawHint === undefined ? undefined : maskText(rawHint)
         if (theme.capabilities.color === "none") {
-            stream.write(`${message}\n`)
-            if (hint !== undefined) stream.write(`Hint: ${hint}\n`)
+            stream.write(wrapCliText(`${message}\n`, stream))
+            if (hint !== undefined) stream.write(wrapCliText(`Hint: ${hint}\n`, stream))
             return
         }
-        stream.write(`${theme.error(`${theme.symbols.fail} ${message}`)}\n`)
-        if (hint !== undefined) stream.write(`  ${theme.muted(`Hint: ${hint}`)}\n`)
+        stream.write(wrapCliText(`${theme.error(theme.symbols.fail)} ${message}\n`, stream))
+        if (hint !== undefined) stream.write(wrapCliText(`  ${theme.muted(`Hint: ${hint}`)}\n`, stream))
     }
+}
+
+/** Keep command-specific fields alongside the common error fields. Mask before encoding JSON escapes */
+export function cliJson(report: object, error?: string, indent?: number): string {
+    const payload = error === undefined ? report : { ...report, schemaVersion: 1, ok: false, error }
+    return (
+        JSON.stringify(
+            payload,
+            (_key, value: unknown) => (typeof value === "string" ? maskText(value) : value),
+            indent,
+        ) + "\n"
+    )
+}
+
+/** A count and an English label with a regular plural */
+export function countLabel(amount: number, one: string) {
+    return `${amount} ${one}${amount === 1 ? "" : "s"}`
 }

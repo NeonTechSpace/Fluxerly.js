@@ -1,0 +1,151 @@
+---
+// What a fluxerly report prints: Its verdict first, then rows whose label stands in a column, the way the terminal shows them.
+// A row that wraps hangs under its own text. Dimmed rows are the ones the terminal dims
+interface Props {
+    report: string
+    caption: string
+    // Accessible name of the excerpt
+    label: string
+    tone: "good" | "bad"
+}
+
+const { report, caption, label, tone } = Astro.props
+const [first = "", ...rest] = report.trimEnd().split("\n")
+const [verdict, counts] = first.split(/ {3}/)
+const states: Record<string, string> = { OK: "good", WARN: "warn", FAIL: "bad" }
+
+// Rows between two empty lines belong together
+const groups: { name?: string; text: string; quiet?: boolean }[][] = []
+const time = /^\d\d:/
+for (const line of rest) {
+    if (!line.trim()) groups.push([])
+    else {
+        const [, name, text] = /^(\S+(?: \S+)*) {2,}(.*)$/.exec(line) ?? [undefined, undefined, line.trim()]
+        // Below a named row, more text without a name goes on in the same column
+        groups.at(-1)!.push({ name, text: text!, quiet: name === "Fine" || time.test(name ?? "") })
+    }
+}
+---
+
+<figure class="report-panel window" data-panel>
+    <figcaption class="bar">{caption}</figcaption>
+    <div class="report" tabindex="0" role="group" aria-label={label}>
+        <p data-line><b class={tone}>{verdict}</b>{counts && <span class="counts">{counts}</span>}</p>
+        {groups.map((rows) => (
+            <div class:list={["rows", { named: rows.some(({ name }) => name) }]}>
+                {rows.map(({ name, text, quiet }) => (
+                    <p data-line class:list={{ quiet: name === "Fine", heading: name && !time.test(name) && rows.some((row) => time.test(row.name ?? "")) }}>
+                        {name && <span class:list={["name", states[name], { quiet }]}>{name}</span>}
+                        <span class="text">{text}</span>
+                    </p>
+                ))}
+            </div>
+        ))}
+    </div>
+</figure>
+
+<style>
+    .report-panel {
+        container-type: inline-size;
+        min-width: 0;
+        margin: 0;
+        overflow: hidden;
+    }
+
+    .bar,
+    .report {
+        font-family: var(--font-mono);
+        font-size: var(--type-small);
+    }
+
+    .bar {
+        padding: 18px 24px 0;
+        color: var(--color-faint);
+    }
+
+    .report {
+        display: grid;
+        gap: 1.1em;
+        padding: 12px 24px 24px;
+        line-height: 1.65;
+        color: var(--color-ink);
+    }
+
+    .report:focus-visible {
+        outline: 2px solid var(--accent, var(--color-cyan));
+        outline-offset: -4px;
+    }
+
+    .report p {
+        margin: 0;
+    }
+
+    .counts {
+        margin-left: 3ch;
+    }
+
+    .rows {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .named {
+        grid-template-columns: max-content minmax(0, 1fr);
+        column-gap: 2.5ch;
+    }
+
+    .named p {
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: subgrid;
+    }
+
+    /* Whose times stand below, and on which day */
+    .named .heading {
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 2.5ch;
+    }
+
+    .text {
+        grid-column: -2;
+        overflow-wrap: anywhere;
+        text-wrap: pretty;
+    }
+
+    .quiet {
+        color: var(--color-faint);
+    }
+
+    .good {
+        color: var(--color-success);
+    }
+
+    .warn {
+        font-weight: var(--weight-display);
+        color: var(--color-gold);
+    }
+
+    .bad {
+        color: #ff8f9c;
+    }
+
+    @container (max-width: 520px) {
+        .bar {
+            padding-inline: 16px;
+        }
+
+        .report {
+            padding-inline: 16px;
+        }
+
+        .counts {
+            display: block;
+            margin-left: 0;
+        }
+
+        .named {
+            column-gap: 1.5ch;
+        }
+    }
+</style>

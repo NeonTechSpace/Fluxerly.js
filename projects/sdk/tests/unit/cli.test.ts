@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { runCli } from "../../src/cli.js"
+import { visibleLength, stripAnsi } from "../../src/internal/cli-theme.js"
 import { nodeEngineRange } from "../../src/internal/node-support.js"
 import { captureCliStreams, sdkRoot, sdkVersion, useTempDirs } from "../support/cli-harness.js"
 
@@ -40,8 +41,9 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
             "invite",
         ])
             expect(out).toContain(command)
-        expect(out).toContain("--dir")
-        expect(out).toContain("--instance")
+        // The per-command help cases below cover the option lists
+        expect(out).toContain("fluxerly <command> --help")
+        expect(out).not.toContain("--instance")
         expect(out).not.toMatch(/\byour\b/i)
     })
 
@@ -386,7 +388,7 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
             }),
         ).toBe(1)
         expect(doctorStreams.stderr()).toBe("")
-        expect(doctorStreams.stdout()).toContain("[FAIL] (node)")
+        expect(doctorStreams.stdout()).toMatch(/^FAIL .*Node\.js/m)
         expect(doctorStreams.stdout()).toContain("22.12.0")
         expect(doctorStreams.stdout()).toContain(nodeEngineRange)
 
@@ -499,4 +501,94 @@ describe("fluxerly CLI dispatch, help, version and option syntax", () => {
             "Lowers the simulated client's log level to debug so :logs captures Debug records",
         )
     })
+})
+
+test("a nearby command name replaces the help dump after a transposition", async () => {
+    const streams = captureStreams()
+    expect(await runCli(["doctro"], streams)).toBe(1)
+    expect(streams.stderr()).toContain("fluxerly doctor")
+    expect(streams.stderr()).not.toContain("--template")
+})
+
+test("help and doctor fit narrow TTYs with and without ANSI color", async () => {
+    for (const depth of [1, 24]) {
+        for (const args of [["--help"], ["agents", "--help"], ["doctor", "--offline"]]) {
+            const streams = captureCliStreams({ isTTY: true, columns: 60, depth })
+            await runCli(args, { ...streams, project: temporaryDir(), env: {} })
+            const lines = streams.stdout().split("\n")
+            expect(lines.filter((line) => visibleLength(line) > 60)).toEqual([])
+            const text = stripAnsi(streams.stdout())
+            if (args.length === 1) expect(text.split("\n").filter((line) => /^  \w+\s+\S/.test(line))).toHaveLength(10)
+            if (args[0] === "agents") expect(text).toContain("copilot|all")
+            if (args[0] === "doctor") expect(text).toMatch(/^FAIL .*package\.json/m)
+        }
+    }
+})
+
+test.each([
+    ["doctor", "--dir", "absent"],
+    ["triage", "--log", "absent"],
+    ["verify", "--dir", "absent"],
+    ["simulate", "--script", "absent"],
+    ["audit", "--dir", "absent"],
+    ["codes", "--kind", "unknown"],
+    ["invite", "--from", "absent"],
+    ["agents", "--bad"],
+    ["dev", "--bad"],
+    ["init", "--bad"],
+    ["doctro"],
+])("JSON diagnostics for %s use stdout alone", async (...args) => {
+    const streams = captureCliStreams({ isTTY: true, errorTTY: true, depth: 24 })
+    const project = temporaryDir()
+    expect(await runCli([...args, "--json"], { ...streams, project, env: {} })).toBe(1)
+    expect(streams.stderr()).toBe("")
+    expect(JSON.parse(streams.stdout())).toMatchObject({
+        schemaVersion: 1,
+        ok: false,
+        error: expect.stringMatching(/\S/),
+    })
+    expect(readdirSync(project)).toEqual([])
+})
+
+test("suggestions preserve a quoted project folder for checks and repairs", async () => {
+    const project = temporaryDir()
+    const dir = "bot's $demo"
+    mkdirSync(join(project, dir))
+    for (const args of [
+        ["doctor", "--offline"],
+        ["doctro"],
+        ["agents", "--check"],
+        ["audit"],
+        ["simulate"],
+        ["dev"],
+        ["verify"],
+        ["triage", "--agent", "claude"],
+    ]) {
+        const streams = captureStreams()
+        await runCli([...args, "--dir", dir], { ...streams, project, env: { PATH: "" }, platform: "linux" })
+        const output = streams.stdout() + streams.stderr()
+        const flag = String.raw`--dir 'bot'\''s $demo'`
+        expect(output, args.join(" ")).toContain(flag)
+        if (args[0] === "doctor") {
+            expect(output).toContain(`fluxerly agents ${flag}`)
+            expect(output).not.toContain("fluxerly triage")
+            expect(output).toContain(`fluxerly init ${flag}`)
+        }
+    }
+})
+
+test("argument diagnostics mask URLs in plain text and JSON", async () => {
+    const secret = "SYNTHETIC_ABC"
+    for (const flags of [[], ["--json"]]) {
+        const streams = captureStreams()
+        expect(
+            await runCli(["doctor", `git+https://user:${secret}@example.invalid/path`, ...flags], {
+                ...streams,
+                project: temporaryDir(),
+                env: {},
+            }),
+        ).toBe(1)
+        expect(streams.stderr() + streams.stdout()).not.toContain(secret)
+        if (flags.length) expect(JSON.parse(streams.stdout()).error).toContain("example.invalid")
+    }
 })

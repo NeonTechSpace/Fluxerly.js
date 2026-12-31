@@ -118,6 +118,7 @@ const fragments = new Set([
     "cli-doctor.log.txt",
     "cli-init.sh.txt",
     "cli-simulate.txt",
+    "cli-triage.log.txt",
     "cli-verify.log.txt",
     "command-groups.ts.txt",
     "confirm-reaction.ts.txt",
@@ -219,7 +220,7 @@ describe("isolated snippet runs", { concurrency: snippetConcurrency }, () => {
         const original = readFileSync(starter)
         const transcript = snippet("cli-simulate.txt")
         const prompts = [...transcript.matchAll(/^fluxerly \[(\w+)\]> (.+)$/gm)]
-        const replies = [...transcript.matchAll(/^bot \[\d+\]: (.+)$/gm)].map((match) => match[1])
+        const replies = [...transcript.matchAll(/^bot {3}(.+?) {3}\d+$/gm)].map((match) => match[1])
         writeFileSync(join(folder, "session.sim"), prompts.map((match) => match[2]).join("\n"))
         const session = await run(folder, [cli, "simulate", "bot.ts", "--script", "session.sim", "--strict", "--json"])
         assert.equal(session.status, 0, session.output)
@@ -236,6 +237,22 @@ describe("isolated snippet runs", { concurrency: snippetConcurrency }, () => {
         assert.equal(files.length, 2)
         const replay = await run(folder, ["--test", "--test-timeout=30000", "--test-force-exit", ...files])
         assert.equal(replay.status, 0, replay.output)
+    })
+
+    test("triage tells the shown night from its log", async () => {
+        const record = (time: string, code: string, fields: object) =>
+            JSON.stringify({ time: `2026-12-30T${time}Z`, level: "warn", code, message: "", fields: { child: "process-0", shards: "0,1", ...fields } })
+        const log = [
+            record("02:11:03.120", "supervisor.exit", { exitCode: 7 }),
+            record("02:11:03.124", "supervisor.restart", { restarts: 1, delayMs: 1_000 }),
+            record("02:11:19.480", "supervisor.exit", { exitCode: 7 }),
+            record("02:11:19.483", "supervisor.restart", { restarts: 2, delayMs: 2_000 }),
+            record("02:12:02.906", "supervisor.exit", { exitCode: 7 }),
+            record("02:12:02.909", "supervisor.crash", { restarts: 2 }),
+        ].join("\n")
+        const { status, output } = await run(project({ "night.log": log }), [join(sdk, "dist/cli.js"), "triage", "--log", "night.log", "--log-only"])
+        assert.equal(status, 0, output)
+        assert.ok(output.startsWith(snippet("cli-triage.log.txt")), output)
     })
 
     test("the Effect test really checks the reply", async () => {

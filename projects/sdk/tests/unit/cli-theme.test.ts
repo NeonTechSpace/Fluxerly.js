@@ -121,6 +121,19 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         expect(banner).not.toContain("\x1b[?1049h")
     })
 
+    test("a report colors its verdict and what needs a person, in the terminal's own colors", () => {
+        const text =
+            "Not ready   1 of 3 checks needs you\n\nFAIL  FAIL is a word\n  WARN  Old rules\nOK    nova\n02:11:03.120   Exited\n"
+        const report = createCliTheme(tty(), { env: {}, platform: "linux" }).report(text, "fail")
+        expect(stripAnsi(report)).toBe(text)
+        expect(report.startsWith("\x1b[1;31mNot ready\x1b[22;39m   1 of 3")).toBe(true)
+        expect(report).toContain("\x1b[1;31mFAIL\x1b[22;39m  FAIL is a word")
+        expect(report).toContain("  \x1b[1;33mWARN\x1b[22;39m  Old rules")
+        expect(report).toContain("\x1b[1;32mOK\x1b[22;39m    nova")
+        expect(report).toContain("\x1b[2m02:11:03.120\x1b[22m   Exited")
+        expect(createCliTheme(tty(), { env: { NO_COLOR: "1" }, platform: "linux" }).report(text, "fail")).toBe(text)
+    })
+
     test("truncateVisible fits ANSI-styled lines within maxColumns without splitting escape sequences", () => {
         const theme = createCliTheme(tty(), { env: {}, platform: "linux" })
         const styled = `${theme.cyan("› Effect")}  ${theme.muted("TypeScript with the native Effect API")}`
@@ -214,6 +227,7 @@ describe("cli-theme terminal capabilities and safe fallbacks", () => {
         })
         ttyWrite("Bad URL", "Use https://chat.example.com")
         expect(ttyStreams.stderr()).toContain("\x1b[38;2;255;143;156m")
+        expect(ttyStreams.stderr()).toContain("\x1b[39m Bad URL")
         expect(stripAnsi(ttyStreams.stderr())).toBe("× Bad URL\n  Hint: Use https://chat.example.com\n")
     })
 })

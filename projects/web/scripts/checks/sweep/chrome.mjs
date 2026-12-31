@@ -749,7 +749,7 @@ export function registerChromeParts(ctx) {
                         const cut = await page.evaluate(() => {
                             const over = []
                             const range = document.createRange()
-                            for (const panel of document.querySelectorAll(".log-panel")) {
+                            for (const panel of document.querySelectorAll(".log-panel, .report-panel")) {
                                 const edge = panel.getBoundingClientRect().right
                                 const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT)
                                 while (walker.nextNode()) {

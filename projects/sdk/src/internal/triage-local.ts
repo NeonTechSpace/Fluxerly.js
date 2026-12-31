@@ -1,0 +1,240 @@
+/** Local evidence readers never import application code, inspect a project or start a session */
+import { stripAnsi } from "./cli-theme.js"
+import { maskText } from "./masking.js"
+import type { PreflightProblem } from "#sdk/preflight"
+import type { DetectedSdkCode } from "./triage-command.js"
+
+function record(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function json(raw: string): unknown {
+    try {
+        return JSON.parse(raw)
+    } catch {
+        // allow-silent: A log may mix structured records and plain text
+        return undefined
+    }
+}
+
+function count(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function describeEvent(code: string, fields: Record<string, unknown>, level: unknown) {
+    if (count(fields.repeated) && fields.repeated > 0)
+        return `The last record again, ${fields.repeated === 1 ? "once" : `${fields.repeated} times`}, as a summary`
+    if (code === "supervisor.exit") {
+        const reason = count(fields.exitCode)
+            ? ` with code ${fields.exitCode}`
+            : typeof fields.signal === "string" && /^SIG[A-Z0-9]+$/.test(fields.signal)
+              ? ` after ${fields.signal}`
+              : ""
+        return `Exited${level === "warn" ? " unexpectedly" : ""}${reason}`
+    }
+    if (code === "supervisor.restart")
+        return `Restart${count(fields.restarts) ? " " + fields.restarts : ""}${count(fields.delayMs) ? ` in ${fields.delayMs < 1000 ? `${fields.delayMs} ms` : `${fields.delayMs / 1000} s`}` : ""}`
+    if (code === "supervisor.spawn")
+        return `Child started${count(fields.generation) ? ` (generation ${fields.generation})` : ""}`
+    if (code === "supervisor.crash")
+        return count(fields.restarts) ? `Out of restarts after ${fields.restarts}` : "Gave up after the crash"
+    return undefined
+}
+
+function event(line: string) {
+    if (!line.startsWith("{")) return undefined
+    const entry = json(line)
+    if (!record(entry) || typeof entry.code !== "string" || !entry.code.startsWith("supervisor.")) return undefined
+    const fields = record(entry.fields) ? entry.fields : {}
+    const description = describeEvent(entry.code, fields, entry.level)
+    if (!description) return undefined
+    const child =
+        typeof fields.child === "string" && fields.child.length <= 128 && !/[\r\n]/.test(fields.child)
+            ? maskText(stripAnsi(fields.child))
+            : null
+    const shards = typeof fields.shards === "string" && /^\d+(?:,\d+)*$/.test(fields.shards) ? fields.shards : null
+    const time =
+        typeof entry.time === "string" &&
+        /^\d{4}-\d\d-\d\dT/.test(entry.time) &&
+        Number.isFinite(Date.parse(entry.time))
+            ? new Date(entry.time).toISOString()
+            : null
+    return {
+        code: entry.code,
+        time,
+        child,
+        shards,
+        description,
+        summary: count(fields.repeated) && fields.repeated > 0,
+    }
+}
+
+// Standard supervisor records carry no unique run ID. Keep every line independent, in input order.
+export function localLogReport(
+    text: string,
+    startByte: number,
+    detect: (texts: readonly string[]) => readonly DetectedSdkCode[],
+) {
+    const timeline: NonNullable<ReturnType<typeof event>>[] = []
+    const evidence: string[] = []
+    let summaries = 0,
+        events = 0,
+        crashes = 0
+    for (const raw of text.split("\n")) {
+        const item = event(raw.trim())
+        if (item) {
+            if (item.summary) summaries++
+            else {
+                events++
+                if (item.code === "supervisor.crash") crashes++
+            }
+            if (timeline.length < 80) timeline.push(item)
+            else if (item.code === "supervisor.crash") timeline[timeline.length - 1] = item
+        }
+        if (!item?.summary) evidence.push(raw)
+    }
+    const detectedCodes = detect([evidence.join("\n")])
+    const unknown = crashes ? "The log does not say why it exited" : "The log alone does not show the cause"
+    const lastExit = timeline.findLast((row) => row.code === "supervisor.exit")
+    const next = crashes
+        ? `Look at what ${lastExit?.child ?? "the child"} wrote just before ${lastExit?.time ? clock(lastExit.time) : "it exited"}`
+        : (detectedCodes.find((c) => c.action)?.action ?? "Capture structured logs around the failure")
+    const data = { schemaVersion: 1, startByte, events, summaries, crashes, timeline, detectedCodes, unknown, next }
+    return { data, text: timelineText(data), state: crashes ? ("fail" as const) : undefined }
+}
+
+const clock = (time: string) => time.slice(11, 23)
+
+/** The story of the log: What ended, when, and what is still open */
+function timelineText({
+    startByte,
+    events,
+    summaries,
+    crashes,
+    timeline,
+    detectedCodes,
+    unknown,
+    next,
+}: {
+    startByte: number
+    events: number
+    summaries: number
+    crashes: number
+    timeline: readonly NonNullable<ReturnType<typeof event>>[]
+    detectedCodes: readonly DetectedSdkCode[]
+    unknown: string
+    next: string
+}) {
+    const lines = [
+        crashes
+            ? "The supervisor gave up on a child"
+            : detectedCodes.length
+              ? `${detectedCodes.length} Fluxerly code${detectedCodes.length === 1 ? "" : "s"} in this log`
+              : "No Fluxerly codes in this log",
+    ]
+    let day = "",
+        who = ""
+    for (const row of timeline) {
+        const date = row.time?.slice(0, 10) ?? "Time unknown"
+        const child = `${row.child ?? "An unknown child"}${row.shards ? `, ${row.shards.includes(",") ? "shards" : "shard"} ${row.shards.replaceAll(",", ", ")}` : ""}`
+        if (date !== day || child !== who) lines.push("", `${child}   ${date}${row.time ? ", times in UTC" : ""}`)
+        day = date
+        who = child
+        lines.push(`${row.time ? clock(row.time) : "            "}   ${row.description}`)
+    }
+    if (events + summaries > timeline.length)
+        lines.push(`${events + summaries - timeline.length} more records left out`)
+    // The timeline already tells the supervisor's own codes
+    const others = detectedCodes.filter((code) => !code.code.startsWith("supervisor."))
+    if (others.length) lines.push("", ...others.slice(0, 8).map((code) => `${code.code}   ${code.summary}`))
+    lines.push("", unknown, next, "")
+    if (startByte) lines.push("Only the end of the log was read, because it is larger than 1 MiB")
+    lines.push("The project was not checked, and no agent started")
+    return lines.join("\n") + "\n"
+}
+
+function id(value: unknown): value is string {
+    return typeof value === "string" && /^\d+$/.test(value)
+}
+
+function problem(value: unknown, permissions: object): value is PreflightProblem {
+    if (!record(value) || !(value.feature === null || typeof value.feature === "string")) return false
+    const names = (list: unknown) =>
+        Array.isArray(list) &&
+        list.length > 0 &&
+        list.every((name) => typeof name === "string" && Object.hasOwn(permissions, name))
+    switch (value.kind) {
+        case "missingGuildPermissions":
+            return names(value.missingPermissions)
+        case "missingChannelPermissions":
+            return (
+                value.feature !== null &&
+                id(value.channelId) &&
+                (value.parentChannelId === undefined || id(value.parentChannelId)) &&
+                names(value.missingPermissions)
+            )
+        case "missingChannel":
+            return (
+                value.feature !== null &&
+                id(value.channelId) &&
+                (value.parentOfThreadId === undefined || id(value.parentOfThreadId))
+            )
+        case "unmanageableRole":
+            return (
+                id(value.roleId) &&
+                typeof value.hierarchyBlocked === "boolean" &&
+                typeof value.missingManageRoles === "boolean" &&
+                (value.roleName === undefined || typeof value.roleName === "string")
+            )
+        case "missingRole":
+            return id(value.roleId)
+        case "selfLockoutRisk":
+            return (
+                value.feature !== null &&
+                (value.channelId === undefined || id(value.channelId)) &&
+                names(value.atRiskPermissions)
+            )
+        default:
+            return false
+    }
+}
+
+export async function savedAccessReport(raw: string, display: (value: string) => string) {
+    const value = json(raw)
+    if (
+        !record(value) ||
+        !id(value.guildId) ||
+        !Array.isArray(value.problems) ||
+        value.ok !== (value.problems.length === 0) ||
+        !Array.isArray(value.missingPermissions) ||
+        !Array.isArray(value.unmanageableRoleIds) ||
+        !value.unmanageableRoleIds.every(id)
+    )
+        return undefined
+    const { Permissions } = await import("#sdk/guilds")
+    const { formatPreflightFix } = await import("#sdk/preflight")
+    if (!value.missingPermissions.every((name) => typeof name === "string" && Object.hasOwn(Permissions, name)))
+        return undefined
+    const findings = []
+    for (const item of value.problems) {
+        if (!problem(item, Permissions)) return undefined
+        const fix = display(formatPreflightFix(item, { useMentions: false })).replace(/\s+/g, " ")
+        const channelId = "channelId" in item ? item.channelId : undefined
+        const missing = "missingPermissions" in item ? item.missingPermissions : []
+        findings.push({ kind: item.kind, channelId, missing, fix })
+    }
+    const data = { schemaVersion: 1, guildId: value.guildId, findings, currentPermissionsChecked: false }
+    const lines = [
+        findings.length
+            ? `${findings.length} permission problem${findings.length === 1 ? "" : "s"} in community ${value.guildId}`
+            : `No permission problems in community ${value.guildId}`,
+        ...findings.flatMap((item) => [
+            "",
+            item.fix,
+            ...(item.missing.length ? [`Missing   ${item.missing.join(", ")}`] : []),
+        ]),
+        "",
+        "This is the saved report. The permissions may have changed since",
+    ]
+    return { data, text: lines.join("\n") + "\n", state: findings.length ? ("fail" as const) : ("pass" as const) }
+}

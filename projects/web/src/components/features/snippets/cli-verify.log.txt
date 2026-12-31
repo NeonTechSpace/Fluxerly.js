@@ -1,3 +1,5 @@
-[OK  ] (token) FLUXER_BOT_TOKEN loaded from .env
-[OK  ] (user) Authenticated as PingBot (1456074443980800001)
-[OK  ] (gateway) Gateway ready at wss://gateway.fluxer.com (Fluxer recommends 1 shard)
+The token works
+
+Token      FLUXER_BOT_TOKEN loaded from .env
+Bot        Authenticated as PingBot (1456074443980800001)
+Gateway    Gateway ready at wss://gateway.fluxer.com (Fluxer recommends 1 shard)

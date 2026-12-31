@@ -3,6 +3,7 @@
  * persona switching, fault injection, simulated clock controls, live REST/Gateway/Logs inspection, 1-click node:test
  * export and a built-in REST cost profiler
  */
+import { resolveEntryFile } from "./cli-entry.js"
 import { spawn } from "node:child_process"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { realpathSync, statSync, watch, type FSWatcher } from "node:fs"
@@ -13,7 +14,7 @@ import { Permissions } from "#sdk/guilds"
 import { permissionBits } from "#sdk/helpers"
 import { describeError } from "#sdk/error-tools"
 import type { LogRecord } from "#sdk/logging"
-import { isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
+import { directoryFlag, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { endWithSignal, onStopSignals, settlesWithin, slowStopNoticeMs, stopGraceMs } from "./cli-exit.js"
 import { createCliErrorWriter, createCliTheme, type CliStreamLike, type CliTheme } from "./cli-theme.js"
 import { devTokenHeader, renderDevHtml } from "./dev-html.js"
@@ -36,7 +37,6 @@ import {
     parseDurationMs,
     parseFaultSpec,
     parseModeOption,
-    resolveEntryFile,
     waitForDisconnectRecovery,
     buildFaultResponse,
     type LoadedBotModule,
@@ -669,7 +669,7 @@ function recordTurnProfile(options: {
         const plain = theme.capabilities.color === "none"
         for (const warning of profile.warnings) {
             const line = `[rest-profiler] ${warning.message}`
-            output.write(`${plain ? line : theme.gold(line)}\n`)
+            output.write(`${plain ? line : theme.bold(line)}\n`)
         }
     }
     return profile
@@ -1001,7 +1001,12 @@ export async function runDevCommand(
     }
 
     const targetDir = parsed.dir === undefined ? project : resolve(project, parsed.dir)
-    const resolvedEntry = resolveEntryFile(targetDir, parsed.entry, "dev")
+    const resolvedEntry = resolveEntryFile(
+        targetDir,
+        parsed.entry,
+        "dev",
+        directoryFlag(parsed.dir, environment.platform),
+    )
     if (typeof resolvedEntry !== "string") {
         writeError(resolvedEntry.error, resolvedEntry.hint)
         return 1
@@ -1948,20 +1953,9 @@ export async function runDevCommand(
         else environment.signal.addEventListener("abort", stop, { once: true })
     }
 
-    if (!plain) {
-        const banner = theme.renderBanner({
-            subtitle: `Local bot playground (${state.mode} mode)`,
-            detail: serverUrl,
-            hint: `Watching ${watchDir}`,
-        })
-        if (banner) output.write(`${banner}\n`)
-    }
-    output.write(
-        `Fluxerly dev server listening at ${plain ? serverUrl : theme.cyan(serverUrl)} (${state.mode} mode, guild: ${state.bot.world.guild.name})\n`,
-    )
-    output.write(
-        `Watching ${watchDir} for changes to ${basename(resolvedEntry)} and local helpers. Press Ctrl+C to stop\n`,
-    )
+    output.write(`Fluxerly dev server listening at ${serverUrl} (${state.mode} mode)\n`)
+    output.write(`Open the local playground. No time limit. Press Ctrl+C to stop\n`)
+    output.write(`Watching ${maskText(watchDir)} for changes to ${basename(resolvedEntry)} and local helpers\n`)
 
     if (!parsed.noOpen) {
         if (environment.openBrowser !== undefined) environment.openBrowser(serverUrl)

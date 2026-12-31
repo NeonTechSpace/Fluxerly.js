@@ -1,0 +1,12 @@
+The supervisor gave up on a child
+
+process-0, shards 0, 1   2026-12-30, times in UTC
+02:11:03.120   Exited unexpectedly with code 7
+02:11:03.124   Restart 1 in 1 s
+02:11:19.480   Exited unexpectedly with code 7
+02:11:19.483   Restart 2 in 2 s
+02:12:02.906   Exited unexpectedly with code 7
+02:12:02.909   Out of restarts after 2
+
+The log does not say why it exited
+Look at what process-0 wrote just before 02:12:02.906

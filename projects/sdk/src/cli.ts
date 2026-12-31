@@ -15,6 +15,9 @@
  */
 
 import { readFileSync, realpathSync } from "node:fs"
+import { Writable } from "node:stream"
+import { directoryFlag, readOptionValue, splitOption } from "./internal/cli-args.js"
+import { maskedMessage } from "./internal/masking.js"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { CliStreamLike } from "./internal/cli-theme.js"
@@ -33,6 +36,7 @@ interface OptionRow {
 
 interface CommandMetadata {
     readonly name: CliCommandName
+    readonly task: string
     readonly usage: string
     readonly description: string
     readonly heading: string
@@ -42,6 +46,7 @@ interface CommandMetadata {
 const commands: readonly CommandMetadata[] = [
     {
         name: "init",
+        task: "Make a new bot",
         usage: "fluxerly init [dir] [options]",
         description: "Writes a starter or example bot without replacing existing files, and installs its dependencies",
         heading: "Options for init:",
@@ -66,6 +71,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "agents",
+        task: "Rules for coding agents, kept up to date",
         usage: "fluxerly agents [options]",
         description: "Adds, refreshes or checks Fluxerly rules for coding agents",
         heading: "Options for agents:",
@@ -84,6 +90,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "doctor",
+        task: "Is the project ready",
         usage: "fluxerly doctor [options]",
         description: "Runs offline static checks on Node.js, ESM, tsconfig.json, Effect, AGENTS.md and .gitignore",
         heading: "Options for doctor:",
@@ -91,6 +98,11 @@ const commands: readonly CommandMetadata[] = [
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             { flag: "--json", description: "Prints structured JSON check results" },
             { flag: "--strict", description: "Exits non-zero when warnings or failures are found" },
+            {
+                flag: "--compare <file>",
+                description: "Show new and resolved findings against a saved JSON report from the same mode",
+            },
+            { flag: "--projects <file>", description: "Check one folder per line, relative to the current directory" },
             { flag: "--offline", description: "Checks test setup without reading credentials or requiring a token" },
             {
                 flag: "--launch",
@@ -100,6 +112,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "audit",
+        task: "Setup, permissions and a replay in one check, for CI",
         usage: "fluxerly audit [entry] [options]",
         description: "Checks offline setup and invite permissions without running the bot unless --script is given",
         heading: "Options for audit:",
@@ -122,6 +135,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "verify",
+        task: "Does the token work",
         usage: "fluxerly verify [options]",
         description: "Runs an opt-in read-only check against Fluxer to verify the bot token and gateway discovery",
         heading: "Options for verify:",
@@ -140,8 +154,9 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "simulate",
+        task: "Talk to the bot without a token",
         usage: "fluxerly simulate [entry] [options]",
-        description: "Runs a bot locally in an offline interactive simulator and exports runnable tests",
+        description: 'Runs a bot offline. Use :why after silence and :expect reply "Pong!" to test a response',
         heading: "Options for simulate:",
         rows: [
             {
@@ -167,6 +182,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "dev",
+        task: "The same in the browser",
         usage: "fluxerly dev [entry] [options]",
         description: "Starts a local hot-reload visual playground and REST cost profiler on 127.0.0.1",
         heading: "Options for dev:",
@@ -185,6 +201,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "codes",
+        task: "Look up a log or error code",
         usage: "fluxerly codes [query] [options]",
         description: "Looks up SDK error codes, operation reasons and log codes offline",
         heading: "Options for codes:",
@@ -199,8 +216,9 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "triage",
+        task: "Find out what happened, from a log or a run",
         usage: "fluxerly triage [options] [problem]",
-        description: "Investigates a bot or SDK issue with a coding agent (or prints a redacted triage brief)",
+        description: "Explains failures from local evidence, with optional handoff to a chosen agent",
         heading: "Options for triage:",
         rows: [
             {
@@ -211,6 +229,8 @@ const commands: readonly CommandMetadata[] = [
                 flag: "--agent antigravity|claude|codex|opencode|t3code|other",
                 description: "Chooses which coding agent CLI to start, or other for a harness-agnostic prompt",
             },
+            { flag: "--log-only", description: "Read --log locally without project checks or an agent" },
+            { flag: "--preflight <file>", description: "Explain saved permission findings without contacting Fluxer" },
             { flag: "--model <id>", description: "Passes a model identifier through to the chosen agent CLI" },
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
             {
@@ -245,6 +265,7 @@ const commands: readonly CommandMetadata[] = [
     },
     {
         name: "invite",
+        task: "Make the invite link",
         usage: "fluxerly invite [applicationId] [options]",
         description: "Inspects bot permissions or builds a Fluxer bot installation URL offline",
         heading: "Options for invite:",
@@ -294,34 +315,32 @@ function appendOptionRows(lines: string[], rows: readonly OptionRow[], opt: (nam
     }
 }
 
+/** The commands by the moment a bot is in, which is how somebody looks for them */
+const moments: readonly (readonly [string, readonly CliCommandName[]])[] = [
+    ["Start", ["init", "simulate", "dev"]],
+    ["Go live", ["doctor", "verify", "invite"]],
+    ["When something is wrong", ["triage", "codes"]],
+    ["Keep it in shape", ["audit", "agents"]],
+]
+
 async function formatUsage(
     stream: NodeJS.WritableStream & CliStreamLike,
     options: UsageFormatOptions,
 ): Promise<string> {
-    const { createCliTheme } = await import("./internal/cli-theme.js")
+    const { createCliTheme, wrapCliText } = await import("./internal/cli-theme.js")
     const theme = createCliTheme(stream, { env: options.env, platform: options.platform })
     const plain = theme.capabilities.color === "none"
-    const section = (title: string) => (plain ? title : theme.bold(theme.violet(title)))
-    const cmd = (name: string) => (plain ? name : theme.cyan(name))
-    const opt = (name: string) => (plain ? name : theme.cyanLight(name))
+    const section = (title: string) => (plain ? title : theme.bold(title))
+    const cmd = (name: string) => (plain ? name : theme.bold(name))
+    const opt = (name: string) => (plain ? name : theme.bold(name))
     const lines: string[] = []
 
-    if (!plain) {
-        const banner = theme.renderBanner({
-            version: readPackageVersion(options.packageRoot),
-            subtitle: "Fluxer-native bot SDK CLI",
-        })
-        if (banner) lines.push(banner.trimEnd(), "")
+    lines.push(section(`Fluxerly.js ${readPackageVersion(options.packageRoot) ?? ""}`.trimEnd()))
+    for (const [title, names] of moments) {
+        lines.push("", section(title))
+        for (const name of names) lines.push(`  ${cmd(name.padEnd(8))}   ${commandMetadataByName.get(name)!.task}`)
     }
-
-    lines.push(plain ? "Usage: fluxerly <command>" : `${section("Usage:")} ${cmd("fluxerly")} ${opt("<command>")}`, "")
-    lines.push(section("Commands:"))
-    for (const entry of commands) lines.push(`  ${cmd(entry.name.padEnd(8))}  ${entry.description}`)
-
-    for (const entry of commands) {
-        lines.push("", section(entry.heading))
-        appendOptionRows(lines, entry.rows, opt)
-    }
+    lines.push("", `${cmd("fluxerly <command> --help")} shows what a command can do`)
 
     lines.push("", section("Global options:"))
     appendOptionRows(
@@ -332,7 +351,7 @@ async function formatUsage(
         ],
         opt,
     )
-    return lines.join("\n")
+    return wrapCliText(lines.join("\n"), stream)
 }
 
 async function formatCommandUsage(
@@ -341,18 +360,18 @@ async function formatCommandUsage(
     options: UsageFormatOptions,
 ): Promise<string> {
     const entry = commandMetadataByName.get(name)!
-    const { createCliTheme } = await import("./internal/cli-theme.js")
+    const { createCliTheme, wrapCliText } = await import("./internal/cli-theme.js")
     const theme = createCliTheme(stream, { env: options.env, platform: options.platform })
     const plain = theme.capabilities.color === "none"
-    const section = (title: string) => (plain ? title : theme.bold(theme.violet(title)))
-    const cmd = (text: string) => (plain ? text : theme.cyan(text))
-    const opt = (text: string) => (plain ? text : theme.cyanLight(text))
+    const section = (title: string) => (plain ? title : theme.bold(title))
+    const cmd = (text: string) => (plain ? text : theme.bold(text))
+    const opt = (text: string) => (plain ? text : theme.bold(text))
     const lines: string[] = []
 
     lines.push(plain ? `Usage: ${entry.usage}` : `${section("Usage:")} ${cmd(entry.usage)}`, "", entry.description, "")
     lines.push(section(entry.heading))
     appendOptionRows(lines, [...entry.rows, { flag: "--help, -h", description: `Prints help for ${entry.name}` }], opt)
-    return lines.join("\n")
+    return wrapCliText(lines.join("\n"), stream)
 }
 
 async function writeCliError(
@@ -465,6 +484,38 @@ async function dispatchSubcommand(
 
 /** Dispatch one `fluxerly` CLI invocation and return its process exit code (0 or 1) */
 export async function runCli(argv: readonly string[], environment: CliEnvironment = {}): Promise<0 | 1> {
+    const end = argv.indexOf("--")
+    if (!argv.slice(0, end < 0 ? argv.length : end).includes("--json")) return dispatchCli(argv, environment)
+
+    // Existing command reports go directly to stdout. Only early diagnostics need an envelope.
+    let diagnostic = ""
+    const errorOutput = new Writable({
+        write(chunk, _encoding, done) {
+            diagnostic += String(chunk)
+            done()
+        },
+    })
+    try {
+        const code = await dispatchCli(argv, { ...environment, errorOutput }, true)
+        if (!diagnostic) return code
+    } catch (error) {
+        diagnostic = maskedMessage(error)
+    }
+    const output = environment.output ?? process.stdout
+    const { cliJson } = await import("./internal/cli-theme.js")
+    output.write(cliJson({}, diagnostic.trim()))
+    return 1
+}
+
+function suggestedTarget(command: string, rest: readonly string[], platform: NodeJS.Platform) {
+    if (command === "codes" || command === "invite") return ""
+    const index = rest.findIndex((arg) => arg === "--" || splitOption(arg).flag === "--dir")
+    if (index < 0 || rest[index] === "--") return ""
+    const { value } = readOptionValue(rest, index, splitOption(rest[index]!).inlineValue)
+    return value && !value.startsWith("-") ? directoryFlag(value, platform) : ""
+}
+
+async function dispatchCli(argv: readonly string[], environment: CliEnvironment, json = false): Promise<0 | 1> {
     const env = environment.env ?? process.env
     const ctx: ResolvedCliContext = {
         input: environment.input ?? process.stdin,
@@ -488,6 +539,7 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
             return 0
         }
         if (outcome === "usage") {
+            if (json) return 1
             ctx.errorOutput.write(`\n${await formatCommandUsage(name, ctx.errorOutput, usageOptions)}\n`)
             return 1
         }
@@ -502,10 +554,14 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
         return 0
     }
     const problem = command === undefined ? "Missing command" : `Unknown command "${command}"`
-    const names = new Intl.ListFormat("en").format(commands.map(({ name }) => name))
-    const message = `${problem}. Supported commands are ${names}`
-    await writeCliError(ctx.errorOutput, message, { env: ctx.env, platform: ctx.platform })
-    ctx.errorOutput.write(`\n${await formatUsage(ctx.errorOutput, usageOptions)}\n`)
+    const suggestion =
+        command && (await import("./internal/suggest.js")).suggestName(command, commandMetadataByName.keys())
+    const message = suggestion
+        ? `${problem}. Did you mean fluxerly ${suggestion}${suggestedTarget(suggestion, rest, ctx.platform)}?`
+        : `${problem}. Usage: fluxerly <command> --help`
+    if (command !== undefined || json)
+        await writeCliError(ctx.errorOutput, message, { env: ctx.env, platform: ctx.platform })
+    else ctx.errorOutput.write(`${await formatUsage(ctx.errorOutput, usageOptions)}\n`)
     return 1
 }
 

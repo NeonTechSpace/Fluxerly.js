@@ -171,13 +171,13 @@ Pass `--target skill`, `--target cursor`, `--target claude`, `--target gemini`, 
 The [CLI guide](https://fluxerly.neontechspace.com/docs/cli/) covers the bundled commands
 
 - **Init** (`fluxerly init [dir]`): Scaffolds JavaScript, TypeScript or Effect starters and 6 bundled examples (`--template`, `--example`, `--dir`, `--pm`, `--no-install`)
-- **Doctor** (`fluxerly doctor`) checks the project locally. Use `--offline --strict` without a token or `--launch` to check required settings before connecting
+- **Doctor** (`fluxerly doctor`) checks the project locally and names only what needs a person, each with its fix. Use `--offline --strict` without a token or `--launch` before connecting. Compare with an earlier report through `--compare` or check a list of folders with `--projects`
 - **Audit** (`fluxerly audit [entry]`) combines strict offline setup checks and permission inspection. Add `--json` for scripts. Only `--script <file>` runs the bot, so use that option with trusted projects
 - **Verify** (`fluxerly verify`): Runs one opt-in read-only credential and shard check (`GET /users/@me` and `GET /gateway/bot`, `--dir`, `--instance`, `--timeout`, `--json`) without retrying HTTP 429
-- **Simulate** (`fluxerly simulate [entry]`) switches personas and channels in a test world. Use `:export` to save a regression test or `--script <file> --strict --json` to check a session in CI
+- **Simulate** (`fluxerly simulate [entry]`) switches personas and channels in a test world and says why a message got no answer. Use `:expect reply "Pong!"` to check a reply in a script, `:export` to save a regression test or `--script <file> --strict --json` to check a session in CI
 - **Dev** (`fluxerly dev [entry]`): Starts a zero-dependency local hot-reload visual playground and REST cost profiler on `127.0.0.1` (`--dir`, `--port`, `--mode`, `--persona`, `--debug`, `--no-open`)
 - **Codes** (`fluxerly codes [query]`): Looks up SDK error codes, operation reasons and log codes offline (`--kind`, `--json`)
-- **Triage** (`fluxerly triage [problem]`): Bundles redacted context, doctor checks, detected SDK codes and optional `--log` or `--run` debug traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other agent
+- **Triage** (`fluxerly triage [problem]`): Turns a supervisor log into a timeline with `--log night.log --log-only`, without an agent. For a coding agent, it bundles redacted context, doctor checks, detected SDK codes and optional `--log` or `--run` debug traces for Antigravity, Claude Code, Codex, OpenCode, T3 Code or any other agent. An agent starts only when a person picks one or passes `--agent`
 - **Agents** (`fluxerly agents`): Syncs or checks Fluxerly rules across `AGENTS.md`, skills and IDE rule files (`--target`, `--dir`, `--check`, `--print`)
 - **Invite** (`fluxerly invite [applicationId]`) checks estimated permissions offline with `--from bot.ts --check`. Supply the public application ID to build an invite URL
 

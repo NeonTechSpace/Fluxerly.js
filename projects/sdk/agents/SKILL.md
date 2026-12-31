@@ -242,6 +242,12 @@ First codes to search for in logs:
 
 Offline diagnostics and catalogues:
 
+- When a CLI command with `--json` exits 1, read `error` on stdout before looking for command-specific fields. Keep the selected `--dir` when following repair commands
+- Use `doctor --offline --strict --compare before.json` with a baseline from the same mode or `--projects bots.txt` for one folder per line
+- Use `:why` after silence and `:expect reply "Pong!"` immediately after a message. Exported tests use the intended reply. Keep deliberate injected faults separate from unexpected failures
+- Read logs with `triage --log night.log --log-only` or saved permission findings with `triage --preflight access.json`. Both skip project checks and agents. Piped input never chooses an agent
+- Start triage with `evidence` and the detected code actions. The `env-file` check only reports file presence. Use `doctor --launch` for local credential checks when authorized
+- Check `node-engine` and `sdk-version` for incompatible project ranges and `source-scan` for incomplete import coverage. In simulation failures, `source` points to the application and `line` to the replay script
 - CLI: `fluxerly codes [query] [--kind errors|logs|reasons|all] [--json]`, `fluxerly doctor --offline --json --strict`, `fluxerly triage --print`, `fluxerly triage --json`, `fluxerly triage --log - --print` and `fluxerly triage --run "..." --timeout 60s`
 - Online catalogue: https://fluxerly.neontechspace.com/docs/codes/
 

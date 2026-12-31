@@ -100,7 +100,7 @@ const windowsTest = test.runIf(process.platform === "win32")
 function runInTerminal(args: readonly string[], cwd: string, commandFolder?: string) {
     const { command, args: terminalArgs, env } = inTerminal([process.execPath, cli, ...args])
     const terminal = start(command, terminalArgs, cwd, {
-        env,
+        env: { ...env, ...(args[0] === "init" && { NO_COLOR: "" }) },
         read: screenText,
         ...(commandFolder === undefined ? {} : { commandFolder }),
     })

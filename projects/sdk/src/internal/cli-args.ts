@@ -36,3 +36,14 @@ export function parseTimeout(
 export function isHelpFlag(arg: string): boolean {
     return arg === "--help" || arg === "-h"
 }
+
+/** A folder argument, quoted when a shell would split or expand the path */
+export function quoteFolder(dir: string, platform: NodeJS.Platform = process.platform): string {
+    if (/^[\w./:@+-]+$/.test(dir) || (platform === "win32" && /^[\w./\\:@+-]+$/.test(dir))) return dir
+    return platform === "win32" ? `"${dir}"` : `'${dir.replaceAll("'", String.raw`'\''`)}'`
+}
+
+/** Preserve the caller's project when suggesting another CLI invocation */
+export function directoryFlag(dir?: string, platform?: NodeJS.Platform): string {
+    return dir ? ` --dir ${quoteFolder(dir, platform)}` : ""
+}

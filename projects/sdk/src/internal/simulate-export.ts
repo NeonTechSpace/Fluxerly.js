@@ -85,6 +85,7 @@ export function recordedChannelRef(
 export type SimulateRecordedStep =
     | (RecordedDelivery & {
           readonly kind: "say"
+          readonly expectedReply?: string
           readonly stepVar: string
           readonly persona: string
           readonly channelId?: string | undefined
@@ -266,6 +267,37 @@ function pushFaultLines(
     )
 }
 
+function pushDeliveryAssertions(
+    lines: string[],
+    step: Exclude<SimulateRecordedStep, { kind: "fault" }>,
+    indent: string,
+) {
+    const variable = step.stepVar
+    const expected = step.kind === "say" ? step.expectedReply : undefined
+    if (expected !== undefined) pushReplyAssertion(lines, indent, variable, [expected])
+    if (step.effects) {
+        // An expectation replaces observed text. Keep every other action, including failed writes.
+        const observed = step.effects.filter((effect) => effect.kind === "reply")
+        const omitReplies = expected !== undefined && observed.length !== 1
+        const effects =
+            expected === undefined
+                ? step.effects
+                : omitReplies
+                  ? step.effects.filter((effect) => effect.kind !== "reply")
+                  : step.effects.map((effect) =>
+                        effect.kind === "reply" ? { ...effect, data: { ...effect.data, content: expected } } : effect,
+                    )
+        lines.push(
+            `${indent}assert.deepEqual(`,
+            `${indent}    recordedEffects(world, ${variable}Requests, ${variable}, {`,
+            `${indent}        previousRequests: testBot.requests().slice(0, ${variable}Start), secrets,`,
+            `${indent}    })${omitReplies ? '.filter(effect => effect.kind !== "reply")' : ""},`,
+            `${indent}    ${formatJson(effects, indent + "    ")},`,
+            `${indent})`,
+        )
+    } else if (expected === undefined) pushReplyAssertion(lines, indent, variable, step.replies)
+}
+
 function pushStepLines(lines: string[], step: SimulateRecordedStep, context: RenderContext): void {
     const { indent, mode, hasClockSteps } = context
     const waitPrefix = mode === "effect" ? "yield* " : "await "
@@ -331,16 +363,7 @@ function pushStepLines(lines: string[], step: SimulateRecordedStep, context: Ren
         `${indent}const ${variable}Requests = testBot.requests().slice(${variable}Start)`,
         `${indent}const ${variable} = ${variable}Requests.flatMap((request) => request.sentMessage ?? [])`,
     )
-    if (step.effects) {
-        lines.push(
-            `${indent}assert.deepEqual(`,
-            `${indent}    recordedEffects(world, ${variable}Requests, ${variable}, {`,
-            `${indent}        previousRequests: testBot.requests().slice(0, ${variable}Start), secrets,`,
-            `${indent}    }),`,
-            `${indent}    ${formatJson(step.effects, indent + "    ")},`,
-            `${indent})`,
-        )
-    } else pushReplyAssertion(lines, indent, variable, step.replies)
+    pushDeliveryAssertions(lines, step, indent)
     if (checkAttempts)
         lines.push(
             `${indent}assert.equal(testBot.requests().slice(${variable}Start).filter(`,
