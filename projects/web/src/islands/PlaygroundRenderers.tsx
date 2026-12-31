@@ -36,6 +36,7 @@ function pieceStyle(piece: IconPartSet["pieces"][number]): CSSProperties {
         style["--x"] = move.x
         style["--y"] = move.y
         style["--turn"] = `${move.turn}deg`
+        style["--tall"] = 1 + move.tall
         style["--seconds"] = `${move.seconds}s`
     }
     return style as CSSProperties

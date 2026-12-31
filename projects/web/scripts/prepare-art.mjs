@@ -157,7 +157,7 @@ const skyIcons = new Set(["announce-megaphone", "commands-key", "deploy-balloon"
 // The icons no menu or card shows, only a section or a docs opening
 const largeIcons = new Set(["cooldown-hourglass", "data-database", "roles-tags", "sdk-package"])
 
-// The objects that stand largest: the ten that open the feature pages, NeonFlux and the parcel on the homepage, and the 404 page's plane
+// The objects that stand largest: the ten that open the feature pages, NeonFlux on the homepage, and the 404 page's plane
 const sharpIcons = new Set([
     "first-reply-radio",
     "effect-plug",
@@ -170,7 +170,6 @@ const sharpIcons = new Set([
     "api-book",
     "toolbox",
     "neonflux-bot",
-    "sdk-package",
     "messages-plane",
 ])
 
@@ -209,7 +208,9 @@ async function writeIcons(slugs = icons) {
 // The icons that move part by part, listed with their motions in scripts/icon-parts/parts.json. Each part is cut at a square
 // sized to the icon's widest display on the site (a multiple of 80 so pad = partSize / 80 matches the whole icon's 1/80 margin)
 // and to its own box, and src/lib/icon-parts.json says where it sits as shares of the icon's square. Under them lie the
-// outline, which is what the whole icon has around the stacked parts, and the icon's shadow, baked so nothing blurs as it moves
+// outline, which is what the whole icon has around the stacked parts, and the icon's shadow, baked so nothing blurs as it moves.
+// A part that turns on an axle never tilts in the picture: Its lines pass over it, a "sway" with no turn, or it gets lower as it
+// turns away, a "stretch" around the axle by "tall"
 const shadowSize = 320
 const outlineReach = 12
 const shadowRoom = 0.25
@@ -221,7 +222,6 @@ const mediumPartIcons = new Set([
     "logs-scroll",
     "production-server",
     "results-signpost",
-    "sdk-package",
     "testing-flask",
     "toolbox",
 ])
@@ -270,7 +270,8 @@ async function writeParts() {
         const inputs = new Map()
         for (const [index, slice] of slices.entries()) {
             const file = `${source}${index + 1}-${slice.name}.png`
-            if (!slice.move) {
+            // One that moves inside another part, such as the lines on a wheel, has no outline of its own
+            if (!slice.move || slice.inside) {
                 inputs.set(slice.name, file)
                 continue
             }
@@ -314,6 +315,7 @@ async function writeParts() {
                     x: share((entry.move.x ?? 0) * scale),
                     y: share((entry.move.y ?? 0) * scale),
                     turn: entry.move.turn ?? 0,
+                    tall: entry.move.tall ?? 0,
                     aroundX: share(frame.left + (around[0] - box.left) * scale),
                     aroundY: share(frame.top + (around[1] - box.top) * scale),
                 }

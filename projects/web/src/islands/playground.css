@@ -1219,6 +1219,16 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
     animation: pg-part-sway var(--seconds) ease-in-out infinite;
 }
 
+.pg-object[data-live] .pg-object-part[data-move="stretch"] {
+    animation-name: pg-part-stretch;
+}
+
+@keyframes pg-part-stretch {
+    50% {
+        transform: scaleY(var(--tall));
+    }
+}
+
 @keyframes pg-float {
     50% {
         transform: translateY(-3.5%);

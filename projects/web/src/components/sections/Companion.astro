@@ -34,7 +34,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
     if (!move) return box
     const originX = (move.aroundX - piece.left) / piece.width
     const originY = (move.aroundY - piece.top) / piece.height
-    return `${box}; transform-origin: ${pct(originX)} ${pct(originY)}; --x: ${move.x}; --y: ${move.y}; --turn: ${move.turn}deg; --seconds: ${move.seconds}s`
+    return `${box}; transform-origin: ${pct(originX)} ${pct(originY)}; --x: ${move.x}; --y: ${move.y}; --turn: ${move.turn}deg; --tall: ${1 + move.tall}; --seconds: ${move.seconds}s`
 }
 ---
 
@@ -243,6 +243,10 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         animation-name: part-sway;
     }
 
+    :global(html:not([data-still])) .companion[data-live][data-seen] .part[data-move="stretch"] {
+        animation-name: part-stretch;
+    }
+
     :global(html:not([data-still])) .companion[data-live][data-seen] .part[data-move="pulse"] {
         will-change: opacity;
         animation-name: part-pulse;
@@ -263,6 +267,12 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         }
         75% {
             transform: translate(calc(100cqw * var(--x) * -1), calc(100cqw * var(--y) * -1)) rotate(calc(var(--turn) * -1));
+        }
+    }
+
+    @keyframes part-stretch {
+        50% {
+            transform: scaleY(var(--tall));
         }
     }
 

@@ -63,7 +63,7 @@ interface PartSpec {
     top: number
     width: number
     height: number
-    move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number }
+    move?: { kind: string; seconds: number; x: number; y: number; turn: number; tall: number; aroundX: number; aroundY: number }
 }
 
 interface CompanionPart {
@@ -654,6 +654,7 @@ export function createCompanions(ratios: Record<CompanionDepth, number>): Compan
                             let localX = centerX * side
                             let localY = centerY * side
                             let turn = 0
+                            let tall = 1
                             const move = spec.move
                             if (move && move.kind === "sway") {
                                 const wave = Math.sin((turns / move.seconds) % tau) * wake
@@ -666,6 +667,11 @@ export function createCompanions(ratios: Record<CompanionDepth, number>): Compan
                                 const fromY = localY - aroundY
                                 localX = aroundX + fromX * c - fromY * s + move.x * side * wave
                                 localY = aroundY + fromX * s + fromY * c - move.y * side * wave
+                            } else if (move && move.kind === "stretch") {
+                                const wave = 0.5 - 0.5 * Math.cos((turns / move.seconds) % tau)
+                                const aroundY = (0.5 - move.aroundY) * side
+                                tall = 1 + move.tall * wave * wake
+                                localY = aroundY + (localY - aroundY) * tall
                             } else if (move && move.kind === "pulse") {
                                 const wave = 0.5 - 0.5 * Math.cos((turns / move.seconds) % tau)
                                 part.opacity = baseOpacity * (1 - 0.7 * wave * wake)
@@ -675,7 +681,7 @@ export function createCompanions(ratios: Record<CompanionDepth, number>): Compan
                             part.z = item.posZ
                             part.rotZ = angle + turn
                             part.scaleX = spec.width * side
-                            part.scaleY = spec.height * side
+                            part.scaleY = spec.height * side * tall
                         }
                     }
                 }

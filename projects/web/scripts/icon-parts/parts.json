@@ -18,7 +18,8 @@
         { "name": "body", "layers": ["Body", "Fluxer medallion on the chest", "Soft shade across the chest and medallion"] },
         { "name": "head", "layers": ["Neck", "Head", "Screen face", "Eyes", "Antenna"], "move": { "y": -24, "turn": 4, "seconds": 4.9, "around": [1010,1040] } },
         { "name": "antenna-star", "layers": ["Antenna star"], "move": { "y": -36, "turn": 17.5, "seconds": 3, "around": [1178,320] } },
-        { "name": "key", "layers": ["Wind-up key"], "move": { "turn": 25, "seconds": 4.1, "around": [1450,800] } },
+        { "name": "key-axle", "layers": ["Wind-up key: Socket, Axle, Collar"] },
+        { "name": "key", "layers": ["Wind-up key: Bow thickness, Bow face"], "move": { "kind": "stretch", "tall": -0.5, "seconds": 4.1, "around": [1620,775] } },
         { "name": "right-arm", "layers": ["Right shoulder", "Right claw", "Right forearm"], "move": { "turn": -12.5, "seconds": 4.5, "around": [1300,1230] } }
     ],
     "deploy-balloon": [
@@ -27,11 +28,7 @@
     ],
     "support-lifebuoy": [
         { "name": "ring", "layers": ["Ring body", "Rope", "Gold straps"] },
-        { "name": "knot", "layers": ["Rope knot"], "move": { "turn": 15, "seconds": 3.9, "around": [1034,1650] } }
-    ],
-    "sdk-package": [
-        { "name": "parcel", "layers": ["Parcel body", "Lid", "Wave ribbon", "Fluxer shipping stamp on the lid", "Soft shade across the stamp on the lid"] },
-        { "name": "plate", "layers": ["Copper plate", "Plate rivets"], "move": { "turn": 7.5, "seconds": 3.4, "around": [850,1139] } }
+        { "name": "knot", "layers": ["Rope knot"], "move": { "turn": 3, "seconds": 3.9, "around": [1034,1650] } }
     ],
     "retry-loop": [
         { "name": "rod", "layers": ["Violet thickness of the rod"], "move": { "turn": 7.5, "seconds": 5, "around": [1030,1440] } },
@@ -43,7 +40,9 @@
     "first-reply-radio": [
         { "name": "arcs", "layers": ["Signal arcs"], "move": { "kind": "pulse", "seconds": 2.1 } },
         { "name": "antenna", "layers": ["Antenna"], "move": { "turn": 6, "seconds": 4.1, "around": [860,540] } },
-        { "name": "knob", "layers": ["Tuning knob"], "move": { "turn": 35, "seconds": 5, "around": [1353,505] } },
+        { "name": "knob", "layers": ["Tuning knob: Knob stem, Knob"] },
+        { "name": "knob-lines", "layers": ["Tuning knob: Knurl lines on the knob"], "inside": true, "move": { "x": 26, "y": 4, "seconds": 5 } },
+        { "name": "knob-rim", "layers": ["Tuning knob: Gold piping under the knob"] },
         { "name": "button", "layers": ["Push-to-talk button"], "move": { "x": 18, "y": 6, "seconds": 3 } },
         { "name": "radio", "layers": ["Radio body", "Dark screen", "Fluxer waves on the screen", "Controls under the screen", "Speaker grille"] }
     ],
@@ -64,7 +63,7 @@
     ],
     "logs-scroll": [
         { "name": "bracket", "layers": ["Wall bracket", "Bracket rivet", "Spool rod, right end", "Right spool flange", "Roll collar, right end", "Roll collar, left end", "Left spool flange", "Left spool rod", "Left knob"] },
-        { "name": "paper", "layers": ["Hanging paper", "Printed prompt", "Lines of output", "Soft shade across the paper and lines", "Bottom roll", "Roll opening"], "move": { "y": 18, "turn": 3, "seconds": 4.7, "around": [1100,500] } },
+        { "name": "paper", "layers": ["Hanging paper", "Printed prompt", "Lines of output", "Soft shade across the paper and lines", "Bottom roll", "Roll opening"], "move": { "kind": "stretch", "tall": 0.045, "seconds": 4.7, "around": [1100,560] } },
         { "name": "top-roll", "layers": ["Top roll"] }
     ],
     "testing-flask": [
@@ -119,8 +118,8 @@
     "messages-plane": [
         { "name": "trail", "layers": ["Wave trail", "Spray dots"], "move": { "y": 30, "turn": 3.8, "seconds": 4.2, "around": [900,1100] } },
         { "name": "keel", "layers": ["Folded keel", "Left underwing"] },
-        { "name": "right-wing", "layers": ["Right wing"], "move": { "turn": -4, "seconds": 3, "around": [1200,900] } },
-        { "name": "left-wing", "layers": ["Left wing"], "move": { "turn": 4, "seconds": 3, "around": [1100,900] } },
+        { "name": "right-wing", "layers": ["Right wing"], "move": { "turn": -1.6, "seconds": 3, "around": [1975,375] } },
+        { "name": "left-wing", "layers": ["Left wing"], "move": { "turn": 1.6, "seconds": 3, "around": [1975,375] } },
         { "name": "clip", "layers": ["Copper center clip"] }
     ],
     "announce-megaphone": [

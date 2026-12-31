@@ -151,6 +151,9 @@ const tricks: Record<string, (toy: Toy) => void> = {
     "first-reply-radio": (toy) => {
         swing(toy.part("antenna"), 16)
         blink(toy.part("arcs"))
+        // The wheel turns a little and back: Only the lines on it move
+        const wheel = [0, 17, -17, 9, 0].map((share) => ({ translate: `${share}% ${(share * 0.19).toFixed(1)}%`, easing: soft }))
+        move(toy.part("knob-lines"), wheel, 1100)
     },
     // Out of its box and back
     "emoji-jack": (toy) => {
@@ -223,7 +226,6 @@ const tricks: Record<string, (toy: Toy) => void> = {
     },
     "sdk-package": (toy) => {
         hop(toy, 7)
-        swing(toy.part("plate"), 7, 900, 200)
     },
 }
 

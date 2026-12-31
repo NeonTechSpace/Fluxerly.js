@@ -178,7 +178,7 @@ export interface IconPartSet {
     finest: number
     shadow: string
     shadowRoom: number
-    pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; aroundX: number; aroundY: number } }[]
+    pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; tall: number; aroundX: number; aroundY: number } }[]
 }
 /** The smallest file of a part that is sharp where its whole object covers this many device pixels */
 export const partFile = (src: string, { size, finest }: Pick<IconPartSet, "size" | "finest">, covers: number) => {
