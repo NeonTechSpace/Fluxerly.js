@@ -69,9 +69,17 @@ export function keepPlace() {
             if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "instant" })
             return
         }
-        const place = places.find(({ element }) => element.isConnected && !staysOnScreen(element))
-        if (!place) return
-        const off = place.element.getBoundingClientRect().top - place.at * window.innerHeight
+        const height = window.innerHeight
+        const now = places
+            .filter(({ element }) => element.isConnected)
+            .map(({ element, at }) => {
+                const { top, bottom } = element.getBoundingClientRect()
+                return { top, bottom, off: top - at * height, stays: staysOnScreen(element) }
+            })
+            .sort((a, b) => Number(a.stays) - Number(b.stays))
+        // The first of the words, unless others would leave the screen because what stands between them has grown. Those that follow
+        // the reader come last, since they only lie where the page has them until they start to follow
+        const { off } = now.find(({ off }) => now.every(({ top, bottom }) => top - off < height * 0.94 && bottom - off > 0)) ?? now[0] ?? { off: 0 }
         if (Math.abs(off) > 2) window.scrollBy({ top: off, behavior: "instant" })
     }
 
