@@ -5,7 +5,7 @@
 
 import { faceArt, lightest, type FacePartName } from "../lib/art"
 import { heroFaceMoving, onHeroFace } from "./face-turn"
-import { faceDustCount, faceShader, fillFaceDust, fillSwallow } from "./face-shader"
+import { createTide, faceDustCount, faceShader, fillFaceDust, fillSwallow } from "./face-shader"
 
 export interface EndingFace {
     readonly canvas: HTMLCanvasElement
@@ -18,13 +18,15 @@ export interface EndingFace {
 const maxPixelRatio = 1.5
 // How long it takes to come alive from the painted glass, as the hero's face
 const wakeSeconds = 2.6
-// The parts the black hole and the glass under it are made of. The rest are the end of the page's own layers
-const partNames = ["far", "lens", "flow", "violet", "sheen", "glass"] as const satisfies readonly FacePartName[]
-const uniformOf: Record<(typeof partNames)[number], string> = { far: "uFar", lens: "uLens", flow: "uFlow", violet: "uViolet", sheen: "uSheen", glass: "uGlass" }
+// The parts the black hole, its water and the glass under them are made of. The rest are the end of the page's own layers
+const partNames = ["far", "lens", "flow", "violet", "sheen", "water", "glass"] as const satisfies readonly FacePartName[]
+const uniformOf: Record<(typeof partNames)[number], string> = { far: "uFar", lens: "uLens", flow: "uFlow", violet: "uViolet", sheen: "uSheen", water: "uWater", glass: "uGlass" }
 
 // When in each round of the mouth's own charge its light nears the end of the strokes, in seconds, see ending-charge-run in
 // src/components/sections/FooterSeaFloor.astro. That is when a message has reached this conductor
 const mouthFull = 5.45
+// How far the floating conductor leans to each side, see ending-float there
+const floatLean = (1.4 * Math.PI) / 180
 
 const smooth = (from: number, to: number, x: number) => {
     const t = Math.min(1, Math.max(0, (x - from) / (to - from)))
@@ -63,9 +65,14 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
     let uDustPath: WebGLUniformLocation | null = null
     let uDustMeta: WebGLUniformLocation | null = null
     let uSwallow: WebGLUniformLocation | null = null
+    let uTide: WebGLUniformLocation | null = null
+    let uChop: WebGLUniformLocation | null = null
     const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
     const swallow = new Float32Array(4)
+    const tide = new Float32Array(5)
+    const tideOfWaves = tide.subarray(0, 4)
+    const moveTide = createTide()
     fillFaceDust(0, -1, dustPath, dustMeta)
 
     // Its own clock runs only while it draws, so it carries on where it stopped rather than jumping
@@ -100,11 +107,23 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         return round?.progress == null ? -1 : (round.progress * Number(round.duration)) / 1000 - mouthFull
     }
 
+    // The conductor floats by the stylesheet, which leans it to one side and then the other
+    const floatsIn = slot.closest(".afloat")
+    let floating: Animation | undefined
+    const tilt = () => {
+        if (!floating || floating.playState === "idle") floating = floatsIn?.getAnimations().find((one) => (one as CSSAnimation).animationName === "ending-float")
+        const progress = floating?.effect?.getComputedTiming().progress
+        return progress == null ? 0 : -floatLean * Math.sin(progress * Math.PI * 2)
+    }
+
     const draw = () => {
         const wake = smooth(0, wakeSeconds, sceneTime)
         gl.viewport(0, 0, canvas.width, canvas.height)
         gl.uniform1f(uTime, sceneTime)
         gl.uniform1f(uWake, wake)
+        moveTide(sceneTime, wake, tilt(), tide)
+        gl.uniform4fv(uTide, tideOfWaves)
+        gl.uniform1f(uChop, tide[4]!)
         if (wake > 0) {
             const age = swallowAge()
             fillSwallow(age, swallow)
@@ -207,6 +226,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             uDustPath = gl.getUniformLocation(program, "uDustPath")
             uDustMeta = gl.getUniformLocation(program, "uDustMeta")
             uSwallow = gl.getUniformLocation(program, "uSwallow")
+            uTide = gl.getUniformLocation(program, "uTide")
+            uChop = gl.getUniformLocation(program, "uChop")
             gl.uniform1f(gl.getUniformLocation(program, "uGlow"), 0)
             gl.uniform2f(gl.getUniformLocation(program, "uView"), 0, 0)
             gl.uniform2f(gl.getUniformLocation(program, "uCharge"), 0, 0)
@@ -227,7 +248,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pictures[index]!)
                 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
                 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, name === "water" ? gl.REPEAT : gl.CLAMP_TO_EDGE)
                 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
                 gl.generateMipmap(gl.TEXTURE_2D)
                 gl.uniform1i(gl.getUniformLocation(program, uniformOf[name]), index)

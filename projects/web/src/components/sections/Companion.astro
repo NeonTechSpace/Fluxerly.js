@@ -12,8 +12,6 @@ interface Props {
     size?: number
     // The same on screens under 900 px where the page holds it smaller, as a CSS length
     small?: string
-    // Rests on the floor instead of floating
-    resting?: boolean
     // The page's own icon, in view on arrival, comes with the page instead of when it nears the screen
     eager?: boolean
     // It plays its small trick when pressed, and once as the reader comes past, see src/lib/motion/toys.ts
@@ -23,7 +21,7 @@ interface Props {
     class?: string
 }
 
-const { name, alt, size = 220, small = `min(${size}px, 90vw)`, resting = false, eager = false, toy = false, halt = false, class: className } = Astro.props
+const { name, alt, size = 220, small = `min(${size}px, 90vw)`, eager = false, toy = false, halt = false, class: className } = Astro.props
 // A multi-part icon moves part by part once the site is moving and it nears the screen. Still shows the whole picture alone and
 // never downloads its parts
 const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
@@ -38,7 +36,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
 }
 ---
 
-<figure class:list={["companion", className, { resting }]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-finest={parts?.finest} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
+<figure class:list={["companion", className]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-finest={parts?.finest} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
     <!-- Each moving layer carries no filter of its own. Its shadowed art inside is painted once,
          so the floating and drifting never redraw a blur on any frame -->
     <span class="float" data-whole>
@@ -54,7 +52,6 @@ const place = (piece: IconPartSet["pieces"][number]) => {
             )
         }
     </span>
-    {resting && <span class="floor-light" aria-hidden="true"></span>}
 </figure>
 
 <script>
@@ -187,7 +184,7 @@ const place = (piece: IconPartSet["pieces"][number]) => {
     }
 
     /* Attach the bob animation only while on screen so offscreen companions hold no active transform layers */
-    :global(html:not([data-still])) .companion[data-seen]:not(.resting) .float {
+    :global(html:not([data-still])) .companion[data-seen] .float {
         animation: companion-float 6.5s ease-in-out infinite;
     }
 
@@ -198,10 +195,6 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         max-width: 100%;
         object-fit: contain;
         filter: drop-shadow(0 18px 24px rgb(0 0 0 / 0.5));
-    }
-
-    .resting .float {
-        animation: none;
     }
 
     /* The parts stacked over each other give the whole picture again. The shadow lies under them, baked */
@@ -303,18 +296,6 @@ const place = (piece: IconPartSet["pieces"][number]) => {
             opacity: 1;
             transform: translate(0, 0);
         }
-    }
-
-    /* The floor catches a little light under what rests on it */
-    .floor-light {
-        position: absolute;
-        left: 12%;
-        right: 12%;
-        bottom: 2%;
-        height: 12%;
-        border-radius: 50%;
-        background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent, var(--color-cyan)) 30%, transparent), transparent 70%);
-        filter: blur(8px);
     }
 
     @keyframes companion-float {

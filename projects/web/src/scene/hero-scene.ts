@@ -806,6 +806,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                     faceFrame.chargeLevel = mouthCharge * wake
                     faceFrame.viewX = px
                     faceFrame.viewY = py
+                    faceFrame.tilt = pose.tilt
                     face.render(faceFrame)
                     if (!submerged) {
                         cap?.render(faceState.cap)
@@ -1597,7 +1598,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
                         pendingFace = null
                         faceSlot.append(made.canvas)
                         life = madeLife
-                        faceFrame = { time: 0, wake: 0, state: madeLife.update(faceMood), glow: 0, charge: 0, chargeLevel: 0, viewX: 0, viewY: 0 }
+                        faceFrame = { time: 0, wake: 0, state: madeLife.update(faceMood), glow: 0, charge: 0, chargeLevel: 0, viewX: 0, viewY: 0, tilt: 0 }
                         face = made
                         world.setFace(made.canvas)
                         syncFaceMoving(!(!disposed && !world.layout?.stacked && world.underwaterReady && pose.dive >= 0.195 && pose.horizonScreenY < -8))

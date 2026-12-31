@@ -4,7 +4,7 @@
 
 import { faceArt, facePack, supportsAvif, type FacePartName } from "../lib/art"
 import type { FaceState } from "./face-life"
-import { faceDustCount, faceShader, fillFaceDust, fillSwallow, swallowCalm } from "./face-shader"
+import { createTide, faceDustCount, faceShader, fillFaceDust, fillSwallow, swallowCalm } from "./face-shader"
 import {
     bindTextureUnit,
     createGLContext,
@@ -37,6 +37,8 @@ export interface FaceFrame {
     // Where the viewer stands, each from -1 to 1, which moves the depths in the glass against each other
     viewX: number
     viewY: number
+    // How far the conductor leans on screen, in radians, which the water in the glass answers
+    tilt: number
 }
 
 export interface Face {
@@ -60,6 +62,7 @@ const uniformOf: Record<FacePartName, string> = {
     wavesLight: "uWavesLight",
     crescents: "uCrescents",
     sheen: "uSheen",
+    water: "uWater",
     glass: "uGlass",
 }
 
@@ -116,6 +119,9 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
     const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
     const swallow = new Float32Array(4)
+    const tide = new Float32Array(5)
+    const tideOfWaves = tide.subarray(0, 4)
+    const moveTide = createTide()
     // When the last message reached the conductor, by the scene's clock. The hole swallows it once the mouth has taken its light
     let messageAt = -1e9
     let lastCharge = 0
@@ -240,7 +246,8 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
                             flipY: false,
                             premultiplyAlpha: true,
                             mipmaps: true,
-                            wrapS: gl.CLAMP_TO_EDGE,
+                            // The water goes on sideways without an end
+                            wrapS: name === "water" ? gl.REPEAT : gl.CLAMP_TO_EDGE,
                             wrapT: gl.CLAMP_TO_EDGE,
                             minFilter: gl.LINEAR_MIPMAP_LINEAR,
                             magFilter: gl.LINEAR,
@@ -262,7 +269,7 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
         },
         render(frame) {
             if (released || !program || !quad || canvas.width < 1 || canvas.height < 1 || gl.isContextLost()) return
-            const { time, wake, state, glow, charge, chargeLevel, viewX, viewY } = frame
+            const { time, wake, state, glow, charge, chargeLevel, viewX, viewY, tilt } = frame
             gl.viewport(0, 0, canvas.width, canvas.height)
             gl.useProgram(program.program)
             uniform1f(gl, program, "uTime", time)
@@ -305,6 +312,9 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
             uniform2f(gl, program, "uCharge", charge, chargeLevel)
             uniform1f(gl, program, "uGlow", glow)
             uniform2f(gl, program, "uView", viewX, viewY)
+            moveTide(time, wake, tilt, tide)
+            uniform4fv(gl, program, "uTide", tideOfWaves)
+            uniform1f(gl, program, "uChop", tide[4]!)
             if (wake > 0) {
                 const mistAngle = time * mistSpeed
                 uniform2f(gl, program, "uMistTurn", Math.cos(mistAngle), Math.sin(mistAngle))

@@ -47,12 +47,14 @@ export const faceArt = {
         wavesLight: facePart("waves-light", 830, 1040, 366, 316),
         crescents: facePart("crescents", 600, 1187, 848, 168),
         sheen: facePart("sheen", 537, 800, 992, 815),
+        // The three waves in one picture, one under the other, each repeating sideways. Its box is only its own size
+        water: facePart("water", 0, 0, 1024, 576),
         glass: facePart("glass", 537, 800, 992, 815),
     },
 } as const
 export type FacePartName = keyof typeof faceArt.parts
 
-// Packed hero face binary bundle: 11 AVIF color/detail layers plus the lossless WebP glass mask in one fetch
+// Packed hero face binary bundle: 12 AVIF color/detail layers plus the lossless WebP glass mask in one fetch
 export const facePack: {
     readonly url: "/art/face/pack.bin"
     readonly parts: Record<FacePartName, { readonly offset: number; readonly length: number; readonly type: string }>

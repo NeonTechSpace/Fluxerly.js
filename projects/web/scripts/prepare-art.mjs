@@ -1,5 +1,5 @@
-// Builds the web derivatives in public/art from the accepted originals in art-source: the mascot's parts in mascot/layers,
-// its finished picture in mascot, the icons in icons and the social preview. Only the originals this script reads are kept there.
+// Builds the web derivatives in public/art from the accepted originals in art-source: the mascot's parts in mascot/layers with their
+// order and strengths in mascot/layers.json, its water in mascot/strips, the icons in icons and the social preview. Only the originals this script reads are kept there.
 // The originals stay untouched. Run with: pnpm prepare:art
 // Name steps to run only those, for example: pnpm prepare:art face icons
 
@@ -11,7 +11,6 @@ const art = (name) => fileURLToPath(new URL(`../public/art/${name}`, import.meta
 const originals = fileURLToPath(new URL("../art-source/", import.meta.url))
 const layer = (name) => `${originals}mascot/layers/${name}.png`
 const family = `${originals}icons/`
-const finished = `${originals}mascot/mascot-faceted-conductor.png`
 
 const canvas = 2048
 // Tight box around the visible mascot inside the 2048 canvas, with a small margin.
@@ -24,36 +23,25 @@ const rawCanvas = { width: canvas, height: canvas, channels: 4 }
 const pixels = async (input) => (await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true })).data
 const png = (data, raw = rawCanvas) => sharp(data, { raw }).png().toBuffer()
 
-// The PSD's layers bottom to top, with the blend mode of each. Stacked they reproduce the finished
-// picture to within one level, so a stack that leaves a part out is the mascot without that part
-const stack = [
-    { name: "frame" },
-    { name: "atmosphere" },
-    { name: "black-hole" },
-    { name: "eyes" },
-    { name: "brow-cyan" },
-    { name: "brow-violet" },
-    { name: "waves" },
-    { name: "crescents" },
-    { name: "glass-reflections", screen: true },
-    { name: "cap" },
-    { name: "bow" },
-]
+// The PSD's layers bottom to top, with the blend mode of each and how strongly it shows. A stack that leaves a part out is the
+// mascot without that part
+const stack = JSON.parse(await readFile(`${originals}mascot/layers.json`, "utf8")).layers
 
-async function stacked(without = []) {
+// The layers that keep() names, painted over each other as bytes
+async function painted(keep) {
     const out = new Float32Array(canvas * canvas * 4)
-    for (const { name, screen } of stack) {
-        if (without.includes(name)) continue
+    for (const { name, blend, strength = 1 } of stack) {
+        if (!keep(name)) continue
         const data = await pixels(layer(name))
         for (let i = 0; i < out.length; i += 4) {
-            const a = data[i + 3] / 255
+            const a = (data[i + 3] / 255) * strength
             if (a === 0) continue
             const under = out[i + 3]
             const alpha = a + under * (1 - a)
             for (let c = 0; c < 3; c++) {
                 let top = data[i + c] / 255
                 const low = out[i + c]
-                if (screen) top = (top + low - top * low) * under + top * (1 - under)
+                if (blend === "screen") top = (top + low - top * low) * under + top * (1 - under)
                 out[i + c] = (top * a + low * under * (1 - a)) / alpha
             }
             out[i + 3] = alpha
@@ -63,6 +51,10 @@ async function stacked(without = []) {
     for (let i = 0; i < out.length; i++) bytes[i] = Math.round(Math.min(1, out[i]) * 255)
     return bytes
 }
+const stacked = (without = []) => painted((name) => !without.includes(name))
+let whole
+// The finished mascot
+const finished = () => (whole ??= stacked().then((bytes) => png(bytes)))
 
 // What a part adds to the picture, as a layer that gives the whole mascot again over the mascot without it:
 // the least alpha that reaches each pixel, then the color at that alpha. So a part lifted off and put back
@@ -349,12 +341,13 @@ async function writeParts() {
 // mirrors these boxes
 const screenBox = { left: 537, top: 800, width: 992, height: 815 }
 const holeBox = { left: 595, top: 1369, width: 865, height: 192 }
+const sky = ["atmosphere", "cap-shade", "evening-violet", "evening-rose", "evening-gold", "hole-halo", "stars-extra"]
 const faceParts = [
-    { name: "far", layers: ["atmosphere"], box: screenBox },
+    { name: "far", layers: sky, box: screenBox },
     { name: "lens", layers: ["hole-violet-far", "hole-void", "hole-ring"], box: holeBox },
     { name: "flow", layers: ["hole-floor", "hole-disk", "hole-teal"], box: holeBox },
-    { name: "violet", layers: ["hole-violet-near", "hole-accents"], box: holeBox },
-    { name: "eyes", layers: ["eyes"], box: { left: 613, top: 894, width: 802, height: 337 } },
+    { name: "violet", layers: ["hole-violet-near", "hole-accents", "hole-gold-rim"], box: holeBox },
+    { name: "eyes", layers: ["eyes", "eyes-light", "eyes-water", "eyes-shine"], box: { left: 613, top: 894, width: 802, height: 337 } },
     { name: "brows", layers: ["brow-cyan", "brow-violet"], box: { left: 640, top: 860, width: 750, height: 116 } },
     // With room around the strokes, which is where their light falls
     { name: "waves", layers: ["waves"], box: { left: 830, top: 1040, width: 366, height: 316 } },
@@ -371,19 +364,85 @@ const mistParts = ["galaxy-cyan", "galaxy-well", "galaxy-violet"].map(layer)
 const faceScale = 0.6
 
 // Order of packed hero face layers, matching faceArt.parts in src/lib/art.ts
-const facePackOrder = ["far", "mist", "lens", "flow", "violet", "eyes", "brows", "waves", "wavesLight", "crescents", "sheen", "glass"]
+const facePackOrder = ["far", "mist", "lens", "flow", "violet", "eyes", "brows", "waves", "wavesLight", "crescents", "sheen", "water", "glass"]
+
+// The three waves in one picture that repeats sideways every 1024 px, one under the other: far, mid and near. Each starts 30 px above
+// its waterline and goes down past the glass's lower end. Between them the lowest line goes on, so no wave shows in the next one
+// where the picture gets small. src/lib/art.ts and face-shader.ts mirror these numbers
+const waterBox = { width: 1024, height: 576 }
+const waveRows = 192
+const waveShown = 172
+const crestAt = 30
+async function waterSheet() {
+    const sheets = await Promise.all(
+        ["far", "mid", "near"].map(async (wave) => {
+            const strip = (part) => `${originals}mascot/strips/water-${wave}-${part}.png`
+            const strength = (part) => stack.find(({ name }) => name === `water-${wave}-${part}`).strength ?? 1
+            const faded = async (part) => {
+                const { data, info } = await sharp(strip(part)).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+                for (let i = 3; i < data.length; i += 4) data[i] = Math.round(data[i] * strength(part))
+                return sharp(data, { raw: info }).png().toBuffer()
+            }
+            const [body, light, crest] = await Promise.all(["body", "light", "crest"].map(faded))
+            const whole = await sharp(body).composite([{ input: light, left: 0, top: crestAt }, { input: crest, left: 0, top: 0 }]).png().toBuffer()
+            return sharp(await sharp(whole).extract({ left: 0, top: 0, width: waterBox.width, height: waveShown }).png().toBuffer())
+                .extend({ bottom: waveRows - waveShown, extendWith: "copy" })
+                .png()
+                .toBuffer()
+        }),
+    )
+    return sharp({ create: { ...waterBox, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+        .composite(sheets.map((input, index) => ({ input, left: 0, top: index * waveRows })))
+        .png()
+        .toBuffer()
+}
+
+// A part whose edge colors go on to the end of its box. The sky moves against the glass, so where it stopped at the glass's edge the
+// painting under the face would show in the gap
+async function goingOn(cut, box) {
+    const { width, height } = box
+    const data = await pixels(await sharp(cut).extract(box).png().toBuffer())
+    const queue = new Int32Array(width * height)
+    const from = new Int32Array(width * height).fill(-1)
+    let end = 0
+    for (let i = 0; i < width * height; i++) {
+        if (data[i * 4 + 3] < 255) continue
+        from[i] = i
+        queue[end++] = i
+    }
+    // Outward from the solid pixels one ring at a time, each taking the color of its nearest neighbor
+    for (let at = 0; at < end; at++) {
+        const i = queue[at]
+        const x = i % width
+        for (const next of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+            if (next < 0 || next >= width * height || from[next] >= 0) continue
+            from[next] = from[i]
+            queue[end++] = next
+        }
+    }
+    for (let i = 0; i < width * height; i++) {
+        if (from[i] !== i) data.copyWithin(i * 4, from[i] * 4, from[i] * 4 + 3)
+        data[i * 4 + 3] = 255
+    }
+    return png(data, { width, height, channels: 4 })
+}
 
 async function writeFace() {
     await mkdir(art("face"), { recursive: true })
     const packed = new Map()
     for (const { name, layers, box } of faceParts) {
-        const cut = await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-            .composite(layers.map((input) => ({ input: layer(input) })))
-            .png()
-            .toBuffer()
+        // The hole's pieces are cut finer than the stack, which has them as one
+        const inStack = stack.some(({ name: layered }) => layered === layers[0])
+        const cut = inStack
+            ? await png(await painted((layered) => layers.includes(layered)))
+            : await sharp({ create: { width: canvas, height: canvas, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+                  .composite(layers.map((input) => ({ input: layer(input) })))
+                  .png()
+                  .toBuffer()
         const width = Math.round(box.width * faceScale)
         const height = Math.round(box.height * faceScale)
-        const resized = sharp(cut).extract(box).resize(width, height, { kernel: "lanczos3" })
+        const shown = name === "far" ? await goingOn(cut, box) : await sharp(cut).extract(box).png().toBuffer()
+        const resized = sharp(shown).resize(width, height, { kernel: "lanczos3" })
         await resized.clone().webp(webp(84)).toFile(art(`face/${name}.webp`))
         packed.set(name, { buffer: await resized.clone().avif(avif(70)).toBuffer(), type: "image/avif" })
         console.log(`wrote face/${name}.webp (${width}x${height})`)
@@ -411,16 +470,22 @@ async function writeFace() {
     await mist.clone().webp({ quality: 82, alphaQuality: 85, effort: 6, smartSubsample: true }).toFile(art("face/mist.webp"))
     packed.set("mist", { buffer: await mist.clone().avif(avif(70)).toBuffer(), type: "image/avif" })
     console.log(`wrote face/mist.webp (${mistSize}x${mistSize})`)
+    const water = sharp(await waterSheet()).resize(Math.round(waterBox.width * faceScale), Math.round(waterBox.height * faceScale), { kernel: "lanczos3" })
+    await water.clone().webp(webp(86, 95)).toFile(art("face/water.webp"))
+    packed.set("water", { buffer: await water.clone().avif(avif(72)).toBuffer(), type: "image/avif" })
+    console.log("wrote face/water.webp")
     // The glass: what the atmosphere covers and the cap and the bow leave open. The picture ends here.
     // Mitchell + lossless WebP keeps the visor alpha mask free of ringing and strictly zero outside the glass
-    const [sky, cap, bow] = await Promise.all(["atmosphere", "cap", "bow"].map((name) => pixels(layer(name))))
+    // Its red says how much of the shadow of the cap and the bow lies on the glass, in shadowTone of face-shader.ts
+    const [space, cap, bow, ...shadows] = await Promise.all(["atmosphere", "cap", "bow", "cap-shadow", "bow-shadow"].map((name) => pixels(layer(name))))
+    const strengths = ["cap-shadow", "bow-shadow"].map((name) => stack.find((entry) => entry.name === name).strength ?? 1)
     const mask = Buffer.alloc(screenBox.width * screenBox.height * 4)
     for (let y = 0; y < screenBox.height; y++) {
         for (let x = 0; x < screenBox.width; x++) {
             const i = (y * screenBox.width + x) * 4
             const j = ((y + screenBox.top) * canvas + x + screenBox.left) * 4 + 3
-            mask.fill(255, i, i + 3)
-            mask[i + 3] = Math.round((sky[j] * (255 - cap[j]) * (255 - bow[j])) / (255 * 255))
+            mask[i] = Math.round(Math.max(...shadows.map((shadow, index) => shadow[j] * strengths[index])))
+            mask[i + 3] = Math.round((space[j] * (255 - cap[j]) * (255 - bow[j])) / (255 * 255))
         }
     }
     const glassWidth = Math.round(screenBox.width * faceScale)
@@ -433,7 +498,7 @@ async function writeFace() {
     packed.set("glass", { buffer: glassBuffer, type: "image/webp" })
     console.log(`wrote face/glass.webp (${glassWidth}x${glassHeight})`)
 
-    // Pack the 11 AVIF color/detail layers and exact lossless WebP glass mask into one binary fetch for the hero face
+    // Pack the 12 AVIF color/detail layers and exact lossless WebP glass mask into one binary fetch for the hero face
     const chunks = []
     const manifest = {}
     let offset = 0
@@ -567,7 +632,7 @@ function fadeBottom(data, from = 0.85, to = 0.96) {
 async function writeEnding() {
     await writeSizes(await png(fadeBottom(await stacked(["cap"]))), "ending-body", 84, [584], 68)
     // Under the moving parts, which come from the face's own pictures: the conductor with those parts taken out
-    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "eyes", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584], 68)
+    await writeSizes(await png(fadeBottom(await stacked(["cap", "black-hole", "hole-gold-rim", "eyes", "eyes-light", "eyes-water", "eyes-shine", "brow-cyan", "brow-violet", "waves", "crescents"]))), "ending-base", 84, [584], 68)
     for (const part of ["fan", "fold", "seat"]) await writeSizes(await sharp(layer(`cap-${part}`)).png().toBuffer(), `ending-${part}`, 84, [584], 68)
 }
 
@@ -592,7 +657,7 @@ async function writeBow() {
 async function writeMascotPreview() {
     const width = 280
     const height = Math.round((crop.height * width) / crop.width)
-    const picture = await sharp(finished).extract(crop).resize(width, height, { fit: "fill", kernel: "lanczos3" }).avif(avif(36)).toBuffer()
+    const picture = await sharp(await finished()).extract(crop).resize(width, height, { fit: "fill", kernel: "lanczos3" }).avif(avif(36)).toBuffer()
     await writeFile(fileURLToPath(new URL("../src/lib/mascot-preview.json", import.meta.url)), `${JSON.stringify({ src: `data:image/avif;base64,${picture.toString("base64")}` })}\n`)
     console.log(`wrote the conductor's preview, ${picture.length} bytes (${width}x${height})`)
 }
@@ -612,7 +677,7 @@ async function writeTrain() {
 }
 
 const steps = {
-    mascot: () => writeSizes(finished, "mascot", 84, mascotWidths, 64),
+    mascot: async () => writeSizes(await finished(), "mascot", 84, mascotWidths, 64),
     preview: writeMascotPreview,
     glow: async () => writeSizes(await withHalo(await waves()), "waves-glow", 84, [584], 68),
     face: writeFace,
