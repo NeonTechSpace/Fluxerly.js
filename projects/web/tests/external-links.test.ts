@@ -30,7 +30,9 @@ test("Markdown links that leave the site get a new tab and keep their other rel 
 })
 
 test("the finished ticket scene and example guide each lead to the same case", () => {
-    for (const page of ["index.html", "docs/examples/index.html"]) {
+    // The public site also serves the guides of the last Stable, which don't know a link that came after it. The nightly's do
+    const nightly = "docs/nightly/examples/index.html"
+    for (const page of ["index.html", existsSync(join("dist", nightly)) ? nightly : "docs/examples/index.html"]) {
         const html = readFileSync(join("dist", page), "utf8")
         assert.equal(html.split('href="https://neonflux.neontechspace.com/features/tickets/#sample"').length - 1, 1, page)
     }
