@@ -1,4 +1,5 @@
 /** Session diagnostics survive :reset and :reload even when the replay history starts over */
+import { realpathSync } from "node:fs"
 import { basename, isAbsolute, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { FailureReport } from "#sdk/failures"
@@ -70,16 +71,30 @@ function projectPath(root: string, file: string): string | undefined {
     return path.split(sep).join("/")
 }
 
+/** A project reached through a link, such as one below /tmp on macOS, and the folder behind it, which is the one a stack names */
+function projectFolders(project: string): readonly string[] {
+    try {
+        const real = realpathSync(project)
+        return real === project ? [project] : [project, real]
+    } catch {
+        // allow-silent: A folder that is gone by now has no other name, and the given one still finds its frames
+        return [project]
+    }
+}
+
 // Only a project frame can identify a handler. Never include a raw stack, loader URL or parent directory.
 function applicationFrame(root: string, error: LogRecord["error"]): string | undefined {
+    const folders = projectFolders(root)
     for (let info = error; info; info = info.cause) {
         for (const frame of info.stack?.split("\n").slice(1) ?? []) {
             const match = /^\s*at (?:.*? \()?(?:async )?(file:\/\/.*|\/.*|[a-zA-Z]:[\\/].*):(\d+):\d+\)?$/.exec(frame)
             if (!match) continue
             try {
-                const file = match[1]!
-                const name = projectPath(root, file.startsWith("file:") ? fileURLToPath(file) : file)
-                if (name) return `${name}:${match[2]}`
+                const file = match[1]!.startsWith("file:") ? fileURLToPath(match[1]!) : match[1]!
+                for (const folder of folders) {
+                    const name = projectPath(folder, file)
+                    if (name) return `${name}:${match[2]}`
+                }
             } catch {
                 // allow-silent: Ignore malformed file URLs supplied in application stacks
             }

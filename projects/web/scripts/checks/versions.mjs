@@ -659,7 +659,8 @@ async function main() {
                 `${name} must carry the blue-purple theme color`,
             )
         }
-        // Every icon file must be one the site can load: Named in the built pages, or in the hero's sky, which builds its names as it runs
+        // Every icon file must be one the site can load: Named in the built pages, or in the hero's sky or on the Playground's stage, which build
+        // their names as they run
         const builtText = await Promise.all(
             (await readdir(out, { recursive: true, withFileTypes: true }))
                 .filter((entry) => entry.isFile() && /\.(html|js|css|json)$/.test(entry.name))
@@ -668,11 +669,22 @@ async function main() {
         const skyIcons = [...(await readFile("src/scene/companion-specs.ts", "utf8")).matchAll(/slug: "([^"]+)"/g)].map(
             (match) => match[1],
         )
+        const presets = await readFile("src/islands/playground-presets.ts", "utf8")
+        const stageIcons = [
+            ...(/const presetIcons[^{]*\{([^}]+)\}/.exec(presets)?.[1] ?? "").matchAll(/: "([^"]+)"/g),
+            ...presets.matchAll(/\?\? "([a-z-]+)"/g),
+        ].map((match) => match[1])
+        expect(stageIcons.length > 10, "the check must find the icons of the Playground's bots")
+        const iconFiles = new Set(await readdir(join(out, "art/icons")))
+        for (const slug of new Set(stageIcons))
+            for (const file of ["160.webp", "640.webp", "160.avif", "320.avif", "640.avif", "1200.avif"])
+                expect(iconFiles.has(`${slug}-${file}`), `the Playground needs the icon file ${slug}-${file}`)
+        const running = [...skyIcons, ...stageIcons]
         for (const entry of await readdir(join(out, "art/icons"), { withFileTypes: true })) {
             if (!entry.isFile()) continue
             const named = builtText.some((text) => text.includes(`/art/icons/${entry.name}`))
             expect(
-                named || skyIcons.some((slug) => entry.name.startsWith(`${slug}-`)),
+                named || running.some((slug) => entry.name.startsWith(`${slug}-`)),
                 `the icon file ${entry.name} is never used`,
             )
         }

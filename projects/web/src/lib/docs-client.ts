@@ -629,10 +629,16 @@ function cutAboveFooter() {
 if (fold) {
     fold.addEventListener("toggle", () => {
         if (!fold.open) return
-        // The list can scroll once it is laid out open, which takes a frame longer while it rises
-        const show = () => fold.open && fold.querySelector("[data-fold-link][aria-current]")?.scrollIntoView({ block: "center", behavior: "instant" })
+        // The list can scroll once it is laid out open. While it rises that takes a few frames more, and on a slow phone longer than that
+        let tries = 0
+        const show = () => {
+            const here = fold.open && fold.querySelector("[data-fold-link][aria-current]")
+            if (!here) return
+            here.scrollIntoView({ block: "center", behavior: "instant" })
+            const { top } = here.getBoundingClientRect()
+            if (tries++ < 2 || ((top < 0 || top > window.innerHeight) && tries < 60)) requestAnimationFrame(show)
+        }
         show()
-        requestAnimationFrame(() => requestAnimationFrame(show))
     })
     document.addEventListener("click", (event) => {
         if (fold.open && !fold.contains(event.target as Node)) fold.open = false

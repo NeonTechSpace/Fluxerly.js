@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
 import { runCli } from "../../src/cli.js"
@@ -187,6 +187,29 @@ test("simulation and audit separate a handler frame from the physical replay lin
             failures: [{ line: 1, source: "handler.js:2" }],
         })
     }
+})
+
+test("a project reached through a link still names the line of its handler", async () => {
+    const { path } = setup()
+    writeFileSync(
+        path("bot.js"),
+        'import { execute } from "./handler.js"\nexport const bot = { commands: { prefix: "!", commands: { ping: { execute } } } }',
+    )
+    writeFileSync(path("handler.js"), 'export function execute() {\n  throw new Error("broken ping")\n}')
+    writeFileSync(path("ping.txt"), "!ping\n")
+    const link = join(temp(), "linked")
+    // Windows makes a junction without special rights
+    symlinkSync(path(""), link, "junction")
+    const streams = captureCliStreams()
+    const code = await runCli(["simulate", "--script", "ping.txt", "--strict"], {
+        ...streams,
+        project: link,
+        packageRoot: sdkRoot,
+        env: {},
+    })
+    expect(code).toBe(1)
+    expect(streams.stdout()).toContain("handler.js:2")
+    expect(streams.stdout()).not.toContain(path(""))
 })
 
 test("simulator replies mask URL credentials on screen and in the replay report", async () => {
