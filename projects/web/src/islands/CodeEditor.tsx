@@ -178,6 +178,9 @@ const litLinesField = StateField.define<DecorationSet>({
             const lit = effect.value
             const { doc } = tr.state
             if (!lit || lit.to > doc.length) return Decoration.none
+            if (lit.argument) {
+                return Decoration.set([Decoration.mark({ class: "pg-refusing" }).range(lit.from, lit.to)])
+            }
             const first = doc.lineAt(lit.from).number
             const last = doc.lineAt(lit.to).number
             const phase = lit.seq % 2 ? "a" : "b"
@@ -421,6 +424,7 @@ export interface CodeEditorJumpTarget {
 
 /** The span of code at work, with a number that is new for each message */
 export interface CodeEditorLit {
+    readonly argument?: boolean
     readonly from: number
     readonly to: number
     readonly seq: number
@@ -800,7 +804,7 @@ export default function CodeEditor({
         if (!lit || lit.to > view.state.doc.length || view.hasFocus || scrollDOM.clientHeight === 0) return
         const { top } = view.lineBlockAt(lit.from)
         if (top >= scrollDOM.scrollTop && top < scrollDOM.scrollTop + scrollDOM.clientHeight - 120) return
-        scrollDOM.scrollTo({ top: Math.max(0, top - 60), behavior: document.documentElement.hasAttribute("data-still") ? "instant" : "smooth" })
+        scrollDOM.scrollTo({ top: Math.max(0, top - 60), behavior: lit.argument || document.documentElement.hasAttribute("data-still") ? "instant" : "smooth" })
     }, [lit])
 
     // Sync external value or filename changes (preset switches, reset, shared URL load) without bypassing typing debounce
@@ -815,8 +819,10 @@ export default function CodeEditor({
         if (current !== value) {
             view.dispatch({
                 changes: { from: 0, to: current.length, insert: value },
+                selection: { anchor: 0 },
                 effects: setTsDiagnosticsEffect.of([]),
             })
+            view.scrollDOM.scrollTo(0, 0)
             onDiagnosticsRef.current?.([])
             playgroundTsClient.updateDocument(filename, value, true)
         } else if (fileChanged) {

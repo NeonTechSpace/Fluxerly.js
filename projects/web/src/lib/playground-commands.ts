@@ -222,6 +222,28 @@ export function handlerSpan(
     return span(property(events, "messageCreate"))
 }
 
+/** The argument a command's reply refuses: Its name in the code, and the word of the message that did not fit */
+export function refusedArgument(code: string, message: string, reply: string, preParsed?: SyntaxNode) {
+    const name = /^(?:Invalid|Missing) ([\w-]+)\b/.exec(reply)?.[1]
+    const router = field(code, botOptions(code, preParsed)?.object, "commands")
+    const prefix = literal(code, field(code, router, "prefix"))
+    if (!name || !prefix || !message.startsWith(prefix)) return
+    const words = [...message.slice(prefix.length).matchAll(/"[^"]*"|\S+/g)]
+    const command = field(code, field(code, router, "commands"), words[0]?.[0] ?? "")
+    const args = field(code, command, "arguments")?.getChildren("Property") ?? []
+    const at = args.findIndex((entry) => key(code, entry) === name)
+    const label = args[at]?.getChild("PropertyDefinition")
+    if (!label) return
+    const word = words[at + 1]
+    const from = prefix.length + (word?.index ?? 0)
+    const rest = text(code, field(code, args[at]!.lastChild, "rest")) === "true"
+    return {
+        name,
+        code: { from: label.from, to: label.to },
+        word: word && { from, to: rest ? message.length : from + word[0].length },
+    }
+}
+
 /** Preserve the curated messages and fault injections only while the matching preset is loaded */
 export function playgroundPrompts(code: string, preset: PlaygroundPreset, memberId?: string, preParsed?: SyntaxNode) {
     // Moderation needs a real target in the running community, whose IDs can change between runs

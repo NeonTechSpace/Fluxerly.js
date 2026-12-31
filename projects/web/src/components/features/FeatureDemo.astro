@@ -3,6 +3,7 @@
 // native controls pick one, so it works before any script and in the Still mode. A page may put a picture of what happens
 // into the stage, which its act then plays
 import type { FeatureSlug } from "../../lib/links"
+import { commandParts } from "./demos/cli"
 import { demos } from "./demos"
 import type { Light } from "./chapters"
 import { createdLine, type Template } from "./models/init-output"
@@ -53,7 +54,11 @@ const templates: Template[] = ["ts", "js", "effect"]
                 <span class="combination">{demo.first.options[i]} · {demo.second.options[j]}</span>
                 <h3>{result.heading}</h3>
                 <div class="output">
-                    <pre><code>{result.output.split(/(?<=\()|(?=\.)|(--\w+)/).map((part) =>
+                    <pre><code>{slug === "cli" ? commandParts(result.output).map(({ word, choice }, index) =>
+                        <>{index > 0 && " "}<span class:list={{ flag: word.startsWith("--") }} data-choice={choice}>{
+                            word.split(/(?<=\/)/).map((part, i) => <>{i > 0 && <wbr />}{part}</>)
+                        }</span></>
+                    ) : result.output.split(/(?<=\()|(?=\.)|(--\w+)/).map((part) =>
                         part?.startsWith("--") ? <span class="flag">{part}</span> : part && <><wbr />{part}</>
                     )}</code></pre>
                     {slug === "cli" && <PanelCopy label="Copy Starter Command" text={result.output} />}
@@ -64,6 +69,19 @@ const templates: Template[] = ["ts", "js", "effect"]
         {slug === "cli" && templates.map((template, i) => <p class="prints" data-when={demo.second.options.map((_, j) => `${i}/${j}`).join(" ")}>{createdLine(template)}</p>)}
     </div>
 </section>
+
+<script>
+    // The native controls switch commands even before the typing act loads, and in Still
+    const terminal = document.querySelector<HTMLElement>('.feature-demo[data-page="cli"]')
+    terminal?.addEventListener("change", ({ target }) => {
+        if (!(target instanceof HTMLInputElement)) return
+        terminal.dataset.started = ""
+        terminal.querySelector("[data-changed]")?.removeAttribute("data-changed")
+        const [first, second] = [...terminal.querySelectorAll<HTMLInputElement>("input:checked")].map((input) => input.value)
+        const outcome = terminal.querySelector(`[data-first="${first}"][data-second="${second}"]`)
+        outcome?.querySelector(`[data-choice="${target.name}"]`)?.setAttribute("data-changed", "")
+    })
+</script>
 
 <style>
     /* The verdict waits in the background until what happens on the stage has come to its end */
@@ -272,7 +290,33 @@ const templates: Template[] = ["ts", "js", "effect"]
         color: var(--color-gold);
     }
 
+    [data-choice] {
+        position: relative;
+        white-space: nowrap;
+    }
+
+    [data-changed]::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 -0.08em;
+        height: 2px;
+        background: var(--color-gold);
+    }
+
+    :global(html:not([data-still])) [data-changed]::after {
+        box-shadow: 0 -0.4em 0.65em 0.12em color-mix(in srgb, var(--color-gold) 55%, transparent);
+        animation: command-light 340ms linear both;
+    }
+
+    @keyframes command-light {
+        0%, 53% { opacity: 1; }
+        100% { opacity: 0; }
+    }
+
     .feature-demo[data-page="cli"] pre :global(.typing) {
+        height: max-content;
+        pointer-events: none;
+        user-select: none;
         position: absolute;
         inset: 0 0 0 1.3em;
         border-right: 0;

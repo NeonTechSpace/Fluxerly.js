@@ -21,6 +21,23 @@ const choose = (page, name, value) => page.locator(`#try-it [name="${name}"][val
 
 /** What a visitor does on each page and what must come of it. Each returns a list of problems */
 const visits = {
+    "/cli/": (page) => page.evaluate(() => {
+        const problems = []
+        const terminal = document.querySelector("#try-it")
+        const typing = terminal.querySelector(".typing")
+        if (typing && typing.offsetHeight !== typing.parentElement.offsetHeight)
+            problems.push("The typed command and the finished one wrap to different heights")
+        for (const [choice, value] of [["second", "tickets"], ["first", "js"]]) {
+            terminal.querySelector(`[name="${choice}"][value="1"]`).click()
+            const outcome = [...terminal.querySelectorAll(".outcome")].find((item) => item.checkVisibility({ visibilityProperty: true }))
+            const code = outcome.querySelector("code")
+            if (!code.checkVisibility({ opacityProperty: true }) || code.textContent !== outcome.querySelector("[data-panel-copy]").dataset.panelCopy)
+                problems.push("The selected command is hidden or differs from the copy button")
+            if (code.querySelector("[data-changed]")?.textContent !== value || terminal.querySelector(".typing"))
+                problems.push(`The terminal did not mark only ${value} at the press`)
+        }
+        return problems
+    }),
     "/commands/": async (page) => {
         await page.fill("[data-typed]", "!remind 10m Tea")
         const reply = await reads(page, "[data-reply]", /^Reminder set$/)
@@ -139,7 +156,7 @@ export function registerFeaturesPart(ctx) {
                 }
                 for (const act of await page.evaluate(waiting)) report(`the ${act} act never came to life`, where)
 
-                const stage = page.locator("[data-host], [data-line-reader], [data-time]").first()
+                const stage = page.locator("[data-host], [data-line-reader], [data-time], [data-act=terminal]").first()
                 if (visits[route] && (await stage.count())) {
                     await stage.scrollIntoViewIfNeeded()
                     for (const problem of (await visits[route](page)).filter(Boolean)) report(problem, where)

@@ -8,6 +8,14 @@ const examples = {
     Welcome: { name: "welcome", next: "Use :emit GUILD_MEMBER_ADD in the simulator to preview the greeting" },
 }
 
+// Keep the values inline so a change of light never changes where the command wraps
+export function commandParts(command: string) {
+    return command.split(" ").map((word, index, words) => ({
+        word,
+        choice: words[index - 1] === "--template" ? "first" : words[index - 1] === "--example" ? "second" : undefined,
+    }))
+}
+
 export default defineDemo({
     title: "Build a Starter Command",
     first: { label: "Template", options: ["TypeScript", "JavaScript", "Effect"] },

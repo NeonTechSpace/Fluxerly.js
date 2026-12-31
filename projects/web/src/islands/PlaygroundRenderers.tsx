@@ -470,8 +470,18 @@ function TripLine({ trip, onJump }: { readonly trip: PlaygroundTrip; readonly on
     )
 }
 
+/** The word of a message that a command refused, which leads to its argument in the code */
+export interface RefusedWord {
+    readonly chatId: number
+    readonly name: string
+    readonly from: number
+    readonly to: number
+}
+
 export interface PlaygroundChatListProps {
     readonly chat: readonly ChatItem[]
+    readonly refused?: RefusedWord
+    readonly onJumpToArgument?: () => void
     readonly world?: SandboxWorld
     readonly sending: boolean
     readonly interactive: boolean
@@ -505,6 +515,8 @@ export interface PlaygroundChatListProps {
 
 export const PlaygroundChatList = memo(function PlaygroundChatList({
     chat,
+    refused,
+    onJumpToArgument,
     world,
     sending,
     interactive,
@@ -614,7 +626,20 @@ export const PlaygroundChatList = memo(function PlaygroundChatList({
                     </div>
                     {item.text && (
                         <p className="pg-msg-text">
-                            {item.kind === "bot" && !item.deleted ? renderFluxerInline(item.text, world) : item.text}
+                            {refused && item.id === refused.chatId && !item.deleted ? (
+                                <>
+                                    {item.text.slice(0, refused.from)}
+                                    <button
+                                        type="button"
+                                        className="pg-refused"
+                                        onClick={onJumpToArgument}
+                                        aria-label={`${item.text.slice(refused.from, refused.to)}, show the ${refused.name} argument in the code`}
+                                    >
+                                        {item.text.slice(refused.from, refused.to)}
+                                    </button>
+                                    {item.text.slice(refused.to)}
+                                </>
+                            ) : item.kind === "bot" && !item.deleted ? renderFluxerInline(item.text, world) : item.text}
                         </p>
                     )}
                     {item.embeds?.map((embed, index) => <EmbedPreview key={index} embed={embed} />)}

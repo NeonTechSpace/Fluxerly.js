@@ -674,6 +674,17 @@ export function registerLayoutPart(ctx) {
                     const known = await page.evaluate((runs) => matchMedia(runs === "down" ? "(horizontal-viewport-segments: 2)" : "(vertical-viewport-segments: 2)").matches, screen.fold.runs)
                     if (!known) report("the browser didn't report the fold", `${screen.name} ${route}`)
                     const problems = await page.evaluate((fold) => [...window.__auditLayout(true), ...window.__auditFold(fold)], screen.fold)
+                    if (route === "/" && screen.fold.runs === "down") {
+                        await page.locator("#nf-tab-ticket").click()
+                        const link = page.locator("#nf-ticket .ticket-sample")
+                        const fits = await link.evaluate((node) => {
+                            const text = document.createRange()
+                            text.selectNodeContents(node)
+                            return text.getClientRects().length === 1 && node.scrollWidth <= node.clientWidth
+                        })
+                        if (!fits)
+                            problems.push("The ticket link does not fit on the channel side of the fold")
+                    }
                     for (const problem of problems) report(problem, `${screen.name} ${route}`)
                 }
             } finally {

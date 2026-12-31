@@ -32,7 +32,8 @@ import {
     XIcon,
 } from "../lib/icons"
 import { getExperience, subscribeExperience } from "../lib/experience"
-import { handlerSpan, playgroundPrompts } from "../lib/playground-commands"
+import { handlerSpan, playgroundPrompts, refusedArgument } from "../lib/playground-commands"
+import { ticketSample } from "../lib/links"
 import { iconSrc } from "../lib/art"
 import {
     containsPlaygroundSecret,
@@ -110,6 +111,7 @@ import {
     isErrorLogLevel,
     PlaygroundChatList,
     type ChatItem,
+    type RefusedWord,
     type RightTab,
 } from "./PlaygroundRenderers"
 import "./playground.css"
@@ -320,6 +322,8 @@ export default function Playground({
 }: PlaygroundProps = {}) {
     const baseId = useId()
     const [still, setStill] = useState(false)
+    const [ticketArrival, setTicketArrival] = useState(false)
+    const ticketSeen = useRef(false)
     const [arrivalSettled, setArrivalSettled] = useState(false)
     const [narrowViewport, setNarrowViewport] = useState(false)
     const [wideViewport, setWideViewport] = useState(false)
@@ -394,7 +398,7 @@ export default function Playground({
     const { open: eventsOpen, setOpen: setEventsOpen, wrapRef: eventsRef, triggerRef: eventsTriggerRef } = usePopover()
     const [trips, setTrips] = useState<readonly PlaygroundTrip[]>([])
     const [logBase, setLogBase] = useState(0)
-    const [lit, setLit] = useState<CodeEditorLit | null>(null)
+    const [lit, setLit] = useState<(CodeEditorLit & { readonly refused?: RefusedWord }) | null>(null)
     const activeTripRef = useRef<number | undefined>(undefined)
     const tripSeqRef = useRef(0)
     // Every line and entry seen since the bot started, counted here because the sandbox sends only the newest ones
@@ -813,6 +817,7 @@ export default function Playground({
                 }
             } else if (changed) {
                 setArrivalSettled(true)
+                setTicketArrival(false)
                 clearTransientMotion()
             }
         }
@@ -1025,6 +1030,15 @@ export default function Playground({
         sharedPendingRun,
     ])
 
+    const showLinkedTicket = useCallback(() => {
+        setMobilePane("channel")
+        setRightTab("channel")
+        setWorldOpen(false)
+        if (ticketSeen.current) return
+        ticketSeen.current = true
+        setTicketArrival(true)
+    }, [])
+
     // Restore shared code from URL hash (#s=...) or preset hash (#results, #effect, etc.) on mount.
     // Shared snippets stay paused until an explicit Run or Replay, even when the SDK channel changes
     useEffect(() => {
@@ -1096,6 +1110,7 @@ export default function Playground({
                 const matched = await resolvePreset(hash.slice(1))
                 if (!active || request !== presetRequestRef.current) return
                 if (matched) {
+                    if (matched.id === "tickets") showLinkedTicket()
                     setPresetId(matched.id)
                     setPersona(initialPersona(matched))
                     setMode(matched.mode)
@@ -1111,7 +1126,7 @@ export default function Playground({
         return () => {
             active = false
         }
-    }, [nightlyVersion])
+    }, [nightlyVersion, showLinkedTicket])
 
     const getSandboxWindow = useCallback(
         () => adoptedPrebootRef.current?.frame.contentWindow ?? iframeRef.current?.contentWindow ?? null,
@@ -1372,6 +1387,12 @@ export default function Playground({
         },
         [selectRightTab],
     )
+
+    const jumpToArgument = useCallback(() => {
+        if (!lit?.argument) return
+        if (singlePaneRef.current) selectMobilePane("code")
+        setJumpTarget({ offset: lit.from, to: lit.to, seq: jumpSeqRef.current++ })
+    }, [lit, selectMobilePane])
 
     const applyChatTurnUpdates = useCallback(
         (
@@ -1797,6 +1818,18 @@ export default function Playground({
                 setSending(false)
                 setTelemetry(data.telemetry)
                 const pending = pendingSayRef.current
+                // A command that refuses a word says which argument it was for, as long as the code is still the one that ran
+                const code = latestCodeRef.current
+                if (pending.chatId !== undefined && data.ok && data.replies.length === 1 && code === lastRanRef.current?.code) {
+                    const refused = refusedArgument(code, pending.content, data.replies[0]!.content)
+                    if (refused)
+                        setLit({
+                            ...refused.code,
+                            seq: data.requestId,
+                            argument: true,
+                            refused: refused.word && { ...refused.word, name: refused.name, chatId: pending.chatId },
+                        })
+                }
                 if (pending.chatId !== undefined && data.inputId) {
                     // Reconcile the optimistic user row before applying a bulk delete in this same turn
                     setChat((items) => items.map((item) =>
@@ -2434,6 +2467,7 @@ export default function Playground({
         clearConversation()
         if (confirmResetTimerRef.current !== undefined) window.clearTimeout(confirmResetTimerRef.current)
         setConfirmReset(false)
+        setTicketArrival(false)
         setPresetId(preset.id)
         setMode(preset.mode)
         setCode(preset.code)
@@ -2463,13 +2497,15 @@ export default function Playground({
         triggerRun(preset.code, preset.mode, true)
     }
 
-    const selectCompleteBot = async (id: string, keepLibrary = false) => {
+    const selectCompleteBot = async (id: string, keepLibrary = false, linked = false) => {
         const request = ++presetRequestRef.current
         setPresetError(false)
         setLoadingPreset(id)
         try {
             const preset = await loadCompleteBotPreset(id)
-            if (request === presetRequestRef.current) selectPreset(preset, keepLibrary)
+            if (request !== presetRequestRef.current) return
+            selectPreset(preset, keepLibrary)
+            if (linked && id === "tickets") showLinkedTicket()
         } catch (error) {
             if (request !== presetRequestRef.current) return
             console.error("Could not load the complete bot", error)
@@ -2488,7 +2524,7 @@ export default function Playground({
         if (!short && !isCompleteBotPreset(id)) return
         window.scrollTo({ top: 0, behavior: stillRef.current ? "instant" : "smooth" })
         if (short) selectPreset(short)
-        else void selectCompleteBot(id)
+        else void selectCompleteBot(id, false, true)
     }
     useEffect(() => {
         const onHashChange = () => openByHash.current()
@@ -3734,6 +3770,13 @@ export default function Playground({
                         className="pg-pane pg-right-pane"
                         aria-label={wideTriPane ? "Live Simulated Fluxer Channel" : "Live Simulated Fluxer Channel and Runtime Inspector"}
                     >
+                        {ticketArrival && (
+                            <span
+                                aria-hidden="true"
+                                className="pg-ticket-edge"
+                                onAnimationEnd={() => setTicketArrival(false)}
+                            />
+                        )}
                         <header className="pg-pane-head pg-right-head">
                             {showChannelHeading ? (
                                 channelBar
@@ -3793,6 +3836,8 @@ export default function Playground({
                                 ) : (
                                     <PlaygroundChatList
                                         chat={visibleChat}
+                                        refused={lit?.refused}
+                                        onJumpToArgument={jumpToArgument}
                                         trips={trips}
                                         world={world}
                                         sending={sending}
@@ -3824,6 +3869,12 @@ export default function Playground({
                                     />
                                 )}
                             </div>
+
+                            {activePreset.example === "tickets" && !showWorld && (
+                                <a className="ticket-sample" href={ticketSample.href} target="_blank" rel="noopener">
+                                    {ticketSample.label}
+                                </a>
+                            )}
 
                             {armedFault && (
                                 <div className="pg-armed-banner" role="status">

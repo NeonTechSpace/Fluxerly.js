@@ -13,7 +13,7 @@ import {
     wideSplitStorageKey,
 } from "../../../src/lib/playground-layout.ts"
 import { experienceKey, foldedScreens, launchBrowser, screens, serveSite, tourKey } from "../lib.mjs"
-import { checkCompleteBots, checkPlaygroundTour, checkRuntimeRetry } from "./playground-bots.mjs"
+import { checkCompleteBots, checkFoldedChannel, checkPlaygroundTour, checkRuntimeRetry } from "./playground-bots.mjs"
 
 // Every check part, longest first, so the long ones start first instead of finishing alone at the end. A misspelled name
 // in --only would otherwise run nothing and report clean
@@ -453,6 +453,7 @@ export function registerPlaygroundPart(ctx) {
         await inParallel(
             [
                 () => checkCompleteBots(ctx),
+                () => checkFoldedChannel(ctx),
                 () => checkPlaygroundTour(ctx),
                 () => checkRuntimeRetry(ctx),
                 // Desktop computed-style checks: hover bridge, inset :focus-visible rings, aligned pane headers and split resize

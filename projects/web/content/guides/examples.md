@@ -164,6 +164,8 @@ A welcome message that was sent but whose role grant failed stays posted, and th
 
 Try tickets in [JavaScript](/playground/#tickets-js), [TypeScript](/playground/#tickets) or [Effect](/playground/#tickets-effect). Send `!ticket` as a member, switch to the new channel and send `!close`
 
+[See a finished ticket in NeonFlux](https://neonflux.neontechspace.com/features/tickets/#sample)
+
 A member sends `!ticket` to open a private channel visible to them, the staff role, the bot, the community owner and members with `Administrator`. Anyone in that channel sends `!close` to delete it. Each member has at most one open ticket, and a [cooldown](/docs/glossary/#cooldown) allows one `!ticket` per member per minute
 
 - Variables: `FLUXER_BOT_TOKEN`, `TICKET_CATEGORY_ID` for the category that holds tickets, and `TICKET_STAFF_ROLE_ID` for the role that answers them

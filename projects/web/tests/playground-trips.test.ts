@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { typescriptLanguage } from "@codemirror/lang-javascript"
 import { closeTrip, freshLogs, groupByTrip, openTrip, shortPath, tellingLine, tripAt } from "../src/islands/playground-trips.ts"
-import { handlerSpan } from "../src/lib/playground-commands.ts"
+import { handlerSpan, refusedArgument } from "../src/lib/playground-commands.ts"
 import { narrowViewportQuery, tallChannelPct, tallQuery, wideTriPaneQuery } from "../src/lib/playground-layout.ts"
 import { playgroundPresets } from "../src/islands/playground-presets.ts"
 
@@ -51,6 +51,23 @@ test("messages of one trip stand together and others stand alone", () => {
     assert.equal(new Set(groups.map((group) => group.key)).size, groups.length)
     assert.equal(shortPath("/channels/1456074443980800002/messages/1456074443980800003?limit=2"), "/channels/…/messages/…")
     assert.equal(shortPath("/channels/1/messages/2/reactions/%E2%9C%85/@me"), "/channels/1/messages/2/reactions/…/@me")
+})
+
+test("a refused word leads to its argument, in code the visitor changed too", () => {
+    const code = `export default defineBot({ commands: { prefix: "!", commands: {
+        warn: { arguments: { days: { type: "integer" }, reason: { type: "string", rest: true } }, execute: () => {} },
+        ping: { execute: () => {} },
+    } } })`
+    const parts = (message: string, reply: string) => {
+        const refused = refusedArgument(code, message, reply)
+        return refused && [code.slice(refused.code.from, refused.code.to), refused.word && message.slice(refused.word.from, refused.word.to)]
+    }
+    assert.deepEqual(parts("!warn oops now", "Invalid days. Expected a whole number"), ["days", "oops"])
+    assert.deepEqual(parts("!warn 2 be kind", "Invalid reason. Usage: !warn <days> <reason...>"), ["reason", "be kind"])
+    assert.deepEqual(parts("!warn", "Missing days. Usage: !warn <days> <reason...>"), ["days", undefined])
+    assert.equal(parts("!warn oops", "Warned"), undefined)
+    assert.equal(parts("!ping oops", "Invalid days"), undefined)
+    assert.equal(parts("warn oops", "Invalid days"), undefined)
 })
 
 test("a command is found where the code answers it, and nothing else is", () => {

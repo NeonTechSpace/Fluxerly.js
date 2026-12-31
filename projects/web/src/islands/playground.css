@@ -573,6 +573,33 @@
         0 30px 70px -30px rgb(0 0 0 / 0.95);
 }
 
+.pg-channel-view .ticket-sample {
+    flex: none;
+    margin-inline: 18px;
+}
+
+.pg-ticket-edge {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    corner-shape: squircle;
+    box-shadow: inset 0 2px var(--color-lifebuoy), inset 0 10px 24px -14px var(--color-lifebuoy);
+    pointer-events: none;
+}
+
+html[data-still] .pg-ticket-edge {
+    display: none;
+}
+
+html:not([data-still]) .pg-ticket-edge {
+    animation: pg-ticket-arrival 1.3s var(--ease-out) both;
+}
+
+@keyframes pg-ticket-arrival {
+    0%, 24% { opacity: 1; }
+    100% { opacity: 0; }
+}
+
 .pg-split-handle {
     position: relative;
     display: grid;
@@ -810,6 +837,38 @@
 }
 
 /* The lines that answer the message under way */
+.pg-refused,
+.pg-refusing {
+    text-decoration: underline var(--pg-alarm) 2px;
+    text-underline-offset: 0.21em;
+}
+
+.pg-refused {
+    position: relative;
+    color: var(--pg-alarm);
+    font: inherit;
+    cursor: pointer;
+}
+
+.pg-refused::after {
+    content: "";
+    position: absolute;
+    inset: 50% -6px auto;
+    height: 44px;
+    transform: translateY(-50%);
+}
+
+/* The refused word stays marked, as the way to its argument. The mark in the code goes once it is found */
+html:not([data-still]) .pg-refusing {
+    animation: pg-refusing 2.4s var(--ease-out) both;
+}
+
+@keyframes pg-refusing {
+    0% { background: color-mix(in srgb, var(--pg-alarm) 34%, transparent); }
+    30%, 80% { background: transparent; text-decoration-color: var(--pg-alarm); }
+    100% { text-decoration-color: transparent; }
+}
+
 .cm-line.cm-lit {
     position: relative;
 }
@@ -3210,6 +3269,28 @@ button.pg-stop:hover .pg-stop-text {
 /* A fold between the left and the right half: the code on one and what it does on the other. The fold is where they part, so there is
    nothing to pull */
 @media (min-width: 620px) and (min-height: 560px) and (horizontal-viewport-segments: 2) {
+    .pg-actions {
+        display: flex;
+        justify-content: flex-end;
+        width: calc(100vw - var(--fold-right) - var(--pg-pad) - 6px);
+        container: actions / inline-size;
+    }
+
+    .pg-status-pill {
+        order: 0;
+        min-width: 0;
+    }
+
+    .pg-actions .pg-btn-subtle {
+        order: -1;
+    }
+
+    @container actions (width < 400px) {
+        .pg-timing {
+            display: none;
+        }
+    }
+
     .pg .pg-split:not([data-layout="single"], [data-layout="tri"]) {
         grid-template-rows: minmax(0, 1fr) !important;
         grid-template-columns: calc(var(--fold-left) - var(--pg-pad) - 6px) calc(var(--fold-right) - var(--fold-left) + 12px) minmax(0, 1fr) !important;

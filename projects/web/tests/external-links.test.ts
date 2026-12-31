@@ -29,6 +29,13 @@ test("Markdown links that leave the site get a new tab and keep their other rel 
     assert.deepEqual(tree.children[1]!.properties, { href: "/docs/" })
 })
 
+test("the finished ticket scene and example guide each lead to the same case", () => {
+    for (const page of ["index.html", "docs/examples/index.html"]) {
+        const html = readFileSync(join("dist", page), "utf8")
+        assert.equal(html.split('href="https://neonflux.neontechspace.com/features/tickets/#sample"').length - 1, 1, page)
+    }
+})
+
 test("every built page opens links that leave the site in a new tab", () => {
     const dist = "dist"
     assert.ok(existsSync(join(dist, "index.html")), "Build the site first: the check reads the built pages in dist")

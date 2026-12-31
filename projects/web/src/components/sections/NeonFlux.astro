@@ -3,7 +3,7 @@ import { ArrowRightIcon, GithubLogoIcon, LockSimpleIcon, SpeakerHighIcon } from 
 import CodeBlock from "./CodeBlock.astro"
 import Companion from "./Companion.astro"
 import Icon from "../Icon.astro"
-import { links } from "../../lib/links"
+import { links, ticketSample } from "../../lib/links"
 
 // Something happens in a small server, Fluxer tells the bot, one call answers, and the server changes. The code is NeonFlux's own,
 // copied from the file each panel links to and only wrapped shorter, and every reply says what the bot really says
@@ -238,6 +238,9 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
                                             </li>
                                         ))}
                                     </ol>
+                                )}
+                                {scene.id === "ticket" && (
+                                    <a class="ticket-sample" href={ticketSample.href} target="_blank" rel="noopener">{ticketSample.label}</a>
                                 )}
                                 {scene.id === "color" && (
                                     <ol class="log">
@@ -539,6 +542,7 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
     }
 
     .chat {
+        container-type: inline-size;
         flex: 1;
         min-height: clamp(330px, 25vw, 460px);
         margin-top: 12px;
@@ -1096,6 +1100,13 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
             gap: 0 12px;
         }
 
+        .chat {
+            min-height: 380px;
+        }
+    }
+
+    /* A narrow half needs the same room for messages as a phone */
+    @container (max-width: 450px) {
         .room {
             grid-template-columns: minmax(0, 1fr);
             grid-template-rows: auto minmax(0, 1fr);
@@ -1112,10 +1123,6 @@ const marks = ({ code, call, undo }: (typeof scenes)[number]) => {
 
         .caller {
             padding-left: 0;
-        }
-
-        .chat {
-            min-height: 380px;
         }
     }
 

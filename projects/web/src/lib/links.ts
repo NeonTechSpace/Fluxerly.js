@@ -57,6 +57,11 @@ export const links = {
     community: "https://fluxer.gg/3mLzbf87",
 } as const
 
+export const ticketSample = {
+    href: `${links.neonfluxHome}/features/tickets/#sample`,
+    label: "See a finished ticket in NeonFlux",
+}
+
 // Until a Stable is out, npm's plain install isn't what the site describes, so the public build names the channel here
 const packageSpec: string = import.meta.env?.PUBLIC_PACKAGE_SPEC ?? "@neontechspace/fluxerly"
 

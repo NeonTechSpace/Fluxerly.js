@@ -450,6 +450,12 @@ const icons = {
         }
     }
 
+    @media (max-width: 1279px) and (horizontal-viewport-segments: 2) {
+        .outside {
+            width: calc(50% - var(--fold-clear));
+        }
+    }
+
     /* A phone: two in a row under a full wide header, all ten on one screen */
     @media (max-width: 640px), (max-width: 739px) and (horizontal-viewport-segments: 2) {
         .trigger {

@@ -1,4 +1,41 @@
-import { holdClock } from "../lib.mjs"
+import { foldPage, holdClock } from "../lib.mjs"
+
+// Check the open menu and the running bot, after both the status and its elapsed time have arrived
+export async function checkFoldedChannel({ site, openPage, report }) {
+    const screen = { width: 720, height: 748, touch: true, fold: { runs: "down", at: 350, mask: 20 } }
+    const where = "720x748 folded /playground/"
+    const { context, page } = await openPage(screen, "still", { webgl: false })
+    page.setDefaultTimeout(15_000)
+    try {
+        await foldPage(page, screen)
+        await page.goto(`${site.url}/playground/`)
+        await page.locator(".pg-timing").waitFor({ state: "attached" })
+        await page.locator("[data-discover-trigger]").tap()
+        const community = await page.locator("[data-discover-panel] .outside").boundingBox()
+        if (!community || (community.x < 370 && community.x + community.width > 350))
+            report("The Community link is missing or on the hinge", where)
+        await page.locator("[data-discover-trigger]").tap()
+        for (const selector of [".pg-status-pill", ".pg-btn-primary"]) {
+            const box = await page.locator(selector).boundingBox()
+            if (!box || box.x < 370 || box.x + box.width > 720) report(`${selector} leaves the right screen`, where)
+        }
+
+        await page.locator(".pg-try-card", { hasText: "!ban oops" }).tap()
+        const word = page.locator(".pg-msg-user .pg-refused")
+        const argument = page.locator(".cm-content .pg-refusing")
+        await word.waitFor()
+        await argument.waitFor()
+        if (await word.textContent() !== "oops" || await argument.textContent() !== "user")
+            report("The rejected mention does not point to the user argument", where)
+        await word.tap()
+        await page.waitForFunction(() => getSelection()?.toString() === "user")
+        await page.keyboard.press("End")
+        await page.keyboard.type(" ")
+        await page.locator(".pg-refused, .pg-refusing").first().waitFor({ state: "detached" })
+    } finally {
+        await context.close()
+    }
+}
 
 // The first-visit tip must not catch the next command, even when it was armed before switching panes
 export async function checkPlaygroundTour({ site, openPage, report }) {
@@ -100,6 +137,8 @@ export async function checkCompleteBots({ site, openPage, report }) {
         await channel.waitFor()
         if (!(await library.textContent()).includes("Tickets") || (await persona.inputValue()) !== "member")
             report("Linked ticket bot did not start as the requesting member", where)
+        const sample = page.locator('.pg-channel-view a[href="https://neonflux.neontechspace.com/features/tickets/#sample"]')
+        if (!(await sample.isVisible())) report("The ticket bot does not lead to a finished ticket", where)
         const lobby = await channel.inputValue()
         await press("!ticket")
         const ticket = channel.locator("option").filter({ hasText: /^#ticket-/ })

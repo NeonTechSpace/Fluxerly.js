@@ -239,11 +239,37 @@
     --color-violet-mist: #dccdff;
     --color-periwinkle: #b9c7ff;
     --color-success: #7fe3a6;
+    --color-lifebuoy: color-mix(in srgb, var(--color-cyan) 54%, var(--color-success));
     --color-info: #7fb0ff;
     /* The hairlines between a section's parts: quiet, but there on every screen */
     --color-divider: rgb(160 190 255 / 0.3);
     --font-sans: "Outfit Variable", "Outfit Fallback", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+}
+
+/* The lifebuoy's reflection follows the same ticket into the guide, the channel and the home page */
+main a[href$="/features/tickets/#sample"] {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: 44px;
+    font-size: var(--type-small);
+    color: var(--color-ink-soft);
+    text-decoration: none;
+}
+
+main a[href$="/features/tickets/#sample"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0.42em;
+    height: 2px;
+    background: linear-gradient(90deg, var(--color-lifebuoy), transparent);
+    filter: drop-shadow(0 0 4px var(--color-lifebuoy));
+}
+
+main a[href$="/features/tickets/#sample"]:is(:hover, :focus-visible) {
+    color: var(--color-lifebuoy);
 }
 
 /* The site's small design choices, each named once. Art keeps its own colors, and the sky keeps its
