@@ -15,6 +15,8 @@ interface Toy {
     readonly whole: HTMLElement
     /** Does something a little later, unless the object starts over before */
     later(act: () => void, delay: number): void
+    /** The drops of light still on their way */
+    readonly flights: Animation[]
 }
 
 const move = (element: HTMLElement | undefined, frames: Frames, duration: number, delay = 0, easing = "linear") =>
@@ -45,7 +47,7 @@ const blink = (element: HTMLElement | undefined, delay = 0) =>
     move(element, [{ opacity: 1 }, { opacity: 0.1 }, { opacity: 1 }, { opacity: 0.1 }, { opacity: 1 }], 640, delay)
 
 // Drops of light that leave the object, such as the flask's bubbles
-const drops = ({ figure }: Toy, count: number, from: { x: number; y: number }, reach: { x: number; y: number }, tone: string) => {
+const drops = ({ figure, flights }: Toy, count: number, from: { x: number; y: number }, reach: { x: number; y: number }, tone: string) => {
     for (let index = 0; index < count; index++) {
         const drop = document.createElement("i")
         const size = 4 + ((index * 5) % 7)
@@ -60,6 +62,7 @@ const drops = ({ figure }: Toy, count: number, from: { x: number; y: number }, r
             ],
             { duration: 900 + ((index * 130) % 500), delay: index * 45, easing: "cubic-bezier(0.2, 0.6, 0.4, 1)", fill: "both" },
         )
+        flights.push(flight)
         const gone = () => drop.remove()
         flight.finished.then(gone, gone)
     }
@@ -283,11 +286,12 @@ export function play(figure: HTMLElement, reaction?: "bump" | "full") {
             }, delay)
             plan.add(timer)
         },
+        flights: [],
     }
     /** It is back in its place once nothing of it moves and nothing is left to come */
     const rest = () => {
         const running = [whole, ...parts].flatMap((element) => element.getAnimations()).filter((animation) => !(animation instanceof CSSAnimation))
-        void Promise.allSettled(running.map((animation) => animation.finished)).then(() => {
+        void Promise.allSettled([...running, ...toy.flights].map((animation) => animation.finished)).then(() => {
             if (plan.size > 0 || plans.get(figure) !== plan) return
             plans.delete(figure)
             delete figure.dataset.passing
