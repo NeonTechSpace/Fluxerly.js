@@ -815,7 +815,7 @@ function checkEnvToken(project: string, options: DoctorInspectOptions | undefine
             checks.push({
                 id: "env-token",
                 status: "warn",
-                message: "FLUXER_BOT_TOKEN is empty in .env. Tests run without it, going online does not",
+                message: "FLUXER_BOT_TOKEN is empty in .env. Tests run without it, going online needs it",
                 fix: "Set FLUXER_BOT_TOKEN in .env before running the bot against Fluxer",
             })
     }
@@ -2411,8 +2411,9 @@ function passedLabel({ id }: DoctorCheck, { versions }: DoctorJsonReport) {
     return passedLabels.get(id) ?? id
 }
 
-function verdict({ ok, mode, summary: { pass, warn, fail } }: DoctorJsonReport) {
-    const ready = mode === "launch" ? "Ready to launch" : "Ready"
+function verdict({ ok, mode, checks, summary: { pass, warn, fail } }: DoctorJsonReport) {
+    const online = checks.some((check) => check.id === "env-token" && check.status === "pass")
+    const ready = mode === "launch" ? "Ready to launch" : online ? "Ready" : "Ready for offline tests"
     if (ok) return warn ? `${ready}   ${countLabel(warn, "warning")}` : `${ready}   ${countLabel(pass, "check")} passed`
     const open = fail || warn
     return `${mode === "launch" ? "Not ready to launch" : "Not ready"}   ${open} of ${countLabel(pass + warn + fail, "check")} ${open === 1 ? "needs" : "need"} you${fail ? "" : ", counting warnings"}`

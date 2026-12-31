@@ -1,4 +1,4 @@
-The supervisor gave up on a child
+The supervisor gave up on process-0
 
 process-0, shards 0, 1   2026-12-30, times in UTC
 02:11:03.120   Exited unexpectedly with code 7

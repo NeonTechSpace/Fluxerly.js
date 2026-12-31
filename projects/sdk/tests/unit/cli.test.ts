@@ -510,6 +510,29 @@ test("a nearby command name replaces the help dump after a transposition", async
     expect(streams.stderr()).not.toContain("--template")
 })
 
+test("a misspelled option names the one it meant instead of the whole help", async () => {
+    for (const [args, meant] of [
+        [["doctor", "--launc"], "--launch"],
+        [["simulate", "--scirpt", "a.sim"], "--script"],
+        [["triage", "--log-onyl", "--log", "night.log"], "--log-only"],
+    ] as const) {
+        const streams = captureStreams()
+        expect(await runCli(args, streams)).toBe(1)
+        expect(streams.stderr()).toMatch(new RegExp(`Did you mean ${meant}\\?\\n$`))
+        expect(streams.stderr()).not.toContain("Usage:")
+    }
+    const unrelated = captureStreams()
+    expect(await runCli(["doctor", "--nonsense"], unrelated)).toBe(1)
+    expect(unrelated.stderr()).not.toContain("Did you mean")
+    expect(unrelated.stderr()).toContain("Usage: fluxerly doctor")
+    const report = captureStreams()
+    expect(await runCli(["doctor", "--launc", "--json"], report)).toBe(1)
+    expect(JSON.parse(report.stdout())).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("Did you mean --launch?"),
+    })
+})
+
 test("help and doctor fit narrow TTYs with and without ANSI color", async () => {
     for (const depth of [1, 24]) {
         for (const args of [["--help"], ["agents", "--help"], ["doctor", "--offline"]]) {

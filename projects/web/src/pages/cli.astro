@@ -18,7 +18,7 @@ const accent = "cyan"
 // The scenes in order, for their titles and the rail
 const stops = {
     "try-it": demos.cli.title,
-    init: "Create a TypeScript Bot",
+    init: "Create the Bot",
     doctor: "Check the Project Offline",
     simulate: "Simulate a Rate Limit and Save the Test",
     verify: "Verify a Live Bot Token",
@@ -34,7 +34,7 @@ const stops = {
             CLI Command Reference
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
-        <a class="prose-link go-link" href={links.playground}>
+        <a class="prose-link go-link" href={links.playground} data-bot-playground>
             Open the Playground
             <ArrowRightIcon size={17} weight="bold" aria-hidden="true" />
         </a>
@@ -44,10 +44,10 @@ const stops = {
 
     <Step id="init" title={stops.init} layout="prompt" light="gold" {accent} guide={guide("cli", "generate-a-starter-with-init")} guideLabel="Templates and Examples">
         <Fragment slot="text">
-            <p data-lines="1">With a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>, run <code class="inline-code">fluxerly init</code> to create a bot that answers <code class="inline-code">!ping</code>. The CLI writes <code class="inline-code">bot.ts</code> and <code class="inline-code">bot.test.ts</code> in a new folder and installs the dependencies</p>
+            <p data-lines="1">With a <a class="prose-link" href={guide("support-and-compatibility", "runtime-and-upgrade-requirements")}>supported Node.js LTS release</a>, run <code class="inline-code">fluxerly init</code> to create the bot chosen above. The CLI writes <code class="inline-code" data-bot-file>bot.ts</code> and <code class="inline-code" data-bot-file>bot.test.ts</code> in a new folder and installs the dependencies</p>
             <p data-lines="1-2">Switch to <code class="inline-code">my-bot</code> for the remaining commands</p>
         </Fragment>
-        <CommandChip commands={initCommandsFor("my-bot --template ts")} />
+        <CommandChip class="bot-command" commands={initCommandsFor("my-bot --template ts")} />
         <CodePanel file="Terminal" label="Enter the bot folder and run the starter test offline" code={cliInit} language="sh" />
     </Step>
 
@@ -66,7 +66,7 @@ const stops = {
             <p data-lines="11-13">Save the session with <code class="inline-code">:export session.test.ts</code>, then leave with <code class="inline-code">:quit</code>. Run the test command again to replay both tests. For a browser view with live reload, use <code class="inline-code">fluxerly dev</code></p>
             <p class="point" data-lines="11-12">Choose an unused filename for each export to avoid overwriting the starter test</p>
         </Fragment>
-        <CommandChip commands={execCommands("fluxerly simulate bot.ts")} />
+        <CommandChip class="bot-command" commands={execCommands("fluxerly simulate bot.ts")} />
         <CodePanel file="Simulator" label="A missing prefix, two pings, a simulated HTTP 429 and a new test file" code={cliSimulate} language="transcript" copyable={false} />
         <CommandChip commands={{ npm: "npm test", pnpm: "pnpm test", bun: "bun run test" }} />
     </Step>
@@ -92,14 +92,53 @@ const stops = {
     <Step id="agents" title={stops.agents} layout="prompt" light="cyan" {accent} guide={guide("cli", "build-an-installation-url-with-invite")} guideLabel="Invite Permissions">
         <Fragment slot="text">
             <p>After an SDK update, run <code class="inline-code">fluxerly agents --check</code> to see whether the instructions in the starter's <code class="inline-code">AGENTS.md</code> are current</p>
-            <p>Replace the example number with the public application ID. The <code class="inline-code">--from bot.ts</code> option estimates permissions from the source without running the bot. Review the permissions before approving the invite in Fluxer</p>
+            <p>Replace the example number with the public application ID. The <code class="inline-code" data-bot-file>--from bot.ts</code> option estimates permissions from the source without running the bot. Review the permissions before approving the invite in Fluxer</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly agents --check")} />
-        <CommandChip commands={execCommands("fluxerly invite 1234567890123456789 --from bot.ts")} />
+        <CommandChip class="bot-command" commands={execCommands("fluxerly invite 1234567890123456789 --from bot.ts")} />
     </Step>
 </FeaturePage>
 
+<script>
+    import { commandHtml } from "../lib/command-html"
+    import type { PackageManagerCommands } from "../lib/links"
+
+    // The rest of the page speaks of the bot that was chosen at the top
+    const demo = document.querySelector<HTMLElement>("#try-it")
+    const files = [...document.querySelectorAll<HTMLElement>("[data-bot-file]")].map((code) => ({ code, text: code.textContent }))
+    const chips = [...document.querySelectorAll<HTMLElement>(".bot-command[data-pm-chip]")].map((chip) => ({
+        chip,
+        commands: JSON.parse(chip.dataset.pmChip!) as PackageManagerCommands,
+    }))
+    const playground = document.querySelector<HTMLAnchorElement>("[data-bot-playground]")
+    const home = playground?.getAttribute("href")
+
+    const follow = () => {
+        const [first, second] = [...demo!.querySelectorAll<HTMLInputElement>("input:checked")].map((input) => Number(input.value))
+        const template = (["ts", "js", "effect"] as const)[first ?? 0]!
+        const example = [undefined, "tickets", "welcome"][second ?? 0]
+        const inFile = (text: string) => (template === "js" ? text.replace(/\.ts\b/, ".js") : text)
+        for (const { code, text } of files) code.textContent = inFile(text)
+        for (const { chip, commands } of chips) {
+            const next = Object.fromEntries(
+                Object.entries(commands).map(([manager, command]) => [
+                    manager,
+                    inFile(command).replace("--template ts", `--template ${template}${example ? ` --example ${example}` : ""}`),
+                ]),
+            )
+            chip.dataset.pmChip = JSON.stringify(next)
+            for (const code of chip.querySelectorAll<HTMLElement>("[data-chip-variant]")) code.innerHTML = commandHtml(next[code.dataset.chipVariant!]!)
+        }
+        window.dispatchEvent(new Event("fluxerly:chips"))
+        if (playground && home) playground.href = example ? `${home}#${example}${template === "ts" ? "" : `-${template}`}` : home
+    }
+    demo?.addEventListener("change", follow)
+    // A browser may bring back the last choice on a reload
+    window.addEventListener("pageshow", follow)
+</script>
+
 <style>
+
     .flag {
         white-space: nowrap;
     }

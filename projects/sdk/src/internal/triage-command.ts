@@ -1051,7 +1051,7 @@ function recordCatalogCode(
     counts: Map<string, DetectedCodeAccumulator>,
     code: string,
     preferKind: "log" | "error",
-): void {
+): boolean {
     const logEntry = logCodeLookup.get(code)
     const errEntry = errorCodeLookup.get(code)
     const chosenKind: "log" | "error" | undefined =
@@ -1066,12 +1066,12 @@ function recordCatalogCode(
               : errEntry
                 ? "error"
                 : undefined
-    if (chosenKind === undefined) return
+    if (chosenKind === undefined) return false
     const key = `${chosenKind}:${code}`
     const existing = counts.get(key)
     if (existing) {
         existing.count += 1
-        return
+        return true
     }
     if (chosenKind === "error" && errEntry) {
         counts.set(key, {
@@ -1092,6 +1092,7 @@ function recordCatalogCode(
             levels: logEntry.levels,
         })
     }
+    return true
 }
 
 function collectErrorObjectCodes(value: unknown, counts: Map<string, DetectedCodeAccumulator>, depth = 0): void {
@@ -1128,20 +1129,24 @@ function scanTextLineForCodes(line: string, counts: Map<string, DetectedCodeAccu
     const simulator = /^(?:\[expected\] )?\[(?:failure|expected|trace|debug|info|warn|error|fatal)\]\s+([\w.]+):/.exec(
         trimmed,
     )
-    if (simulator) recordCatalogCode(counts, simulator[1]!, "log")
+    let found = simulator ? recordCatalogCode(counts, simulator[1]!, "log") : false
     for (const match of line.matchAll(/\(([a-z][\w]*(?:\.[a-z][\w]*)+)\)/g)) {
-        recordCatalogCode(counts, match[1]!, "error")
+        if (recordCatalogCode(counts, match[1]!, "error")) found = true
     }
     bracketCodePattern.lastIndex = 0
     for (let match = bracketCodePattern.exec(line); match !== null; match = bracketCodePattern.exec(line)) {
         const before = line.slice(Math.max(0, match.index - 40), match.index)
         const preferKind = errorClassBeforeBracketPattern.test(before) ? "error" : "log"
-        recordCatalogCode(counts, match[1]!, preferKind)
+        if (recordCatalogCode(counts, match[1]!, preferKind)) found = true
     }
     propertyCodePattern.lastIndex = 0
     for (let match = propertyCodePattern.exec(line); match !== null; match = propertyCodePattern.exec(line)) {
-        recordCatalogCode(counts, match[1]!, "error")
+        if (recordCatalogCode(counts, match[1]!, "error")) found = true
     }
+    if (found) return
+    // A bot's own log line may name the code without brackets. A path or a method call is none
+    for (const match of line.matchAll(/(?<![\w./\\-])[a-z]\w*(?:\.[a-z]\w*)+(?![\w(/\\=-])/g))
+        recordCatalogCode(counts, match[0], "error")
 }
 
 function detectedCodeSeverityRank(item: DetectedSdkCode): number {

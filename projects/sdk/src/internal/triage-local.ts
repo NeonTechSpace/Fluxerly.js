@@ -41,9 +41,22 @@ function describeEvent(code: string, fields: Record<string, unknown>, level: unk
     return undefined
 }
 
+const readableRecord =
+    /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3}) (?:\S )?(INFO|WARN|ERROR) +supervisor +\[(supervisor\.\w+)\] (.*)$/
+
+/** A line of the SDK's readable log as the record it came from. Its time carries no zone, since the log names none */
+function readable(line: string) {
+    const [, date, time, level, code, rest] = readableRecord.exec(stripAnsi(line)) ?? []
+    if (rest === undefined) return undefined
+    const facts = [...rest.matchAll(/(?<= )(\w+)=("[^"]*"|\S+)/g)].map(([, key, value]) => [
+        key,
+        /^\d+$/.test(value!) && key !== "shards" && key !== "child" ? Number(value) : value!.replaceAll('"', ""),
+    ])
+    return { time: `${date}T${time}`, level: level!.toLowerCase(), code, fields: Object.fromEntries(facts) }
+}
+
 function event(line: string) {
-    if (!line.startsWith("{")) return undefined
-    const entry = json(line)
+    const entry = line.startsWith("{") ? json(line) : readable(line)
     if (!record(entry) || typeof entry.code !== "string" || !entry.code.startsWith("supervisor.")) return undefined
     const fields = record(entry.fields) ? entry.fields : {}
     const description = describeEvent(entry.code, fields, entry.level)
@@ -57,7 +70,9 @@ function event(line: string) {
         typeof entry.time === "string" &&
         /^\d{4}-\d\d-\d\dT/.test(entry.time) &&
         Number.isFinite(Date.parse(entry.time))
-            ? new Date(entry.time).toISOString()
+            ? /[zZ]$|[+-]\d\d:\d\d$/.test(entry.time)
+                ? new Date(entry.time).toISOString()
+                : entry.time
             : null
     return {
         code: entry.code,
@@ -88,18 +103,33 @@ export function localLogReport(
                 events++
                 if (item.code === "supervisor.crash") crashes++
             }
-            if (timeline.length < 80) timeline.push(item)
-            else if (item.code === "supervisor.crash") timeline[timeline.length - 1] = item
+            timeline.push(item)
         }
         if (!item?.summary) evidence.push(raw)
     }
     const detectedCodes = detect([evidence.join("\n")])
     const unknown = crashes ? "The log does not say why it exited" : "The log alone does not show the cause"
-    const lastExit = timeline.findLast((row) => row.code === "supervisor.exit")
+    // Other children may exit after the one the supervisor gave up on, so its own last exit is the one to look at
+    const lost = timeline.findLast((row) => row.code === "supervisor.crash")
+    const lastExit = timeline.findLast(
+        (row) => row.code === "supervisor.exit" && !row.summary && row.child === lost?.child,
+    )
     const next = crashes
-        ? `Look at what ${lastExit?.child ?? "the child"} wrote just before ${lastExit?.time ? clock(lastExit.time) : "it exited"}`
+        ? `Look at what ${lost?.child ?? "the child"} wrote just before ${lastExit?.time ? clock(lastExit.time) : "it exited"}`
         : (detectedCodes.find((c) => c.action)?.action ?? "Capture structured logs around the failure")
-    const data = { schemaVersion: 1, startByte, events, summaries, crashes, timeline, detectedCodes, unknown, next }
+    const data = {
+        schemaVersion: 1,
+        startByte,
+        events,
+        summaries,
+        crashes,
+        lost: lost ? (lost.child ?? "a child") : null,
+        // A long night is told from its end, which is where the bot went
+        timeline: timeline.slice(-80),
+        detectedCodes,
+        unknown,
+        next,
+    }
     return { data, text: timelineText(data), state: crashes ? ("fail" as const) : undefined }
 }
 
@@ -110,7 +140,7 @@ function timelineText({
     startByte,
     events,
     summaries,
-    crashes,
+    lost,
     timeline,
     detectedCodes,
     unknown,
@@ -119,31 +149,36 @@ function timelineText({
     startByte: number
     events: number
     summaries: number
-    crashes: number
+    lost: string | null
     timeline: readonly NonNullable<ReturnType<typeof event>>[]
     detectedCodes: readonly DetectedSdkCode[]
     unknown: string
     next: string
 }) {
     const lines = [
-        crashes
-            ? "The supervisor gave up on a child"
+        lost
+            ? `The supervisor gave up on ${lost}`
             : detectedCodes.length
               ? `${detectedCodes.length} Fluxerly code${detectedCodes.length === 1 ? "" : "s"} in this log`
               : "No Fluxerly codes in this log",
     ]
     let day = "",
         who = ""
-    for (const row of timeline) {
+    const shown = timeline.slice(-24)
+    const earlier = events + summaries - shown.length
+    if (earlier) lines.push("", `${earlier} earlier record${earlier === 1 ? "" : "s"} left out`)
+    for (const row of shown) {
         const date = row.time?.slice(0, 10) ?? "Time unknown"
         const child = `${row.child ?? "An unknown child"}${row.shards ? `, ${row.shards.includes(",") ? "shards" : "shard"} ${row.shards.replaceAll(",", ", ")}` : ""}`
-        if (date !== day || child !== who) lines.push("", `${child}   ${date}${row.time ? ", times in UTC" : ""}`)
+        if (date !== day || child !== who)
+            lines.push(
+                "",
+                `${child}   ${date}${row.time ? (row.time.endsWith("Z") ? ", times in UTC" : ", times as logged") : ""}`,
+            )
         day = date
         who = child
         lines.push(`${row.time ? clock(row.time) : "            "}   ${row.description}`)
     }
-    if (events + summaries > timeline.length)
-        lines.push(`${events + summaries - timeline.length} more records left out`)
     // The timeline already tells the supervisor's own codes
     const others = detectedCodes.filter((code) => !code.code.startsWith("supervisor."))
     if (others.length) lines.push("", ...others.slice(0, 8).map((code) => `${code.code}   ${code.summary}`))

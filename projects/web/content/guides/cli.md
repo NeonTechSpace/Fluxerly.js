@@ -19,7 +19,7 @@ search:
 
 The `@neontechspace/fluxerly` package includes the `fluxerly` CLI. Start with `init`, check the project with `audit` and try the bot with `simulate` in a terminal or `dev` in a browser. All four work without a bot token
 
-Run `fluxerly` to see the commands by the moment they are for, and `fluxerly <command> --help` for the options of one. Reports start with their verdict, then name what needs a person. They wrap to the terminal width and use its own red, yellow and green. Set `NO_COLOR=1` for plain text. A close misspelling suggests the nearest command
+Run `fluxerly` to see the commands by the moment they are for, and `fluxerly <command> --help` for the options of one. Reports start with their verdict, then name what needs a person. They wrap to the terminal width and use its own red, yellow and green. Set `NO_COLOR=1` for plain text. A misspelled command or option gets the name it probably meant
 
 Every subcommand accepts `--help` (`-h`) and `--flag=value` syntax, and `--version` prints the installed SDK version. The `init`, `doctor`, `codes` and `triage` subcommands can report a version mismatch even when Node.js is too old to run the bot
 
@@ -262,7 +262,7 @@ Available options:
 
 ## Investigate failures with triage
 
-To read a log locally, run `npx --no fluxerly triage --log night.log --log-only` or pipe it with `--log - --log-only`. The scan starts at the first whole record in the last 1 MiB and reports the byte offset. Supervisor events stay in input order with their own child, shards and UTC time when available. Repeat summaries count separately. Logs can span runs, so a nearby record alone cannot prove the cause of an exit
+To read a log locally, run `npx --no fluxerly triage --log night.log --log-only` or pipe it with `--log - --log-only`. The scan starts at the first whole record in the last 1 MiB and reports the byte offset. It understands the SDK's JSON records and its readable log, and finds a known code in a bot's own words too. Supervisor events stay in input order with their own child, shards and time, in UTC for JSON records and as logged otherwise. A long night is told from its end. Repeat summaries count separately. Logs can span runs, so a nearby record alone cannot prove the cause of an exit
 
 For a saved JSON report from `evaluatePreflight`, run `npx --no fluxerly triage --preflight access.json`. The result uses `formatPreflightFix` for the recorded findings. Current permissions may differ
 

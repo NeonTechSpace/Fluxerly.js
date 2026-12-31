@@ -1658,6 +1658,82 @@ test("local log reading retains a crash before 300 KB of noise and distinguishes
         expect((await invokeTriage([...args, ...flags], { project })).code).toBe("usage")
 })
 
+test("the timeline reads the readable log too and points at the child that was given up on, not at the last one to exit", async () => {
+    const project = makeTempDir()
+    const { prettyLine } = await import("../../src/internal/logging.js")
+    const row = (time: string, level: "info" | "warn" | "error", code: string, child: string, fields: object) => ({
+        time: `2026-12-30T${time}Z`,
+        level,
+        category: "supervisor" as const,
+        code,
+        message: `Child ${child} changed`,
+        fields: { child, shards: "0,1", ...fields },
+    })
+    const records = [
+        row("02:11:03.120", "warn", "supervisor.exit", "tickets", { exitCode: 7, signal: null }),
+        row("02:11:03.124", "warn", "supervisor.restart", "tickets", {
+            restarts: 1,
+            delayMs: 1500,
+            budgetReset: false,
+        }),
+        row("02:12:02.906", "warn", "supervisor.exit", "tickets", { exitCode: 7, signal: null }),
+        row("02:12:02.909", "error", "supervisor.crash", "tickets", { exitCode: 7, signal: null, restarts: 1 }),
+        row("02:12:04.000", "info", "supervisor.exit", "welcome", { exitCode: 0, signal: null }),
+    ]
+    const told = async (lines: readonly string[]) => {
+        writeFileSync(join(project, "night.log"), lines.join("\n"))
+        const { stdout } = await invokeTriage(["--log", "night.log", "--log-only"], { project })
+        return stdout
+    }
+    const structured = await told(records.map((entry) => JSON.stringify(entry)))
+    expect(structured).toContain("The supervisor gave up on tickets\n")
+    expect(structured).toContain("times in UTC")
+    expect(structured).toContain("02:11:03.124   Restart 1 in 1.5 s\n")
+    expect(structured).toContain("Look at what tickets wrote just before 02:12:02.906\n")
+    const clocks = (text: string) =>
+        text.replaceAll(/\d\d(?=:\d\d:\d\d\.\d{3})/g, "hh").replaceAll(/\d{4}-\d\d-\d\d/g, "day")
+    for (const color of [false, true]) {
+        const plain = await told(records.map((entry) => prettyLine(entry as never, color)))
+        expect(clocks(plain)).toBe(clocks(structured).replaceAll("times in UTC", "times as logged"))
+    }
+})
+
+test("a long night is told from its end, and its last exit is the one to look at", async () => {
+    const project = makeTempDir()
+    const row = (minute: number, code: string, fields: object) =>
+        JSON.stringify({
+            time: new Date(Date.UTC(2026, 11, 30, 18, minute)).toISOString(),
+            level: "warn",
+            category: "supervisor",
+            code: `supervisor.${code}`,
+            fields: { child: "tickets", shards: "0", ...fields },
+        })
+    const lines = Array.from({ length: 60 }, (_, index) => [
+        row(index, "exit", { exitCode: 7 }),
+        row(index, "restart", { restarts: index + 1, delayMs: 1000 }),
+    ]).flat()
+    writeFileSync(
+        join(project, "night.log"),
+        [...lines, row(82, "exit", { exitCode: 7 }), row(82, "crash", { restarts: 60 })].join("\n"),
+    )
+    const { stdout } = await invokeTriage(["--log", "night.log", "--log-only"], { project })
+    expect(stdout).toContain("98 earlier records left out")
+    expect(stdout).toContain("Out of restarts after 60")
+    expect(stdout).toContain("Look at what tickets wrote just before 19:22:00.000\n")
+    const report = JSON.parse((await invokeTriage(["--log", "night.log", "--log-only", "--json"], { project })).stdout)
+    expect(report).toMatchObject({ events: 122, crashes: 1, lost: "tickets" })
+    expect(report.timeline).toHaveLength(80)
+    expect(report.timeline.at(-1).code).toBe("supervisor.crash")
+})
+
+test("a code named in a bot's own words counts, a path or a method call does not", () => {
+    const codes = (text: string) => detectSdkCodes([text]).map((item) => item.code)
+    expect(codes("23:10 login failed: auth.rejected")).toEqual(["auth.rejected"])
+    expect(codes("The bot stopped with auth.rejected.")).toEqual(["auth.rejected"])
+    expect(codes("open /srv/auth.rejected and client.auth.rejected and auth.rejected()")).toEqual([])
+    expect(detectSdkCodes(["[auth.rejected] auth.rejected"])[0]!.count).toBe(1)
+})
+
 test("saved permission findings use the preflight formatter without live or project checks", async () => {
     const project = makeTempDir()
     const problem = {

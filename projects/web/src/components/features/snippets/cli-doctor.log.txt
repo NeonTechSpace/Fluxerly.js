@@ -1,6 +1,6 @@
-Ready   1 warning
+Ready for offline tests   1 warning
 
-WARN  FLUXER_BOT_TOKEN is empty in .env. Tests run without it, going online does not
+WARN  FLUXER_BOT_TOKEN is empty in .env. Tests run without it, going online needs it
       Set FLUXER_BOT_TOKEN in .env before running the bot against Fluxer
 
 Fine  Node.js 26.13.0, ES modules, Fluxerly 1017.0.0, tsconfig.json, agent rules, .gitignore

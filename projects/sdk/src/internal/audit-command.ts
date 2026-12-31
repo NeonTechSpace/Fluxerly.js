@@ -119,6 +119,8 @@ function formatReport(report: AuditReport, requested: boolean) {
             `  ${status === "fail" ? "FAIL" : "WARN"}  ${message}`,
             ...(fix && fix !== message ? [`        ${fix}`] : []),
         )
+    if (problems.length && problems.every((check) => check.status === "warn"))
+        lines.push("  An audit counts warnings too, so nothing slips through in CI")
     if ("error" in permissions) {
         lines.push("Permissions", `  FAIL  ${permissions.error}`, `        ${permissions.hint}`)
         if (requested) lines.push("Simulation    skipped, because there is no bot to run")

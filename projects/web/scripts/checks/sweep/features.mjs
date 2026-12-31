@@ -36,6 +36,14 @@ const visits = {
             if (code.querySelector("[data-changed]")?.textContent !== value || terminal.querySelector(".typing"))
                 problems.push(`The terminal did not mark only ${value} at the press`)
         }
+        const chips = [...document.querySelectorAll(".bot-command")]
+        const shown = chips.map((chip) => chip.querySelector("[data-chip-variant=npm]").textContent)
+        if (!shown[0]?.endsWith("init my-bot --template js --example tickets") || shown.slice(1).some((command) => !command.endsWith("bot.js")))
+            problems.push(`The commands below do not follow the chosen bot: ${shown.join(" | ")}`)
+        if (chips.some((chip, index) => chip.querySelector("[data-chip-copy]").dataset.chipCopy !== shown[index]))
+            problems.push("A command that followed the chosen bot is copied as the old one")
+        if (!document.querySelector("[data-bot-playground]").href.endsWith("/playground/#tickets-js"))
+            problems.push("The way to the Playground does not follow the chosen bot")
         return problems
     }),
     "/commands/": async (page) => {

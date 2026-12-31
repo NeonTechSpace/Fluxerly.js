@@ -18,7 +18,7 @@ Fluxerly.js (FluxerlyJS) is a Fluxer bot SDK for JavaScript, TypeScript and Effe
 
 Open the ticket bot in [TypeScript](https://fluxerly.neontechspace.com/playground/#tickets), [JavaScript](https://fluxerly.neontechspace.com/playground/#tickets-js) or [Effect](https://fluxerly.neontechspace.com/playground/#tickets-effect). Select **Run** and send `!ticket` as **Member**. Open **World** to see who can read the new channel. Switch to **Other Member** in **Chat** to check that the channel is inaccessible
 
-Use **Download Starter** for the project and example tests. Open **Share** to replay the session or choose **Download Tests** to keep the steps just tried. Check the expected replies and [ticket permissions](https://fluxerly.neontechspace.com/docs/examples/#support-tickets) before using the recording as a regression test
+Use **Download Starter** for the project and example tests. Open **Share** to replay the session or choose **Download Tests** (under **More** on small screens) to keep the steps just tried. Check the expected replies and [ticket permissions](https://fluxerly.neontechspace.com/docs/examples/#support-tickets) before using the recording as a regression test
 
 ## Test locally with Node.js
 

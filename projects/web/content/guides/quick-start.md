@@ -19,7 +19,7 @@ Open [Commands in the Playground](/playground/#commands), select **Run** and sen
 
 For a bot that reacts to events, choose **Welcome** and run it. Select **Events** and **Member Joined** to trigger a greeting without a second account
 
-From **Code**, choose **Download Starter (.zip)** to keep the project. To include a test of the recorded steps, choose **Share** and **Download Tests**. Review the files and expected results, then run `npm install` and `npm test` in the extracted folder with a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). Continue with [Test locally](/docs/quick-start/#test-locally) or [generate a fresh project](/docs/quick-start/#generate-the-project)
+From **Code**, choose **Download Starter (.zip)** to keep the project. To include a test of the recorded steps, choose **Share** and **Download Tests** (under **More** on small screens). Review the files and expected results, then run `npm install` and `npm test` in the extracted folder with a [supported Node.js LTS release](/docs/support-and-compatibility/#runtime-and-upgrade-requirements). Continue with [Test locally](/docs/quick-start/#test-locally) or [generate a fresh project](/docs/quick-start/#generate-the-project)
 
 ## Generate the project
 

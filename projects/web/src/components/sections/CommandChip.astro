@@ -1,7 +1,7 @@
 ---
 import { CheckIcon, CopyIcon } from "../../lib/icons-ssr"
-import { breakableHtml } from "../../../scripts/docs/code-breaks.mjs"
-import { packageManagers, type PackageManager, type PackageManagerCommands } from "../../lib/links"
+import { commandHtml } from "../../lib/command-html"
+import { packageManagers, type PackageManagerCommands } from "../../lib/links"
 
 interface Props {
     command?: string
@@ -12,35 +12,7 @@ interface Props {
 const { command, commands, class: className } = Astro.props
 const initial = commands?.npm ?? command ?? ""
 
-const htmlEntities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }
-const escapeHtml = (value: string) => value.replace(/[&<>"]/g, (character) => htmlEntities[character] ?? character)
-
-const flagToken = /^(--[\w-]+|-[a-zA-Z])(.*)$/
-
-// Keep CLI flags whole on one line while preserving seam breaks in package specs and values
-const formatTailHtml = (tail: string) =>
-    tail
-        .split(/(\s+)/)
-        .map((part) => {
-            if (!part || /^\s+$/.test(part)) return part
-            const match = flagToken.exec(part)
-            if (match && (match[1]!.startsWith("--") || match[2] === "")) {
-                return `<span class="cmd-flag">${escapeHtml(match[1]!)}</span>${match[2] ? breakableHtml(match[2]) : ""}`
-            }
-            return breakableHtml(part)
-        })
-        .join("")
-
-const formatCommand = (value: string) => {
-    const [tool, ...rest] = value.split(" ")
-    return { tool: tool ?? "", tailHtml: formatTailHtml(rest.join(" ")) }
-}
-
-const variants: { id: PackageManager; tool: string; tailHtml: string }[] | null = commands
-    ? packageManagers.map((manager) => ({ id: manager.id, ...formatCommand(commands[manager.id]) }))
-    : null
-
-const single = variants ? null : formatCommand(initial)
+const variants = commands && packageManagers.map(({ id }) => ({ id, html: commandHtml(commands[id]) }))
 ---
 
 <!-- On a phone the command may turn at a space or after a slash in the package name, never inside a word -->
@@ -53,15 +25,12 @@ const single = variants ? null : formatCommand(initial)
                         data-chip-variant={variant.id}
                         data-inactive={variant.id === "npm" ? undefined : "true"}
                         aria-hidden={variant.id === "npm" ? undefined : "true"}
-                    >
-                        <span class="cmd-tool">{variant.tool}</span> <Fragment set:html={variant.tailHtml} />
-                    </code>
+                        set:html={variant.html}
+                    />
                 ))}
             </span>
         ) : (
-            <code data-chip-code>
-                <span class="cmd-tool">{single!.tool}</span> <Fragment set:html={single!.tailHtml} />
-            </code>
+            <code data-chip-code set:html={commandHtml(initial)} />
         )
     }
     <button class="copy-button" type="button" aria-label={`Copy ${initial}`} data-chip-copy={initial}>
@@ -122,6 +91,8 @@ const single = variants ? null : formatCommand(initial)
         if (isManager(next)) syncChips(next)
     })
     window.addEventListener("pagereveal", () => syncChips(readManager()))
+    // The commands of the CLI page follow the bot that was chosen there
+    window.addEventListener("fluxerly:chips", () => syncChips(readManager()))
     window.addEventListener("storage", (event) => {
         if (event.key === pmKey) syncChips(isManager(event.newValue) ? event.newValue : "npm")
     })

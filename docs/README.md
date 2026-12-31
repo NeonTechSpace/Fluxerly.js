@@ -43,7 +43,7 @@
 
 1. In the Playground, open the list of bots and select **Tickets** under **Complete Bots**. Choose **Run** and send `!ticket` as **Member**
 2. Open **World** to check [who can see the ticket](https://fluxerly.neontechspace.com/docs/examples/#support-tickets). The requester and staff should see it. **Other Member** should have no access
-3. Return to **Chat**, select the ticket channel and send `!close`. Open **Share** to replay the session or choose **Download Tests** to keep a regression test
+3. Return to **Chat**, select the ticket channel and send `!close`. Open **Share** to replay the session or choose **Download Tests** (under **More** on small screens) to keep a regression test
 
 For a different event, [welcome a new member](https://fluxerly.neontechspace.com/playground/#welcome) or [assign a role with a reaction](https://fluxerly.neontechspace.com/playground/#reaction-roles). **Download Starter** saves the project with its example tests
 
@@ -85,7 +85,13 @@ await runBot({
   <img src="/docs/assets/demo.webp" width="720" alt="Terminal creating my-bot with fluxerly init, then talking to it with npm run simulate. The message ping gets no answer and the hint to try !ping, which gets the reply Pong! as a painted radio starts to send">
 </p>
 
-Try [`!ping` in the Playground](https://fluxerly.neontechspace.com/playground/#commands) or see a production bot built with Fluxerly in [NeonFlux](https://github.com/NeonTechSpace/NeonFlux)
+```sh
+npx @neontechspace/fluxerly init my-bot
+cd my-bot
+npm run simulate
+```
+
+Or try [`!ping` in the Playground](https://fluxerly.neontechspace.com/playground/#commands) or see a production bot built with Fluxerly in [NeonFlux](https://github.com/NeonTechSpace/NeonFlux)
 
 ## What Fluxerly includes
 
@@ -188,10 +194,10 @@ Every option is listed by `fluxerly <command> --help` and in the [CLI guide](htt
 
 ### Diagnose project setup offline with `fluxerly doctor`
 
-Use `--offline --strict` to check a project without credentials. Before going live, `--launch` checks for the token and values for blank settings in `.env.example`
+Before going live, `--launch` checks for the token and values for blank settings in `.env.example`. Use `--offline --strict` to check a project without credentials
 
 ```sh
-npx --no fluxerly doctor
+npx --no fluxerly doctor --launch
 ```
 
 - **Says what to do first:** One line tells whether the project is ready. Below it stands only what needs a person, each with its fix

@@ -1462,7 +1462,7 @@ function collectNewFailures(context: SessionContext, state: SessionState): void 
         state.failureStatuses.push(typeof status === "number" ? status : null)
         const { expected, source, line: step, message } = context.report.failure(record)
         const line = expected
-            ? `[expected] ${record.code}: Simulated HTTP ${String(status)} rejected the request on purpose`
+            ? `[expected] ${record.code}: Simulated HTTP ${typeof status === "number" ? status : "error"} rejected the request on purpose`
             : `[failure] ${record.code}: ${message}`
         context.output.write(`${line}\n`)
         if (!expected && source) context.output.write(`  Handler: ${source}\n`)
@@ -2411,8 +2411,8 @@ class ReplayTranscript extends Writable {
     readonly lines: string[] = []
     #inStep = false
 
-    override _write(chunk: unknown, _encoding: BufferEncoding, done: () => void) {
-        for (const line of String(chunk).replace(/\n$/, "").split("\n"))
+    override _write(chunk: Buffer, _encoding: BufferEncoding, done: () => void) {
+        for (const line of chunk.toString("utf8").replace(/\n$/, "").split("\n"))
             this.lines.push(`${this.#inStep ? "      " : ""}${line}`)
         done()
     }

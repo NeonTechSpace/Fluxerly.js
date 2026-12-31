@@ -54,12 +54,13 @@ const commands: readonly CommandMetadata[] = [
             { flag: "[dir]", description: "Optional destination folder (mutually exclusive with --dir)" },
             {
                 flag: "--template js|ts|effect",
-                description: "Writes the JavaScript, TypeScript or Effect template without asking. Without this",
-                continuation: "option, init asks in a terminal and writes the JavaScript template otherwise",
+                description: "Writes the JavaScript, TypeScript or Effect template. Without it, init asks in a",
+                continuation: "terminal and writes the JavaScript template otherwise",
             },
             {
                 flag: "--example <name>",
-                description: "Scaffolds starter, small-bot, moderation, reaction-roles, tickets or welcome",
+                description: "Scaffolds starter, small-bot, moderation, reaction-roles, tickets or welcome.",
+                continuation: "Without it, init asks in a terminal and writes the starter otherwise",
             },
             { flag: "--dir <folder>", description: "Writes the project into <folder>, creating it if needed" },
             { flag: "--pm npm|pnpm|bun", description: "Selects the package manager instead of detecting the launcher" },
@@ -340,7 +341,13 @@ async function formatUsage(
         lines.push("", section(title))
         for (const name of names) lines.push(`  ${cmd(name.padEnd(8))}   ${commandMetadataByName.get(name)!.task}`)
     }
-    lines.push("", `${cmd("fluxerly <command> --help")} shows what a command can do`)
+    lines.push(
+        "",
+        `New here         ${cmd("npx @neontechspace/fluxerly init my-bot")}`,
+        `Bot went quiet   ${cmd("npx --no fluxerly triage --log bot.log --log-only")}`,
+        "",
+        `${cmd("fluxerly <command> --help")} shows what a command can do`,
+    )
 
     lines.push("", section("Global options:"))
     appendOptionRows(
@@ -490,8 +497,8 @@ export async function runCli(argv: readonly string[], environment: CliEnvironmen
     // Existing command reports go directly to stdout. Only early diagnostics need an envelope.
     let diagnostic = ""
     const errorOutput = new Writable({
-        write(chunk, _encoding, done) {
-            diagnostic += String(chunk)
+        write(chunk: Buffer, _encoding, done) {
+            diagnostic += chunk.toString("utf8")
             done()
         },
     })
@@ -513,6 +520,22 @@ function suggestedTarget(command: string, rest: readonly string[], platform: Nod
     if (index < 0 || rest[index] === "--") return ""
     const { value } = readOptionValue(rest, index, splitOption(rest[index]!).inlineValue)
     return value && !value.startsWith("-") ? directoryFlag(value, platform) : ""
+}
+
+/** The option that a rejected one probably meant */
+function misspelledOption(
+    name: CliCommandName,
+    rest: readonly string[],
+    suggest: (name: unknown, candidates: unknown) => string | undefined,
+) {
+    const known = commandMetadataByName.get(name)!.rows.flatMap(({ flag }) => flag.match(/--[\w-]+/g) ?? [])
+    for (const arg of rest) {
+        if (arg === "--") return undefined
+        const { flag } = splitOption(arg)
+        const meant = flag.startsWith("--") && !known.includes(flag) && suggest(flag, known)
+        if (meant) return meant
+    }
+    return undefined
 }
 
 async function dispatchCli(argv: readonly string[], environment: CliEnvironment, json = false): Promise<0 | 1> {
@@ -539,7 +562,11 @@ async function dispatchCli(argv: readonly string[], environment: CliEnvironment,
             return 0
         }
         if (outcome === "usage") {
-            if (json) return 1
+            const { suggestName } = await import("./internal/suggest.js")
+            const suggestion = misspelledOption(name, rest, suggestName)
+            if (suggestion) ctx.errorOutput.write(`Did you mean ${suggestion}?\n`)
+            // The one word that was wrong says more than the whole help
+            if (json || suggestion) return 1
             ctx.errorOutput.write(`\n${await formatCommandUsage(name, ctx.errorOutput, usageOptions)}\n`)
             return 1
         }
