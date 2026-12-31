@@ -169,7 +169,7 @@ void test("npx starts a TypeScript project and installs its dependencies", async
     const installed = JSON.parse(readFileSync(join(bot, "node_modules", source.name, "package.json"), "utf8"))
     assert.equal(installed.version, source.version)
     assert.ok(existsSync(join(bot, "node_modules/typescript/package.json")))
-    const folder = output.match(/Open the project folder: (.+)/)?.[1]?.trim()
+    const folder = /^ {2}(cd .+)$/m.exec(output)?.[1]?.trim()
     assert.ok(folder, output)
     // The printed command has to work in this system's shell
     await run(`${folder} && node -e "require('node:fs').accessSync('bot.ts')"`, { cwd: workspace })
