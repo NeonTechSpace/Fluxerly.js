@@ -470,6 +470,7 @@ export class ConfigurationError extends FluxerlyError {
             | "sink"
             | "dedupe"
             | "unsafe"
+            | "crashFile"
             | "gateway"
             | "onMalformedDispatch"
             | "e2eeCapable"

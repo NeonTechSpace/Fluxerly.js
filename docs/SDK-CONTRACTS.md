@@ -123,6 +123,8 @@ Unsafe payload settings control SDK gateway and REST payload capture. Applicatio
 Log lifecycle events where connections are managed rather than reconstructing them from coalesced state. Logging adds no persistence ownership and never alters operation outcomes.
 The [observer](/projects/sdk/src/internal/observer.ts) set by the `observe` client option belongs to the client logger. It receives frozen measurements of REST attempts, rate-limit waits, reconnects, resumes and handler invocations, carrying only route templates, names, codes, counts and durations. An observer fault is counted like a log sink fault and never changes SDK work.
 HTTP 401 and 403 rejections, which persist until someone changes the token or permissions, log one deduplicated Warn per route and code even when the application handles the Result.
+[Crash memory](/projects/sdk/src/internal/crash-memory.ts) keeps the last records of a running bot and writes one bounded local file when it fails. It runs by default only for `runBot` and supervised children, holds only masked records, never payloads, and changes neither the outcome nor how Node.js ends the process.
+The [event loop watch](/projects/sdk/src/internal/event-loop.ts) names each time the process could do nothing for two seconds or more and the connection lost after it, without guessing which code was running or whether the computer paused it. Test clients use neither.
 Every record code and error code has an entry in the [code catalogue](/projects/sdk/src/internal/code-catalogue.ts), which the website's error and log codes page is generated from
 
 ## Naming

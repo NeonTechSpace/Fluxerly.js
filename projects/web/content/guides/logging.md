@@ -99,7 +99,7 @@ export function createQuietClient(token: string) {
 | --- | --- |
 | `fatal` | Only Fatal records. Failed handlers, failed hooks and cleanup failures are Error records, so this level hides them |
 | `error` | Application errors, failed hooks, connections that cannot continue and cleanup failures |
-| `warn` | Lost connections, session resets, rate-limit waits of one second or more, rejected requests and responses, skipped malformed gateway events and dropped events |
+| `warn` | Lost connections, freezes of two seconds or more, session resets, rate-limit waits of one second or more, rejected requests and responses, skipped malformed gateway events and dropped events |
 | `info` | Startup, shard readiness and shutdown with its duration |
 | `debug` | Every REST request with its route template, status and duration, retries, gateway dispatch summaries, rejected and unmatched commands |
 | `trace` | Heartbeats and every gateway opcode |
@@ -249,6 +249,43 @@ export function healthSnapshot(client: Client) {
     }
 }
 ```
+
+## Read what happened before a crash
+
+A bot started with `runBot` keeps its last 200 log records in memory. When it fails, or when an error reaches the process that nothing caught, it writes the error and those records to a file in `.fluxerly/crashes` in the project folder. The `lifecycle.crashSaved` record names the file. One command reads the newest one:
+
+```command
+{"kind":"exec","command":"fluxerly triage --log-only"}
+```
+
+The file holds what the log shows, plus Info and higher records that the level hides, with the same masking and never with unsafe payload records. Values of environment variables named like a secret are masked too. The bot's own error messages stay readable, so check the file before sharing it. The newest five files stay, and a `.gitignore` inside `.fluxerly` keeps them out of version control. A process that goes on after uncaught errors writes at most one a minute
+
+Some ends leave no file: A killed process, memory running out, a computer that loses power, a missing token, and a working folder without a `package.json`. A container that is replaced after the crash takes its files with it, so keep reading its log there
+
+| Bot | Crash file |
+| --- | --- |
+| `runBot` and supervised children | Written, unless `logging.crashFile` is `false`. `runBot` with `reportFailure: false` writes one only for uncaught errors, and only when it is `true` |
+| `createClient` | Written for uncaught errors while the client runs, only when `logging.crashFile` is `true` |
+| Tests, simulations and the Playground | Never written |
+
+```ts
+import { runBot } from "@neontechspace/fluxerly"
+
+export function runWithoutCrashFiles(token: string | undefined) {
+    return runBot({ token, logging: { crashFile: false } })
+}
+```
+
+## Notice when the bot freezes
+
+JavaScript runs one thing at a time, so a long loop or a file, compression or database call that waits stops everything else in the process: Events, replies and the heartbeats that keep the connection open. After two seconds or more of that, the client logs `lifecycle.eventLoopBlocked` with the time in `durationMs` and the CPU time the process used meanwhile in `fields.cpuMs`. Further freezes within a minute stay quiet unless one lasts twice as long
+
+| CPU time | What happened | What helps |
+| --- | --- | --- |
+| Close to `durationMs` | The process was computing, as in a long loop or with a large JSON text | Split the work, or move it to a worker thread |
+| Close to zero | The process waited, as for a file, another program or a database, or it was paused | The asynchronous form of the call. Without such a call, a look at the computer or container |
+
+When a connection drops within a minute after a freeze, its `lifecycle.connectionLost` record carries the length in `fields.blockedMs`. Look at the freeze first then, because the network may be fine
 
 ## Debug payloads safely
 

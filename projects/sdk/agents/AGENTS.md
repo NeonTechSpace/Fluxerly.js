@@ -182,7 +182,7 @@ NO_COLOR=1 node --env-file=.env bot.ts
 
 - Output modes: Set `FLUXERLY_LOG_FORMAT=json` for one JSON `LogRecord` per line on both streams. Set `FLUXERLY_LOG_COLOR=0` or non-empty `NO_COLOR=1` to strip ANSI from pretty output (empty `NO_COLOR=""` keeps color enabled, and `FORCE_COLOR=0` or `TERM=dumb` disables automatic color)
 - Debug categories: Set `FLUXERLY_DEBUG=1` (or `true` or `*`) for all categories, or a comma-separated subset of the 10 categories: `lifecycle`, `gateway`, `rest`, `ratelimit`, `cache`, `events`, `commands`, `collectors`, `supervisor`, `sdk`
-- Runtime control: Configure `logging: { level, categories, debug, format, sink, dedupe }` at client creation, or adjust levels live with `client.logging.configure(...)`. Read `client.diagnostics().counters` for failure, drop, retry and reconnect totals. Leave `unsafe: { payloads: true }` off unless explicitly authorized for local debugging
+- Runtime control: Configure `logging: { level, categories, debug, format, sink, dedupe, crashFile }` at client creation, or adjust levels live with `client.logging.configure(...)`. Read `client.diagnostics().counters` for failure, drop, retry and reconnect totals. Leave `unsafe: { payloads: true }` off unless explicitly authorized for local debugging
 - Key `LogRecord` fields: Match on `code`, `category`, `requestId` (correlates one REST request across attempts, retries, rate limits and payloads), `shardId`, `route`, `event`, `command`, `status`, `closeCode`, `delayMs` and `hint`
 - Key `ErrorInfo` fields (`record.error` and `record.otherErrors`): Read `error.code`, `error.hint`, `error.retryable`, `error.retryAfterMs`, `error.validationErrors` (`path`, `providerCode`, `explanation`) and `error.details`
 - Masking boundary: Records mask the bot token, Fluxer credential forms, common credential headers and keys (`secretAccessKey`, `privateKey`, `e2eeKey`, `codeVerifier`), signed URL parameters (`hm`, `X-Amz-Signature`) and URL user information, but not unlabelled custom secrets
@@ -210,6 +210,7 @@ pnpm exec fluxerly doctor --offline --json --strict
 pnpm exec fluxerly audit --json
 pnpm exec fluxerly triage --print
 pnpm exec fluxerly triage --json
+pnpm exec fluxerly triage --log-only
 cat bot.log | pnpm exec fluxerly triage --log - --print
 pnpm exec fluxerly triage --run "node bot.ts" --timeout 60s
 ```
@@ -303,5 +304,5 @@ Installed `fluxerly` CLI commands:
 - **Simulate** (`fluxerly simulate [entry]`): Use `:why` to inspect the last routing decision and `:expect reply "Pong!"` after a message to check one delivered reply. Run a bot in an offline terminal simulator with `:clock`, `:reload` and `:export [file]` to emit runnable `node:test` suites (`--dir <folder>`, `--mode auto|default|effect`, `--persona owner|moderator|member|dm`, `--script <file>`, `--timeout <duration>`, `--strict`, `--json`, `--export <file>`, `--debug`)
 - **Dev** (`fluxerly dev [entry]`): Start a local hot-reload visual playground and REST cost profiler on `127.0.0.1` (`--dir <folder>`, `--port <number>`, `--mode auto|default|effect`, `--persona owner|moderator|member|dm`, `--debug`, `--no-open`)
 - **Codes** (`fluxerly codes [query]`): Look up SDK error codes, operation reasons and log codes offline (`--kind errors|logs|reasons|all`, `--json`)
-- **Triage** (`fluxerly triage [problem]`): Read a log locally with `--log night.log --log-only` or a saved permission report with `--preflight access.json`. Agent handoff requires an explicit selection. For project evidence, emit a redacted triage brief (`--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`)
+- **Triage** (`fluxerly triage [problem]`): After a crash, `--log-only` reads the newest file in `.fluxerly/crashes`, which `runBot` and supervised children write with the masked error and the last 200 log records. Read a log locally with `--log night.log --log-only` or a saved permission report with `--preflight access.json`. Agent handoff requires an explicit selection. For project evidence, emit a redacted triage brief (`--agent antigravity|claude|codex|opencode|t3code|other`, `--model <id>`, `--dir <folder>`, `--log <file|->`, `--run <command>`, `--debug <categories>`, `--timeout <duration>`, `--out <file>`, `--print`, `--json`)
 - **Invite** (`fluxerly invite <applicationId>`): Build a Fluxer bot installation URL offline from permission names, a decimal bitfield or least-privilege inspection of a bot and local imports (`--permissions <value>`, `--from <file>`, `--instance <url>`). Omit the application ID for `--from bot.ts --check --json`

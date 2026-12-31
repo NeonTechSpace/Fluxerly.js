@@ -19,6 +19,7 @@ import type { MessageCore } from "#sdk/messages"
 import { readCaller, readInput, suspendMarked } from "./defects.js"
 import { operationSignalError } from "./operation-signal.js"
 import { clientServices } from "./client-registry.js"
+import { rememberForCrash, saveCrash } from "./crash-memory.js"
 import { ClientLogger, loggingConfiguration } from "./logging.js"
 import { missingTokenMessage, normalizeToken, validateConfiguration } from "./configuration.js"
 import { unsupportedKeyHint } from "./suggest.js"
@@ -460,6 +461,7 @@ export function runBotCore<
     return suspendMarked(() => {
         if (readCaller(() => options.signal?.aborted)) return Effect.void
         let logger: ClientLogger | undefined
+        let forget: (() => void) | undefined
         let createdClient: C | undefined
         const runPhase = Effect.scoped(
             Effect.gen(function* () {
@@ -467,6 +469,8 @@ export function runBotCore<
                 const client = yield* create
                 createdClient = client
                 logger = client.logger ?? clientServices(client)?.logging
+                if (logger !== undefined && logger.crashFile !== false && options.reportFailure !== false)
+                    forget = rememberForCrash(logger)
                 stop.attach(logger)
                 yield* Effect.addFinalizer(() => client.shutdown())
                 const installation = yield* Effect.forkScoped(install(client))
@@ -519,7 +523,18 @@ export function runBotCore<
                       }),
                   )
         return lifecycle.pipe(
-            Effect.onExit((exit) => reportBotFailure(exit, logger ?? fallbackLogger?.(), options)),
+            Effect.onExit((exit) =>
+                reportBotFailure(exit, logger ?? fallbackLogger?.(), options).pipe(
+                    Effect.andThen(
+                        Effect.sync(() => {
+                            if (forget === undefined) return
+                            if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+                                saveCrash(Cause.squash(exit.cause), "runBot", logger)
+                            forget()
+                        }),
+                    ),
+                ),
+            ),
         ) as Effect.Effect<
             void,
             | ConfigurationError

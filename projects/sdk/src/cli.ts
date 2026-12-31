@@ -230,7 +230,7 @@ const commands: readonly CommandMetadata[] = [
                 flag: "--agent antigravity|claude|codex|opencode|t3code|other",
                 description: "Chooses which coding agent CLI to start, or other for a harness-agnostic prompt",
             },
-            { flag: "--log-only", description: "Read --log locally without project checks or an agent" },
+            { flag: "--log-only", description: "Read --log, or the newest crash without it, on this computer only" },
             { flag: "--preflight <file>", description: "Explain saved permission findings without contacting Fluxer" },
             { flag: "--model <id>", description: "Passes a model identifier through to the chosen agent CLI" },
             { flag: "--dir <folder>", description: "Targets a bot project folder other than the current directory" },
@@ -344,6 +344,7 @@ async function formatUsage(
     lines.push(
         "",
         `New here         ${cmd("npx @neontechspace/fluxerly init my-bot")}`,
+        `Bot crashed      ${cmd("npx --no fluxerly triage --log-only")}`,
         `Bot went quiet   ${cmd("npx --no fluxerly triage --log bot.log --log-only")}`,
         "",
         `${cmd("fluxerly <command> --help")} shows what a command can do`,

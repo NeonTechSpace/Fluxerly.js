@@ -37,6 +37,12 @@ export const constants: Readonly<Record<string, number>> = Object.freeze({
     ZSTD_c_windowLog: 101,
     ZSTD_d_windowLogMax: 100,
 })
+export const existsSync = () => false
+export const lstatSync = unavailable("fs.lstatSync")
+export const mkdirSync = unavailable("fs.mkdirSync")
+export const readdirSync = unavailable("fs.readdirSync")
+export const rmSync = unavailable("fs.rmSync")
+export const writeFileSync = unavailable("fs.writeFileSync")
 export const mkdir = unavailable("fs/promises.mkdir")
 export const open = unavailable("fs/promises.open")
 export const readFile = unavailable("fs/promises.readFile")

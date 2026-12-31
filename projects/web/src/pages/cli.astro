@@ -81,7 +81,7 @@ const stops = {
 
     <Step id="triage" title={stops.triage} layout="prompt" light="gold" {accent} guide={guide("cli", "investigate-failures-with-triage")} guideLabel="Troubleshoot with Triage">
         <Fragment slot="text">
-            <p data-lines="1-10">Hand the bot's log to <code class="inline-code">fluxerly triage</code>. With <code class="inline-code flag">--log-only</code>, it reads the file on this computer and lists each exit and restart in order, with where to look next</p>
+            <p data-lines="1-10">Hand the bot's log to <code class="inline-code">fluxerly triage</code>. With <code class="inline-code flag">--log-only</code>, it reads the file on this computer and lists each exit and restart in order, with where to look next. After a crash it finds the last log by itself</p>
             <p>Look up any other code with <code class="inline-code">fluxerly codes</code>. For a coding agent, <code class="inline-code">fluxerly triage --print</code> adds project settings and doctor checks. Review that report before sharing it</p>
         </Fragment>
         <CommandChip commands={execCommands("fluxerly triage --log night.log --log-only")} />

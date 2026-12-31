@@ -21,6 +21,8 @@ import type { MessageCore, MessageField } from "#sdk/messages"
 import type { SessionSnapshot } from "#sdk/sharding"
 import { exportClientSnapshot } from "../cache-snapshot.js"
 import type { MessageCollector } from "../collector.js"
+import { rememberForCrash } from "../crash-memory.js"
+import { watchEventLoop } from "../event-loop.js"
 import type { EventBus } from "../events.js"
 import { ownsReadinessFiber } from "../events/managed.js"
 import type { FailureReporter } from "../failures.js"
@@ -326,6 +328,31 @@ function startPeriodicSnapshotPersist<M extends MessageCore>(
     }
 }
 
+/** Watch the process of a running client for freezes and, when crashFile is set, for crashes, until the returned
+ * function runs. A test client shares its process with the test runner, whose pauses and errors are not the bot's
+ */
+function watchProcess(logging: ClientLogger, context: Context.Context<never>): () => void {
+    if (logging.errorTap !== undefined) return () => {}
+    const forget = logging.crashFile === true ? rememberForCrash(logging) : undefined
+    const unwatch = watchEventLoop(({ durationMs, cpuMs }) =>
+        logging.log(
+            {
+                level: "warn",
+                category: "lifecycle",
+                code: "lifecycle.eventLoopBlocked",
+                message: `This process could do nothing else for ${formatDuration(durationMs)}, so events, replies and heartbeats had to wait`,
+                durationMs,
+                fields: { cpuMs },
+            },
+            context,
+        ),
+    )
+    return () => {
+        unwatch()
+        forget?.()
+    }
+}
+
 function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effect.Effect<void, ConnectError> {
     const { state, sharding, identity, scope, logical, logging } = host
     return Effect.uninterruptibleMask((restore) =>
@@ -359,6 +386,7 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
                 },
                 creator.context,
             )
+            const stopWatching = watchProcess(logging, creator.context)
             const startup = Deferred.makeUnsafe<void, ConnectError>()
             let becameReady = false
             const run: WorkerRun = {
@@ -473,6 +501,7 @@ function startClientWorker<M extends MessageCore>(host: LifecycleHost<M>): Effec
             // A shutdown or pre-start cancellation can end the worker before its exit handler runs.
             // Reset unready startup state and finish startup so the client never stays stuck in Connecting
             fiber.addObserver((fiberExit) => {
+                stopWatching()
                 if (!becameReady) cleanupUnready()
                 Deferred.doneUnsafe(
                     startup,

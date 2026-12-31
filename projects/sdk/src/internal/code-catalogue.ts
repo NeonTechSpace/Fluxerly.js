@@ -387,8 +387,15 @@ export const logCodes = {
     },
     "lifecycle.connectionLost": {
         levels: ["warn"],
-        meaning: "An established shard connection was lost and the SDK is reconnecting",
-        action: "No action is needed unless it repeats",
+        meaning:
+            "An established shard connection was lost and the SDK is reconnecting. fields.blockedMs means the process was also frozen for that long within the last minute",
+        action: "No action is needed unless it repeats. With fields.blockedMs, look for lifecycle.eventLoopBlocked first",
+    },
+    "lifecycle.eventLoopBlocked": {
+        levels: ["warn"],
+        meaning:
+            "The process could do nothing else for at least two seconds, so no event, reply or heartbeat ran meanwhile. A long enough freeze loses the connection. The time is in durationMs, and further freezes within a minute are not logged unless one lasts twice as long",
+        action: "With fields.cpuMs near durationMs, find a long loop or large JSON text and split it or move it to a worker thread. With little CPU time, find a file, process or database call that waits and use its asynchronous form, or check whether the computer or container was paused",
     },
     "lifecycle.connectionEnded": {
         levels: ["error"],
@@ -460,6 +467,18 @@ export const logCodes = {
         meaning:
             "The runBot runner stopped because of a failure that no earlier record reported, and set the process exit code to 1. Setting reportFailure to false turns both off",
         action: "Read the error's hint",
+    },
+    "lifecycle.crashed": {
+        levels: ["fatal"],
+        meaning:
+            "The last record of a crash file, with the error that ended the bot or that nothing in the process caught. It is only in the file, because Node.js or lifecycle.botFailed already reports the error",
+        action: "Start at the first stack line inside the bot's own files",
+    },
+    "lifecycle.crashSaved": {
+        levels: ["warn"],
+        meaning:
+            "The error that ended the bot and the log records before it were written to a file in .fluxerly/crashes. The path is in fields.file. Setting logging.crashFile to false turns it off",
+        action: "Run npx --no fluxerly triage --log-only to read the newest crash file, or npx --no fluxerly triage to hand it to a coding agent",
     },
     "lifecycle.shutdown": { levels: ["info"], meaning: "The client began shutting down" },
     "lifecycle.draining": {

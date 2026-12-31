@@ -215,6 +215,19 @@ export interface LoggingOptions {
         /** Print payloads only for these categories, such as gateway or rest. Omit for every category */
         readonly categories?: readonly LogCategory[]
     }
+    /** Keep the last 200 log records in memory and write them to .fluxerly/crashes in the project folder, with the error,
+     * when the bot fails or an error reaches the process that nothing caught. Then npx --no fluxerly triage finds the file by itself.
+     * On by default for runBot and supervised children, and turned off by false. A runBot with reportFailure false and a
+     * client from createClient write one only when this is true, and a client then only for uncaught errors while it runs.
+     * Clients in tests and simulations, supervisors, webhook and OAuth clients ignore it.
+     * The file holds what the log shows, plus the Info and higher records that the levels hide, with the same masking and
+     * without unsafe payload records. Values of environment variables named like a secret are masked too.
+     * The newest five files are kept, and a .gitignore inside .fluxerly keeps them out of version control. A process that
+     * goes on after uncaught errors writes at most one a minute. Nothing is written without a package.json in the folder
+     * where the process runs, or when the process is killed or runs out of memory. The file is written at once, before the
+     * process ends, so a slow disk delays that end. How Node.js ends the process does not change otherwise
+     */
+    readonly crashFile?: boolean
 }
 
 /**

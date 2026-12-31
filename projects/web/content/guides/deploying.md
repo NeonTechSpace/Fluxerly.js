@@ -18,7 +18,7 @@ Every setup below expects the same project:
 - The `"type": "module"` field in `package.json`, because the SDK is ESM-only
 - A bot started with `runBot`
 - The token read from `process.env.FLUXER_BOT_TOKEN`, never written in a source file, committed to version control or copied into an image
-- No extra exit handling: When a failure stops the bot, `runBot` sets `process.exitCode` to 1, so the process manager can tell a crash from a normal stop
+- No extra exit handling: When a failure stops the bot, `runBot` sets `process.exitCode` to 1, so the process manager can tell a crash from a normal stop. The error and the log before it stay in a [crash file](/docs/logging/#read-what-happened-before-a-crash) when the bot can write to its folder
 
 For local runs, keep the token in a `.env` file that version control ignores, and let Node.js load it
 

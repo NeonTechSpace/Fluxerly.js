@@ -27,6 +27,7 @@ import { clientServices } from "#sdk/internal/client-registry"
 import { omitOwnedWorker } from "#sdk/internal/client/ownership"
 import { record, safeInteger } from "#sdk/internal/decode/primitives"
 import { callerFields, readCaller, readInput, suspendMarked } from "#sdk/internal/defects"
+import { rememberForCrash, saveCrash } from "#sdk/internal/crash-memory"
 import { holdsReason } from "#sdk/internal/effect-failures"
 import { omitRejectionScope } from "#sdk/internal/rejection-scope"
 import { admitReshard } from "#sdk/internal/sharding"
@@ -1100,6 +1101,16 @@ export interface SupervisedChildLifecycleAdapter<
     ) => Effect.Effect<unknown, E, Scope.Scope | R>
 }
 
+/** Whether a child ended because of an error of its own, rather than a lost parent or a move to a larger shard plan */
+function crashedChild(cause: Cause.Cause<unknown>): boolean {
+    if (Cause.hasInterruptsOnly(cause)) return false
+    const failure = cause.reasons.find((reason) => reason._tag === "Fail")
+    return (
+        failure?._tag !== "Fail" ||
+        (!(failure.error instanceof SupervisorChildError) && childFailureReason(failure.error) !== "sharding")
+    )
+}
+
 /**
  * Shared supervised child lifecycle executed by both default and native `supervisor.child.run`:
  * Read options, open bridge, await assignment or stop, create client, configure, signal ready, run client until stop
@@ -1143,6 +1154,20 @@ export function runSupervisedChild<
                 const client = created.value
                 const services = clientServices(client.rawClient)
                 if (services) bridge.setSecretReader?.(() => services.logging.secrets)
+                if (services && services.logging.crashFile !== false) {
+                    const forget = rememberForCrash(services.logging)
+                    yield* Effect.addFinalizer((exit) =>
+                        Effect.sync(() => {
+                            if (Exit.isFailure(exit) && crashedChild(exit.cause))
+                                saveCrash(Cause.squash(exit.cause), "supervised child", services.logging)
+                        }).pipe(
+                            // allow-silent: A failure whose own fields throw when read saves no file, and the child still
+                            // ends with it
+                            Effect.catchCause(() => Effect.void),
+                            Effect.andThen(Effect.sync(forget)),
+                        ),
+                    )
+                }
                 if (adapter.prepareScope) yield* adapter.prepareScope(client, bridge)
                 yield* adapter.observeState(client, bridge)
                 const configureExits: Exit.Exit<unknown, E>[] = []

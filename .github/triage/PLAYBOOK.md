@@ -4,7 +4,7 @@ This playbook guides a coding agent inside a bot project when `@neontechspace/fl
 
 Start with the evidence in the triage context. A printed or saved brief includes the context above this playbook. An interactive session names a separate context file in its prompt
 
-For a local reading, use `triage --log night.log --log-only` or `triage --preflight access.json`. Treat repeat summaries separately from exits and avoid linking records from uncertain runs. A saved permission check cannot establish current access
+For a local reading, use `triage --log-only` for the newest crash file, `triage --log night.log --log-only` or `triage --preflight access.json`. Treat repeat summaries separately from exits and avoid linking records from uncertain runs. A saved permission check cannot establish current access
 
 For simulator silence, `:why` reads the last routing decision. A scripted `:expect reply "Pong!"` tests the intended reply. Separate intentional fault injection from unexplained failures
 
@@ -24,7 +24,7 @@ Read the redacted context before investigating. In simulator and audit failures,
 - Exact local paths to the installed SDK package folder, TypeScript source (`src/`) and `agents/AGENTS.md`
 - Static `fluxerly doctor` checks, including optional `.env` file presence. Credentials remain unchecked
 - Optional **Detected SDK codes** table automatically matched from `--log` and `--run` output against the SDK code catalogue (showing code, kind, count, summary and recommended action)
-- Optional `Reported symptom`, `Redacted log excerpt` (`--log <file>` or piped `--log -`) and `Captured debug trace (--run)` (with `FLUXERLY_DEBUG`, outcome, duration and optional `triage-trace.log` path)
+- Optional `Reported symptom`, `Redacted log excerpt` (`--log <file>`, piped `--log -` or a crash file the bot wrote within the last 24 hours, which ends with the `lifecycle.crashed` record and its error) and `Captured debug trace (--run)` (with `FLUXERLY_DEBUG`, outcome, duration and optional `triage-trace.log` path)
 
 Never assume the CLI version matches the project's installed SDK version: A user can run `npx` or a newer CLI against an older installed package. When fresh traces or portable reports are needed, suggest `fluxerly triage --run "<command>" --debug rest,gateway --timeout 60s`, piped `--log -`, `--out triage-brief.md` or `--json`
 

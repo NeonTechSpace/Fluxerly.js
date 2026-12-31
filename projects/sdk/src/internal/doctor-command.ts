@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { checkCopilotInstructions, checkAgentsSection, checkCursorRule, checkSkillFile } from "./agents-section.js"
 import { directoryFlag, quoteFolder, isHelpFlag, readOptionValue, splitOption } from "./cli-args.js"
 import { readCliFile } from "./cli-files.js"
+import { crashAge, recentCrash } from "./crash-files.js"
 import { maskText } from "./masking.js"
 import { resolveEntryFile } from "./cli-entry.js"
 import { walkInviteSources } from "./invite-files.js"
@@ -2427,6 +2428,7 @@ function writeDoctorReport(
     env: DoctorEnvironment,
     target: string,
     comparison?: ReturnType<typeof compareDoctor>,
+    dir?: string,
 ) {
     const theme = createCliTheme(env.output, { env: env.env, platform: env.platform })
     const lines = [verdict(report)]
@@ -2444,6 +2446,12 @@ function writeDoctorReport(
     const labels = passed.filter(({ id }) => !known.includes(id)).map((check) => passedLabel(check, report))
     if (labels.length) lines.push("", theme.muted(`Fine  ${labels.join(", ")}`))
     if (comparison) lines.push("", ...comparisonLines(comparison, report))
+    const crash = recentCrash(target)
+    if (crash)
+        lines.push(
+            "",
+            `The bot crashed ${crashAge(crash)}. Run ${localCliPrefix(target)} triage${directoryFlag(dir, env.platform)} --log-only to see why`,
+        )
     if (!findings.length) lines.push("", nextStep(report))
     const state = report.ok ? "pass" : report.summary.fail ? "fail" : "warn"
     const text = lines.map((line) => maskText(line)).join("\n")
@@ -2591,6 +2599,6 @@ export function runDoctor(args: readonly string[], environment: DoctorEnvironmen
                 2,
             ),
         )
-    else writeDoctorReport(payload, environment, targetProject, comparison)
+    else writeDoctorReport(payload, environment, targetProject, comparison, dir)
     return payload.ok ? 0 : 1
 }

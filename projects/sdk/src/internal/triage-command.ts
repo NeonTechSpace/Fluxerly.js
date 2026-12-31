@@ -26,7 +26,7 @@ import {
     writeFileSync,
 } from "node:fs"
 import { arch, homedir, platform as osPlatform, release as osRelease, tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { StringDecoder } from "node:string_decoder"
 import { directoryFlag, isHelpFlag, parseTimeout, readOptionValue, splitOption } from "./cli-args.js"
@@ -58,7 +58,10 @@ import {
     type DoctorStatus,
     type ProjectFacts,
 } from "./doctor-command.js"
+import { crashAge, crashFolder, newestCrash, recentCrash } from "./crash-files.js"
+import { environmentSecrets } from "./environment-secrets.js"
 import { maskText, maskedMessage } from "./masking.js"
+import { crashError } from "./triage-local.js"
 
 export { redactHomePath }
 
@@ -202,6 +205,8 @@ interface TriageLogExcerpt {
     readonly excerpt: string
     readonly redactedFull: string
     readonly truncated: boolean
+    /** How long ago the bot wrote this file, when triage found a crash file by itself */
+    readonly crashAge?: string
 }
 
 interface TriageTraceContext {
@@ -547,7 +552,6 @@ export function parseTriageArguments(
         }
     }
 
-    if (state.logOnly && !state.log) return { ok: false, message: "Use --log <file|-> with --log-only" }
     if (state.preflight && state.log) return { ok: false, message: "Choose a saved permission check or a log" }
     if (
         (state.logOnly || state.preflight) &&
@@ -623,23 +627,6 @@ function readBundledPlaybook(packageRoot: string): string {
         "Use the accompanying triage context and the installed SDK source to investigate the reported problem",
         "Separate bot configuration, Fluxer behavior and SDK bugs, prefer createTestBot reproductions, redact all secrets and ask before modifying files or posting issues",
     ].join("\n")
-}
-
-const explicitSecretEnvKeys = new Set(["FLUXER_BOT_TOKEN", "FLUXER_TOKEN", "BOT_TOKEN"])
-const secretEnvNamePattern = /token|secret|password|passwd|api_?key|private_?key/i
-
-function envSecrets(env: Readonly<Record<string, string | undefined>>): readonly string[] {
-    const seen = new Set<string>()
-    for (const [key, rawValue] of Object.entries(env)) {
-        const value = rawValue?.trim()
-        if (!value) continue
-        if (explicitSecretEnvKeys.has(key)) {
-            if (value.length >= 6) seen.add(value)
-        } else if (secretEnvNamePattern.test(key) && value.length >= 8) {
-            seen.add(value)
-        }
-    }
-    return [...seen].sort((left, right) => right.length - left.length)
 }
 
 /** Strip ANSI escapes, mask credentials and configured secrets, and redact home directory paths in inline text */
@@ -1428,7 +1415,7 @@ function defaultRunTraceCommand(
         const startedAt = Date.now()
         const debugValue = options.env.FLUXERLY_DEBUG?.trim() || "rest,gateway"
         const home = options.homedir ?? homedir()
-        const secrets = options.secrets ?? envSecrets(options.env)
+        const secrets = options.secrets ?? environmentSecrets(options.env)
         const childEnv: Record<string, string | undefined> = {
             ...options.env,
             FLUXERLY_DEBUG: debugValue,
@@ -1659,9 +1646,13 @@ function triageEvidence(input: TriageContextRenderInput) {
     const result = trace?.result
     const output = [trace?.redactedOutput, logExcerpt?.excerpt].filter(Boolean).join("\n")
     const intentional = output.split(/\r?\n/).some((line) => line.startsWith("[expected] "))
-    const failureLine = output
-        .split(/\r?\n/)
-        .find((line) => /^\s*(?:\[(?:failure|error|fatal)\]|(?:\w*Error|Audit failed):)/i.test(line))
+    // The excerpt can end before the error of a long record begins
+    const crashed = crashError(logExcerpt?.redactedFull ?? output, redactHomePath(input.project, input.homedir))
+    const failureLine =
+        crashed?.error ??
+        output
+            .split(/\r?\n/)
+            .find((line) => /^\s*(?:\[(?:failure|error|fatal)\]|(?:\w*Error|Audit failed):)/i.test(line))
     const failure =
         failureLine?.trim().slice(0, 320) ??
         (result?.errorMessage
@@ -1674,6 +1665,7 @@ function triageEvidence(input: TriageContextRenderInput) {
                   ? `The command exited with code ${result.exitCode}`
                   : (failed[0]?.message ?? null))
     const next = new Set<string>()
+    if (crashed?.frame) next.add(`Start at the line in ${crashed.frame.replace(/^at /, "")}`)
     if (intentional && !failureLine)
         next.add("The simulated rejection was deliberate. Check the delivered replies against the scenario")
     else for (const item of detectedCodes) if (item.action) next.add(item.action)
@@ -1783,7 +1775,20 @@ function formatTriageContext(input: TriageContextRenderInput): string {
             ? `Redacted tail of ${displaySource} (last ${maxLogExcerptChars} characters):`
             : `Redacted contents of ${displaySource}:`
         const fence = markdownCodeFence(input.logExcerpt.excerpt)
-        lines.push("", "## Redacted log excerpt", "", heading, "", `${fence}text`, input.logExcerpt.excerpt, fence)
+        const origin = input.logExcerpt.crashAge
+            ? [`The bot wrote this file itself when it crashed ${input.logExcerpt.crashAge}`, ""]
+            : []
+        lines.push(
+            "",
+            "## Redacted log excerpt",
+            "",
+            ...origin,
+            heading,
+            "",
+            `${fence}text`,
+            input.logExcerpt.excerpt,
+            fence,
+        )
     }
     if (input.trace) {
         const { result, debug, redactedOutput, traceFilePath } = input.trace
@@ -2735,7 +2740,7 @@ async function runLocalTriage(
     const home = environment.homedir ?? homedir()
     const env = environment.env ?? process.env
     const { localLogReport, savedAccessReport } = await import("./triage-local.js")
-    const secrets = envSecrets(env)
+    const secrets = environmentSecrets(env)
     const display = (value: string) => redactInlineText(value, home, secrets)
     const theme = createCliTheme(environment.output, { env, platform: environment.platform })
     const show = (text: string, state?: ReportState) => wrapCliText(theme.report(text, state), environment.output)
@@ -2753,15 +2758,27 @@ async function runLocalTriage(
         environment.output.write(options.json ? cliJson(report.data, undefined, 2) : show(report.text, report.state))
     } else {
         const limit = 1024 * 1024
+        const crash = options.log === undefined ? newestCrash(targetProject) : undefined
+        const file = options.log ?? crash?.path
+        if (file === undefined) {
+            writeError(`No crash file in ${crashFolder}. Pass a log with --log <file|->`)
+            return 1
+        }
         const loaded =
-            options.log === "-"
+            file === "-"
                 ? await readRedactedStreamTail(environment.input, home, secrets, limit)
-                : readRedactedLogTail(resolve(targetProject, options.log!), home, secrets, limit)
+                : readRedactedLogTail(resolve(targetProject, file), home, secrets, limit)
         if (!loaded.ok) {
             writeError(loaded.message)
             return 1
         }
-        const report = localLogReport(loaded.redactedFull, loaded.startByte, detectSdkCodes)
+        const report = localLogReport(
+            loaded.redactedFull,
+            loaded.startByte,
+            detectSdkCodes,
+            redactHomePath(targetProject, home),
+            crash && { path: relative(targetProject, crash.path), age: crashAge(crash) },
+        )
         environment.output.write(options.json ? cliJson(report.data, undefined, 2) : show(report.text, report.state))
     }
     return 0
@@ -2814,9 +2831,11 @@ export async function runTriage(
     if (!sessionPreflight.ok) return 1
     const { installed, interactive } = sessionPreflight
 
-    const secrets = envSecrets(env)
+    const secrets = environmentSecrets(env)
+    // A crash the bot left behind is the best evidence there is, unless the caller brings other evidence
+    const crash = options.log === undefined && options.run === undefined ? recentCrash(targetProject) : undefined
     const logLoaded = await loadOptionalTriageLog({
-        logOption: options.log,
+        logOption: options.log ?? crash?.path,
         targetProject,
         input: environment.input,
         home,
@@ -2826,7 +2845,7 @@ export async function runTriage(
         writeError(logLoaded.message)
         return 1
     }
-    const { logExcerpt } = logLoaded
+    const logExcerpt = logLoaded.logExcerpt && { ...logLoaded.logExcerpt, ...(crash && { crashAge: crashAge(crash) }) }
 
     const rawFacts = collectProjectFacts(targetProject, environment.packageRoot, nodeVersion, {
         readEnvFile: false,
@@ -2893,6 +2912,10 @@ export async function runTriage(
 
     const evidence = triageEvidence(contextInput)
     const found = evidence.codes.length ? `The log holds ${evidence.codes.slice(0, 3).join(", ")}` : undefined
+    if (crash && logExcerpt)
+        environment.output.write(
+            theme.muted(`Read the crash from ${crashAge(crash)}, ${relative(targetProject, crash.path)}\n`),
+        )
     const headline = evidence.failure ?? found ?? "Nothing in the project points to a failure"
     const state = evidence.failure ? "fail" : found ? "warn" : undefined
     environment.output.write(

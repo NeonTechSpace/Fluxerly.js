@@ -230,11 +230,13 @@ npx --no fluxerly simulate
 When the bot stopped overnight, read its log first. When startup fails or an API call rejects unexpectedly, bundle redacted project facts and trace the root cause with a coding agent
 
 ```sh
+npx --no fluxerly triage --log-only
 npx --no fluxerly triage --log night.log --log-only
 npx --no fluxerly triage --run "npm test" "replies fail with 403"
 ```
 
-- **Read a log without an agent:** With `--log-only`, supervisor logs become a timeline of exits and restarts, and known codes get their next step. A saved permission report opens with `--preflight access.json`
+- **Explain a crash:** A bot that crashes leaves its error and last log lines in `.fluxerly/crashes`, with secrets masked. Alone, `--log-only` reads the newest one and names the bot's own line it came from
+- **Read a log without an agent:** With `--log <file> --log-only`, supervisor logs become a timeline of exits and restarts, and known codes get their next step. A saved permission report opens with `--preflight access.json`
 
 - **Automatic context:** Collects SDK and CLI versions, pinned Fluxer server commit, shipped `src/` paths and `doctor` results, plus optional `--log` tails or live `FLUXERLY_DEBUG=rest,gateway` traces from `--run`
 - **Three fault layers:** Reads shipped TypeScript source inside `node_modules/@neontechspace/fluxerly/src` and verifies with `createTestBot` to separate bot code, Fluxer permissions and real SDK bugs

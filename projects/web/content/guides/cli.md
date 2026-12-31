@@ -74,6 +74,8 @@ The `node-engine` check compares the running Node.js version with the project's 
 
 When a GitHub Copilot instructions file exists, doctor checks its Fluxerly section. Suggested repairs keep the selected `--dir`, including the workspace folder for inherited rules
 
+When the bot crashed within the last 24 hours, the readable report ends with that and the command that explains it. The checks, their JSON and the exit status stay the same
+
 The project scan covers up to 100 source files, three directory levels and 256,000 bytes per file. When the directory scan falls short, doctor also follows bounded local imports from the bot entry. A `source-scan` warning means some files still need manual review
 
 ### Compare Two Checks
@@ -262,7 +264,9 @@ Available options:
 
 ## Investigate failures with triage
 
-To read a log locally, run `npx --no fluxerly triage --log night.log --log-only` or pipe it with `--log - --log-only`. The scan starts at the first whole record in the last 1 MiB and reports the byte offset. It understands the SDK's JSON records and its readable log, and finds a known code in a bot's own words too. Supervisor events stay in input order with their own child, shards and time, in UTC for JSON records and as logged otherwise. A long night is told from its end. Repeat summaries count separately. Logs can span runs, so a nearby record alone cannot prove the cause of an exit
+After a crash, run `npx --no fluxerly triage --log-only`. It reads the newest [crash file](/docs/logging/#read-what-happened-before-a-crash) the bot left in the project and shows the error, the bot's own line it came from and what went wrong before it. A brief for a coding agent includes a crash from the last 24 hours by itself, unless `--log` or `--run` brings other evidence
+
+To read any other log locally, run `npx --no fluxerly triage --log night.log --log-only` or pipe it with `--log - --log-only`. The scan starts at the first whole record in the last 1 MiB and reports the byte offset. It understands the SDK's JSON records and its readable log, and finds a known code in a bot's own words too. Supervisor events stay in input order with their own child, shards and time, in UTC for JSON records and as logged otherwise. A long night is told from its end. Repeat summaries count separately. Logs can span runs, so a nearby record alone cannot prove the cause of an exit
 
 For a saved JSON report from `evaluatePreflight`, run `npx --no fluxerly triage --preflight access.json`. The result uses `formatPreflightFix` for the recorded findings. Current permissions may differ
 
@@ -287,6 +291,7 @@ Available options:
 - `--model <id>`: Passes a model identifier through to the chosen coding-agent CLI
 - `--dir <folder>`: Targets a bot folder other than the current directory
 - `--log <file|->`: Attaches the last 16 KB of a local log file or standard input (`-`), stripping ANSI codes, redacting secrets and refusing credential files
+- `--log-only`: Reads `--log`, or the newest crash file without it, on this computer only
 - `--run <command>`: Runs `<command>` once with `FLUXERLY_DEBUG=rest,gateway` and attaches redacted output. Ctrl+C or the timeout also stops the command and the processes it started, after up to 7 seconds for a clean shutdown. A second Ctrl+C ends them at once. On Windows, the timeout ends them without that extra time, and a process that ignores Ctrl+C itself keeps running
 - `--timeout <duration>`: Sets the timeout for `--run` (for example `45s`, `60000` or `2m`, default 30 seconds)
 - `--debug <categories>`: Overrides `FLUXERLY_DEBUG` categories used by `--run`

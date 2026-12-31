@@ -13,6 +13,7 @@ const baseExclude = ["**/node_modules/**", "**/.git/**", "examples/**"]
 // the built SDK. Pure non-spawning unit tests and mock-only supervisor child tests run in worker threads without fork
 // overhead
 const processTests = [
+    "tests/client/crash-file.test.ts",
     "tests/client/supervisor/supervisor-account-limits.test.ts",
     "tests/client/supervisor/supervisor-child-failures.test.ts",
     "tests/client/supervisor/supervisor-child-options.test.ts",

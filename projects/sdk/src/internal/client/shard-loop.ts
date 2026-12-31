@@ -36,6 +36,7 @@ import { nowMs } from "../clock.js"
 import type { Configuration } from "../configuration.js"
 import type { CountOwner } from "../counts.js"
 import { failures, mapCause, mapFailureCause, withDeadline } from "../effect-failures.js"
+import { recentlyBlockedMs } from "../event-loop.js"
 import type { EventBus } from "../events.js"
 import { dispatchEvent, skippedEventPlaceholder, withDispatchFilter } from "../gateway/dispatch-table.js"
 import { documentedDispatchTypes } from "../gateway/documented-dispatches.js"
@@ -477,6 +478,9 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     message: `Shard ${shard.shardId} is resuming the session saved ${formatDuration(Date.now() - checked.snapshot.savedAt)} ago`,
                 })
             })
+        /** How long the process could do nothing shortly before the latest attempt ended, read as soon as it did */
+        let blockedMs: number | undefined
+        const freeze = () => (blockedMs === undefined ? {} : { blockedMs })
         /** Log the end of the shard's connection with the reason it stopped retrying */
         const logConnectionEnded = (failure: AttemptFailure, message: string, error: AttemptFailure["failure"]) =>
             log({
@@ -485,7 +489,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                 message,
                 attempt: attempts,
                 ...closeFields(failure),
-                fields: { reason: failure.end, classification: failureClassification(failure) },
+                fields: { reason: failure.end, classification: failureClassification(failure), ...freeze() },
                 error,
             })
         /** Update the session and the protocol failure count for an attempt that ended */
@@ -548,6 +552,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
             attempts += 1
             const phase = established ? "recovery" : "startup"
             let attemptStartedAt = now()
+            const attemptOpenedAt = performance.now()
             shard.recovery = { phase, attempt: attempts, retryDelayMs: null }
             const budget = established ? recovery.attemptTimeoutMs : Math.max(0, deadline.at - now())
             const attempt = Effect.gen(function* () {
@@ -836,6 +841,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
             const reason = result.cause.reasons.find((reason) => reason._tag === "Fail")
             if (reason?._tag !== "Fail") return yield* Effect.die(new Error("Gateway failure had no reason"))
             const failure = reason.error
+            blockedMs = recentlyBlockedMs(attemptOpenedAt)
             const lost = established && connectedAt !== undefined
             const outcome = `Shard ${shard.shardId} ${lost ? "lost its connection" : "could not connect"}. ${attemptExplanation(failure)}`
             recordAttemptEnd(failure)
@@ -889,6 +895,7 @@ export function runShardLoop<M extends MessageCore>(options: ShardLoopOptions<M>
                     reason: failure.end,
                     classification: failureClassification(failure),
                     next: nextHandshake(failure, shard.session),
+                    ...freeze(),
                 },
             })
             shard.recovery = { phase: established ? "recovery" : "startup", attempt: attempts, retryDelayMs: delay }

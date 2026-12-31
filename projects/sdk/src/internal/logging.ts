@@ -717,6 +717,8 @@ const recordKeys = [
 
 /** Actionable warn/error log codes whose catalogue action serves as a concise fallback hint when no error hint exists */
 const actionableHintCodes = new Set<string>([
+    "lifecycle.eventLoopBlocked",
+    "lifecycle.crashSaved",
     "lifecycle.drainTimedOut",
     "gateway.dispatchRejected",
     "gateway.threadSkipped",
@@ -883,6 +885,7 @@ type Settings = {
     readonly unknownDebug: readonly string[]
     /** Logging environment variables whose values were not recognized and are ignored */
     readonly unknownEnvironment: readonly { readonly variable: string; readonly accepted: string }[]
+    readonly crashFile: boolean | undefined
 }
 
 type Dedupe = { shownAt: number; suppressed: number; last: LogInput | undefined }
@@ -927,6 +930,10 @@ export class ClientLogger {
      * failure checks see unhandled failures however quiet the test client's logging is
      */
     errorTap: ((record: LogRecord) => void) | undefined
+    /** Receives the records worth keeping for a crash file: Every emitted record except payloads, and Info and higher
+     * records that the configured levels hide. Set only while crash memory is on
+     */
+    remember: ((record: LogRecord) => void) | undefined
     /** The Clock that default-API work runs with, set only when the default test client attaches its manual clock, so
      * waits that read the caller's Clock, such as waitFor, follow the same time as the client's own timers
      */
@@ -981,6 +988,11 @@ export class ClientLogger {
 
     get secrets(): readonly string[] {
         return this.#secrets
+    }
+
+    /** The logging.crashFile setting, undefined when omitted, because only a runner turns it on by default */
+    get crashFile(): boolean | undefined {
+        return this.#settings.crashFile
     }
 
     enabled(level: LogLevel, category: LogCategory): boolean {
@@ -1112,6 +1124,7 @@ export class ClientLogger {
                 fields: { ...extra?.fields, payload: maskPayload(value, this.#secrets, undefined, extra?.route) },
             },
             context,
+            false,
         )
     }
 
@@ -1123,7 +1136,15 @@ export class ClientLogger {
             } catch (error) {
                 this.#sinkFailure(error)
             }
-        if (!this.enabled(input.level, input.category)) return
+        if (!this.enabled(input.level, input.category)) {
+            if (this.remember !== undefined && rank[input.level] >= rank.info)
+                try {
+                    this.remember(this.#record(input))
+                } catch (error) {
+                    this.#sinkFailure(error)
+                }
+            return
+        }
         if (rank[input.level] >= rank.error && typeof input.error === "object" && input.error !== null)
             this.#loggedErrors.add(input.error)
         if (rank[input.level] >= rank.warn && this.#settings.dedupeMs !== undefined) {
@@ -1245,10 +1266,11 @@ export class ClientLogger {
         return Object.freeze(entry) as unknown as LogRecord
     }
 
-    #emit(input: LogInput, context: Context.Context<never> | undefined) {
+    #emit(input: LogInput, context: Context.Context<never> | undefined, remembered = true) {
         let entry: LogRecord
         try {
             entry = this.#record(input)
+            if (remembered) this.remember?.(entry)
         } catch (error) {
             this.#sinkFailure(error)
             return
@@ -1450,6 +1472,7 @@ interface LoggingInput {
     readonly sinks: LogSink[] | undefined
     readonly dedupeMs: number | undefined
     readonly unsafe: Set<LogCategory> | undefined
+    readonly crashFile: boolean | undefined
 }
 
 /** Validate the level and categories settings into category thresholds, reading each setting once */
@@ -1588,7 +1611,7 @@ function loggingInput(value: unknown): LoggingInput | ConfigurationError {
     if (value !== undefined && !record(value))
         return new ConfigurationError("logging", "Logging settings must be an object")
     const settings = (value ?? {}) as Record<string, unknown>
-    const keys = ["level", "categories", "debug", "format", "sink", "dedupe", "unsafe"]
+    const keys = ["level", "categories", "debug", "format", "sink", "dedupe", "unsafe", "crashFile"]
     const unsupported = Object.keys(settings).filter((key) => !keys.includes(key))
     if (unsupported.length)
         return new ConfigurationError("logging", `Unsupported logging setting ${JSON.stringify(unsupported[0])}`, {
@@ -1610,7 +1633,10 @@ function loggingInput(value: unknown): LoggingInput | ConfigurationError {
     if (dedupeMs instanceof ConfigurationError) return dedupeMs
     const unsafe = unsafeSetting(settings.unsafe)
     if (unsafe instanceof ConfigurationError) return unsafe
-    return { thresholds, debugCategories, format, sinks, dedupeMs, unsafe }
+    const crashFile = settings.crashFile
+    if (crashFile !== undefined && typeof crashFile !== "boolean")
+        return new ConfigurationError("crashFile", 'The option "logging.crashFile" must be true or false')
+    return { thresholds, debugCategories, format, sinks, dedupeMs, unsafe, crashFile }
 }
 
 /** Run client.logging.configure: Replace the logger's thresholds and, when given, its Debug categories, failing with ConfigurationError for invalid settings */
@@ -1627,7 +1653,7 @@ export const configureLogging = (logger: ClientLogger, settings: unknown): Effec
 export function loggingConfiguration(value: unknown, native: boolean): ClientLogger | ConfigurationError {
     const input = readCaller(() => loggingInput(value))
     if (input instanceof ConfigurationError) return input
-    const { thresholds, format, sinks, dedupeMs, unsafe } = input
+    const { thresholds, format, sinks, dedupeMs, unsafe, crashFile } = input
     const debugCategories = new Set<LogCategory>(input.debugCategories)
     const environment = debugEnvironment(process.env.FLUXERLY_DEBUG)
     const formatVariable = process.env.FLUXERLY_LOG_FORMAT?.trim().toLowerCase()
@@ -1660,6 +1686,7 @@ export function loggingConfiguration(value: unknown, native: boolean): ClientLog
             debugCategories,
             unknownDebug: environment.unknown,
             unknownEnvironment,
+            crashFile,
         },
         native,
     )

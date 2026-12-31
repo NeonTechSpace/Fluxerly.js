@@ -17,11 +17,12 @@ interface ExtendedDiagnostics {
 
 // Deterministic TS7 complexity ceilings for single-threaded checking of tsconfig.json.
 // Single-threaded mode uses one checker worker so counts stay bit-for-bit identical across core counts and CI runners.
-// Baseline after Wave 2A: 864,660 symbols, 281,193 types, 456,112 instantiations (vs 2,849,561 symbols pre-Speedup 1).
+// Baseline on 2026-12-31: 740,517 symbols, 337,690 types, 600,238 instantiations, grown evenly over a month of features.
+// An EventMap that loses its shared shape was 2,849,561 symbols
 // Roughly 30% headroom leaves room for normal SDK growth while catching any EventMap or structural variance explosion
-const MAX_SYMBOLS = 1_125_000
-const MAX_TYPES = 365_000
-const MAX_INSTANTIATIONS = 600_000
+const MAX_SYMBOLS = 960_000
+const MAX_TYPES = 440_000
+const MAX_INSTANTIATIONS = 780_000
 
 function parseDiagnosticCount(output: string, label: string): number {
     const match = new RegExp(`^${label}:\\s+(\\d+)\\s*$`, "m").exec(output)

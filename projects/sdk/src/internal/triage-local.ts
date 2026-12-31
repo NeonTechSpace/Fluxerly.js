@@ -84,11 +84,66 @@ function event(line: string) {
     }
 }
 
+/** The level and code of a record in the SDK's readable log */
+const logLine = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} (?:\S )?([A-Z]+) +\w+ +\[([\w.]+)\] /
+
+/** A stack line with the file as seen from the project, such as bot.js:7:38 */
+function shortFrame(frame: string, project: string) {
+    const folder = project.replaceAll("\\", "/")
+    for (const start of [`file://${folder}/`, `file:///${folder}/`, `${folder}/`, `${project}\\`])
+        if (frame.includes(start)) return frame.replace(start, "")
+    return frame
+}
+
+/** The error at the end of a crash file, with the first stack line outside Node.js. The project is its folder as the
+ * text names it, so with the home folder hidden
+ */
+export function crashError(text: string, project: string) {
+    const lines = stripAnsi(text).split(/\r?\n/)
+    const at = lines.findLastIndex((line) => {
+        const [, level, code] = logLine.exec(line) ?? []
+        return level === "FATAL" && code === "lifecycle.crashed"
+    })
+    const error = at < 0 ? undefined : lines[at + 1]?.trim()
+    if (!error) return undefined
+    const frame = lines.slice(at + 2).find((line) => /^\s+at /.test(line) && !line.includes("node:"))
+    return { error, frame: frame === undefined ? null : shortFrame(frame.trim(), project) }
+}
+
+/** The crash as text: When it was, the error, where it came from and what the log named before it */
+function crashText(
+    { error, frame }: NonNullable<ReturnType<typeof crashError>>,
+    log: string,
+    codes: readonly DetectedSdkCode[],
+    file: { readonly path: string; readonly age: string } | undefined,
+) {
+    // Only what went wrong before the crash helps here, not the usual startup records
+    const wrong = new Set<string>()
+    for (const line of stripAnsi(log).split(/\r?\n/)) {
+        const [, level, code] = logLine.exec(line) ?? []
+        if (code !== undefined && (level === "WARN" || level === "ERROR")) wrong.add(code)
+    }
+    const troubles = codes.filter(({ code, kind }) => kind === "log" && wrong.has(code))
+    return `${[
+        file ? `The bot crashed ${file.age}` : "The bot crashed",
+        "",
+        error,
+        ...(frame ? [frame] : []),
+        ...(troubles.length ? ["", "Before that"] : []),
+        ...troubles.slice(0, 8).map((code) => `${code.code}   ${code.summary}`),
+        ...(file ? ["", `The whole file is ${file.path}`] : []),
+        "",
+        "The project was not checked, and no agent started",
+    ].join("\n")}\n`
+}
+
 // Standard supervisor records carry no unique run ID. Keep every line independent, in input order.
 export function localLogReport(
     text: string,
     startByte: number,
     detect: (texts: readonly string[]) => readonly DetectedSdkCode[],
+    project: string,
+    file?: { readonly path: string; readonly age: string },
 ) {
     const timeline: NonNullable<ReturnType<typeof event>>[] = []
     const evidence: string[] = []
@@ -108,15 +163,18 @@ export function localLogReport(
         if (!item?.summary) evidence.push(raw)
     }
     const detectedCodes = detect([evidence.join("\n")])
+    const crash = crashError(text, project) ?? null
     const unknown = crashes ? "The log does not say why it exited" : "The log alone does not show the cause"
     // Other children may exit after the one the supervisor gave up on, so its own last exit is the one to look at
     const lost = timeline.findLast((row) => row.code === "supervisor.crash")
     const lastExit = timeline.findLast(
         (row) => row.code === "supervisor.exit" && !row.summary && row.child === lost?.child,
     )
-    const next = crashes
-        ? `Look at what ${lost?.child ?? "the child"} wrote just before ${lastExit?.time ? clock(lastExit.time) : "it exited"}`
-        : (detectedCodes.find((c) => c.action)?.action ?? "Capture structured logs around the failure")
+    const next = crash?.frame
+        ? `Start at the line in ${crash.frame.replace(/^at /, "")}`
+        : crashes
+          ? `Look at what ${lost?.child ?? "the child"} wrote just before ${lastExit?.time ? clock(lastExit.time) : "it exited"}`
+          : (detectedCodes.find((c) => c.action)?.action ?? "Capture structured logs around the failure")
     const data = {
         schemaVersion: 1,
         startByte,
@@ -129,8 +187,13 @@ export function localLogReport(
         detectedCodes,
         unknown,
         next,
+        crash,
     }
-    return { data, text: timelineText(data), state: crashes ? ("fail" as const) : undefined }
+    return {
+        data,
+        text: crash ? crashText(crash, text, detectedCodes, file) : timelineText(data),
+        state: crash || crashes ? ("fail" as const) : undefined,
+    }
 }
 
 const clock = (time: string) => time.slice(11, 23)
