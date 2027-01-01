@@ -2,6 +2,7 @@
 // An icon found in space where it means something, one of the conductor's companions. It floats
 // slowly and drifts a little slower than the page scrolls
 import Icon from "../Icon.astro"
+import Lamp from "../Lamp.astro"
 import type { IconName, IconPartSet } from "../../lib/art"
 import iconParts from "../../lib/icon-parts.json"
 import { partName, placePart, placeShadow } from "../../lib/icon-parts-place"
@@ -43,6 +44,7 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
                 </span>
             )
         }
+        <Lamp {name} />
     </span>
 </figure>
 

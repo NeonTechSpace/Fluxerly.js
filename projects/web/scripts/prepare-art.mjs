@@ -8,6 +8,7 @@ import sharp from "sharp"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
+import { lamps, lightOf } from "./icon-lights.mjs"
 
 const art = (name) => fileURLToPath(new URL(`../public/art/${name}`, import.meta.url))
 const originals = fileURLToPath(new URL("../art-source/", import.meta.url))
@@ -237,6 +238,16 @@ async function writeIcons(slugs = icons) {
             if (inWebp) await sized.webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
         }
         console.log(`wrote icons/${slug} (${cutWidth}x${cutHeight})`)
+    })
+}
+
+// The light an object gives off by itself, for the ones with a lamp, see scripts/icon-lights.mjs
+async function writeLights(slugs = icons) {
+    await mkdir(art("lights"), { recursive: true })
+    await each(slugs.filter((slug) => lamps[slug]), async (slug) => {
+        const light = await lightOf(art(`icons/${slug}-640.webp`), lamps[slug])
+        await light.avif({ quality: 46, effort: 4, chromaSubsampling: "4:4:4" }).toFile(art(`lights/${slug}.avif`))
+        console.log(`wrote lights/${slug}`)
     })
 }
 
@@ -761,6 +772,7 @@ const steps = {
     bow: writeBow,
     site: writeSiteIcons,
     icons: () => writeIcons(named),
+    lights: () => writeLights(named),
     depth: writeDepth,
     train: writeTrain,
 }

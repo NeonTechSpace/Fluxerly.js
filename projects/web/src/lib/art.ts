@@ -164,6 +164,31 @@ export type IconName =
     | "community-campfire"
 
 /** The WebP file, for a browser without AVIF. Only the objects of the homepage's sky have one at 320 */
+/** The objects with a lamp of their own, and how it comes on by itself: slowly, as a screen starts, as a warning light, as something that
+ * calls twice, or as fire. None is on all the time. scripts/icon-lights.mjs draws their light */
+export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "calls" | "flickers">> = {
+    "neonflux-bot": "starts",
+    "errors-beacon": "warns",
+    "community-campfire": "flickers",
+    "first-reply-radio": "calls",
+    "status-lighthouse": "swells",
+    "cli-terminal": "starts",
+    "testing-flask": "swells",
+    "production-server": "starts",
+    "quick-start-rocket": "flickers",
+    "rate-limit-signal": "warns",
+    "health-gauge": "starts",
+    "star-drop": "swells",
+    "cache-disc": "calls",
+    "events-bell": "calls",
+    "announce-megaphone": "calls",
+    "shard-crystals": "swells",
+    "config-sliders": "starts",
+    "oauth-keycard": "starts",
+    "commands-key": "starts",
+}
+export const lightSrc = (name: IconName) => `/art/lights/${name}.avif`
+
 export const iconSrc = (name: IconName, width: 160 | 320 | 640) => `/art/icons/${name}-${width}.webp`
 
 const iconWidths = [160, 320, 640, 1200] as const

@@ -1315,6 +1315,143 @@ section[id] {
     transform: none;
 }
 
+/* The light of an object with a lamp, see Lamp.astro. Its picture has a quarter of the object as room on each side */
+.lamp[src] {
+    position: absolute;
+    top: -25%;
+    left: -25%;
+    width: 150%;
+    max-width: none;
+    height: 150%;
+    aspect-ratio: auto;
+    margin: 0;
+    object-fit: fill;
+    filter: none;
+    transform: none;
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Pointed at, it stays on */
+.lamp[data-held] {
+    opacity: 1;
+}
+
+/* Dark for a good part of its time, and only the fire never goes out */
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="swells"]:not([data-held]) {
+    animation: lamp-swells 7.5s ease-in-out infinite;
+}
+
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="starts"]:not([data-held]) {
+    animation: lamp-starts 8.5s linear infinite;
+}
+
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="warns"]:not([data-held]) {
+    animation: lamp-warns 2.8s ease-out infinite;
+}
+
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="calls"]:not([data-held]) {
+    animation: lamp-calls 6s ease-out infinite;
+}
+
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="flickers"]:not([data-held]) {
+    animation: lamp-flickers 2.9s linear infinite;
+}
+
+@keyframes lamp-swells {
+    0%,
+    88%,
+    100% {
+        opacity: 0;
+    }
+    38%,
+    54% {
+        opacity: 1;
+    }
+}
+
+/* As an old screen comes on */
+@keyframes lamp-starts {
+    0%,
+    60%,
+    100% {
+        opacity: 0;
+    }
+    3% {
+        opacity: 0.7;
+    }
+    4.5% {
+        opacity: 0.15;
+    }
+    7% {
+        opacity: 0.9;
+    }
+    8.5% {
+        opacity: 0.5;
+    }
+    12%,
+    42% {
+        opacity: 1;
+    }
+}
+
+@keyframes lamp-warns {
+    0%,
+    70%,
+    100% {
+        opacity: 0;
+    }
+    12% {
+        opacity: 1;
+    }
+    26% {
+        opacity: 0.85;
+    }
+}
+
+@keyframes lamp-calls {
+    0%,
+    40%,
+    100% {
+        opacity: 0;
+    }
+    5%,
+    18% {
+        opacity: 1;
+    }
+    12% {
+        opacity: 0.25;
+    }
+}
+
+@keyframes lamp-flickers {
+    0%,
+    100% {
+        opacity: 0.9;
+    }
+    11% {
+        opacity: 0.6;
+    }
+    19% {
+        opacity: 0.85;
+    }
+    34% {
+        opacity: 0.5;
+    }
+    47% {
+        opacity: 1;
+    }
+    58% {
+        opacity: 0.65;
+    }
+    76% {
+        opacity: 0.95;
+    }
+    88% {
+        opacity: 0.55;
+    }
+}
+
 @keyframes copy-ring {
     0% {
         box-shadow: 0 0 0 0 rgb(70 227 239 / 0.55);

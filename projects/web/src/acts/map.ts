@@ -1,23 +1,22 @@
-// The docs' map answers a pointer: the object of the directory and of each place turns into the object of the page whose link is
-// pointed at or reached with the keyboard, and back soon after the reader has left the links. Only a link turns it, never the empty
-// room beside one. What arrives does its own small trick, made from its painted parts, as the objects of the homepage do. Its pictures are
-// asked for when its link is first pointed at. The objects of the first screen also lean toward the pointer, each by how near it floats,
-// and the key goes down when the search it opens is pointed at
+// The docs' map answers a reader who stops at a link of its directory: the book fades into the object of that page, and back some time
+// after the reader has left the links. A pointer on its way across the list changes nothing, and neither does the room beside a link or
+// a page without an object of its own. It stays a quiet answer, so nothing slides, turns or plays by itself. Its pictures are asked for
+// when a link is first stopped at. The objects also lean a little toward the pointer, each by how near it floats, and the key goes down
+// when the search it opens is reached
 import { animate } from "motion/mini"
-import { partFile, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
+import { lampOf, lightSrc, partFile, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
 import { partName, placePart, placeShadow } from "../lib/icon-parts-place"
+import { lightLamp } from "../lib/motion/lamps"
 import { play } from "../lib/motion/toys"
 
-const settle = [0.22, 1.28, 0.36, 1] as const
-// How long a pointer rests on a link before the object turns, so one on its way across the list turns nothing, and how long after the
-// last link it turns back, so going from one to the next never shows the first object in between
-const rests = 70
-const leaves = 420
+// How long a reader stops at a link before the object changes, and how long after the last link it changes back, in milliseconds
+const rests = 200
+const leaves = 900
 // How far the objects of the first screen lean toward the pointer, in pixels, the nearest one the furthest
 const leans = [
-    [".start-book", 7],
-    [".start-key", 13],
-    [".start-plane", 20],
+    [".start-book", 3],
+    [".start-key", 5],
+    [".start-plane", 8],
 ] as const
 
 const loaded = async (image: HTMLImageElement, src: string) => {
@@ -38,6 +37,17 @@ function objectLike(model: HTMLElement, name: string) {
     const image = figure.querySelector<HTMLImageElement>(".whole")!
     image.src = `/art/icons/${name}-640.webp`
     image.loading = "eager"
+    figure.querySelector(".lamp")?.remove()
+    const burns = lampOf[name as IconName]
+    if (burns) {
+        const lamp = new Image()
+        lamp.className = "lamp"
+        lamp.dataset.burns = burns
+        lamp.alt = ""
+        lamp.src = lightSrc(name as IconName)
+        lightLamp(lamp)
+        figure.querySelector("[data-whole]")!.append(lamp)
+    }
     figure.addEventListener("click", () => play(figure))
     return { figure, image }
 }
@@ -94,10 +104,7 @@ export function mount(map: HTMLElement) {
                 await image.decode().catch(() => {})
                 if (mine !== turn || signal.aborted) return
                 object.append(next)
-                const arrived = new Promise((done) => window.setTimeout(done, 240))
-                void Promise.all([bringToLife(figure, name).catch((reason) => console.warn("An object stays whole:", reason)), arrived]).then(() => {
-                    if (mine === turn && !signal.aborted) play(figure)
-                })
+                void bringToLife(figure, name).catch((reason) => console.warn("An object stays whole:", reason))
             }
             // The reader left before the other object was here, so nothing has changed
             if (next === front) return
@@ -105,10 +112,10 @@ export function mount(map: HTMLElement) {
             front = next
             place.toggleAttribute("data-turned-to", name !== home)
             for (const picture of [last, next]) for (const running of picture.getAnimations()) running.cancel()
-            void animate(last, { opacity: [1, 0], transform: ["none", "translateX(-26px) rotate(-7deg) scale(0.9)"] }, { duration: 0.16, ease: "easeIn" }).then(() => {
+            void animate(last, { opacity: [1, 0] }, { duration: 0.22, ease: "easeOut" }).then(() => {
                 if (last !== own && last !== front) last.remove()
             })
-            animate(next, { opacity: [0, 1], transform: ["translateX(34px) rotate(9deg) scale(0.88)", "none"] }, { duration: 0.28, ease: settle })
+            animate(next, { opacity: [0, 1] }, { duration: 0.34, ease: "easeOut" })
         }
 
         const soon = (name: string, delay: number) => {
@@ -117,7 +124,7 @@ export function mount(map: HTMLElement) {
         }
         for (const link of links) {
             link.addEventListener("pointerenter", () => soon(link.dataset.shows!, rests), { signal })
-            link.addEventListener("focus", () => soon(link.dataset.shows!, 0), { signal })
+            link.addEventListener("focus", () => soon(link.dataset.shows!, rests), { signal })
             for (const gone of ["pointerleave", "blur"]) link.addEventListener(gone, () => soon(home, leaves), { signal })
         }
         undo.push(() => {
@@ -142,7 +149,7 @@ export function mount(map: HTMLElement) {
         const lean = (x: number, y: number) => {
             cancelAnimationFrame(frame)
             frame = requestAnimationFrame(() => {
-                for (const { object, reach } of floating) object.style.transform = `translate(${(x * reach).toFixed(1)}px, ${(y * reach * 0.7).toFixed(1)}px) rotate(${(x * reach * 0.14).toFixed(2)}deg)`
+                for (const { object, reach } of floating) object.style.transform = `translate(${(x * reach).toFixed(1)}px, ${(y * reach * 0.7).toFixed(1)}px) rotate(${(x * reach * 0.1).toFixed(2)}deg)`
             })
         }
         sky.addEventListener("pointermove", ({ clientX, clientY }) => lean((clientX / window.innerWidth) * 2 - 1, (clientY / window.innerHeight) * 2 - 1), { signal, passive: true })
@@ -154,7 +161,7 @@ export function mount(map: HTMLElement) {
 
         const key = sky.querySelector<HTMLElement>(".start-key [data-toy]")
         const field = sky.querySelector<HTMLElement>(".start-field")
-        if (key && field) for (const near of ["pointerenter", "focus"]) field.addEventListener(near, () => play(key), { signal })
+        if (key && field) field.addEventListener("focus", () => play(key), { signal })
     }
 
     return () => {

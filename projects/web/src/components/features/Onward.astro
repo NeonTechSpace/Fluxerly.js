@@ -3,6 +3,7 @@
 // Playground and the docs follow as plain lines
 import { ArrowRightIcon } from "../../lib/icons-ssr"
 import Icon from "../Icon.astro"
+import Lamp from "../Lamp.astro"
 import { featurePages, links, type FeatureSlug } from "../../lib/links"
 import { lights, objectOf, related } from "./chapters"
 
@@ -26,7 +27,7 @@ const others = [
     <a class="next-link chapter" href={`/${first}/`}>
         <span class="next-title">{next.title}</span>
         <span class="go"><ArrowRightIcon size={34} weight="bold" aria-hidden="true" /></span>
-        <Icon class="next-object" name={objectOf(first)} shown={340} small="60vw" />
+        <span class="next-object"><Icon name={objectOf(first)} shown={340} small="60vw" /><Lamp name={objectOf(first)} /></span>
     </a>
     <ul class="others">
         {others.map((entry) => (
@@ -92,11 +93,16 @@ const others = [
         align-self: flex-end;
         width: var(--object);
         max-width: none;
-        /* The files are as wide or as tall as their paint, and the page counts with squares */
         height: var(--object);
-        object-fit: contain;
         margin: -40px calc(-9 * var(--w)) 0 0;
         transition: transform var(--speed-slow) var(--ease-spring);
+    }
+
+    /* The files are as wide or as tall as their paint, and the page counts with squares */
+    .next-object :global(picture img) {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
     }
 
     @media (hover: hover) {

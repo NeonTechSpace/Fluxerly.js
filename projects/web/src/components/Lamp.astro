@@ -1,0 +1,20 @@
+---
+// The light of an object that has a lamp, laid over its picture in the same box. Nothing for an object without one. It is a small baked
+// picture that only changes its opacity, so it costs the graphics card next to nothing. It is dark at rest, see lib/motion/lamps.ts
+import { lampOf, lightSrc, type IconName } from "../lib/art"
+
+interface Props {
+    name: IconName
+}
+
+const { name } = Astro.props
+const burns = lampOf[name]
+---
+
+{burns && <img class="lamp" data-burns={burns} src={lightSrc(name)} alt="" width="480" height="480" loading="lazy" decoding="async" fetchpriority="low" draggable="false" />}
+
+<script>
+    import { lightLamp } from "../lib/motion/lamps"
+
+    document.querySelectorAll<HTMLImageElement>(".lamp").forEach((lamp, order) => lightLamp(lamp, lamp.parentElement?.querySelector("picture img"), order))
+</script>

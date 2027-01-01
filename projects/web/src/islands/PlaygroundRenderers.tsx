@@ -1,6 +1,6 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { iconAvifSet, iconSrc, partFile, shownSizes, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
+import { iconAvifSet, iconSrc, lampOf, lightSrc, partFile, shownSizes, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
 import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
 import { channelLabel, personaLabels } from "../lib/playground-world"
 import { groupByTrip, shortPath, type PlaygroundTrip } from "./playground-trips"
@@ -121,6 +121,7 @@ function StageObject({ name, still, visible }: { readonly name: IconName; readon
                             ))}
                         </span>
                     )}
+                    {lampOf[name] && <img className="lamp" data-burns={lampOf[name]} data-lit="" src={lightSrc(name)} alt="" width={480} height={480} loading="lazy" decoding="async" />}
                 </span>
             )}
         </div>

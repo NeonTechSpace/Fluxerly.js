@@ -29,19 +29,18 @@ function splitLine(line: string): { name: string; colon: string; about: string }
     return undefined
 }
 
-// Each link to a page names the object of its page, which the place's object turns into while it is pointed at
-const named = (html: string) =>
-    html.replace(/<a (?=[^>]*?href="(\/docs\/[^"#]*))/g, (link, page: string) => {
-        const object = page === "/docs/" ? undefined : docsObject(page)
-        return object ? `${link}data-shows="${object}" ` : link
-    })
+// The object of a page that has one of its own. The star stands for any page without one, and the book is there already
+const ownObject = (href: string) => {
+    const object = docsObject(href)
+    return object === "star-drop" || object === "api-book" ? undefined : object
+}
 const lists = (html: string) =>
     html
         .replace(/<li>([\s\S]*?)<\/li>/g, (_, line: string) => {
             const parts = splitLine(line)
-            if (!parts) return `<li class="stop">${named(line)}</li>`
+            if (!parts) return `<li class="stop">${line}</li>`
             const colon = parts.colon && `<span class="sr-only">${parts.colon}</span>`
-            return `<li class="stop"><span class="stop-name">${named(parts.name)}</span>${colon}<span class="stop-about">${named(parts.about)}</span></li>`
+            return `<li class="stop"><span class="stop-name">${parts.name}</span>${colon}<span class="stop-about">${parts.about}</span></li>`
         })
         .replaceAll("<ul>", '<ul class="stops">')
 
@@ -137,7 +136,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
             </div>
         </div>
         <div class="start-objects" data-light="cyan" aria-hidden="true">
-            <PaintedObject class="start-book" name="api-book" first turned />
+            <PaintedObject class="start-book" name="api-book" first turned afloat />
             <PaintedObject class="start-plane" name="messages-plane" living={210} small="26vw" first />
             <PaintedObject class="start-key" name="commands-key" living={210} small="26vw" first />
         </div>
@@ -151,7 +150,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
                                 <ul>
                                     {part.items.map((item) => (
                                         <li>
-                                            <a href={item.href} data-shows={docsObject(item.href)}>{item.title}</a>
+                                            <a href={item.href} data-shows={ownObject(item.href)}>{item.title}</a>
                                         </li>
                                     ))}
                                 </ul>
@@ -194,10 +193,10 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
         rows.map((row, index) => (
             <div class="places" data-pair={row.length > 1 ? "" : undefined}>
                 {row.map((place) => (
-                    <section class="place" data-kind={place.kind} data-light={place.light} data-side={index % 2 ? "left" : "right"} data-turns>
+                    <section class="place" data-kind={place.kind} data-light={place.light} data-side={index % 2 ? "left" : "right"}>
                         <h2 class="place-title" id={place.id} set:html={place.heading} />
                         <div class="place-object">
-                            <PaintedObject name={place.object} turned />
+                            <PaintedObject name={place.object} afloat />
                         </div>
                         <div class="place-words" set:html={place.html} />
                     </section>
@@ -208,11 +207,11 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
 </div>
 
 <script>
-    // The objects that turn into others float only while they are on the screen
+    // The objects in one piece float only while they are on the screen
     const seen = new IntersectionObserver((entries) => {
         for (const { target, isIntersecting } of entries) target.toggleAttribute("data-afloat", isIntersecting)
     })
-    for (const object of document.querySelectorAll(".start [data-turned]")) seen.observe(object)
+    for (const object of document.querySelectorAll(".start [data-floats]")) seen.observe(object)
 </script>
 
 <style is:global>
@@ -376,26 +375,13 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
        room to itself */
     .start-objects > .painted {
         transition:
-            translate var(--speed-settle) var(--ease-fluid),
-            scale var(--speed-settle) var(--ease-fluid),
-            opacity var(--speed-normal) var(--ease-out),
+            opacity var(--speed-slow) var(--ease-out),
             transform 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
     }
 
-    .start-sky[data-turned-to] .start-plane {
-        translate: 46% -38%;
-        scale: 0.7;
+    .start-sky[data-turned-to] :is(.start-plane, .start-key) {
         opacity: 0;
-    }
-
-    .start-sky[data-turned-to] .start-key {
-        translate: -40% 34%;
-        scale: 0.7;
-        opacity: 0;
-    }
-
-    .start-sky[data-turned-to] .start-book {
-        translate: -14% 0;
+        pointer-events: none;
     }
 
     /* The directory: each part of the course under its name, in lines close enough to take in at once */
@@ -997,7 +983,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     }
 
     /* The object of a place floats like the ones on the homepage, while it is on the screen */
-    html:not([data-still]) .start [data-turned][data-afloat] > picture img {
+    html:not([data-still]) .start [data-floats][data-afloat] > picture img {
         animation: start-float 7.5s ease-in-out infinite;
     }
 

@@ -1,6 +1,7 @@
 ---
 import { ArrowUpRightIcon, CaretDownIcon, CompassIcon } from "../../lib/icons-ssr"
 import Icon from "../Icon.astro"
+import Lamp from "../Lamp.astro"
 import type { IconName } from "../../lib/art"
 import { featurePages, links, type FeatureSlug } from "../../lib/links"
 
@@ -49,7 +50,7 @@ const icons = {
                 featurePages.map((page, index) => (
                     <li style={`--i: ${index}`}>
                         <a href={`/${page.slug}/`} data-accent={page.accent} aria-current={current === `/${page.slug}` ? "page" : undefined}>
-                            <Icon name={icons[page.slug]} shown={136} small="min(21vw, 136px)" fetchpriority="low" />
+                            <span class="object"><Icon name={icons[page.slug]} shown={136} small="min(21vw, 136px)" fetchpriority="low" /><Lamp name={icons[page.slug]} /></span>
                             <span class="title">{page.title}</span>
                         </a>
                     </li>
@@ -334,34 +335,51 @@ const icons = {
         outline-offset: -2px;
     }
 
-    a img {
+    .object {
         position: relative;
+        display: block;
         width: var(--object);
         height: var(--object);
         margin-bottom: 10px;
-        object-fit: contain;
         transition: transform var(--speed-slow) var(--ease-spring);
     }
 
-    :global(html:not([data-still])) a:is(:hover, :focus-visible) img {
+    .object :global(picture img) {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+
+    /* A lamp comes on only while its object is pointed at */
+    .object :global(.lamp[data-burns]) {
+        opacity: 0;
+        transition: opacity var(--speed-slow) var(--ease-out);
+        animation: none;
+    }
+
+    a:is(:hover, :focus-visible) .object :global(.lamp[data-burns]) {
+        opacity: 1;
+    }
+
+    :global(html:not([data-still])) a:is(:hover, :focus-visible) .object {
         transform: translateY(-6px) scale(1.12) rotate(-3deg);
     }
 
     /* The objects rise onto the shelf one after the other, all of them within a quarter of a second */
     @starting-style {
-        .panel:not([hidden]) a img {
+        .panel:not([hidden]) a .object {
             opacity: 0;
             transform: translateY(22px) scale(0.86);
         }
     }
 
-    :global(html:not([data-still])) .panel:not([hidden]) li img {
+    :global(html:not([data-still])) .panel:not([hidden]) li .object {
         transition:
             opacity var(--speed-fast) var(--ease-out) calc(var(--i) * 12ms),
             transform var(--speed-slow) var(--ease-spring) calc(var(--i) * 12ms);
     }
 
-    :global(html:not([data-still])) .panel:not([hidden]) a:is(:hover, :focus-visible) img {
+    :global(html:not([data-still])) .panel:not([hidden]) a:is(:hover, :focus-visible) .object {
         transition-delay: 0ms;
     }
 
@@ -382,14 +400,14 @@ const icons = {
 
     :global(.site-header[data-instant]) .panel,
     :global(html[data-still]) .panel,
-    :global(html[data-still]) .panel img,
+    :global(html[data-still]) .panel .object,
     :global(.site-header[data-instant]) .trigger :global(.caret),
     :global(html[data-still]) .trigger :global(.caret) {
         transition: none;
     }
 
     :global(html[data-still]) .panel,
-    :global(html[data-still]) .panel img {
+    :global(html[data-still]) .panel .object {
         transform: none;
     }
 
@@ -471,7 +489,7 @@ const icons = {
             padding: 8px 6px 10px;
         }
 
-        a img {
+        .object {
             margin-bottom: 6px;
         }
     }

@@ -3,6 +3,7 @@
 // don't, so it stays out of what a screen reader hears and, with its picture, out of the search index
 import { iconAvifSet, iconSrc, type IconName } from "../../lib/art"
 import Companion from "../sections/Companion.astro"
+import Lamp from "../Lamp.astro"
 
 interface Props {
     name: IconName
@@ -13,25 +14,30 @@ interface Props {
     sizes?: string
     /** Turns into the object of the page a reader points at, see src/acts/map.ts */
     turned?: boolean
+    /** Floats in one piece while it is on the screen, see Start.astro */
+    afloat?: boolean
     /** Floats, moves part by part and plays when pressed, as on the homepage. How wide it stands at most, in CSS pixels */
     living?: number
     /** The same on screens under 900 px, as a CSS length */
     small?: string
 }
 
-const { name, class: className, first = false, sizes, turned = false, living, small } = Astro.props
+const { name, class: className, first = false, sizes, turned = false, afloat = false, living, small } = Astro.props
 const Box = living ? "div" : "span"
 ---
 
-<Box class:list={["painted", className]} aria-hidden="true" data-painted={name} data-living={living ? "" : undefined} data-turned={turned ? "" : undefined} data-pagefind-ignore="all">
+<Box class:list={["painted", className]} aria-hidden="true" data-painted={name} data-living={living ? "" : undefined} data-turned={turned ? "" : undefined} data-floats={afloat ? "" : undefined} data-pagefind-ignore="all">
     {
         living ? (
             <Companion name={name} alt="" size={living} small={small} eager={first} toy />
         ) : (
+            <>
             <picture>
                 <source type="image/avif" srcset={iconAvifSet(name)} sizes={sizes ?? "(max-width: 899px) 46vw, 460px"} />
                 <img src={iconSrc(name, 640)} alt="" width="640" height="640" loading={first ? "eager" : "lazy"} fetchpriority={first ? "high" : undefined} decoding="async" draggable="false" />
             </picture>
+            <Lamp {name} />
+            </>
         )
     }
 </Box>

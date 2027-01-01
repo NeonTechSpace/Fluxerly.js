@@ -438,8 +438,8 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
             }),
         ),
 
-        // The start page is the map of the course: It leads to every page of the guides, one of its links turns the place's object into
-        // its own, and its search field opens search
+        // The start page is the map of the course: It leads to every page of the guides, a stop at one of its links turns the book
+        // into that page's object, and its search field opens search
         {
             priority: 120,
             run: async () => {
@@ -452,37 +452,34 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                         return [...document.querySelectorAll("#part-guides a[data-course-link]")].map((link) => link.pathname).filter((path) => path !== "/docs/" && !map.has(path))
                     })
                     if (missing.length) report(`the map leads to no ${missing.join(", ")}`, route)
-                    const row = page.locator('.place [data-shows="messages-plane"]').first()
-                    await row.scrollIntoViewIfNeeded()
                     await page.waitForSelector("[data-act='map'][data-act-live]", { timeout: 30000 })
-                    await row.hover()
-                    const turned = await page.waitForSelector('.place-object img[src*="messages-plane"]', { state: "attached", timeout: 10000 }).then(
-                        () => true,
-                        () => false,
-                    )
-                    if (!turned) report("pointing at a page on the map doesn't show its object", route)
-                    await page.mouse.move(4, 4)
-                    const back = await page.waitForFunction(() => document.querySelectorAll(".place-object picture").length === document.querySelectorAll(".place-object").length, null, { timeout: 10000 }).then(
-                        () => true,
-                        () => false,
-                    )
-                    if (!back) report("a place on the map doesn't take its own object back", route)
-                    // Only a link turns the object, never the room beside its words
-                    const stop = row.locator("xpath=ancestor::li")
-                    const room = await stop.boundingBox()
-                    await page.mouse.move(room.x + room.width - 3, room.y + room.height - 3)
-                    await page.waitForTimeout(600)
-                    if (await page.evaluate(() => document.querySelector("[data-turned-to]"))) report("the room beside a link turns an object of the map", route)
-                    // The plane and the key belong to the book, so they are away while the object of a page stands in its place
-                    const away = () => [...document.querySelectorAll(".start-plane, .start-key")].every((object) => getComputedStyle(object).opacity === "0")
-                    const link = page.locator('.directory a[data-shows="neonflux-bot"]').first()
+                    const turned = () => page.evaluate(() => Boolean(document.querySelector("[data-turned-to]")))
+                    // Only a stop at a link of the directory changes the book, never the room beside the link's words
+                    const link = page.locator('.directory a[data-shows="messages-plane"]').first()
                     await link.scrollIntoViewIfNeeded()
+                    const words = await link.boundingBox()
+                    await page.mouse.move(words.x + words.width + 24, words.y + words.height / 2)
+                    await page.waitForTimeout(700)
+                    if (await turned()) report("the room beside a link changes the object of the map", route)
                     await link.hover()
-                    const alone = await page.waitForFunction(away, null, { timeout: 10000 }).then(
+                    const shown = await page.waitForSelector('.start-book img[src*="messages-plane"]', { state: "attached", timeout: 10000 }).then(
+                        () => true,
+                        () => false,
+                    )
+                    if (!shown) report("stopping at a page on the map doesn't show its object", route)
+                    // The plane and the key belong to the book, so they are away while the object of a page stands in its place
+                    const alone = await page.waitForFunction(() => [...document.querySelectorAll(".start-plane, .start-key")].every((object) => getComputedStyle(object).opacity === "0"), null, { timeout: 10000 }).then(
                         () => true,
                         () => false,
                     )
                     if (!alone) report("the plane and the key stay over the object of another page", route)
+                    await page.mouse.move(4, 4)
+                    const back = await page.waitForFunction(() => !document.querySelector("[data-turned-to]") && document.querySelector(".start-book").childElementCount === 1, null, { timeout: 10000 }).then(
+                        () => true,
+                        () => false,
+                    )
+                    if (!back) report("the map doesn't take its book back", route)
+                    if (await page.evaluate(() => document.querySelector(".place [data-shows]"))) report("a link in the running text changes an object", route)
                 } finally {
                     await context.close()
                 }
