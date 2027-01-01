@@ -5,7 +5,7 @@
 
 import { faceArt, lightest, type FacePartName } from "../lib/art"
 import { heroFaceMoving, onHeroFace } from "./face-turn"
-import { createTide, faceDustCount, faceShader, fillFaceDust, fillSwallow } from "./face-shader"
+import { createTide, faceDustCount, faceShader, fillFaceDust, fillHoleLights, fillSwallow, holeLightCount } from "./face-shader"
 
 export interface EndingFace {
     readonly canvas: HTMLCanvasElement
@@ -68,9 +68,11 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
     let uTide: WebGLUniformLocation | null = null
     let uChop: WebGLUniformLocation | null = null
     let uGrain: WebGLUniformLocation | null = null
+    let uHoleLight: WebGLUniformLocation | null = null
     const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
     const swallow = new Float32Array(4)
+    const holeLight = new Float32Array(holeLightCount * 4)
     const tide = new Float32Array(5)
     const tideOfWaves = tide.subarray(0, 4)
     const moveTide = createTide()
@@ -122,7 +124,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         gl.viewport(0, 0, canvas.width, canvas.height)
         gl.uniform1f(uTime, sceneTime)
         gl.uniform1f(uWake, wake)
-        gl.uniform1f(uGrain, faceArt.glass.width / canvas.width)
+        const grain = faceArt.glass.width / canvas.width
+        gl.uniform1f(uGrain, grain)
         moveTide(sceneTime, wake, tilt(), tide)
         gl.uniform4fv(uTide, tideOfWaves)
         gl.uniform1f(uChop, tide[4]!)
@@ -130,6 +133,8 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             const age = swallowAge()
             fillSwallow(age, swallow)
             gl.uniform4fv(uSwallow, swallow)
+            fillHoleLights(sceneTime + 9, grain, holeLight)
+            gl.uniform4fv(uHoleLight, holeLight)
             fillFaceDust(sceneTime, age, dustPath, dustMeta)
             gl.uniform4fv(uDustPath, dustPath)
             gl.uniform4fv(uDustMeta, dustMeta)
@@ -231,6 +236,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             uTide = gl.getUniformLocation(program, "uTide")
             uChop = gl.getUniformLocation(program, "uChop")
             uGrain = gl.getUniformLocation(program, "uGrain")
+            uHoleLight = gl.getUniformLocation(program, "uHoleLight")
             gl.uniform1f(gl.getUniformLocation(program, "uGlow"), 0)
             gl.uniform2f(gl.getUniformLocation(program, "uView"), 0, 0)
             gl.uniform2f(gl.getUniformLocation(program, "uCharge"), 0, 0)

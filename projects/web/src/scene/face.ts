@@ -4,7 +4,7 @@
 
 import { faceArt, facePack, supportsAvif, type FacePartName } from "../lib/art"
 import type { FaceState } from "./face-life"
-import { createTide, faceDustCount, faceShader, fillFaceDust, fillSwallow, swallowCalm } from "./face-shader"
+import { createTide, faceDustCount, faceShader, fillFaceDust, fillHoleLights, fillSwallow, holeLightCount, swallowCalm } from "./face-shader"
 import {
     bindTextureUnit,
     createGLContext,
@@ -43,7 +43,8 @@ export interface FaceFrame {
 
 export interface Face {
     readonly canvas: HTMLCanvasElement
-    // Loads the parts and builds the program without holding the page up; optional gate waits before GPU compile and upload
+    // Loads the parts and builds the program without holding the page up. The optional gate waits before anything is uploaded, and before
+    // the program is built too where building it would hold the graphics card up
     load(readyToUpload?: Promise<void>): Promise<void>
     resize(): void
     render(frame: FaceFrame): void
@@ -119,6 +120,7 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
     const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
     const swallow = new Float32Array(4)
+    const holeLight = new Float32Array(holeLightCount * 4)
     const tide = new Float32Array(5)
     const tideOfWaves = tide.subarray(0, 4)
     const moveTide = createTide()
@@ -195,29 +197,33 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
             // Prevent unhandled rejections if readyToUpload settles after release
             void decodedPromise.catch(() => {})
 
+            // Raw GLSL ES 1.00 headers match ending-face.ts verbatim so the shared fragment body check passes
+            const build = () =>
+                createProgramBatch(
+                    gl,
+                    [
+                        {
+                            name: "face",
+                            raw: true,
+                            vertexShader: `precision highp float;\nattribute vec3 position;\nattribute vec2 uv;\n${faceShader.vertexShader}`,
+                            fragmentShader: `precision highp float;\n${faceShader.fragmentShader}`,
+                        },
+                    ] as const,
+                    {
+                        software: isSoftware,
+                        isCancelled: () => released,
+                    },
+                )
+            // A new browser session has to prepare this program from nothing, which takes longer than all of the sky's together. Where the
+            // driver does that beside everything else, it starts while the sky is still on its way, so the face is there soon after it
+            const early = !isSoftware && gl.getExtension("KHR_parallel_shader_compile") ? build() : null
+            void early?.catch(() => {})
+
             try {
                 if (readyToUpload) await readyToUpload
                 if (released) throw new Error("released")
 
-                // Raw GLSL ES 1.00 headers match ending-face.ts verbatim so the shared fragment body check passes
-                const [batch, bitmaps] = await Promise.all([
-                    createProgramBatch(
-                        gl,
-                        [
-                            {
-                                name: "face",
-                                raw: true,
-                                vertexShader: `precision highp float;\nattribute vec3 position;\nattribute vec2 uv;\n${faceShader.vertexShader}`,
-                                fragmentShader: `precision highp float;\n${faceShader.fragmentShader}`,
-                            },
-                        ] as const,
-                        {
-                            software: isSoftware,
-                            isCancelled: () => released,
-                        },
-                    ),
-                    decodedPromise,
-                ])
+                const [batch, bitmaps] = await Promise.all([early ?? build(), decodedPromise])
 
                 if (released) {
                     batch.face.dispose()
@@ -274,7 +280,8 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
             gl.useProgram(program.program)
             uniform1f(gl, program, "uTime", time)
             uniform1f(gl, program, "uWake", wake)
-            uniform1f(gl, program, "uGrain", faceArt.glass.width / canvas.width)
+            const grain = faceArt.glass.width / canvas.width
+            uniform1f(gl, program, "uGrain", grain)
             uniform1f(gl, program, "uBlink", state.blink)
             const eye0 = state.eyes[0]
             const eye1 = state.eyes[1]
@@ -324,6 +331,9 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
                 lastCharge = chargeLevel
                 fillSwallow(time - messageAt, swallow)
                 uniform4fv(gl, program, "uSwallow", swallow)
+                // It starts as the still picture shows it, nine seconds in
+                fillHoleLights(time + 9, grain, holeLight)
+                uniform4fv(gl, program, "uHoleLight", holeLight)
                 fillFaceDust(time, time - messageAt, dustPath, dustMeta)
                 uniform4fv(gl, program, "uDustPath", dustPath)
                 uniform4fv(gl, program, "uDustMeta", dustMeta)

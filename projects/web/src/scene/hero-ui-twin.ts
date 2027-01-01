@@ -178,7 +178,9 @@ export function createHeroUiTwin(gl: WebGL2RenderingContext): HeroUiTwin {
     const canvas = document.createElement("canvas")
     canvas.width = 2
     canvas.height = 2
-    const ctx = canvas.getContext("2d")
+    // Drawn by the processor. The graphics card would have to prepare a program for each kind of text, shadow and gradient in it, and the
+    // whole page stood still for a third of a second while it did, just as the conductor came alive
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })
     const texture = createCanvasTexture(gl, canvas, { flipY: true, premultiplyAlpha: true })
     const twin: HeroUiTwin = {
         texture,

@@ -70,7 +70,7 @@ const chargeHold = 0.55
 const chargeFade = 2.05
 const chargeTotal = chargeFill + chargeHold + chargeFade
 // How long the face takes to come alive once its parts are here, and how long the pointer rests before it looks around again
-const faceWake = 2.6
+const faceWake = 1.4
 const gazeRest = 3.5
 // A body with weight: the slow lean it sways through, and how far it turns toward the pointer, in degrees
 const swayDegrees = 0.9
@@ -103,6 +103,26 @@ const makeSlot = (): TweenSlot => ({ active: false, start: 0, from: 0, to: 0, du
 const smooth = (from: number, to: number, x: number) => {
     const t = Math.min(1, Math.max(0, (x - from) / (to - from)))
     return t * t * (3 - 2 * t)
+}
+
+type FaceModules = [typeof import("./face"), typeof import("./face-life"), typeof import("./cap"), typeof import("./bow")]
+let faceModules: Promise<FaceModules> | null = null
+
+// The conductor's moving parts, asked for ahead of the scene, so its face never waits for the network once the sky is up. Another try
+// follows when they didn't arrive
+export function prefetchConductor(mascot: HTMLImageElement | null): Promise<FaceModules> {
+    faceModules ??= Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")]).catch((reason: unknown) => {
+        faceModules = null
+        throw reason
+    })
+    void faceModules.then(
+        ([{ prefetchFacePack }, , , { prefetchCapAndBow }]) => {
+            void prefetchFacePack()
+            prefetchCapAndBow(mascot)
+        },
+        () => {},
+    )
+    return faceModules
 }
 
 // Only the newest scene may move the DOM conductor, an older one may still be fading out
@@ -861,7 +881,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
 
         // Fade CSS .reflection via opacity alone (keeping visibility visible) so crossing dive = 0.185 never
-        // re-rasterizes the #still-ripple SVG filter mid-motion
+        // re-rasterizes its blur mid-motion
         if (waterlineReflection) {
             if (!disposed && !layout.stacked && world.underwaterReady && pose.dive > 0.001) {
                 const reflFade = 1 - smooth(0.06, 0.185, pose.dive)
@@ -1344,7 +1364,7 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         }
         if (!on) cancelGlide()
         syncSteering()
-        tweenTo("immerse", on ? 1 : 0, 1.2, power2InOut)
+        tweenTo("immerse", on ? 1 : 0, 0.9, power2InOut)
         if (!on) {
             exploreHovered = false
             exploreFocused = false
@@ -1472,8 +1492,11 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
 
     const finishStage2 = () => {
         faceDone = true
-        scheduleWarmUnderwater()
-        scheduleParts()
+        // The face can be done before the sky, which both of these draw into
+        void skyReady.then(() => {
+            scheduleWarmUnderwater()
+            scheduleParts()
+        })
     }
 
     const startParts = () => {
@@ -1497,21 +1520,18 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
         else partsTimeoutId = window.setTimeout(startParts, 100)
     }
 
-    type FaceModules = [typeof import("./face"), typeof import("./face-life"), typeof import("./cap"), typeof import("./bow")]
-
     const mascotEl = conductor.querySelector<HTMLImageElement>("[data-mascot]")
 
-    // Stage 2: Mount the living face immediately once its textures upload (after Sky Frame 1 renders),
-    // and let cap and bow attach independently without blocking it
-    const startFace = (prefetched?: Promise<FaceModules> | null) => {
+    // Stage 2: The living face is prepared beside the sky and mounts as soon as the sky's first frame is up and its textures are uploaded.
+    // Cap and bow attach independently without blocking it
+    const startFace = () => {
         if (faceStarted || released) return
         faceStarted = true
         if (!faceSlot) {
             finishStage2()
             return
         }
-        const modules = prefetched ?? Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
-        void modules
+        void prefetchConductor(mascotEl)
             .then(([{ createFace }, { createFaceLife }, { createCap }, { createBow }]) => {
                 if (disposed || released || conductorOwner !== owner) return
                 let boundFace: Face | null = null
@@ -1631,24 +1651,12 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             })
     }
 
-    // Parallel Stage-2 network prefetch while world.load() runs (mascotHere has already resolved in Motion mode):
-    // downloads the face runtime chunk, pack.bin, cap and bow assets in parallel while keeping WebGL2 context creation,
-    // shader compilation and DOM mounting strictly gated after Sky Frame 1 renders
-    let prefetchedFaceModules: Promise<FaceModules> | null = null
-    if (faceSlot) {
-        prefetchedFaceModules = Promise.all([import("./face"), import("./face-life"), import("./cap"), import("./bow")])
-        void prefetchedFaceModules.then(
-            ([{ prefetchFacePack }, , , { prefetchCapAndBow }]) => {
-                if (disposed || released || conductorOwner !== owner) return
-                void prefetchFacePack()
-                prefetchCapAndBow(mascotEl)
-            },
-            () => {},
-        )
-    }
+    // The sky's programs go to the driver first, and the face's right behind them. A computer without a graphics card draws one after the
+    // other in any case, so there the sky comes first and the face waits for it
+    const skyLoading = world.load()
+    if (!world.software) startFace()
 
-    world
-        .load()
+    skyLoading
         .then(() => {
             if (disposed || !world.relayout()) {
                 release()
@@ -1665,10 +1673,9 @@ export function createHeroScene(hero: HTMLElement, wavesImage?: HTMLImageElement
             window.dispatchEvent(new Event("fluxerly:hero-ready"))
             // Warm underwater immediately if the page loaded already scrolled past the top of the Hero
             if (pageY > heroTop + 12) warmUnderwaterNow(true)
-            // Sky Frame 1 has already rendered: release Stage-2 GPU compile and mount without an extra rAF delay on hardware GPUs
+            // Sky Frame 1 has already rendered: release the face's upload and mount without an extra rAF delay on hardware GPUs
             signalSkyReady()
-            if (world.software) window.setTimeout(() => startFace(prefetchedFaceModules), 0)
-            else startFace(prefetchedFaceModules)
+            if (world.software) window.setTimeout(startFace, 0)
             // Compositor-driven 260ms fade-in so software WebGL throttling never stutters the reveal,
             // marking data-scene-settled once opacity reaches 1 so .stage-pin::after never disappears early
             canvas.style.transition = "opacity 260ms ease-out"

@@ -546,7 +546,8 @@ const npmMark =
         opacity: 0.3;
         transform: translateZ(0) scaleY(-1);
         will-change: opacity;
-        /* Fast GPU blur on initial Motion first paint. Still mode and settled Motion apply the SVG ripple filter below */
+        /* A plain blur while things move. Still adds a fine ripple below, which the graphics card needs a third of a second to prepare, and
+           in Motion that would fall on the moment the conductor comes alive */
         filter: blur(1.1px);
         mask-image: linear-gradient(to top, #000 10%, transparent 90%);
         pointer-events: none;
@@ -554,8 +555,7 @@ const npmMark =
     }
 
     .row[data-still] .reflection,
-    :global(html[data-still]) .reflection,
-    :global(.hero[data-scene-settled]) .reflection {
+    :global(html[data-still]) .reflection {
         filter: blur(0.45px) url(#still-ripple);
     }
 

@@ -158,6 +158,55 @@ export function fillFaceDust(time: number, swallowAge: number, path: Float32Arra
     }
 }
 
+// What goes round inside the hole, worked out once per frame on the CPU instead of for every pixel: arcs of light that wind in and get
+// smaller as they fall, and stars that go round with them, each on its own way in. The shader reads them four at a time
+const arcCount = 4
+const starCount = 10
+const starGroups = Math.ceil(starCount / 4)
+// Each star's pace, where on its way in it starts, its angle, its size and how white it is, from 0 to 1, as the still pictures show them
+const starSpecs = [
+    [0.5234, 0.8263, 0.1711, 0.5102, 0.618],
+    [0.5469, 0.9977, 0.4922, 0.0703, 0.5859],
+    [0.7891, 0.768, 0.8102, 0.8586, 0.5883],
+    [0.2383, 0.7418, 0.2645, 0.6949, 0.841],
+    [0.3018, 0.2058, 0.1341, 0.212, 0.4626],
+    [0.3232, 0.3629, 0.4284, 0.7255, 0.3499],
+    [0.3184, 0.3272, 0.3615, 0.6088, 0.1482],
+    [0.8086, 0.9108, 0.0777, 0.3254, 0.3949],
+    [0.793, 0.7966, 0.8637, 0.952, 0.7496],
+    [0.2656, 0.9417, 0.6391, 0.3484, 0.9703],
+] as const
+export const holeLightCount = 4 + starGroups * 4
+
+// How many of the painting's pixels one drawn pixel covers decides how much of it there is: a small face would turn fine strokes into
+// noise, so the fewer pixels it has, the fewer and the bolder they are. Of the arcs come four times how far out they lie, where they
+// start in turns, how thick they are and how strongly they show. Of each four stars come their places on the plane they all lie in, in
+// radii of the hole, their sizes and how strongly they show, below zero for the violet ones
+export function fillHoleLights(time: number, grain: number, out: Float32Array) {
+    const small = smoothstep(0.014, 0.034, (0.5 * grain) / horizon)
+    for (let i = 0; i < arcCount; i++) {
+        const fall = fract(time / 15 + i * 0.25)
+        const reach = 0.88 - 0.68 * fall ** 0.85
+        out[i] = reach
+        // It goes round faster the deeper it has fallen
+        out[4 + i] = fract((i * 2.4 + time * 0.22 + 5.5 * fall * fall) / tau)
+        out[8 + i] = (0.046 + 0.034 * small) * (0.5 + 0.5 * reach)
+        out[12 + i] = 0.92 * smoothstep(0, 0.14, fall) * smoothstep(1, 0.82, fall) * (i % 2 ? 1 - small : 1)
+    }
+    for (let i = 0; i < starCount; i++) {
+        const [own, from, angle, size, white] = starSpecs[i]!
+        const fall = fract(time * (0.022 + 0.02 * own) + from)
+        const far = 0.84 - 0.79 * fall ** 1.25
+        const way = angle * tau + time * 0.16 + 4.5 * fall * fall
+        const shine = smoothstep(0, 0.1, fall) * smoothstep(1, 0.85, fall) * (i < 5 ? 1 : 1 - small) * (0.78 + 0.22 * Math.sin(time * 1.7 + i * 2.1))
+        const at = 16 + Math.floor(i / 4) * 16 + (i % 4)
+        out[at] = far * Math.cos(way)
+        out[at + 4] = -far * Math.sin(way)
+        out[at + 8] = (0.026 + 0.022 * size) * (1 + 0.9 * small)
+        out[at + 12] = white >= 0.45 ? shine : -shine
+    }
+}
+
 // Where the water is: how far each wave has drifted from its painted place, in canvas pixels, how far it leans and how rough it is. The
 // middle wave drifts the other way. The glass tilts and the water does not: it runs to the low side, piles up there, swings past level
 // and settles, as in a glass that is carried. It moves only as far as the face is awake, so the first frame is the painting
@@ -215,6 +264,8 @@ export const faceShader = {
         // What falls in, from where it is to where it was a moment before, then its color times its life and its radius (0 when hidden)
         uniform vec4 uDustPath[${faceDustCount}];
         uniform vec4 uDustMeta[${faceDustCount}];
+        // The arcs of light and the stars inside the hole, see fillHoleLights
+        uniform vec4 uHoleLight[${holeLightCount}];
         // A swallowed message: the disk's flare, how far its ring of light has gone out, that ring's brightness and the hole's swelling
         uniform vec4 uSwallow;
         // How far each wave of the water has drifted, how far the water leans, and how rough it is
@@ -300,12 +351,20 @@ export const faceShader = {
             return texture2D(uWater, vec2((at.x - drift) / 1024.0, (row * 192.0 + clamp(down, 10.0, 176.0)) / 576.0), -0.25) * smoothstep(8.0, 14.0, down);
         }
 
+        // How strongly the nearest of four stars shines here: x for a white one, y for a violet one
+        vec2 starsOf(vec2 at, float fine, vec4 x, vec4 y, vec4 size, vec4 shows) {
+            vec4 apartX = at.x - x;
+            vec4 apartY = (at.y - y) * 0.74;
+            vec4 shine = smoothstep(size + fine, size - fine, sqrt(apartX * apartX + apartY * apartY)) * shows;
+            vec4 violets = max(-shine, 0.0);
+            shine = max(shine, 0.0);
+            return vec2(max(max(shine.x, shine.y), max(shine.z, shine.w)), max(max(violets.x, violets.y), max(violets.z, violets.w)));
+        }
+
         // What the hole holds, as its big painting shows it: a night, a crescent of light on the wall toward the disk's bright side, arcs of
-        // light that wind in and get smaller as they fall, and stars that go round with them. At counts from its middle in radii, y down.
-        // A small face would turn fine strokes into noise, so the fewer pixels it has, the fewer and the bolder they are
+        // light that wind in and get smaller as they fall, and stars that go round with them. At counts from its middle in radii, y down
         vec3 within(vec2 at, float t, float flare) {
             float fine = 0.5 * uGrain / horizon;
-            float small = smoothstep(0.014, 0.034, fine);
             vec3 night = mix(vec3(0.045, 0.045, 0.16), vec3(0.062, 0.062, 0.2), smoothstep(0.2, 1.0, length(at)));
             // Each band of the crescent ends at a circle through the top and the bottom, which lies further to the right
             vec3 ends = vec3(0.15, 0.29, 0.49) + 0.03 * sin(t * vec3(0.7, 0.55, 0.43) + vec3(0.0, 1.1, 2.3));
@@ -318,34 +377,19 @@ export const faceShader = {
             // The plane the arcs lie in, seen at a slant
             vec2 flat_ = turn(0.24) * (at - vec2(0.07, 0.0));
             flat_.y /= 0.74;
-            float away = length(flat_);
-            float angle = atan(flat_.y, flat_.x);
-            for (int i = 0; i < 4; i++) {
-                float seed = float(i);
-                float fall = fract(t / 15.0 + seed * 0.25);
-                float reach = mix(0.88, 0.2, pow(fall, 0.85));
-                // How far along the arc this direction is, which goes round faster the deeper it has fallen
-                float along = fract((angle + seed * 2.4 + t * 0.22 + 5.5 * fall * fall) / tau) / 0.86;
-                float shape = along < 1.0 ? sin(3.14159 * pow(along, 0.8)) : 0.0;
-                float thick = (0.046 + 0.034 * small) * shape * (0.5 + 0.5 * reach);
-                float stroke = smoothstep(thick + fine, thick - fine, abs(away - reach * (1.08 - 0.16 * along))) * smoothstep(0.0, 0.1, shape) * (1.0 - small * mod(seed, 2.0));
-                vec3 tone = i == 0 ? vec3(0.27, 0.68, 0.9) : i == 1 ? vec3(0.22, 0.42, 0.84) : i == 2 ? vec3(0.36, 0.74, 0.84) : vec3(0.36, 0.4, 0.86);
-                night = mix(night, tone * (1.0 + 0.9 * flare), stroke * smoothstep(0.0, 0.14, fall) * smoothstep(1.0, 0.82, fall) * 0.92);
-            }
-            // A small face shows five of the stars, a large one all ten
-            for (int i = 0; i < 10; i++) {
-                float seed = float(i);
-                float own = hash(seed + 3.0);
-                vec4 odds = fract(own * vec4(7.31, 13.7, 23.9, 41.3));
-                float fall = fract(t * (0.022 + 0.02 * own) + odds.x);
-                float far = mix(0.84, 0.05, pow(fall, 1.25));
-                float way = -(odds.y * tau + t * 0.16 + 4.5 * fall * fall);
-                vec2 star = flat_ - far * vec2(cos(way), sin(way));
-                star.y *= 0.74;
-                float big = (0.026 + 0.022 * odds.z) * (1.0 + 0.9 * small);
-                float shine = smoothstep(big + fine, big - fine, length(star)) * smoothstep(0.0, 0.1, fall) * smoothstep(1.0, 0.85, fall) * (1.0 - small * step(4.5, seed));
-                night = mix(night, mix(vec3(0.72, 0.72, 0.9), vec3(1.0), step(0.45, odds.w)), shine * (0.78 + 0.22 * sin(t * 1.7 + seed * 2.1)));
-            }
+            // All four arcs at once: how far along each of them this direction is, and how close to its middle
+            vec4 along = fract(vec4(atan(flat_.y, flat_.x) / tau) + uHoleLight[1]) / 0.86;
+            vec4 shape = step(along, vec4(1.0)) * sin(3.14159 * pow(min(along, vec4(1.0)), vec4(0.8)));
+            vec4 thick = uHoleLight[2] * shape;
+            vec4 stroke = smoothstep(thick + fine, thick - fine, abs(vec4(length(flat_)) - uHoleLight[0] * (1.08 - 0.16 * along))) * smoothstep(vec4(0.0), vec4(0.1), shape) * uHoleLight[3];
+            float bright = 1.0 + 0.9 * flare;
+            night = mix(night, vec3(0.27, 0.68, 0.9) * bright, stroke.x);
+            night = mix(night, vec3(0.22, 0.42, 0.84) * bright, stroke.y);
+            night = mix(night, vec3(0.36, 0.74, 0.84) * bright, stroke.z);
+            night = mix(night, vec3(0.36, 0.4, 0.86) * bright, stroke.w);
+            vec2 stars = vec2(0.0);
+${Array.from({ length: starGroups }, (_, group) => `            stars = max(stars, starsOf(flat_, fine, uHoleLight[${4 + group * 4}], uHoleLight[${5 + group * 4}], uHoleLight[${6 + group * 4}], uHoleLight[${7 + group * 4}]));`).join("\n")}
+            night = mix(mix(night, vec3(1.0), stars.x), vec3(0.72, 0.72, 0.9), stars.y);
             return night;
         }
 
@@ -559,63 +603,41 @@ export const faceShader = {
             }
 
             #ifndef HOLE_ONLY
-            // The eyes: each moves, breathes and blinks with soft squash plus a curved eyelid eclipse so the last frames close cleanly to dark
-            vec2 eyeD0 = p - eyeCenter0 - uEye[0].xy;
-            vec2 eyeLocal0 = uBlink > 0.0001 ? turnCS(headTilt) * eyeD0 : eyeD0;
-            vec2 eyeAt0 = uBlink > 0.0001
-                ? eyeCenter0 + turnCS(vec2(headTilt.x, -headTilt.y)) * ((eyeLocal0 - vec2(0.0, uBlink * 14.0)) / uEye[0].zw)
-                : eyeCenter0 + eyeD0 / uEye[0].zw;
-            if (inBox(eyesBox, eyeAt0) && eyeAt0.x <= faceSplit + boxPad) {
-                vec4 eye0 = part(uEyes, eyesBox, eyeAt0, -0.25) * step(eyeAt0.x, faceSplit);
-                vec2 glint0 = eyeCenter0 + vec2(-24.0, -34.0) + uGaze * vec2(26.0, 20.0);
-                eye0.rgb += eye0.a * smoothstep(40.0, 6.0, length(eyeAt0 - glint0)) * 0.2 * wake;
+            // The eyes: each moves, breathes and blinks with soft squash plus a curved eyelid eclipse so the last frames close cleanly to dark.
+            // A point belongs to one side of the face, so each pair is worked out once, for the side it lies on
+            bool right = p.x > faceSplit;
+            vec4 eyeMove = right ? uEye[1] : uEye[0];
+            vec2 eyeCenter = right ? eyeCenter1 : eyeCenter0;
+            vec2 eyeD = p - eyeCenter - eyeMove.xy;
+            vec2 eyeLocal = uBlink > 0.0001 ? turnCS(headTilt) * eyeD : eyeD;
+            vec2 eyeAt = uBlink > 0.0001
+                ? eyeCenter + turnCS(vec2(headTilt.x, -headTilt.y)) * ((eyeLocal - vec2(0.0, uBlink * 14.0)) / eyeMove.zw)
+                : eyeCenter + eyeD / eyeMove.zw;
+            if (inBox(eyesBox, eyeAt)) {
+                vec4 eye = part(uEyes, eyesBox, eyeAt, -0.25);
+                vec2 glint = eyeCenter + vec2(-24.0, -34.0) + uGaze * vec2(26.0, 20.0);
+                eye.rgb += eye.a * smoothstep(40.0, 6.0, length(eyeAt - glint)) * 0.2 * wake;
                 if (uBlink > 0.0001) {
-                    float nx0 = clamp(eyeLocal0.x / 72.0, -1.6, 1.6);
-                    float arch0 = 22.0 * nx0 * nx0;
-                    float upperY0 = mix(-185.0, 50.0, uBlink) + arch0 * (0.3 + 0.7 * uBlink);
-                    float lowerY0 = mix(165.0, 50.0, pow(uBlink, 1.4)) - 10.0 * nx0 * nx0 * uBlink;
-                    float feather0 = mix(18.0, 8.0, uBlink);
-                    float topMask0 = smoothstep(upperY0 - feather0, upperY0 + feather0, eyeLocal0.y);
-                    float botMask0 = 1.0 - smoothstep(lowerY0 - feather0, lowerY0 + feather0, eyeLocal0.y);
-                    float shutFade0 = 1.0 - smoothstep(0.86, 1.0, uBlink);
-                    float lid0 = mix(1.0, topMask0 * botMask0 * shutFade0, smoothstep(0.0, 0.08, uBlink));
-                    eye0 *= lid0;
+                    float nx = clamp(eyeLocal.x / 72.0, -1.6, 1.6);
+                    float arch = 22.0 * nx * nx;
+                    float upperY = mix(-185.0, 50.0, uBlink) + arch * (0.3 + 0.7 * uBlink);
+                    float lowerY = mix(165.0, 50.0, pow(uBlink, 1.4)) - 10.0 * nx * nx * uBlink;
+                    float feather = mix(18.0, 8.0, uBlink);
+                    float topMask = smoothstep(upperY - feather, upperY + feather, eyeLocal.y);
+                    float botMask = 1.0 - smoothstep(lowerY - feather, lowerY + feather, eyeLocal.y);
+                    float shutFade = 1.0 - smoothstep(0.86, 1.0, uBlink);
+                    eye *= mix(1.0, topMask * botMask * shutFade, smoothstep(0.0, 0.08, uBlink));
                 }
-                color = over(color, eye0);
-            }
-            vec2 eyeD1 = p - eyeCenter1 - uEye[1].xy;
-            vec2 eyeLocal1 = uBlink > 0.0001 ? turnCS(headTilt) * eyeD1 : eyeD1;
-            vec2 eyeAt1 = uBlink > 0.0001
-                ? eyeCenter1 + turnCS(vec2(headTilt.x, -headTilt.y)) * ((eyeLocal1 - vec2(0.0, uBlink * 14.0)) / uEye[1].zw)
-                : eyeCenter1 + eyeD1 / uEye[1].zw;
-            if (inBox(eyesBox, eyeAt1) && eyeAt1.x >= faceSplit - boxPad) {
-                vec4 eye1 = part(uEyes, eyesBox, eyeAt1, -0.25) * step(faceSplit, eyeAt1.x);
-                vec2 glint1 = eyeCenter1 + vec2(-24.0, -34.0) + uGaze * vec2(26.0, 20.0);
-                eye1.rgb += eye1.a * smoothstep(40.0, 6.0, length(eyeAt1 - glint1)) * 0.2 * wake;
-                if (uBlink > 0.0001) {
-                    float nx1 = clamp(eyeLocal1.x / 72.0, -1.6, 1.6);
-                    float arch1 = 22.0 * nx1 * nx1;
-                    float upperY1 = mix(-185.0, 50.0, uBlink) + arch1 * (0.3 + 0.7 * uBlink);
-                    float lowerY1 = mix(165.0, 50.0, pow(uBlink, 1.4)) - 10.0 * nx1 * nx1 * uBlink;
-                    float feather1 = mix(18.0, 8.0, uBlink);
-                    float topMask1 = smoothstep(upperY1 - feather1, upperY1 + feather1, eyeLocal1.y);
-                    float botMask1 = 1.0 - smoothstep(lowerY1 - feather1, lowerY1 + feather1, eyeLocal1.y);
-                    float shutFade1 = 1.0 - smoothstep(0.86, 1.0, uBlink);
-                    float lid1 = mix(1.0, topMask1 * botMask1 * shutFade1, smoothstep(0.0, 0.08, uBlink));
-                    eye1 *= lid1;
-                }
-                color = over(color, eye1);
+                color = over(color, eye);
             }
 
             // The brows are clouds: they lift and tip on their own, and their edges drift as cloud does
             vec2 cloudWobble = vec2(1.6 * sin(p.y * 0.09 + t * 0.8), 2.3 * sin(p.x * 0.05 + t * 1.05)) * wake;
-            vec2 browAt0 = browCenter0 + turnCS(uBrow[0].zw) * (p - browCenter0 - uBrow[0].xy) + cloudWobble;
-            if (inBox(browsBox, browAt0) && browAt0.x <= faceSplit + boxPad) {
-                color = over(color, part(uBrows, browsBox, browAt0, -0.25) * step(browAt0.x, faceSplit));
-            }
-            vec2 browAt1 = browCenter1 + turnCS(uBrow[1].zw) * (p - browCenter1 - uBrow[1].xy) + cloudWobble;
-            if (inBox(browsBox, browAt1) && browAt1.x >= faceSplit - boxPad) {
-                color = over(color, part(uBrows, browsBox, browAt1, -0.25) * step(faceSplit, browAt1.x));
+            vec4 browMove = right ? uBrow[1] : uBrow[0];
+            vec2 browCenter = right ? browCenter1 : browCenter0;
+            vec2 browAt = browCenter + turnCS(browMove.zw) * (p - browCenter - browMove.xy) + cloudWobble;
+            if (inBox(browsBox, browAt)) {
+                color = over(color, part(uBrows, browsBox, browAt, -0.25));
             }
 
             // The waves keep their painted shape. They are the conductor's charge: the instant a ribbon message strikes
@@ -652,19 +674,15 @@ export const faceShader = {
             }
 
             // The crescents float and rock as small moons, each on its own, and a glint crosses their facets now and then
-            vec2 cheekAt0 = cheekCenter0 + turnCS(uCheek[0].zw) * (p - cheekCenter0 - uCheek[0].xy);
-            if (inBox(crescentsBox, cheekAt0) && cheekAt0.x <= cheekSplit + boxPad) {
-                vec4 cheek0 = part(uCrescents, crescentsBox, cheekAt0, -0.25) * step(cheekAt0.x, cheekSplit);
-                float cross0 = (dot(cheekAt0 - cheekCenter0, vec2(0.7, 0.7)) / 56.0) - (fract(t / 6.5) * 9.0 - 3.0);
-                cheek0.rgb *= 1.0 + exp(-cross0 * cross0 * 5.0) * 0.8 * wake;
-                color = over(color, cheek0);
-            }
-            vec2 cheekAt1 = cheekCenter1 + turnCS(uCheek[1].zw) * (p - cheekCenter1 - uCheek[1].xy);
-            if (inBox(crescentsBox, cheekAt1) && cheekAt1.x >= cheekSplit - boxPad) {
-                vec4 cheek1 = part(uCrescents, crescentsBox, cheekAt1, -0.25) * step(cheekSplit, cheekAt1.x);
-                float cross1 = (dot(cheekAt1 - cheekCenter1, vec2(-0.7, 0.7)) / 56.0) - (fract(t / 8.1 + 0.4) * 9.0 - 3.0);
-                cheek1.rgb *= 1.0 + exp(-cross1 * cross1 * 5.0) * 0.8 * wake;
-                color = over(color, cheek1);
+            bool rightCheek = p.x > cheekSplit;
+            vec4 cheekMove = rightCheek ? uCheek[1] : uCheek[0];
+            vec2 cheekCenter = rightCheek ? cheekCenter1 : cheekCenter0;
+            vec2 cheekAt = cheekCenter + turnCS(cheekMove.zw) * (p - cheekCenter - cheekMove.xy);
+            if (inBox(crescentsBox, cheekAt)) {
+                vec4 cheek = part(uCrescents, crescentsBox, cheekAt, -0.25);
+                float cross_ = (dot(cheekAt - cheekCenter, vec2(rightCheek ? -0.7 : 0.7, 0.7)) / 56.0) - (fract(rightCheek ? t / 8.1 + 0.4 : t / 6.5) * 9.0 - 3.0);
+                cheek.rgb *= 1.0 + exp(-cross_ * cross_ * 5.0) * 0.8 * wake;
+                color = over(color, cheek);
             }
             #endif
 

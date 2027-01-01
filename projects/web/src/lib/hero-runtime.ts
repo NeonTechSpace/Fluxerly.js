@@ -51,6 +51,9 @@ export function startHero(hero: HTMLElement) {
             })
         }
         ensureWaves()
+        // The conductor's parts come beside the scene instead of after it, since preparing the face takes the longest. The scene asks again
+        // for what didn't arrive
+        void import("../scene/face").catch(() => {})
         return sceneModule
     }
 
@@ -84,6 +87,13 @@ export function startHero(hero: HTMLElement) {
     }
     // The code starts on its way at once, behind everything the first picture needs. Only putting it to work waits for that picture
     const sceneMod = preloadScene(getExperience())
+    // The face's parts come right behind the conductor's picture, before there is a scene to ask for them
+    void Promise.all([mascotHere, sceneMod]).then(
+        ([, module]) => {
+            if ("prefetchConductor" in module) void module.prefetchConductor(hero.querySelector<HTMLImageElement>("[data-mascot]")).catch(() => {})
+        },
+        () => {},
+    )
     void Promise.all([mascotHere, firstPicture(), sceneMod.catch(() => {})]).then(() => {
         if (!booted) boot()
     })
@@ -174,8 +184,9 @@ async function placeSkyIcons(hero: HTMLElement, mascotHere: Promise<void>): Prom
 const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 
 // Resolves once the browser has painted the page. A frame's callback runs before that, and the scene's shaders would then keep the
-// graphics process from showing the first picture for as long as they compile. Without paint timing, or in a tab nobody looks at,
-// it waits no longer than paintLimit
+// graphics process from showing the first picture for as long as they compile. The browser reports that paint a good while after it, so
+// the third frame counts as well: it only begins once the first is on its way to the screen, however slow the computer. Without paint
+// timing, or in a tab nobody looks at, it waits no longer than paintLimit
 const paintLimit = 1200
 const firstPicture = () =>
     new Promise<void>((done) => {
@@ -191,6 +202,7 @@ const firstPicture = () =>
             done()
         }
         watcher.observe({ type: "paint", buffered: true })
+        void nextFrame().then(nextFrame).then(nextFrame).then(finish)
     })
 
 function watchControlReflections(hero: HTMLElement) {
