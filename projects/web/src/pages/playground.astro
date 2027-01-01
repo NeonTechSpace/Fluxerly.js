@@ -7,6 +7,7 @@ import Space from "../components/features/Space.astro"
 import { sandboxShellSrcDoc } from "../lib/playground-shell"
 import PlaygroundIsland from "../islands/Playground"
 import Icon from "../components/Icon.astro"
+import Lamp from "../components/Lamp.astro"
 import type { IconName } from "../lib/art"
 import { guide } from "../lib/links"
 import {
@@ -369,7 +370,7 @@ const capabilityCards: readonly {
         <section class="playground-guide" aria-labelledby="sandbox-guide-title" data-accent="cyan">
             <header class="guide-opening">
                 <h2 class="scene-title" id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
-                <Icon class="opening-object" name="testing-flask" shown={360} small="60vw" fetchpriority="low" />
+                <span class="opening-object"><Icon name="testing-flask" shown={360} small="60vw" fetchpriority="low" /><Lamp name="testing-flask" shown={360} small="60vw" /></span>
                 <div class="opening-words">
                     <p>
                         The Playground runs real Fluxerly.js handlers in a simulated community
@@ -385,8 +386,8 @@ const capabilityCards: readonly {
                 <div class="shelf">
                     {
                         presetCards.map((preset) => (
-                            <article class="shelf-item">
-                                <Icon name={preset.icon} shown={190} small="min(190px, 26vw)" fetchpriority="low" />
+                            <article class="shelf-item" data-lit-when-pointed-at>
+                                <span class="shelf-object"><Icon name={preset.icon} shown={190} small="min(190px, 26vw)" fetchpriority="low" /><Lamp name={preset.icon} shown={190} small="min(190px, 26vw)" /></span>
                                 <h4>
                                     <a href={`#${preset.id}`}>{preset.title}</a>
                                 </h4>
@@ -567,14 +568,23 @@ const capabilityCards: readonly {
     }
 
     .opening-object {
+        position: relative;
         grid-column: 2;
         grid-row: 1 / 3;
         justify-self: center;
         width: clamp(240px, 24vw, 360px);
-        height: auto;
         /* The flask's own shape, so nothing below it moves when the picture arrives */
         aspect-ratio: 11 / 16;
         transform: rotate(9deg);
+    }
+
+    .opening-object img {
+        width: 100%;
+        height: 100%;
+    }
+
+    .opening-object :global(.lamp[src]) {
+        object-fit: fill;
     }
 
     .opening-words {
@@ -608,13 +618,18 @@ const capabilityCards: readonly {
         gap: 6px;
     }
 
-    .shelf-item img {
+    .shelf-object {
+        position: relative;
         width: min(62%, 190px);
-        height: auto;
         aspect-ratio: 1;
-        object-fit: contain;
-        margin-bottom: 10px;
         transition: transform var(--speed-slow) var(--ease-spring);
+        margin-bottom: 10px;
+    }
+
+    .shelf-object img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
     }
 
     @media (max-width: 1099px) {
@@ -643,7 +658,7 @@ const capabilityCards: readonly {
             gap: 0 18px;
         }
 
-        .shelf-item img {
+        .shelf-object {
             align-self: center;
             width: 92px;
             margin: 0;
@@ -683,7 +698,7 @@ const capabilityCards: readonly {
     }
 
     @media (hover: hover) {
-        :global(html:not([data-still])) .shelf-item:has(h4 a:hover) img {
+        :global(html:not([data-still])) .shelf-item:has(h4 a:hover) .shelf-object {
             transform: translateY(-12px) rotate(-3deg) scale(1.04);
         }
     }

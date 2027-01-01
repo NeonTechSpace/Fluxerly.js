@@ -23,6 +23,7 @@ interface Props {
 }
 
 const { name, class: className, first = false, sizes, turned = false, afloat = false, living, small } = Astro.props
+const shown = sizes ?? "(max-width: 899px) 46vw, 460px"
 const Box = living ? "div" : "span"
 ---
 
@@ -33,10 +34,10 @@ const Box = living ? "div" : "span"
         ) : (
             <>
             <picture>
-                <source type="image/avif" srcset={iconAvifSet(name)} sizes={sizes ?? "(max-width: 899px) 46vw, 460px"} />
+                <source type="image/avif" srcset={iconAvifSet(name)} sizes={shown} />
                 <img src={iconSrc(name, 640)} alt="" width="640" height="640" loading={first ? "eager" : "lazy"} fetchpriority={first ? "high" : undefined} decoding="async" draggable="false" />
             </picture>
-            <Lamp {name} />
+            <Lamp {name} sizes={shown} />
             </>
         )
     }

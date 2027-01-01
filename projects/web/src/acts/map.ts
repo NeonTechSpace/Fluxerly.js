@@ -4,7 +4,7 @@
 // when a link is first stopped at. The objects also lean a little toward the pointer, each by how near it floats, and the key goes down
 // when the search it opens is reached
 import { animate } from "motion/mini"
-import { lampOf, lightSrc, partFile, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
+import { lampOf, lightSrc, litPart, partFile, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
 import { partName, placePart, placeShadow } from "../lib/icon-parts-place"
 import { lightLamp } from "../lib/motion/lamps"
 import { play } from "../lib/motion/toys"
@@ -44,7 +44,7 @@ function objectLike(model: HTMLElement, name: string) {
         lamp.className = "lamp"
         lamp.dataset.burns = burns
         lamp.alt = ""
-        lamp.src = lightSrc(name as IconName)
+        lamp.src = lightSrc(name as IconName, 640)
         lightLamp(lamp)
         figure.querySelector("[data-whole]")!.append(lamp)
     }
@@ -62,17 +62,41 @@ async function bringToLife(figure: HTMLElement, name: string) {
     // A browser without AVIF has only the plain parts. Where they would be blurry, the object stays whole
     if (!box || !shadow || !part || !set || (!avif && covers > set.size * 1.5)) return
     shadow.style.cssText = placeShadow(set)
-    const pieces = set.pieces.map((piece) => {
+    const fileOf = (src: string) => (avif ? partFile(src, set, covers) : src)
+    const painted = (src: string) => {
         const image = part.cloneNode() as HTMLImageElement
-        image.dataset.part = partName(piece.src)
-        if (piece.move) image.dataset.move = piece.move.kind
-        else delete image.dataset.move
-        image.style.cssText = placePart(piece)
-        return { image, src: avif ? partFile(piece.src, set, covers) : piece.src }
+        for (const name of ["class", "style", "data-part", "data-move"]) image.removeAttribute(name)
+        return { image, src: fileOf(src) }
+    }
+    const pictures: ReturnType<typeof painted>[] = []
+    const lamps: HTMLImageElement[] = []
+    const pieces = set.pieces.map((piece) => {
+        const own = painted(piece.src)
+        pictures.push(own)
+        let element: HTMLElement = own.image
+        // A part that changes with the lamp on carries its light along wherever it moves
+        if (piece.lit) {
+            const lit = painted(litPart(piece.src))
+            lit.image.className = "lamp"
+            lit.image.dataset.burns = lampOf[name as IconName]
+            pictures.push(lit)
+            lamps.push(lit.image)
+            element = document.createElement("span")
+            // The styles of Companion.astro only reach what carries their mark
+            for (const { name: mark } of own.image.attributes) if (mark.startsWith("data-astro-cid-")) element.setAttribute(mark, "")
+            element.append(own.image, lit.image)
+        }
+        element.className = "part"
+        element.dataset.part = partName(piece.src)
+        if (piece.move) element.dataset.move = piece.move.kind
+        element.style.cssText = placePart(piece)
+        return element
     })
-    box.replaceChildren(shadow, ...pieces.map(({ image }) => image))
-    await Promise.all([loaded(shadow, set.shadow), ...pieces.map(({ image, src }) => loaded(image, src))])
+    box.replaceChildren(shadow, ...pieces)
+    await Promise.all([loaded(shadow, set.shadow), ...pictures.map(({ image, src }) => loaded(image, src))])
+    figure.querySelector(".lamp:not(.parts *)")?.remove()
     figure.dataset.live = ""
+    for (const lamp of lamps) lightLamp(lamp)
 }
 
 export function mount(map: HTMLElement) {

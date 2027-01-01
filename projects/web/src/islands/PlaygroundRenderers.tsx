@@ -1,6 +1,6 @@
 // Pure Fluxer message, embed, log formatting helpers and memoized chat list for Playground
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { iconAvifSet, iconSrc, lampOf, lightSrc, partFile, shownSizes, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
+import { iconAvifSet, iconSrc, lampOf, lightSet, lightSrc, litPart, partFile, shownSizes, supportsAvif, type IconName, type IconPartSet } from "../lib/art"
 import { CaretRightIcon, LightningIcon, TerminalWindowIcon } from "../lib/icons"
 import { channelLabel, personaLabels } from "../lib/playground-world"
 import { groupByTrip, shortPath, type PlaygroundTrip } from "./playground-trips"
@@ -42,9 +42,14 @@ function pieceStyle(piece: IconPartSet["pieces"][number]): CSSProperties {
     return style as CSSProperties
 }
 
+/** A set whose pieces already have the files this screen takes, with the light of each that changes as the lamp comes on */
+interface StageParts extends Pick<IconPartSet, "shadow" | "shadowRoom"> {
+    readonly pieces: readonly (IconPartSet["pieces"][number] & { readonly light?: string })[]
+}
+
 /** The painted object of the bot on stage. It moves part by part once its parts are here, and stands whole in the Still mode */
 function StageObject({ name, still, visible }: { readonly name: IconName; readonly still: boolean; readonly visible: boolean }) {
-    const [parts, setParts] = useState<IconPartSet | null>(null)
+    const [parts, setParts] = useState<StageParts | null>(null)
     const [live, setLive] = useState(false)
     const partsRef = useRef<HTMLSpanElement>(null)
 
@@ -59,7 +64,8 @@ function StageObject({ name, still, visible }: { readonly name: IconName; readon
                 const set = all[name]
                 if (gone || !set) return
                 const covers = objectWidth * window.devicePixelRatio
-                setParts(avif ? { ...set, pieces: set.pieces.map((piece) => ({ ...piece, src: partFile(piece.src, set, covers) })) } : set)
+                const fileOf = (src: string) => (avif ? partFile(src, set, covers) : src)
+                setParts({ ...set, pieces: set.pieces.map((piece) => ({ ...piece, src: fileOf(piece.src), ...(piece.lit && { light: fileOf(litPart(piece.src)) }) })) })
             },
             (error: unknown) => {
                 iconParts = undefined
@@ -109,19 +115,14 @@ function StageObject({ name, still, visible }: { readonly name: IconName; readon
                                 }}
                             />
                             {parts.pieces.map((piece) => (
-                                <img
-                                    key={piece.src}
-                                    className="pg-object-part"
-                                    src={piece.src}
-                                    data-move={piece.move?.kind}
-                                    alt=""
-                                    decoding="async"
-                                    style={pieceStyle(piece)}
-                                />
+                                <span key={piece.src} className="pg-object-part" data-move={piece.move?.kind} style={pieceStyle(piece)}>
+                                    <img src={piece.src} alt="" decoding="async" />
+                                    {piece.light && <img className="lamp" data-burns={lampOf[name]} data-lit="" src={piece.light} alt="" decoding="async" />}
+                                </span>
                             ))}
                         </span>
                     )}
-                    {lampOf[name] && <img className="lamp" data-burns={lampOf[name]} data-lit="" src={lightSrc(name)} alt="" width={480} height={480} loading="lazy" decoding="async" />}
+                    {lampOf[name] && <img className="lamp" data-burns={lampOf[name]} data-lit="" src={lightSrc(name, 640)} srcSet={lightSet(name, objectWidth)} sizes={shownSizes(objectWidth, "130px")} alt="" width={640} height={640} loading="lazy" decoding="async" />}
                 </span>
             )}
         </div>

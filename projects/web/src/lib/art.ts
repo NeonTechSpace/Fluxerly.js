@@ -164,12 +164,6 @@ export type IconName =
     | "community-campfire"
 
 /** The WebP file, for a browser without AVIF. Only the objects of the homepage's sky have one at 320 */
-/** The objects with a lamp of their own, and how it comes on by itself: slowly, as a screen starts, as a warning light, as something that
- * calls twice, or as fire. None is on all the time. An object is only in here once it is painted with its lamp on: A soft light laid over
- * the resting picture drowns its lines and its shadows */
-export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "calls" | "flickers">> = {}
-export const lightSrc = (name: IconName) => `/art/lights/${name}.avif`
-
 export const iconSrc = (name: IconName, width: 160 | 320 | 640) => `/art/icons/${name}-${width}.webp`
 
 const iconWidths = [160, 320, 640, 1200] as const
@@ -197,6 +191,36 @@ export const shownSizes = (shown: number, small = `${shown}px`) => {
     return `(max-width: 899px) calc(${roomOnPhones} * ${small}), (min-width: 3200px) ${zoomed(1.5)}, (min-width: 2400px) ${zoomed(1.15)}, (max-resolution: 1dppx) ${shown}px, ${zoomed(1)}`
 }
 
+/** The objects with a lamp of their own, and how it comes on by itself: slowly, as a screen starts, as a warning light, as something that
+ * calls twice, or as fire, the only one that always burns. Each is painted a second time with its lamp on, and art/icons/lit/ holds what
+ * that painting has over the resting one, see lightOver in scripts/prepare-art.mjs. Nothing else is ever laid over a painted object: A soft
+ * light drowns its lines and its shadows */
+export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "calls" | "flickers">> = {
+    "neonflux-bot": "starts",
+    "community-campfire": "flickers",
+    "cli-terminal": "starts",
+    "status-lighthouse": "swells",
+    "quick-start-rocket": "swells",
+    "rate-limit-signal": "warns",
+    "health-gauge": "starts",
+    "errors-beacon": "warns",
+    "first-reply-radio": "calls",
+    "testing-flask": "swells",
+    "production-server": "starts",
+    "commands-key": "starts",
+    "shard-crystals": "swells",
+    "config-sliders": "starts",
+    "oauth-keycard": "starts",
+}
+export const lightWidths = [320, 640, 1200] as const
+export const lightSrc = (name: IconName, width: (typeof lightWidths)[number]) => `/art/icons/lit/${name}-${width}.avif`
+/** The light's files for an object shown like `iconAvifSet` says */
+export const lightSet = (name: IconName, shown = Infinity) =>
+    lightWidths
+        .filter((_, index) => index === 0 || lightWidths[index - 1]! < shown * 3)
+        .map((width) => `${lightSrc(name, width)} ${width}w`)
+        .join(", ")
+
 /** The painted parts of an object, which scripts/prepare-art.mjs writes to icon-parts.json */
 export interface IconPartSet {
     /** How many pixels wide the whole object is in its plain files. The AVIF ones also come at each multiple up to `finest` */
@@ -204,8 +228,10 @@ export interface IconPartSet {
     finest: number
     shadow: string
     shadowRoom: number
-    pieces: { src: string; left: number; top: number; width: number; height: number; move?: { kind: string; seconds: number; x: number; y: number; turn: number; tall: number; aroundX: number; aroundY: number } }[]
+    pieces: { src: string; left: number; top: number; width: number; height: number; lit?: boolean; move?: { kind: string; seconds: number; x: number; y: number; turn: number; tall: number; aroundX: number; aroundY: number } }[]
 }
+/** The address of a part painted with its object's lamp on, in the same box as the part */
+export const litPart = (src: string) => src.replace(".webp", "-lit.webp")
 /** The smallest file of a part that is sharp where its whole object covers this many device pixels */
 export const partFile = (src: string, { size, finest }: Pick<IconPartSet, "size" | "finest">, covers: number) => {
     const times = Math.min(finest, Math.max(1, Math.ceil(covers / size - 0.02)))

@@ -218,20 +218,44 @@ async function wholeIcon(slug) {
     return `${family}${file}`
 }
 
+// What an object painted with its lamp on has over the same object at rest, and nothing where the two are alike. Laid over the resting
+// picture at full strength it gives the lit one, and its see-through edges stay as they are. Nothing for an object without a lamp. To
+// stay small, a painting in art-source that ends in -lit.webp has left out what is alike already
+async function lightOver(rest, lit) {
+    if (!existsSync(lit)) return null
+    const [off, on] = await Promise.all([pixels(rest), pixels(lit)])
+    const change = Buffer.alloc(canvas * canvas)
+    for (let i = 0; i < change.length; i++) {
+        const at = i * 4
+        if (on[at + 3] > 0) change[i] = Math.max(Math.abs(on[at] - off[at]), Math.abs(on[at + 1] - off[at + 1]), Math.abs(on[at + 2] - off[at + 2]))
+    }
+    const around = await sharp(change, { raw: { width: canvas, height: canvas, channels: 1 } }).blur(6).toColourspace("b-w").raw().toBuffer()
+    for (let i = 0; i < change.length; i++) on[i * 4 + 3] = Math.round(on[i * 4 + 3] * Math.min(1, Math.max(change[i] / 6, around[i] / 4)))
+    return sharp(on, { raw: rawCanvas }).png({ compressionLevel: 1 }).toBuffer()
+}
+
 const iconWidths = [160, 320, 640, 1200]
+// The light of an object has no file for its smallest pictures, which stand in lines of text
+const lightWidths = [320, 640, 1200]
 async function writeIcons(slugs = icons) {
-    await mkdir(art("icons"), { recursive: true })
+    await mkdir(art("icons/lit"), { recursive: true })
     await each(slugs, async (slug) => {
-        const cut = await sharp(await wholeIcon(slug)).trim({ threshold: 0 }).png().toBuffer()
-        const { width: cutWidth, height: cutHeight } = await sharp(cut).metadata()
+        const whole = await wholeIcon(slug)
+        const { data: cut, info: trim } = await sharp(whole).trim({ threshold: 0 }).png().toBuffer({ resolveWithObject: true })
+        const { width: cutWidth, height: cutHeight } = trim
+        const light = await lightOver(whole, whole.replace(/\.png$/, "-lit.webp"))
+        const lightCut = light && (await sharp(light).extract({ left: -trim.trimOffsetLeft, top: -trim.trimOffsetTop, width: cutWidth, height: cutHeight }).png().toBuffer())
         for (const longest of iconWidths) {
             const pad = longest / 80
             const scale = (longest - 2 * pad) / Math.max(cutWidth, cutHeight)
             const width = Math.round(cutWidth * scale)
             const height = Math.round(cutHeight * scale)
-            const sized = sharp(cut)
-                .resize(width, height, { kernel: "lanczos3" })
-                .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            const sizedAs = (picture) =>
+                sharp(picture)
+                    .resize(width, height, { kernel: "lanczos3" })
+                    .extend({ top: pad, bottom: pad, left: pad, right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            const sized = sizedAs(cut)
+            if (lightCut && lightWidths.includes(longest)) await sizedAs(lightCut).avif(avif(60)).toFile(art(`icons/lit/${slug}-${longest}.avif`))
             await sized.clone().avif(avif(longest === 1200 ? 58 : 66)).toFile(art(`icons/${slug}-${longest}.avif`))
             const inWebp = longest === 640 || (longest === 160 && !largeIcons.has(slug)) || (longest === 320 && skyIcons.has(slug))
             if (inWebp) await sized.webp(webp(84)).toFile(art(`icons/${slug}-${longest}.webp`))
@@ -378,7 +402,17 @@ async function writeParts(slugs = icons) {
                     .avif(avif(60))
                     .toFile(art(`icons/parts/${slug}/${entry.name}-${times}x.avif`))
             }
-            const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height) }
+            // The part as it is painted with its object's lamp on, in the same box
+            const lit = entry.name === "outline" ? null : await lightOver(`${source}${slices.indexOf(entry) + 1}-${entry.name}.png`, `${source}${slices.indexOf(entry) + 1}-${entry.name}-lit.webp`)
+            if (lit) {
+                for (let times = 1; times <= finest; times++) {
+                    const cutLight = sharp(await sharp(lit).extract(box).resize(shown.width * times, shown.height * times, { kernel: "lanczos3" }).png().toBuffer())
+                        .extract({ left: left * times, top: top * times, width: info.width * times, height: info.height * times })
+                    if (times === 1) await cutLight.clone().webp(webp(84)).toFile(art(`icons/parts/${slug}/${entry.name}-lit.webp`))
+                    await cutLight.avif(avif(60)).toFile(art(`icons/parts/${slug}/${entry.name}-lit${times === 1 ? "" : `-${times}x`}.avif`))
+                }
+            }
+            const piece = { src: `/art/icons/parts/${slug}/${entry.name}.webp`, left: share(frame.left + left), top: share(frame.top + top), width: share(info.width), height: share(info.height), ...(lit && { lit: true }) }
             if (entry.move) {
                 const around = entry.move.around ?? middle
                 piece.move = {

@@ -1,20 +1,26 @@
 ---
-// The light of an object that has a lamp, laid over its picture in the same box. Nothing for an object without one. It is a small baked
-// picture that only changes its opacity, so it costs the graphics card next to nothing. It is dark at rest, see lib/motion/lamps.ts
-import { lampOf, lightSrc, type IconName } from "../lib/art"
+// An object with its lamp on, laid over its resting picture in the same box. Nothing for an object without a lamp. The file holds only
+// what changes, such as the eyes and the light they throw, and only its opacity moves. It is dark at rest, see lib/motion/lamps.ts
+import { lampOf, lightSet, lightSrc, shownSizes, type IconName } from "../lib/art"
 
 interface Props {
     name: IconName
+    /** How wide the object stands, as Icon.astro takes it */
+    shown?: number
+    small?: string
+    /** The same as a picture's sizes */
+    sizes?: string
 }
 
-const { name } = Astro.props
+const { name, shown, small, sizes } = Astro.props
 const burns = lampOf[name]
 ---
 
-{burns && <img class="lamp" data-burns={burns} src={lightSrc(name)} alt="" width="480" height="480" loading="lazy" decoding="async" fetchpriority="low" draggable="false" />}
+{burns && <img class="lamp" data-burns={burns} src={lightSrc(name, 640)} srcset={lightSet(name, shown)} sizes={sizes ?? (shown ? shownSizes(shown, small) : undefined)} alt="" width="640" height="640" loading="lazy" decoding="async" fetchpriority="low" draggable="false" />}
 
 <script>
     import { lightLamp } from "../lib/motion/lamps"
 
-    document.querySelectorAll<HTMLImageElement>(".lamp").forEach((lamp, order) => lightLamp(lamp, lamp.parentElement?.querySelector("picture img"), order))
+    // The lamps of an object that stands in parts come on with its parts, see Companion.astro
+    document.querySelectorAll<HTMLImageElement>(".lamp:not(.parts *)").forEach((lamp, order) => lightLamp(lamp, lamp.parentElement?.querySelector("picture img"), order))
 </script>

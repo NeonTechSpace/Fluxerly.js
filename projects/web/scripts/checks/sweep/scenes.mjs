@@ -105,7 +105,7 @@ export function auditScene() {
         for (let node = element; node !== holder; node = node.parentElement) if (getComputedStyle(node).position === "absolute") return true
         return false
     }
-    const painted = [...document.querySelectorAll('main img[src*="/art/icons/"]:not(.part, .part-shadow, .pg-object-parts *), main [data-engine] .loco')]
+    const painted = [...document.querySelectorAll('main img[src*="/art/icons/"]:not(.parts *, .pg-object-parts *, .lamp), main [data-engine] .loco')]
     for (const picture of painted) {
         let box = picture.getBoundingClientRect()
         // The engine turns with the line and has round corners, so the square around it says too much

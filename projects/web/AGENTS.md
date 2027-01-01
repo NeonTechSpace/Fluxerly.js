@@ -49,7 +49,7 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 - No small label above a title, and no sentence under one that sums the page up. A choice, tab or filter is a word with a line under the chosen one, and a state is plain text with a dot. Fully round is for switches, avatars, dots, round icon buttons and the painted objects, and for the hero's glass buttons
 - One main button per view
 - Touch targets are 44 px. Use a clear layer around a control where it can't grow
-- No glow or colored gradient behind an icon or a painted object, and no blurred light over one, which drowns its lines and its depth. An object with a lamp, flame or screen lights up only as a painting of its own with the lamp on, and never all the time: It comes on by itself as an animation, or while it is pointed at ([lamps.ts](/projects/web/src/lib/motion/lamps.ts))
+- No glow or colored gradient behind an icon or a painted object, and no blurred light over one, which drowns its lines and its depth. An object with a lamp, flame or screen lights up only as a painting of its own with the lamp on, which lies in [art-source](/projects/web/art-source/) beside the resting one as `-lit.webp` and is named in `lampOf` of [art.ts](/projects/web/src/lib/art.ts). Only a fire burns all the time. Every other lamp is dark at rest and comes on by itself as an animation, or while it is pointed at ([lamps.ts](/projects/web/src/lib/motion/lamps.ts))
 - One icon library, Phosphor. The painted icons are art with a meaning, placed where the meaning fits
 - No tooltips unless asked for
 - Avoid hard numbers that drift, such as test totals

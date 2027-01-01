@@ -1280,11 +1280,22 @@ html:not([data-still]) .cm-line.cm-lit[data-phase="b"]::after {
     visibility: hidden;
 }
 
+.pg-object-part {
+    position: absolute;
+}
+
+.pg-object-part img {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+}
+
 .pg-object[data-live] .pg-object-parts {
     visibility: visible;
 }
 
-.pg-object[data-live] .pg-object-whole {
+.pg-object[data-live] .pg-object-float > :is(picture, .lamp) {
     visibility: hidden;
 }
 

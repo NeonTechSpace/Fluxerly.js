@@ -3,7 +3,7 @@
 // slowly and drifts a little slower than the page scrolls
 import Icon from "../Icon.astro"
 import Lamp from "../Lamp.astro"
-import type { IconName, IconPartSet } from "../../lib/art"
+import { lampOf, litPart, type IconName, type IconPartSet } from "../../lib/art"
 import iconParts from "../../lib/icon-parts.json"
 import { partName, placePart, placeShadow } from "../../lib/icon-parts-place"
 
@@ -38,19 +38,30 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
             parts && (
                 <span class="parts" aria-hidden="true">
                     <img class="part-shadow" data-src={parts.shadow} width="320" height="320" alt="" decoding="async" style={placeShadow(parts)} />
-                    {parts.pieces.map((piece) => (
-                        <img class="part" data-src={piece.src} data-part={partName(piece.src)} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={placePart(piece)} />
-                    ))}
+                    {parts.pieces.map((piece) => {
+                        const box = { "data-part": partName(piece.src), "data-move": piece.move?.kind, style: placePart(piece) }
+                        const size = { width: Math.round(piece.width * 640), height: Math.round(piece.height * 640), alt: "", decoding: "async" } as const
+                        // A part that changes with the lamp on carries its light along wherever it moves
+                        return piece.lit ? (
+                            <span class="part" {...box}>
+                                <img data-src={piece.src} {...size} />
+                                <img class="lamp" data-burns={lampOf[name]} data-src={litPart(piece.src)} {...size} />
+                            </span>
+                        ) : (
+                            <img class="part" data-src={piece.src} {...box} {...size} />
+                        )
+                    })}
                 </span>
             )
         }
-        <Lamp {name} />
+        {!parts && <Lamp {name} shown={size} {small} />}
     </span>
 </figure>
 
 <script>
     import { partFile, supportsAvif } from "../../lib/art"
     import { getExperience, subscribeExperience } from "../../lib/experience"
+    import { lightLamp } from "../../lib/motion/lamps"
 
     // The parts come when a multi-part icon nears the screen and only show once they are all decoded, so it is never seen in pieces.
     // They move only while it is on screen
@@ -67,10 +78,13 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
         if (!avif && covers > set.size * 1.5) return
         for (const picture of pictures) {
             const src = picture.dataset.src ?? ""
-            picture.src = avif && picture.classList.contains("part") ? partFile(src, set, covers) : src
+            picture.src = avif && !picture.classList.contains("part-shadow") ? partFile(src, set, covers) : src
         }
         await Promise.all(pictures.map((picture) => picture.decode()))
-            .then(() => (figure.dataset.live = ""))
+            .then(() => {
+                figure.dataset.live = ""
+                for (const lamp of figure.querySelectorAll<HTMLImageElement>(".parts .lamp")) lightLamp(lamp, null, companions.indexOf(figure))
+            })
             .catch((reason) => console.warn("An icon stays whole:", reason))
     }
     const nearby = new IntersectionObserver(
@@ -88,7 +102,8 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
     const seen = new IntersectionObserver((entries) => {
         for (const entry of entries) (entry.target as HTMLElement).toggleAttribute("data-seen", entry.isIntersecting)
     })
-    for (const figure of document.querySelectorAll<HTMLElement>(".companion")) {
+    const companions = [...document.querySelectorAll<HTMLElement>(".companion")]
+    for (const figure of companions) {
         seen.observe(figure)
         if (figure.dataset.parts !== undefined) nearby.observe(figure)
     }
@@ -188,7 +203,8 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
         height: var(--shown);
         max-width: 100%;
         object-fit: contain;
-        filter: drop-shadow(0 18px 24px rgb(0 0 0 / 0.5));
+        /* The same shadow as the one baked for the parts, at any size, so nothing changes as they take over */
+        filter: drop-shadow(0 calc(var(--shown) * 0.08) calc(var(--shown) * 0.11) rgb(0 0 0 / 0.5));
     }
 
     /* The parts stacked over each other give the whole picture again. The shadow lies under them, baked */
@@ -200,12 +216,18 @@ const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
         visibility: hidden;
     }
 
-    .parts img {
+    .parts :is(.part, img) {
         position: absolute;
         max-width: none;
         filter: none;
         object-fit: fill;
         transform: translate(0, 0);
+    }
+
+    .part img {
+        inset: 0;
+        width: 100%;
+        height: 100%;
     }
 
     /* Once live parts are mounted, keep them frozen in place in Still instead of hard-swapping back to .whole */

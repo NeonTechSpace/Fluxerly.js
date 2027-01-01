@@ -44,13 +44,13 @@ const icons = {
     </button>
     <!-- Spans the gap between the button and the open menu, so a pointer crossing it never leaves the menu -->
     <div class="bridge" aria-hidden="true" data-discover-bridge></div>
-    <div class="panel" id="discover-menu" hidden data-discover-panel>
+    <div class="panel" id="discover-menu" hidden data-discover-panel data-lit-when-pointed-at>
         <ul>
             {
                 featurePages.map((page, index) => (
                     <li style={`--i: ${index}`}>
                         <a href={`/${page.slug}/`} data-accent={page.accent} aria-current={current === `/${page.slug}` ? "page" : undefined}>
-                            <span class="object"><Icon name={icons[page.slug]} shown={136} small="min(21vw, 136px)" fetchpriority="low" /><Lamp name={icons[page.slug]} /></span>
+                            <span class="object"><Icon name={icons[page.slug]} shown={136} small="min(21vw, 136px)" fetchpriority="low" /><Lamp name={icons[page.slug]} shown={136} small="min(21vw, 136px)" /></span>
                             <span class="title">{page.title}</span>
                         </a>
                     </li>
@@ -349,17 +349,6 @@ const icons = {
         width: 100%;
         height: 100%;
         object-fit: contain;
-    }
-
-    /* A lamp comes on only while its object is pointed at */
-    .object :global(.lamp[data-burns]) {
-        opacity: 0;
-        transition: opacity var(--speed-slow) var(--ease-out);
-        animation: none;
-    }
-
-    a:is(:hover, :focus-visible) .object :global(.lamp[data-burns]) {
-        opacity: 1;
     }
 
     :global(html:not([data-still])) a:is(:hover, :focus-visible) .object {
