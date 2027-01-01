@@ -49,6 +49,7 @@ The style rules test (`tests/style-rules.test.ts`) fails on a raw value. Add a n
 - No small label above a title, and no sentence under one that sums the page up. A choice, tab or filter is a word with a line under the chosen one, and a state is plain text with a dot. Fully round is for switches, avatars, dots, round icon buttons and the painted objects, and for the hero's glass buttons
 - One main button per view
 - Touch targets are 44 px. Use a clear layer around a control where it can't grow
+- No light, glow or colored gradient behind an icon or a painted object. What sets it off is its own shape and what it does
 - One icon library, Phosphor. The painted icons are art with a meaning, placed where the meaning fits
 - No tooltips unless asked for
 - Avoid hard numbers that drift, such as test totals

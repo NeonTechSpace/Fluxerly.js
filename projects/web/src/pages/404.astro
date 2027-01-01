@@ -17,7 +17,6 @@ import { links } from "../lib/links"
         </script>
         <div class="field field-far" aria-hidden="true"></div>
         <div class="field field-near" aria-hidden="true"></div>
-        <div class="glow lost-glow" aria-hidden="true"></div>
         <!-- Where the light of a flight is drawn, over the whole page and under its words -->
         <div class="air" aria-hidden="true" data-air></div>
 
@@ -121,14 +120,6 @@ import { links } from "../lib/links"
         box-sizing: border-box;
         /* The star fields and a low flight reach past the section and are cut at its edges */
         overflow: hidden;
-    }
-
-    .lost-glow {
-        --glow: rgb(70 227 239 / 0.24);
-        --glow-size: min(76vw, 1200px);
-
-        top: -12%;
-        right: -14vw;
     }
 
     .air {

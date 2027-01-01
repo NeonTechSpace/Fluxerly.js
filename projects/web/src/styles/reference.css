@@ -719,10 +719,6 @@ html[data-still] .ref a.go-link {
     max-width: 210px;
 }
 
-.ref-entry .painted::before {
-    content: none;
-}
-
 .docs-prose .ref-entry h2.ref-heading {
     margin: 0 0 14px;
 }

@@ -75,6 +75,14 @@ html:active-view-transition-type(reading)::view-transition-new(root) {
     animation: page-fade 160ms ease-out both;
 }
 
+html:active-view-transition-type(opening)::view-transition-group(*) {
+    animation-duration: 160ms;
+}
+
+html:active-view-transition-type(opening)::view-transition-new(root) {
+    animation: none;
+}
+
 /* These are on both pages. Only the next page's picture is ever drawn, and only its place may change. Two of them over each other
    show everything that differs twice */
 ::view-transition-old(site-home),

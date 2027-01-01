@@ -155,8 +155,7 @@ const items: Item[] = [
         grid-column: 10 / -1;
     }
 
-    /* The halt's platform: a pool of light on the water with a ripple around it */
-    .place::before,
+    /* The halt's platform: a ripple on the water */
     .place::after {
         content: "";
         position: absolute;
@@ -166,10 +165,6 @@ const items: Item[] = [
         height: 54px;
         border-radius: 50%;
         transform: translateX(-50%);
-    }
-
-    .place::before {
-        background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 34%, transparent), transparent);
     }
 
     .place::after {

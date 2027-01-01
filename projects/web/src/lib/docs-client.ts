@@ -307,7 +307,7 @@ function choosePart(tab: HTMLButtonElement) {
         other.setAttribute("aria-selected", String(selected))
         other.tabIndex = selected ? 0 : -1
     }
-    for (const panel of document.querySelectorAll<HTMLElement>("[data-part]")) panel.hidden = panel !== part
+    for (const panel of document.querySelectorAll<HTMLElement>(".course[data-part]")) panel.hidden = panel !== part
     if (!still()) {
         part.dataset.switched = ""
         part.addEventListener("animationend", () => delete part.dataset.switched, { once: true })

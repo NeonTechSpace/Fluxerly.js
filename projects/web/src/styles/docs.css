@@ -108,23 +108,6 @@
     --water-ray-core: rgb(202 194 255 / 0.15);
 }
 
-/* The light of each part of the course */
-[data-light="cyan"] {
-    --light: rgb(56 190 224 / 0.34);
-}
-
-[data-light="teal"] {
-    --light: rgb(32 176 186 / 0.36);
-}
-
-[data-light="violet"] {
-    --light: rgb(128 92 240 / 0.4);
-}
-
-[data-light="gold"] {
-    --light: rgb(214 150 62 / 0.3);
-}
-
 /* A tool's rows are read across rather than line by line */
 .docs[data-shape="tool"] {
     --read-w: 716px;
@@ -1157,20 +1140,12 @@ html[data-course-settling] .course-station::details-content {
     container: article / inline-size;
 }
 
-/* A painted object, never smaller than it was painted to be seen. Its light lies behind it, painted once */
+/* A painted object, never smaller than it was painted to be seen. Nothing lies behind it, what sets it off is its own shape */
 .painted {
     position: relative;
     display: block;
     pointer-events: none;
     user-select: none;
-}
-
-.painted::before {
-    content: "";
-    position: absolute;
-    inset: -46%;
-    z-index: -1;
-    background: radial-gradient(closest-side, var(--light, transparent), transparent);
 }
 
 /* The picture itself turns on the docs' map, so here it has a box */
@@ -1183,6 +1158,16 @@ html[data-course-settling] .course-station::details-content {
     height: auto;
     aspect-ratio: 1;
     object-fit: contain;
+}
+
+/* A living one is the homepage's companion at the width of this box. Nothing here drifts with the scroll */
+.painted:is([data-living], [data-turned]) {
+    container-type: inline-size;
+}
+
+.painted .companion {
+    --companion-cap: 100cqi;
+    animation: none;
 }
 
 /* The page's own object stands above the outline and hangs over the edge of the reading column, behind the words */
@@ -4490,6 +4475,8 @@ a[aria-selected="true"] > .search-hit-enter {
 
 @media (min-width: 900px), (min-width: 620px) and (max-width: 899px) and (min-height: 600px) and (min-aspect-ratio: 7/10) {
     .docs[data-shape="start"] .docs-side {
+        /* Out of sight here, so the next page's course doesn't come in from where this one waits. It is there from the first frame */
+        view-transition-name: none;
         inset: 0 auto 0 0;
         z-index: 40;
         width: calc(var(--frame-inline) + 340px);

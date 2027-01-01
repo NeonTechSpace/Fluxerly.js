@@ -36,17 +36,6 @@
     }
 }
 
-/* A light in a scene. Painted once, moved only by transform */
-.glow {
-    position: absolute;
-    z-index: -1;
-    width: var(--glow-size, 60vw);
-    aspect-ratio: 1;
-    border-radius: 50%;
-    background: radial-gradient(closest-side, var(--glow, rgb(70 227 239 / 0.2)), transparent);
-    pointer-events: none;
-}
-
 /* A window that shows code or a running tool: light on its upper edge, depth under it, no frame drawn around it */
 .window {
     position: relative;

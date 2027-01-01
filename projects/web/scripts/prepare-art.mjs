@@ -634,42 +634,6 @@ async function writeDepth() {
     }
 }
 
-// The gold light around the maker's badge, baked so the browser draws no filter for it as it scrolls in:
-// the badge's own shape blurred as the browser drew drop-shadow(0 0 10px rgb(236 196 110 / 0.28)), which
-// measured against its rendering is a deviation of the whole 10 px, with the tail kept to 3 deviations.
-// Drawn at 4 pixels per CSS pixel on the badge's 44 px box with 32 px of room on each side, where the light
-// has gone. src/components/sections/Maker.astro draws the badge from the same paths on its 40-unit box and
-// places this picture with that room
-const badgePaths = [
-    "M0-17 3.9-5.4 0 0ZM16.2-5.3 6.3 2 0 0ZM10 13.8 0 6.6 0 0ZM-10 13.8-6.3 2 0 0ZM-16.2-5.3-3.9-5.4 0 0Z",
-    "M0-17-3.9-5.4 0 0ZM16.2-5.3 3.9-5.4 0 0ZM10 13.8 6.3 2 0 0ZM-10 13.8 0 6.6 0 0ZM-16.2-5.3-6.3 2 0 0Z",
-    "M0-4.6 3.4 0 0 4.6-3.4 0Z",
-]
-
-async function writeBadgeGlow() {
-    const scale = 4
-    const side = (44 + 2 * 32) * scale
-    const unit = (44 / 40) * scale
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}"><g transform="translate(${side / 2} ${side / 2}) scale(${unit})" fill="#fff">${badgePaths.map((d) => `<path d="${d}"/>`).join("")}</g></svg>`
-    const shape = await sharp(Buffer.from(svg)).ensureAlpha().extractChannel(3).raw().toBuffer()
-    const light = await sharp(shape, { raw: { width: side, height: side, channels: 1 } })
-        .blur({ sigma: 10 * scale, minAmplitude: 0.011 })
-        .toColourspace("b-w")
-        .raw()
-        .toBuffer()
-    const glow = Buffer.alloc(side * side * 4)
-    for (let i = 0; i < side * side; i++) {
-        glow[i * 4] = 236
-        glow[i * 4 + 1] = 196
-        glow[i * 4 + 2] = 110
-        glow[i * 4 + 3] = Math.round(light[i] * 0.28)
-    }
-    await sharp(glow, { raw: { width: side, height: side, channels: 4 } })
-        .webp({ lossless: true, effort: 6 })
-        .toFile(art("badge-glow.webp"))
-    console.log(`wrote badge-glow.webp (${side}x${side})`)
-}
-
 // The hero draws the conductor between ~280 and ~1205 device pixels wide across target screens and pixel ratios, so
 // intermediate rungs keep phones, laptops and 1.5x desktops from overshooting into a much larger file. src/lib/art.ts lists the same widths
 const mascotWidths = [1168, 876, 680, 584, 440]
@@ -798,7 +762,6 @@ const steps = {
     site: writeSiteIcons,
     icons: () => writeIcons(named),
     depth: writeDepth,
-    badge: writeBadgeGlow,
     train: writeTrain,
 }
 const only = process.argv.slice(2)

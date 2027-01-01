@@ -27,7 +27,7 @@
         root.toggleAttribute("data-side-open", open)
         opener.setAttribute("aria-expanded", String(open))
         holdPageBehindSheet(side, open)
-        if (open) (document.querySelector("[data-part]:not([hidden]) a[aria-current='page']") ?? side.querySelector("input, button"))?.focus({ preventScroll: true })
+        if (open) (document.querySelector(".course[data-part]:not([hidden]) a[aria-current='page']") ?? side.querySelector("input, button"))?.focus({ preventScroll: true })
         else (openedBy?.isConnected ? openedBy : opener).focus()
     }
     // Search opens in the same frame it is asked for. Its dialog is part of the page's HTML, so before its script has run the plain

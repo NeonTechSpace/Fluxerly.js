@@ -368,7 +368,6 @@ const capabilityCards: readonly {
 
         <section class="playground-guide" aria-labelledby="sandbox-guide-title" data-accent="cyan">
             <header class="guide-opening">
-                <div class="glow opening-glow" aria-hidden="true"></div>
                 <h2 class="scene-title" id="sandbox-guide-title">Run a Fluxer Bot Without a Token</h2>
                 <Icon class="opening-object" name="testing-flask" shown={360} small="60vw" fetchpriority="low" />
                 <div class="opening-words">
@@ -406,7 +405,6 @@ const capabilityCards: readonly {
             </div>
 
             <div class="steps-scene">
-                <div class="glow steps-glow" aria-hidden="true"></div>
                 <h3>Check Access, Trace Requests and Share a Test</h3>
                 <div class="steps">
                     {
@@ -579,14 +577,6 @@ const capabilityCards: readonly {
         transform: rotate(9deg);
     }
 
-    .opening-glow {
-        --glow: rgb(70 227 239 / 0.22);
-        --glow-size: 62vw;
-
-        top: -20%;
-        right: -14vw;
-    }
-
     .opening-words {
         grid-column: 1;
         grid-row: 2;
@@ -703,14 +693,6 @@ const capabilityCards: readonly {
         /* Over the bubbles that rise from the page's end, with room below the words for them */
         z-index: 2;
         padding: clamp(96px, 16svh, 190px) var(--inside) clamp(150px, 27svh, 300px);
-    }
-
-    .steps-glow {
-        --glow: rgb(165 124 255 / 0.26);
-        --glow-size: min(58vw, 900px);
-
-        bottom: 0;
-        left: -16vw;
     }
 
     /* Each step stands lower than the one before it, the way a message goes down */

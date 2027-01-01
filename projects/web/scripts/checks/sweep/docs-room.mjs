@@ -438,8 +438,8 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
             }),
         ),
 
-        // The start page is the map of the course: It leads to every page of the guides, one of its rows turns the place's object into its
-        // own, and its search field opens search
+        // The start page is the map of the course: It leads to every page of the guides, one of its links turns the place's object into
+        // its own, and its search field opens search
         {
             priority: 120,
             run: async () => {
@@ -456,7 +456,7 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                     await row.scrollIntoViewIfNeeded()
                     await page.waitForSelector("[data-act='map'][data-act-live]", { timeout: 30000 })
                     await row.hover()
-                    const turned = await page.waitForSelector('.place-object img[src*="messages-plane"]', { timeout: 10000 }).then(
+                    const turned = await page.waitForSelector('.place-object img[src*="messages-plane"]', { state: "attached", timeout: 10000 }).then(
                         () => true,
                         () => false,
                     )
@@ -467,6 +467,22 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                         () => false,
                     )
                     if (!back) report("a place on the map doesn't take its own object back", route)
+                    // Only a link turns the object, never the room beside its words
+                    const stop = row.locator("xpath=ancestor::li")
+                    const room = await stop.boundingBox()
+                    await page.mouse.move(room.x + room.width - 3, room.y + room.height - 3)
+                    await page.waitForTimeout(600)
+                    if (await page.evaluate(() => document.querySelector("[data-turned-to]"))) report("the room beside a link turns an object of the map", route)
+                    // The plane and the key belong to the book, so they are away while the object of a page stands in its place
+                    const away = () => [...document.querySelectorAll(".start-plane, .start-key")].every((object) => getComputedStyle(object).opacity === "0")
+                    const link = page.locator('.directory a[data-shows="neonflux-bot"]').first()
+                    await link.scrollIntoViewIfNeeded()
+                    await link.hover()
+                    const alone = await page.waitForFunction(away, null, { timeout: 10000 }).then(
+                        () => true,
+                        () => false,
+                    )
+                    if (!alone) report("the plane and the key stay over the object of another page", route)
                 } finally {
                     await context.close()
                 }
@@ -513,7 +529,7 @@ export function docsRoomTasks(ctx, { openDocs, rest }, wide) {
                         await go(page, route)
                         const found = await page.evaluate(() => {
                             const iconOf = (picture) => picture.getAttribute("src").split("/").at(-1).replace(/-\d+\.\w+$/, "")
-                            const pictures = [...document.querySelectorAll(".docs-room img")].filter((picture) => picture.checkVisibility() && window.paintedRows[iconOf(picture)])
+                            const pictures = [...document.querySelectorAll(".docs-room img")].filter((picture) => picture.getAttribute("src") && picture.checkVisibility() && window.paintedRows[iconOf(picture)])
                             const words = [...document.querySelectorAll(".docs-room :is(h1, h2, h3, p, li, .crumbs, button)")].filter((element) => element.checkVisibility() && !element.closest("[data-dock], [data-side], [data-outline]"))
                             const covered = pictures.flatMap((picture) => {
                                 const box = picture.getBoundingClientRect()

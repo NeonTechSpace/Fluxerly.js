@@ -4,6 +4,7 @@
 import Icon from "../Icon.astro"
 import type { IconName, IconPartSet } from "../../lib/art"
 import iconParts from "../../lib/icon-parts.json"
+import { partName, placePart, placeShadow } from "../../lib/icon-parts-place"
 
 interface Props {
     name: IconName
@@ -25,15 +26,6 @@ const { name, alt, size = 220, small = `min(${size}px, 90vw)`, eager = false, to
 // A multi-part icon moves part by part once the site is moving and it nears the screen. Still shows the whole picture alone and
 // never downloads its parts
 const parts = (iconParts as Partial<Record<IconName, IconPartSet>>)[name]
-const pct = (share: number) => `${(share * 100).toFixed(3)}%`
-const place = (piece: IconPartSet["pieces"][number]) => {
-    const box = `left: ${pct(piece.left)}; top: ${pct(piece.top)}; width: ${pct(piece.width)}; height: ${pct(piece.height)}`
-    const move = piece.move
-    if (!move) return box
-    const originX = (move.aroundX - piece.left) / piece.width
-    const originY = (move.aroundY - piece.top) / piece.height
-    return `${box}; transform-origin: ${pct(originX)} ${pct(originY)}; --x: ${move.x}; --y: ${move.y}; --turn: ${move.turn}deg; --tall: ${1 + move.tall}; --seconds: ${move.seconds}s`
-}
 ---
 
 <figure class:list={["companion", className]} style={`--size: ${size}px`} data-float data-depth data-parts={parts?.size} data-finest={parts?.finest} data-toy={toy ? name : undefined} data-halt={halt ? "" : undefined}>
@@ -44,9 +36,9 @@ const place = (piece: IconPartSet["pieces"][number]) => {
         {
             parts && (
                 <span class="parts" aria-hidden="true">
-                    <img class="part-shadow" data-src={parts.shadow} width="320" height="320" alt="" decoding="async" style={`left: ${pct(-parts.shadowRoom)}; top: ${pct(-parts.shadowRoom)}; width: ${pct(1 + 2 * parts.shadowRoom)}; height: ${pct(1 + 2 * parts.shadowRoom)}`} />
+                    <img class="part-shadow" data-src={parts.shadow} width="320" height="320" alt="" decoding="async" style={placeShadow(parts)} />
                     {parts.pieces.map((piece) => (
-                        <img class="part" data-src={piece.src} data-part={piece.src.slice(piece.src.lastIndexOf("/") + 1, -".webp".length)} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={place(piece)} />
+                        <img class="part" data-src={piece.src} data-part={partName(piece.src)} data-move={piece.move?.kind} width={Math.round(piece.width * 640)} height={Math.round(piece.height * 640)} alt="" decoding="async" style={placePart(piece)} />
                     ))}
                 </span>
             )

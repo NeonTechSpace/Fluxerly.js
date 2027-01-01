@@ -114,7 +114,8 @@ import { experienceKey } from "../lib/experience"
         if (document.documentElement.hasAttribute("data-still") || document.hidden) return transition.skipTransition()
         const from = window.navigation?.activation?.from?.url
         const inDocs = (url) => Boolean(url) && new URL(url).pathname.startsWith("/docs/")
-        if (inDocs(location.href) && inDocs(from)) transition.types?.add("reading")
+        // The docs' first page has no course beside it, so the page after it stands whole at once instead of fading in around its course
+        if (inDocs(location.href) && inDocs(from)) transition.types?.add(/^\/docs\/(?:(?:nightly|\d[^/]*)\/)?$/.test(new URL(from).pathname) ? "opening" : "reading")
         else if (window.navigation?.activation?.navigationType === "traverse") transition.types?.add("returning")
         nameObject(objectBetween(location.href, from), transition)
     })

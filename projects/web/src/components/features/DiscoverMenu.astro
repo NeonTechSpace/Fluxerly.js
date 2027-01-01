@@ -243,10 +243,7 @@ const icons = {
         overscroll-behavior: contain;
         scrollbar-width: thin;
         scrollbar-color: rgb(160 190 255 / 0.25) transparent;
-        background:
-            radial-gradient(60% 90% at 84% 0%, rgb(165 124 255 / 0.2), transparent),
-            radial-gradient(54% 80% at 10% 0%, rgb(70 227 239 / 0.14), transparent),
-            linear-gradient(180deg, #0d1131, #080a22);
+        background: linear-gradient(180deg, #0d1131, #080a22);
         border-radius: var(--corner-large);
         corner-shape: squircle;
         box-shadow:
@@ -328,27 +325,6 @@ const icons = {
         --accent: var(--color-violet);
     }
 
-    /* Each object's own light, in its page's voice. The page being read keeps it on */
-    a::before {
-        content: "";
-        position: absolute;
-        top: calc(var(--object) * -0.12);
-        left: 50%;
-        width: calc(var(--object) * 1.7);
-        aspect-ratio: 1;
-        background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 44%, transparent), transparent);
-        opacity: 0;
-        transform: translateX(-50%) scale(0.7);
-        transition:
-            opacity var(--speed-fast) var(--ease-out),
-            transform var(--speed-slow) var(--ease-fluid);
-    }
-
-    a:is(:hover, :focus-visible, [aria-current="page"])::before {
-        opacity: 1;
-        transform: translateX(-50%);
-    }
-
     .outside {
         display: none;
     }
@@ -406,7 +382,7 @@ const icons = {
 
     :global(.site-header[data-instant]) .panel,
     :global(html[data-still]) .panel,
-    :global(html[data-still]) .panel :is(a::before, img),
+    :global(html[data-still]) .panel img,
     :global(.site-header[data-instant]) .trigger :global(.caret),
     :global(html[data-still]) .trigger :global(.caret) {
         transition: none;

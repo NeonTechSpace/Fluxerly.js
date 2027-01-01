@@ -334,17 +334,15 @@ const summary = summaryOf(history, view.total, view.word)
         }
     }
 
-    // Defer #why script setup and badge glow art until the visitor scrolls near the section or the main thread goes idle
+    // Defer #why script setup until the visitor scrolls near the section or the main thread goes idle
     const initMaker = () => {
         const section = document.querySelector<HTMLElement>("#why")
         if (!section) return
-        const badge = section.querySelector<HTMLElement>(".badge")
         const figures = [...section.querySelectorAll<HTMLElement>("[data-downloads]")]
         let mounted = false
         const activate = () => {
             if (mounted) return
             mounted = true
-            badge?.setAttribute("data-glow", "")
             if (figures.length > 0) void mountDownloads(figures)
         }
         if (typeof IntersectionObserver === "undefined") {
@@ -425,25 +423,11 @@ const summary = summaryOf(history, view.total, view.word)
         margin-top: 36px;
     }
 
-    /* The badge's gold light is a baked picture under it, the same light a drop-shadow drew, so the
-       browser builds no filter for it as the note scrolls in. The picture has 32 px of room on each side */
     .badge {
         position: relative;
         flex: none;
         width: 44px;
         height: 44px;
-    }
-
-    .badge::before {
-        content: "";
-        position: absolute;
-        inset: -32px;
-        background: radial-gradient(circle, rgb(236 196 110 / 0.22) 0%, rgb(236 196 110 / 0.08) 42%, transparent 72%);
-    }
-
-    /* Load the baked star-shaped glow only once #why nears the viewport so initial homepage load skips it */
-    .badge[data-glow]::before {
-        background: url("/art/badge-glow.webp") center / 100% 100% no-repeat;
     }
 
     .badge svg {

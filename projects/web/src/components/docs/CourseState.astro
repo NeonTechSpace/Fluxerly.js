@@ -11,7 +11,7 @@
         const key = "fluxerly.course.v1"
         const root = document.documentElement
         const pathOf = (url) => new URL(url, location.href).pathname
-        const shownPart = () => document.querySelector("[data-part]:not([hidden])")
+        const shownPart = () => document.querySelector(".course[data-part]:not([hidden])")
         const courseLinks = (scope) => [...scope.querySelectorAll("a[data-course-link]")]
 
         // Positions in the course's own pixels, so the page zoom on wide screens never skews them
@@ -26,7 +26,7 @@
         const visibleRow = (link) => (link.checkVisibility() ? link : link.closest("details")?.querySelector("summary"))
 
         function showPart(part) {
-            for (const panel of document.querySelectorAll("[data-part]")) panel.hidden = panel !== part
+            for (const panel of document.querySelectorAll(".course[data-part]")) panel.hidden = panel !== part
             for (const tab of document.querySelectorAll("[data-part-tab]")) {
                 const selected = tab.dataset.partTab === part.dataset.part
                 tab.setAttribute("aria-selected", String(selected))
@@ -191,7 +191,7 @@
             if (record && record.from !== from) record = null
 
             // The part the reader was browsing stays, as long as this page is in it
-            const parts = [...document.querySelectorAll("[data-part]")]
+            const parts = [...document.querySelectorAll(".course[data-part]")]
             let part = shownPart()
             const kept = record && parts.find((panel) => panel.dataset.part === record.part)
             if (kept && hereIn(kept)) part = kept
