@@ -281,8 +281,6 @@ Fluxerly covers voice signaling, states, caches and stage APIs only, with no Liv
 
 ## Repository activity
 
-![Repobeats analytics](https://repobeats.axiom.co/api/embed/bee17a118a5b819df2216921a10032f2a01dcab9.svg "Repobeats analytics image")
-
 <p align="center">
   <a href="https://github.com/NeonTechSpace/Fluxerly.js/stargazers">
     <picture>
