@@ -67,6 +67,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
     let uSwallow: WebGLUniformLocation | null = null
     let uTide: WebGLUniformLocation | null = null
     let uChop: WebGLUniformLocation | null = null
+    let uGrain: WebGLUniformLocation | null = null
     const dustPath = new Float32Array(faceDustCount * 4)
     const dustMeta = new Float32Array(faceDustCount * 4)
     const swallow = new Float32Array(4)
@@ -121,6 +122,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
         gl.viewport(0, 0, canvas.width, canvas.height)
         gl.uniform1f(uTime, sceneTime)
         gl.uniform1f(uWake, wake)
+        gl.uniform1f(uGrain, faceArt.glass.width / canvas.width)
         moveTide(sceneTime, wake, tilt(), tide)
         gl.uniform4fv(uTide, tideOfWaves)
         gl.uniform1f(uChop, tide[4]!)
@@ -228,6 +230,7 @@ export function createEndingFace(slot: HTMLElement, onLost: () => void, resting:
             uSwallow = gl.getUniformLocation(program, "uSwallow")
             uTide = gl.getUniformLocation(program, "uTide")
             uChop = gl.getUniformLocation(program, "uChop")
+            uGrain = gl.getUniformLocation(program, "uGrain")
             gl.uniform1f(gl.getUniformLocation(program, "uGlow"), 0)
             gl.uniform2f(gl.getUniformLocation(program, "uView"), 0, 0)
             gl.uniform2f(gl.getUniformLocation(program, "uCharge"), 0, 0)

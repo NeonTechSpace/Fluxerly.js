@@ -274,6 +274,7 @@ export function createFace(slot: HTMLElement, software?: boolean, onLost?: () =>
             gl.useProgram(program.program)
             uniform1f(gl, program, "uTime", time)
             uniform1f(gl, program, "uWake", wake)
+            uniform1f(gl, program, "uGrain", faceArt.glass.width / canvas.width)
             uniform1f(gl, program, "uBlink", state.blink)
             const eye0 = state.eyes[0]
             const eye1 = state.eyes[1]
