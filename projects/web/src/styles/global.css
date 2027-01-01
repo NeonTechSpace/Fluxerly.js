@@ -1351,6 +1351,10 @@ html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-b
     animation: lamp-swells 7.5s ease-in-out infinite;
 }
 
+html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="gleams"]:not([data-held]) {
+    animation: lamp-gleams 13s ease-in-out infinite;
+}
+
 html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-burns="starts"]:not([data-held]) {
     animation: lamp-starts 8.5s linear infinite;
 }
@@ -1375,6 +1379,19 @@ html:not([data-still]) :not(.companion:not([data-seen]) *).lamp[data-lit][data-b
     }
     38%,
     54% {
+        opacity: 1;
+    }
+}
+
+/* One pass of light, and dark for most of its time */
+@keyframes lamp-gleams {
+    0%,
+    34%,
+    100% {
+        opacity: 0;
+    }
+    14%,
+    20% {
         opacity: 1;
     }
 }

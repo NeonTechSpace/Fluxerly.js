@@ -662,7 +662,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     }
 
     /* Two objects while one turns into the next, see src/acts/map.ts */
-    .start [data-turned] > picture ~ .companion {
+    .start [data-turned] > .painted-whole ~ .companion {
         position: absolute;
         inset: 0;
     }
@@ -983,7 +983,7 @@ const searches = ["Quick Start", "Commands", "Permissions", "Rate Limits"]
     }
 
     /* The object of a place floats like the ones on the homepage, while it is on the screen */
-    html:not([data-still]) .start [data-floats][data-afloat] > picture img {
+    html:not([data-still]) .start [data-floats][data-afloat] > .painted-whole {
         animation: start-float 7.5s ease-in-out infinite;
     }
 

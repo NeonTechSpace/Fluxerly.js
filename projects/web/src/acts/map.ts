@@ -19,6 +19,11 @@ const leans = [
     [".start-plane", 8],
 ] as const
 
+// The book goes on floating by its stylesheet while it fades
+const endFades = (shown: HTMLElement) => {
+    for (const running of shown.getAnimations()) if (!(running instanceof CSSAnimation)) running.cancel()
+}
+
 const loaded = async (image: HTMLImageElement, src: string) => {
     image.src = src
     await image.decode()
@@ -107,7 +112,7 @@ export function mount(map: HTMLElement) {
 
     for (const place of map.querySelectorAll<HTMLElement>("[data-turns]")) {
         const object = place.querySelector<HTMLElement>("[data-turned]")
-        const own = object?.querySelector("picture")
+        const own = object?.querySelector<HTMLElement>(".painted-whole")
         const links = [...place.querySelectorAll<HTMLElement>("a[data-shows]")]
         if (!object || !own || !links.length || !model) continue
         const home = object.dataset.painted!
@@ -135,7 +140,7 @@ export function mount(map: HTMLElement) {
             const last = front
             front = next
             place.toggleAttribute("data-turned-to", name !== home)
-            for (const picture of [last, next]) for (const running of picture.getAnimations()) running.cancel()
+            for (const picture of [last, next]) endFades(picture)
             void animate(last, { opacity: [1, 0] }, { duration: 0.22, ease: "easeOut" }).then(() => {
                 if (last !== own && last !== front) last.remove()
             })
@@ -156,7 +161,7 @@ export function mount(map: HTMLElement) {
             window.clearTimeout(timer)
             place.removeAttribute("data-turned-to")
             for (const shown of [...object.children] as HTMLElement[]) {
-                for (const running of shown.getAnimations()) running.cancel()
+                endFades(shown)
                 if (shown !== own) shown.remove()
                 else shown.removeAttribute("style")
             }

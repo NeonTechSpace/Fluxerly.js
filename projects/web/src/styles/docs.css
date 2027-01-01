@@ -1148,8 +1148,8 @@ html[data-course-settling] .course-station::details-content {
     user-select: none;
 }
 
-/* The picture itself turns on the docs' map, so here it has a box */
-.painted picture {
+/* The picture and its light turn as one on the docs' map, so here they have a box */
+.painted :is(.painted-whole, picture) {
     display: block;
 }
 

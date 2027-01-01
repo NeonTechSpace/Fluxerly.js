@@ -191,11 +191,11 @@ export const shownSizes = (shown: number, small = `${shown}px`) => {
     return `(max-width: 899px) calc(${roomOnPhones} * ${small}), (min-width: 3200px) ${zoomed(1.5)}, (min-width: 2400px) ${zoomed(1.15)}, (max-resolution: 1dppx) ${shown}px, ${zoomed(1)}`
 }
 
-/** The objects with a lamp of their own, and how it comes on by itself: slowly, as a screen starts, as a warning light, as something that
- * calls twice, or as fire, the only one that always burns. Each is painted a second time with its lamp on, and art/icons/lit/ holds what
+/** How the light of each object comes on by itself: slowly, as a screen starts, as a warning light, as something that calls twice, or as fire,
+ * the only one that always burns. An object without a lamp of its own only gleams now and then. Each is painted a second time lit, and art/icons/lit/ holds what
  * that painting has over the resting one, see lightOver in scripts/prepare-art.mjs. Nothing else is ever laid over a painted object: A soft
  * light drowns its lines and its shadows */
-export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "calls" | "flickers">> = {
+export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "calls" | "flickers" | "gleams">> = {
     "neonflux-bot": "starts",
     "community-campfire": "flickers",
     "cli-terminal": "starts",
@@ -211,6 +211,38 @@ export const lampOf: Partial<Record<IconName, "swells" | "starts" | "warns" | "c
     "shard-crystals": "swells",
     "config-sliders": "starts",
     "oauth-keycard": "starts",
+    "star-drop": "swells",
+    "logs-scroll": "swells",
+    "cooldown-hourglass": "swells",
+    "deploy-balloon": "swells",
+    "api-book": "swells",
+    "effect-plug": "starts",
+    "data-database": "starts",
+    "shutdown-switch": "starts",
+    "events-bell": "calls",
+    "announce-megaphone": "calls",
+    "results-signpost": "calls",
+    toolbox: "gleams",
+    "cache-disc": "gleams",
+    "retry-loop": "gleams",
+    "messages-plane": "gleams",
+    "support-lifebuoy": "gleams",
+    "support-ticket": "gleams",
+    "theme-palette": "gleams",
+    "sdk-package": "gleams",
+    "guard-shield": "gleams",
+    "webhook-hook": "gleams",
+    "emoji-jack": "gleams",
+    "roles-tags": "gleams",
+    "voice-microphone": "calls",
+    "search-magnifier": "gleams",
+    "getting-started-compass": "gleams",
+    "docs-map": "gleams",
+    "monitoring-telescope": "gleams",
+    "automation-gears": "gleams",
+    "conductor-whistle": "calls",
+    "inventory-backpack": "gleams",
+    "permission-lock": "gleams",
 }
 export const lightWidths = [320, 640, 1200] as const
 export const lightSrc = (name: IconName, width: (typeof lightWidths)[number]) => `/art/icons/lit/${name}-${width}.avif`

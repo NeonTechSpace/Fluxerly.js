@@ -32,13 +32,13 @@ const Box = living ? "div" : "span"
         living ? (
             <Companion name={name} alt="" size={living} small={small} eager={first} toy />
         ) : (
-            <>
-            <picture>
-                <source type="image/avif" srcset={iconAvifSet(name)} sizes={shown} />
-                <img src={iconSrc(name, 640)} alt="" width="640" height="640" loading={first ? "eager" : "lazy"} fetchpriority={first ? "high" : undefined} decoding="async" draggable="false" />
-            </picture>
-            <Lamp {name} sizes={shown} />
-            </>
+            <span class="painted-whole">
+                <picture>
+                    <source type="image/avif" srcset={iconAvifSet(name)} sizes={shown} />
+                    <img src={iconSrc(name, 640)} alt="" width="640" height="640" loading={first ? "eager" : "lazy"} fetchpriority={first ? "high" : undefined} decoding="async" draggable="false" />
+                </picture>
+                <Lamp {name} sizes={shown} />
+            </span>
         )
     }
 </Box>
