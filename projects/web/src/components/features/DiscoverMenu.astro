@@ -338,8 +338,9 @@ const icons = {
     .object {
         position: relative;
         display: block;
-        width: var(--object);
-        height: var(--object);
+        /* A narrow column takes it smaller, and it stays square, so its light keeps its shape */
+        width: min(var(--object), 100%);
+        aspect-ratio: 1;
         margin-bottom: 10px;
         transition: transform var(--speed-slow) var(--ease-spring);
     }
