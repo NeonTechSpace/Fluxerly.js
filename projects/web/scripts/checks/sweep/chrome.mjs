@@ -313,7 +313,7 @@ export function registerChromeParts(ctx) {
                             const rect = panel.getBoundingClientRect()
                             if (rect.right > innerWidth + 1 || rect.left < -1 || rect.bottom > innerHeight + 1)
                                 return "off screen"
-                            const objects = [...panel.querySelectorAll("img")].map((image) => image.getBoundingClientRect())
+                            const objects = [...panel.querySelectorAll("img:not(.lamp)")].map((image) => image.getBoundingClientRect())
                             if (objects.length !== 10) return `shows ${objects.length} of ten pages`
                             if (objects.some((object) => object.width < 60)) return "shows its objects small"
                             // Two that touch would read as one

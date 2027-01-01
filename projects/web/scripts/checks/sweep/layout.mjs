@@ -192,7 +192,7 @@ export function auditLayout(touch) {
     }
 
     // The next page's object stands beside its title and over none of the ways onward
-    for (const object of document.querySelectorAll(".onward .next-object")) {
+    for (const object of document.querySelectorAll(".onward .next-object picture img")) {
         const painted = window.__paintedRows?.[object.getAttribute("src").split("/").at(-1).replace("-640.webp", "")]
         for (const text of object.closest("section").querySelectorAll("h2,.next-title")) {
             if (painted && shown(text) && window.__wordLines(text).some((line) => line.width > 2 && window.__paintCovers(painted, box(object), line, 6)))
@@ -628,6 +628,8 @@ async function checkNeighbors(ctx) {
             await page.click(".pg-disarm-btn")
             await check(".pg-chat-log", () => page.click(".pg-try-card"))
             await page.click(".pg-btn-share")
+            // The buttons for a conversation come once the bot has answered the card
+            await page.waitForSelector(".pg-replay-actions button:enabled:has-text('Replay')")
             await check(".pg-replay-secondary button, .pg-split", async () => {
                 await page.click(".pg-replay-actions button:has-text('Replay')")
                 await page.waitForSelector(".pg-replay-status strong")

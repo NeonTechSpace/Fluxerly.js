@@ -89,6 +89,8 @@ const others = [
     .next-object {
         --object: min(calc(60 * var(--w)), 260px);
 
+        /* Its light is placed by this box */
+        position: relative;
         z-index: -1;
         align-self: flex-end;
         width: var(--object);
