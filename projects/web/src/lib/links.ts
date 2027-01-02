@@ -53,6 +53,8 @@ export const links = {
     firstReply: "#first-reply",
     neonflux: "https://github.com/NeonTechSpace/NeonFlux",
     neonfluxHome: "https://neonflux.neontechspace.com",
+    // The org behind the SDK
+    neontechspace: "https://neontechspace.com/",
     // NeonSpace, the community on Fluxer
     community: "https://fluxer.gg/3mLzbf87",
 } as const
