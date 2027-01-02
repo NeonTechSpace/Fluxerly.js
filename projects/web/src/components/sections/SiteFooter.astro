@@ -52,10 +52,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
             </nav>
         )
     }
-    <div class="fine">
-        <p class="credit">Open source by <a href={links.neontechspace} target="_blank" rel="noopener">NeonTechSpace</a>, with <a href="/third-party-licenses.txt" rel="nofollow">software by others</a></p>
-        <p class="independent">Fluxerly.js is an independent project. It is not affiliated with, endorsed or sponsored by Fluxer</p>
-    </div>
+    <p class="fine">Open source by <a href={links.neontechspace} target="_blank" rel="noopener">NeonTechSpace</a> under Apache 2.0. An independent project, not affiliated with, endorsed or sponsored by Fluxer</p>
 </footer>
 
 <style>
@@ -71,21 +68,20 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
     }
 
     .row,
-    .features,
-    .fine {
+    .features {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
         justify-content: space-between;
         margin-inline: var(--frame-inline);
+        /* Rules that fade out at both ends rather than stopping square */
+        border-top: 1px solid transparent;
+        border-image: linear-gradient(90deg, transparent, var(--color-divider) 14%, var(--color-divider) 86%, transparent) 1;
     }
 
     .row {
         gap: 14px 40px;
         padding-block: 20px 8px;
-        /* A rule that fades out at both ends rather than stopping square */
-        border-top: 1px solid transparent;
-        border-image: linear-gradient(90deg, transparent, rgb(160 190 255 / 0.16) 18%, rgb(160 190 255 / 0.16) 82%, transparent) 1;
     }
 
     .features {
@@ -93,9 +89,7 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         align-items: center;
         gap: 10px 20px;
         padding-block: 12px 14px;
-        border-top: 1px solid rgb(160 190 255 / 0.1);
     }
-
 
     .features-links {
         display: flex;
@@ -103,21 +97,32 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
         gap: 8px 22px;
     }
 
+    /* Who makes it, and whose project it is not, for anyone who takes the name for Fluxer's own. The maker's name is the gold of the
+       badge on the conductor's cap */
     .fine {
-        gap: 8px 40px;
+        margin: 0 var(--frame-inline);
         padding-bottom: 20px;
+        color: rgb(195 200 230 / 0.74);
         font-size: var(--type-small);
         line-height: 1.5;
     }
 
-    .brand {
-        display: flex;
+    .fine a {
+        color: rgb(236 196 110 / 0.85);
+        text-decoration: underline;
+        text-decoration-color: rgb(236 196 110 / 0.3);
+        text-underline-offset: 4px;
+        border-radius: var(--corner-small);
+        corner-shape: squircle;
+        transition: text-decoration-color var(--speed-fast) var(--ease-out);
     }
 
-    /* Whose project this is not, for anyone who takes the name for Fluxer's own */
-    .independent {
-        margin: 0;
-        color: rgb(195 200 230 / 0.72);
+    .fine a:hover {
+        text-decoration-color: rgb(236 196 110 / 0.8);
+    }
+
+    .brand {
+        display: flex;
     }
 
     .name {
@@ -144,26 +149,6 @@ const footerFeatures: readonly { slug: FeatureSlug; label: string }[] = [
     .name:hover .js,
     .name:focus-visible .js {
         color: var(--color-cyan-light);
-    }
-
-    /* The org behind the SDK. Its gold is the badge on the conductor's cap, the maker's mark */
-    .credit {
-        margin: 0;
-        color: rgb(195 200 230 / 0.74);
-    }
-
-    .credit a {
-        color: rgb(236 196 110 / 0.85);
-        text-decoration: underline;
-        text-decoration-color: rgb(236 196 110 / 0.3);
-        text-underline-offset: 4px;
-        border-radius: var(--corner-small);
-        corner-shape: squircle;
-        transition: text-decoration-color var(--speed-fast) var(--ease-out);
-    }
-
-    .credit a:hover {
-        text-decoration-color: rgb(236 196 110 / 0.8);
     }
 
     .links {

@@ -193,11 +193,15 @@
 
 /* The footer's names on the left half and what belongs to them on the right one */
 @media (min-width: 620px) and (horizontal-viewport-segments: 2) {
-    footer.site-footer > :is(.row, .features, .fine) {
+    footer.site-footer > :is(.row, .features) {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         column-gap: calc(2 * var(--fold-clear));
         align-items: start;
+    }
+
+    footer.site-footer > .fine {
+        margin-left: calc(50% + var(--fold-clear));
     }
 }
 
