@@ -69,8 +69,7 @@ import { links } from "../lib/links"
             if (land || button.disabled) return
             const turn = ++asked
             try {
-                const { mount, prepare } = await import("../acts/paper-plane")
-                await prepare()
+                const { mount } = await import("../acts/paper-plane")
                 if (turn === asked) land = mount(lost)
             } catch (error) {
                 // Both ways on are still there, only the flight is missing

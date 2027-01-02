@@ -824,7 +824,7 @@ export function registerChromeParts(ctx) {
                 const { context, page } = await openPage({ width: 1366, height: 768 }, "immersive", { webgl: false })
                 try {
                     const loaded = []
-                    page.on("request", (request) => /paper-plane|p5/.test(request.url()) && loaded.push(request.url()))
+                    page.on("request", (request) => /paper-plane|sketch/.test(request.url()) && loaded.push(request.url()))
                     await page.goto(`${ctx.site.url}/no-such-page/`, { waitUntil: "load" })
                     await page.waitForTimeout(400)
                     if (loaded.length) report(`the lost plane loads ${loaded.length} files before a touch`, "/no-such-page/")

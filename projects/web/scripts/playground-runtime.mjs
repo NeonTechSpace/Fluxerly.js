@@ -13,6 +13,7 @@ import {
     readPlaygroundDiskCache,
     writePlaygroundDiskCache,
 } from "./playground-ts-assets.mjs"
+import { licensesComment, packageFolder, readLicense } from "./third-party-licenses.mjs"
 
 const webRoot = fileURLToPath(new URL("../", import.meta.url))
 const sdkRoot = resolve(webRoot, "../sdk")
@@ -82,7 +83,7 @@ function createShimPlugin(targetSdkRoot = sdkRoot) {
 
 // Shorten private TokenProcessor calls inside Sucrase alone. The SDK and user code
 // can use the same property names, so they must never share this mangling pass
-function compactCompiler() {
+function compactCompiler(metafiles) {
     return {
         name: "playground-compiler",
         setup(plugin) {
@@ -91,6 +92,7 @@ function compactCompiler() {
                 const compiler = await build({
                     stdin: { contents: 'export { transform } from "sucrase"', resolveDir: webRoot },
                     bundle: true,
+                    metafile: true,
                     write: false,
                     format: "esm",
                     platform: "browser",
@@ -103,6 +105,7 @@ function compactCompiler() {
                         "appendCode", "currentToken(?:Code)?", "tokenAtRelativeIndex", "currentIndex", "nextToken", "previousToken",
                     ].join("|") + ")$"),
                 })
+                metafiles.push(compiler.metafile)
                 return { contents: compiler.outputFiles[0].text }
             })
         },
@@ -125,21 +128,32 @@ async function runtimeCacheKey(minify, targetSdkRoot, manifestRaw) {
         readInstalledPackageVersion("effect/package.json", [targetSdkRoot, sdkRoot, webRoot]),
         readInstalledPackageVersion("neverthrow/package.json", [targetSdkRoot, sdkRoot, webRoot]),
     ])
-    const hash = createHash("sha256").update(`playground-runtime-v1\0minify=${Boolean(minify)}\0`)
+    const hash = createHash("sha256").update(`playground-runtime-v2\0minify=${Boolean(minify)}\0`)
     for (const input of inputs) hash.update(input).update("\0")
     return hash.digest("hex")
 }
 
+/** The licenses of the packages inside the runtimes bundled so far */
+export const runtimeLicenses = new Map()
+
 export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSdkRoot = sdkRoot } = {}) {
     const manifestRaw = await readFile(join(targetSdkRoot, "package.json"), "utf8")
     const cacheKey = await runtimeCacheKey(minify, targetSdkRoot, manifestRaw)
-    const cached = await readPlaygroundDiskCache("runtime", cacheKey)
-    if (cached !== null) return cached
+    const [cached, cachedLicenses] = await Promise.all([readPlaygroundDiskCache("runtime", cacheKey), readPlaygroundDiskCache("runtime-licenses", cacheKey)])
+    const keep = (licenses) => {
+        for (const license of licenses) runtimeLicenses.set(`${license.name} ${license.version}`, license)
+    }
+    if (cached !== null && cachedLicenses !== null) {
+        keep(JSON.parse(cachedLicenses))
+        return cached
+    }
 
     const manifest = JSON.parse(manifestRaw)
+    const metafiles = []
     const result = await build({
         entryPoints: [entryFile],
         bundle: true,
+        metafile: true,
         write: false,
         format: "iife",
         platform: "browser",
@@ -147,7 +161,7 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
         minify,
         sourcemap: false,
         nodePaths: [join(targetSdkRoot, "node_modules"), join(sdkRoot, "node_modules"), join(webRoot, "node_modules")],
-        plugins: [createShimPlugin(targetSdkRoot), ...(minify ? [compactCompiler()] : [])],
+        plugins: [createShimPlugin(targetSdkRoot), ...(minify ? [compactCompiler(metafiles)] : [])],
         define: {
             "import.meta.url": JSON.stringify("file:///fluxerly/dist/internal/logging.js"),
             __FLUXERLY_SDK_VERSION__: JSON.stringify(manifest.version ?? "0.0.0"),
@@ -157,8 +171,13 @@ export async function bundlePlaygroundRuntime({ minify = true, sdkRoot: targetSd
     })
     const output = result.outputFiles?.[0]
     if (!output) throw new Error("Playground runtime build produced no JavaScript output")
-    const code = minify ? shareRuntimeStrings(output.text) : output.text
-    await writePlaygroundDiskCache("runtime", cacheKey, code)
+    const code = licensesComment + (minify ? shareRuntimeStrings(output.text) : output.text)
+    metafiles.push(result.metafile)
+    const delivered = metafiles.flatMap(({ outputs }) => Object.values(outputs)).flatMap(({ inputs }) => Object.entries(inputs).filter(([, { bytesInOutput }]) => bytesInOutput > 0))
+    const folders = new Set(delivered.map(([path]) => packageFolder(resolve(path))).filter(Boolean))
+    const licenses = await Promise.all([...folders].map(readLicense))
+    keep(licenses)
+    await Promise.all([writePlaygroundDiskCache("runtime", cacheKey, code), writePlaygroundDiskCache("runtime-licenses", cacheKey, JSON.stringify(licenses))])
     return code
 }
 

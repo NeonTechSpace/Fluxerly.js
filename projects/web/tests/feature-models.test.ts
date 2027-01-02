@@ -1,8 +1,6 @@
 // The feature pages' models show what the SDK does, so each rule they draw is asked of the SDK here
-import { withoutTranslationRequest } from "../scripts/quiet-p5.mjs"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { globSync, readFileSync } from "node:fs"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -161,14 +159,4 @@ test("interrupting the reads reaches each one that still runs and ends after the
         return yield* Fiber.await(reads)
     })
     assert.ok(Exit.hasInterrupts(await Effect.runPromise(Effect.provide(run, TestClock.layer()))))
-})
-
-// Catches: A p5 update or a changed import that brings back its request to another site from every visitor's browser
-test("the p5 that ships asks no other site for anything", () => {
-    const asking = globSync("node_modules/p5/dist/**/*.js").filter((file) => readFileSync(file, "utf8").includes("cdn.jsdelivr.net"))
-    assert.equal(asking.length, 1)
-    assert.doesNotMatch(withoutTranslationRequest(readFileSync(asking[0]!, "utf8")), /fetch\(|jsdelivr/)
-    const built = globSync("dist/_astro/*.js")
-    assert.ok(built.length > 0, "Build the site first")
-    assert.deepEqual(built.filter((file) => readFileSync(file, "utf8").includes("cdn.jsdelivr.net")), [])
 })

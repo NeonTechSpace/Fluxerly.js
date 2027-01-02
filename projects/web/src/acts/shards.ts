@@ -1,6 +1,6 @@
 // The sky of communities. Every star stands for some communities and goes to the shard its ID picks. Events run down each
 // shard's connection to the bot. A stopped shard keeps its events waiting, and how long it was away decides whether it gets them
-import { brushOf, ease, glow, halo, ink, mix, words, type Ink } from "../components/features/models/paint"
+import { ease, glow, halo, ink, mix, words, type Ink } from "../components/features/models/paint"
 import { communitiesPerStar, communityIds, places, resumes, seat, shardCount, shardOf, type Place } from "../components/features/models/shards"
 import { say } from "../components/features/models/stage"
 import { mountSketch } from "../lib/motion/sketch"
@@ -135,17 +135,15 @@ export function mount(section: HTMLElement) {
         return { x: back * back * from.x + 2 * back * at * from.x + at * at * to.x, y: back * back * from.y + 2 * back * at * to.y + at * at * to.y }
     }
 
-    const end = mountSketch(host, (p) => {
-        const brush = brushOf(p)
+    const end = mountSketch(host, (brush) => {
         let due = 0
         return {
-            layout: (_, next) => {
+            layout: (next) => {
                 size = next
                 arrange()
                 if (stars.every((star) => star.y === -20)) for (const star of stars) [star.x, star.y] = [star.toX, star.toY]
             },
-            draw: (_, { seconds, time, pointer }) => {
-                p.clear()
+            draw: ({ seconds, time, pointer }) => {
                 const works = workerRuns()
                 const hub = bot()
                 const hovered = pointer.over ? nearest(pointer.x, pointer.y) : -1

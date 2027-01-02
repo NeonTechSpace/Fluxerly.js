@@ -14,8 +14,8 @@ import { siteOrigin } from "./src/lib/site-address.mjs"
 import remarkExampleAddresses from "./scripts/docs/remark-example-addresses.mjs"
 import sitemap from "./scripts/sitemap.mjs"
 import heroBuildOpt, { minifyGlslPlugin } from "./scripts/hero-build-opt.mjs"
-import playgroundRuntime from "./scripts/playground-runtime.mjs"
-import { quietP5 } from "./scripts/quiet-p5.mjs"
+import playgroundRuntime, { runtimeLicenses } from "./scripts/playground-runtime.mjs"
+import thirdPartyLicenses from "./scripts/third-party-licenses.mjs"
 import { buildPeek } from "./src/lib/peek-index.ts"
 import rehypePeek from "./src/lib/rehype-peek.ts"
 import fluxerlyTheme from "./src/styles/shiki-fluxerly.json" with { type: "json" }
@@ -115,7 +115,7 @@ export default defineConfig({
     srcDir: process.env.DOCS_SRC_DIR || "./src",
     cacheDir: process.env.ASTRO_CACHE_DIR || "./node_modules/.astro",
     publicDir: process.env.DOCS_PUBLIC_DIR || "./public",
-    integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap(), heroBuildOpt()]), playgroundRuntime()],
+    integrations: [react(), ...(process.env.PUBLIC_DOCS_BASE ? [] : [sitemap(), heroBuildOpt()]), playgroundRuntime(), thirdPartyLicenses(() => runtimeLicenses.values())],
     markdown: {
         // The guides keep their straight quotes, as code and prose in them are written. Tables of sentences become
         // entries, the names, codes and terms in the prose are marked for their peeks, and inline code wraps only at
@@ -138,7 +138,7 @@ export default defineConfig({
     },
     vite: {
         define: { __FLUXERLY_ZIP_GUIDANCE__: JSON.stringify(zipGuidance) },
-        plugins: [quietP5, minifyGlslPlugin(), consolidateClientChunks],
+        plugins: [minifyGlslPlugin(), consolidateClientChunks],
         resolve: { alias: { "@content": contentRoot } },
         // The dev server keeps its own dependency cache. Builds run in the same project while it is up, and sharing one
         // cache with them left it serving a React runtime that no longer matched, so every island failed to render

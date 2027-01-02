@@ -23,12 +23,20 @@ function bend(from: Spot, to: Spot, at: number): Spot {
     return between(between(from, over, at), between(over, to, at), at)
 }
 
-// p5 asks its screen reader part whether to describe each canvas and shape. That part isn't loaded, since the page's own text
-// says it all, so the question gets its answer here, before the first canvas is made
-export async function prepare() {
-    const { default: Core } = await import("p5/core")
-    const answers = Core.prototype as { _addAccsOutput?: () => boolean }
-    answers._addAccsOutput ??= () => false
+function disc(brush: CanvasRenderingContext2D, { x, y }: Spot, size: number, color: string) {
+    brush.fillStyle = color
+    brush.beginPath()
+    brush.arc(x, y, size / 2, 0, Math.PI * 2)
+    brush.fill()
+}
+
+function line(brush: CanvasRenderingContext2D, from: Spot, to: Spot, width: number, color: string) {
+    brush.strokeStyle = color
+    brush.lineWidth = width
+    brush.beginPath()
+    brush.moveTo(from.x, from.y)
+    brush.lineTo(to.x, to.y)
+    brush.stroke()
 }
 
 export function mount(section: HTMLElement): () => void {
@@ -101,13 +109,12 @@ export function mount(section: HTMLElement): () => void {
     section.dataset.playing = ""
     said.textContent = "The plane follows the pointer, a finger or the arrow keys through three stations"
 
-    const stopSketch = mountSketch(air, () => ({
+    const stopSketch = mountSketch(air, (brush) => ({
         layout: () => {
             stops = stations.map(placeOf)
             end = placeOf(home)
         },
-        draw: (p, { width, height, seconds, time }) => {
-            p.clear()
+        draw: ({ width, height, seconds, time }) => {
             const flyingHome = reached === stops.length
             const before = { ...at }
 
@@ -150,24 +157,19 @@ export function mount(section: HTMLElement): () => void {
             // The line lights up from the first station to the last one reached, and at the end on to the home page
             lit += (reached - 1 + (flyingHome ? home01 : 0) - lit) * Math.min(1, seconds * 5)
             const all = [...stops, end]
-            p.noStroke()
-            p.fill(160, 190, 255, 110)
             // The way still to go, in dots
             for (let leg = 0; leg < stops.length - 1; leg++) {
                 const length = Math.hypot(all[leg + 1]!.x - all[leg]!.x, all[leg + 1]!.y - all[leg]!.y)
                 for (let dot = 1; dot < length / 12; dot++) {
                     const share = (dot * 12) / length
                     if (leg + share <= lit) continue
-                    const point = bend(all[leg]!, all[leg + 1]!, share)
-                    p.circle(point.x, point.y, 2.4)
+                    disc(brush, bend(all[leg]!, all[leg + 1]!, share), 2.4, "rgba(160, 190, 255, 0.431)")
                 }
             }
-            p.noFill()
             for (const [weight, alpha] of [
-                [12, 34],
-                [3, 255],
+                [12, 0.133],
+                [3, 1],
             ] as const) {
-                p.strokeWeight(weight)
                 for (let leg = 0; leg < all.length - 1; leg++) {
                     const share = Math.min(1, lit - leg)
                     if (share <= 0) break
@@ -175,8 +177,7 @@ export function mount(section: HTMLElement): () => void {
                     for (let step = 1; step <= 22; step++) {
                         const point = bend(all[leg]!, all[leg + 1]!, (step / 22) * share)
                         const along = (leg + step / 22) / (all.length - 1)
-                        p.stroke(70 + 95 * along, 227 - 103 * along, 239 + 16 * along, alpha)
-                        p.line(last.x, last.y, point.x, point.y)
+                        line(brush, last, point, weight, `rgba(${70 + 95 * along}, ${227 - 103 * along}, ${239 + 16 * along}, ${alpha})`)
                         last = point
                     }
                 }
@@ -187,21 +188,15 @@ export function mount(section: HTMLElement): () => void {
                 point.life -= seconds * 1.25
                 const last = wake[index - 1]
                 if (!last || point.life <= 0) continue
-                p.stroke(142, 241, 247, 150 * point.life)
-                p.strokeWeight(5 * point.life)
-                p.line(last.x, last.y, point.x, point.y)
+                line(brush, last, point, 5 * point.life, `rgba(142, 241, 247, ${0.588 * point.life})`)
             }
             while (wake[0] && wake[0].life <= 0) wake.shift()
 
-            p.noStroke()
             for (const spark of sparks) {
                 spark.life -= seconds * 1.5
                 spark.x += spark.vx * seconds * spark.life
                 spark.y += spark.vy * seconds * spark.life
-                if (spark.life > 0) {
-                    p.fill(236, 196, 110, 255 * spark.life)
-                    p.circle(spark.x, spark.y, 6 * spark.life + 1)
-                }
+                if (spark.life > 0) disc(brush, spark, 6 * spark.life + 1, `rgba(236, 196, 110, ${spark.life})`)
             }
             while (sparks[0] && sparks[0].life <= 0) sparks.shift()
 

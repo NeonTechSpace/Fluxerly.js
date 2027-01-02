@@ -1,7 +1,7 @@
 // The gate in front of one route. Sends line up, as many as are free pass in the same moment, and the rest go one by one as
 // places are freed. A refused send stays first in line until the pause Fluxer asked for is over
 import { createGate, pass, press, retryAfterSeconds, type Send } from "../components/features/models/gate"
-import { brushOf, ease, glow, halo, ink, mix, words } from "../components/features/models/paint"
+import { ease, glow, halo, ink, mix, words } from "../components/features/models/paint"
 import { say, whenSeen } from "../components/features/models/stage"
 import { mountSketch } from "../lib/motion/sketch"
 import type { SketchSize } from "../lib/motion/sketch"
@@ -47,8 +47,7 @@ export function mount(section: HTMLElement) {
         for (const key of ["attempts", "delivered", "waiting"] as const) say(counts[key], next[key])
     }
 
-    const end = mountSketch(host, (p) => {
-        const brush = brushOf(p)
+    const end = mountSketch(host, (brush) => {
         const capsule = (x: number, y: number, color: string, scale: number) => {
             brush.fillStyle = `rgb(${color})`
             brush.beginPath()
@@ -62,9 +61,8 @@ export function mount(section: HTMLElement) {
             }
         }
         return {
-            layout: (_, next) => void (size = next),
-            draw: (_, { seconds, time }) => {
-                p.clear()
+            layout: (next) => void (size = next),
+            draw: ({ seconds, time }) => {
                 // The limit counts in steps of a tenth of a second, however fast the frames come
                 owed += seconds
                 while (owed >= 0.1) {

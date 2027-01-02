@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import ts from "typescript"
 import { runBounded } from "../../scripts/concurrency.mjs"
+import { licensesComment } from "./third-party-licenses.mjs"
 
 const webRoot = fileURLToPath(new URL("../", import.meta.url))
 const sdkRoot = resolve(webRoot, "../sdk")
@@ -694,8 +695,9 @@ export async function bundlePlaygroundTsWorker({ minify = true } = {}) {
     })
     const output = result.outputFiles?.[0]
     if (!output) throw new Error("Playground TypeScript worker build produced no JavaScript output")
-    await writePlaygroundDiskCache("worker", cacheKey, output.text)
-    return output.text
+    const code = licensesComment + output.text
+    await writePlaygroundDiskCache("worker", cacheKey, code)
+    return code
 }
 
 export async function buildPlaygroundTsAssets({ minify = true, stableSdkRoot = sdkRoot, nightlySdkRoot = "" } = {}) {

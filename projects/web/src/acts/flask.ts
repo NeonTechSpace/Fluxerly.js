@@ -1,6 +1,6 @@
 // What a test sees. The member's message drops through the neck, the bot answers from the bottom, and the first send meets the
 // answer the test asked for at the surface: A 429 sends it back to wait and rise again, a 403 ends it
-import { brushOf, ease, glow, halo, ink, mix, words, type Ink } from "../components/features/models/paint"
+import { ease, glow, halo, ink, mix, words, type Ink } from "../components/features/models/paint"
 import { say } from "../components/features/models/stage"
 import { mountSketch } from "../lib/motion/sketch"
 import type { SketchSize } from "../lib/motion/sketch"
@@ -46,8 +46,7 @@ export function mount(section: HTMLElement) {
     section.querySelector("[data-drop]")!.addEventListener("click", drop, { signal })
     for (const input of section.querySelectorAll('[name="first"]')) input.addEventListener("change", drop, { signal })
 
-    const end = mountSketch(host, (p) => {
-        const brush = brushOf(p)
+    const end = mountSketch(host, (brush) => {
         let size: SketchSize = { width: 1, height: 1 }
         const bubbles = Array.from({ length: 16 }, (_, index) => ({ at: index / 16, x: ((index * 61) % 100) / 100, size: 2 + (index % 4) }))
         // The flask's own measure: 520 wide and 560 tall, fitted into the stage
@@ -82,9 +81,8 @@ export function mount(section: HTMLElement) {
         }
         drop()
         return {
-            layout: (_, next) => void (size = next),
-            draw: (_, { seconds, time, pointer }) => {
-                p.clear()
+            layout: (next) => void (size = next),
+            draw: ({ seconds, time, pointer }) => {
                 const { scale, x: left, y: top } = fit()
                 spent += seconds
                 ripple = Math.max(0, ripple - seconds * 0.8)

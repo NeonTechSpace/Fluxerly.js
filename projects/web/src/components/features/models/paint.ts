@@ -1,6 +1,5 @@
 // Small things every sketch draws with. A glow is painted once into a picture of its own and only copied after that, since
 // blurring on every frame is what makes a canvas slow
-import type { P5 } from "../../../lib/motion/sketch"
 
 export const ink = { cyan: "70, 227, 239", violet: "165, 124, 255", gold: "236, 196, 110", red: "255, 143, 156", ink: "238, 240, 255", faint: "154, 161, 198" } as const
 export type Ink = keyof typeof ink
@@ -29,8 +28,6 @@ function pictureOf(kind: "spark" | "halo", color: Ink) {
     pictures.set(kind + color, picture)
     return picture
 }
-
-export const brushOf = (p: P5) => p.drawingContext as CanvasRenderingContext2D
 
 export function glow(brush: CanvasRenderingContext2D, color: Ink, x: number, y: number, size: number, strength = 1) {
     brush.globalAlpha = Math.min(1, strength)
